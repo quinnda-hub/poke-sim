@@ -4308,7 +4308,9 @@ Hypnosis, Confuse Ray and Flatter. They are in the set too.
   - Snore is `sleepUsable` like Sleep Talk, so a sleeper may lose its PP;
   - a confusion that a berry cured can be put on again by a confusion move with a fresh counter, so the "falls by at most one" bound holds only where no such move was used;
   - Substitute's cost is checked only when the step ends at a move request or the end of the battle: the foe's switch-in can make a mid-turn request (Eject Pack after
-    Sticky Web) before the Substitute is used. That one is not about the new moves: it is a flake of the old property, found by the long run.
+    Sticky Web) before the Substitute is used. That one is not about the new moves: it is a flake of the old property, found by the long run;
+  - the Substitute and Belly Drum cost checks leave out a confused user (it may hit itself before its move, conditions.ts confusion onBeforeMove; Magic Guard does not stop it)
+    and, for Substitute, a holder of a berry the cost triggers (Sitrus, Salac, Lansat), as the Belly Drum check already did. The second is also an old hole.
 
 **For the lead:**
 - **Splash** is not accepted. It has no effect at all (`onTry` for Gravity, `onTryHit` log) and no `executable` shape covers a status move on the user with no effect. The
