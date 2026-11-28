@@ -672,7 +672,9 @@ selfCostMoves dex = property $ do
           slotPending = not (SV.null (sSlotConds (sideOf p b)))
           residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped]) (SV.toList (monVolatiles m))
           foeBench = SV.toList (sMons (sideOf foe b))
-          foeDisturbs = any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "neutralizinggas"]) foeBench
+          -- (a foe that switches in with Mirror Armor reflects a drop back at the holder: the Sticky Web on its side lowers the incoming Pokemon's Speed with the holder as the source,
+          -- abilities.ts mirrorarmor `onTryBoost`, moves.ts stickyweb `onSwitchIn`)
+          foeDisturbs = any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "neutralizinggas", "mirrorarmor"]) foeBench
           quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
       case (costChoices, switches) of
         ((c, mid) : _, sw : _) | monStatus m == StatusNone, not (hardLocked m), not residualItem, not residualVolatile, not triggerBerry, not slotPending, not mayBeStopped, abilityId dex (monAbility m) /= "speedboost", not foeDisturbs -> do
@@ -1431,7 +1433,8 @@ itemMoves dex = property $ do
       -- target.itemState, source, target` and `yourItem, source.itemState, target, source`), so an Ogerpon cannot receive a mask by Trick either
       refusesTake bb owner evTarget evSource = (isPlate bb owner && (baseSp bb evTarget == "Arceus" || baseSp bb evSource == "Arceus")) || (isMask bb owner && baseSp bb evTarget == "Ogerpon")
       guarded bb holder taker = refusesTake bb holder holder taker
-      trickGuard bb = refusesTake bb target user target || refusesTake bb user target user
+      -- (each item is checked twice: first `target.takeItem(source)` and `source.takeItem()`, the holder as the event's target, then the swapped pair of `singleEvent`s)
+      trickGuard bb = or [refusesTake bb target target user, refusesTake bb target user target, refusesTake bb user user user, refusesTake bb user target user]
       -- (slice 9 base: an item taken or set also sets `pendingStaleness`)
       sameButItem a bb = (monOf bb a) {monItem = 0, monItemState = noEffectState, monVolatiles = SV.empty, monTurn = (monTurn (monOf bb a)) {mtPendingStaleness = StaleNone}}
       hasUnburden bb a = abilityId dex (monAbility (monOf bb a)) == "unburden"
