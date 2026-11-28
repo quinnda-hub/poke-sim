@@ -2365,11 +2365,6 @@ checkBattle dx b = do
             | i == fromEnum CMetronome = esDuration st == 0 && esA st >= 0 && esB st >= (-2) && esB st < V.length (dxMoves dx)
             -- slice 10c: the micleberry volatile (items.ts 4095-4107): duration 2 when added, 1 after a residual; only a Pokemon in play has it, and its eating took the berry
             | i == fromEnum CMicleBerry = inPlay' && esDuration st >= 1 && esDuration st <= 2
-            -- slice 10d: Cursed Body adds @disable@ (data/abilities.ts 784: `source.addVolatile('disable', ...)`, duration 5, data/moves.ts 3651-3700) and Electromorphosis
-            -- @charge@ (1188; no duration: it lasts until an Electric move, moves.ts 2267-2310), before 10f gives the conditions their handlers (the Disable and Charge moves are 10f's). Until then the
-            -- states carry only the condition's duration; a volatile of either kind needs a holder of the ability that adds it somewhere in the battle (the moves are not accepted).
-            | i == fromEnum CDisable = esDuration st >= 1 && esDuration st <= 5 && anyHolder "cursedbody"
-            | i == fromEnum CCharge = esDuration st == 0 && anyHolder "electromorphosis"
             -- slice 10e: the gem volatile (conditions.ts 467-475, `duration: 1`, no state): added by a Normal Gem holder's attack, it ends at that turn's Residual, so no
             -- move request sees one
             | i == fromEnum CGem = esDuration st == 1 && not moveRequest
@@ -2408,11 +2403,6 @@ checkBattle dx b = do
              in sidePlayer /= p && orig < SV.length srcs
                   && (let g = monGender (srcs SV.! orig) in (monGender m == GenderM && g == GenderF) || (monGender m == GenderF && g == GenderM))
           ability name = abilityId dx (monAbility m) == name
-          -- slice 10d: some Pokemon of the battle has the ability, now or from its set (a Skill Swap moves it, never out of the battle)
-          -- (an Ogerpon that Terastallized had the ability replaced by its forme's Embody Aspect, permanently (pokemon.ts formeChange, the ability part), and keeps the
-          -- volatile it added before)
-          anyHolder name = or [ abilityId dx (monAbility x) == name || abilityId dx (monBaseAbility x) == name || "embodyaspect" `T.isPrefixOf` abilityId dx (monAbility x)
-                              | p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' b)) ]
           knowsNamed name = any (\ms -> mvId (dxMoves dx V.! msMove ms) == name) (SV.toList (monMoves m)) -- slice 9f
           hasVolatile' c' = any (\(Volatile i _) -> i == fromEnum c') (SV.toList (monVolatiles m)) -- slice 10c
           isBerryItem' ix = maybe False cnIsBerry (dxItems dx V.!? ix) -- slice 10c
