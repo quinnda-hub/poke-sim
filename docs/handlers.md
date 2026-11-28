@@ -2459,7 +2459,77 @@ merged into one update. Stubbing every lock query recovered about 5% before the 
 
 ### 9a findings
 
-(9a writes this.)
+**The gate.** `Engine.Dex.speciesOf` drops the `forme` clause: a species is a team member when `num > 0`, it is not nonstandard, it is not
+`battleOnly`, and its `requiredItem` is a supported item (Arceus lists `requiredItems`: one supported is enough). Shedinja stays special. The
+generator takes the pool, so `gen-slice9a.js` checks it against the same filter in Showdown's data (`checkPool`); `gen-slice0.js` is unchanged. The pool
+goes from 734 to 876 species and the whitelist from 88 of 102 to 102 of 102. A property (`speciesGate`) restates the rule from `species.json`.
+
+*Newly accepted (142):* Alcremie's seven creams and swirls; Arcanine-, Avalugg-, Braviary-, Decidueye-, Electrode-, Growlithe-, Lilligant-,
+Qwilfish-, Samurott-, Sliggoo-, Sneasel-, Typhlosion-, Voltorb-, Zoroark-, Zorua-, Goodra-Hisui; Articuno-, Moltres-, Zapdos-, Weezing-, Slowbro-,
+Slowking-, Slowpoke-Galar; Meowth-Galar, Wooper-Paldea; the Alola formes of Diglett, Dugtrio, Exeggutor, Geodude, Golem, Graveler, Grimer, Meowth, Muk,
+Ninetales, Persian, Pikachu, Raichu, Sandshrew, Sandslash, Vulpix; Pikachu-Hoenn, -Kalos, -Original, -Partner, -Sinnoh, -Unova, -World; Arceus-Ground
+and -Water; Basculegion-F, Indeedee-F, Meowstic-F, Oinkologne-F; Basculin-Blue-Striped and -White-Striped; Calyrex-Ice and -Shadow; Deerling's three
+seasons; Deoxys-Attack, -Defense, -Speed; Dudunsparce-Three-Segment; Enamorus-, Landorus-, Thundurus-, Tornadus-Therian; Gastrodon-East, Shellos-East;
+Gimmighoul-Roaming; Greninja-Bond; Hoopa-Unbound; Keldeo-Resolute; Kyurem-Black and -White; Lycanroc-Dusk and -Midnight, Rockruff-Dusk; Magearna-Original;
+Maushold-Four; Minior's six colours; Necrozma-Dawn-Wings and -Dusk-Mane; Ogerpon-Cornerstone and -Wellspring; Oricorio-Pa'u, -Pom-Pom, -Sensu;
+Poltchageist-Artisan, Polteageist-Antique, Sinistcha-Masterpiece, Sinistea-Antique; Rotom-Fan, -Frost, -Heat, -Mow, -Wash; Squawkabilly's three
+colours; Tatsugiri-Droopy and -Stretchy; Tauros-Paldea-Aqua, -Blaze, -Combat; Toxtricity-Low-Key; Ursaluna-Bloodmoon; Urshifu-Rapid-Strike; Vivillon's
+nineteen patterns; Zarude-Dada. Each is data: the types, stats, gender and weight of its own species. The abilities that change a forme (Shields Down,
+Battle Bond, Zen Mode, ...) are not supported, and the sets name their ability, so nothing else reaches them. The ones with their own code are below.
+
+*Rejected, with the reason:* **Shaymin-Sky** (conditions.ts 92-94: a frozen Shaymin-Sky changes to Shaymin for good, and `setSpecies` recomputes the stats
+from the set's EVs, IVs and nature, which a `Mon` does not keep; it needs the spread kept per Pokemon, as `sSetItems` keeps the items. Left for the
+lead: add it and the forme is accepted). **Ogerpon-Hearthflame** (its Hearthflame Mask is not a whitelisted item; its Tera forme and Embody Aspect are in).
+**Arceus** with any other plate, **Dialga-Origin**, **Palkia-Origin** and **Giratina-Origin** (the plate, orb or core is not supported).
+
+**`formeChange`.** One helper, `Engine.Dispatch.formeChange dx a species source`, for a permanent change (pokemon.ts 1449-1518): the species, the
+types of the new species (`setType`), the cached speed; then, unless the source is Disguise or Ice Face, the new species' first ability through
+`setAbility(.., true)` (the old ability's End, a fresh state with the next effect order, the new ability's Start; none for a Pokemon with no HP), and
+`baseAbility` becomes it. A Tera change (no source) leaves an ability with the `cantsuppress` flag alone (1509: Disguise), though `baseAbility` still
+changes. `Engine.Turn.formeChangeTera` now calls it (it did the same by hand). The engine has no change that is not permanent, so `monSpecies` is the
+base species too (the faint path's `regressForme` undoes a Tera forme). The stats are not recomputed (LATENT(9a)): every forme changed to here has its
+species' own base stats. A change that is not permanent, and one with other stats (Shaymin-Sky), needs a `monBaseSpecies` and the spread.
+
+**Disguise** (abilities.ts 969-1011), four handlers on an intact Mimikyu or Mimikyu-Totem: `onDamage` (priority 1) returns 0 for a Move's damage and sets
+`busted` (the ability state's `esA`, 1); the 0 is falsy, so the event stops (no Sturdy or Berserk after it). `onUpdate` makes the formeChange to
+Busted (permanent, ability kept, no `formeRegression`: a Busted Mimikyu stays Busted when it switches or faints) and then `damage(baseMaxhp / 8,
+pokemon, pokemon, <the species>)` through `damageMon` with no cause (the species is no Move, Ability or Status). `onCriticalHit` returns false and
+`onEffectiveness` returns 0, both unless the hit is on a Substitute (`bypasssub`, `infiltrates`) or `runImmunity(move)` fails. The crit handler is an
+ordinary native on the event. The type chart is a pure function, so the effectiveness is read, not run: `Engine.Damage.hitTypeMod` is `moveTypeMod`
+except against an intact Disguise (`disguiseGuards`, which checks the species, the ability as `hasAbility` and Mold Breaker as `suppressingAbility`),
+and `modifyDamage` takes that value; Expert Belt, Solid Rock and Tinted Lens read it too. A property exempts Disguise from "nothing but moves listens to
+Effectiveness". Because the hit's damage is then replaced by 0, neither handler changes a draw or a state in slice 9a; they matter to 9i's Weakness
+Policy (`typeMod > 0`: no trigger on a Disguise hit) and Focus Sash. Surprise: a Mimikyu that Terastallizes keeps Disguise; and an Ogerpon whose ability
+is Disguise (the sets name abilities freely) keeps it through its Tera forme change while `baseAbility` becomes Embody Aspect, so the next switch-in
+starts Embody Aspect.
+
+**Ogerpon.** The four formes share their base stats. `terastallize` and `formeChangeTera` pick the id as Showdown does (`battleOnly || id`, then `tealtera`
+or `tera`). Embody Aspect (Wellspring, Cornerstone, Hearthflame) is Teal's handler with its own Tera forme and stat (SpD, Def, Atk), once per ability
+state. Ivy Cudgel's `onModifyType` reads `species.name`, so Wellspring is Water, Cornerstone Rock, Hearthflame Fire, and Teal and every other Pokemon
+keep Grass. Wellspring Mask and Cornerstone Mask: `onBasePower` `[4915, 4096]` when the holder's species id begins with `ogerpon<mask>` (the forme and its
+Tera forme), and `onTakeItem(item, source)`, whose `source` is the event's target: an Ogerpon holder refuses, and so does an Ogerpon that would receive it
+through Trick or Switcheroo (the single event names the receiver). A Thief, Magician or Pickpocket Ogerpon can take a mask from another species.
+
+**The other items.** Earth Plate and Splash Plate: the type rule (`[4915, 4096]`) and `onTakeItem(item, pokemon, source)`: refused when the holder or
+the taker is an Arceus (every forme is `baseSpecies.num` 493). Soul Dew: `onBasePower` for a Latios or Latias user and a Psychic or Dragon move. Light
+Ball: `onModifyAtk` and `onModifySpA` (priority 1) doubled for any Pikachu forme (`baseSpecies.baseSpecies === 'Pikachu'`).
+
+**Hyperspace Fury** (moves.ts 9165-9195): `onTry` fails for any user but Hoopa-Unbound (`species.name`), after the PP is paid; the Defense drop is the
+plain `self.boosts`. The move has `breaksProtect`, which the engine did not model (the key was "not modelled"). **Added beyond the design:** the hit step
+`hitStepBreakProtect` (battle-actions.ts 822-845, step 5, after accuracy and before the hit loop), in `useMoveWith` at that place: the target loses
+banefulbunker, protect and spikyshield (the others are unsupported, and none has an `onEnd`) and, when one was there, `stall`; the side conditions of
+the step (craftyshield, ...) are unsupported. `Rule.mrBreaksProtect` carries the key. It also lets in **Feint** and **Hyperspace Hole**, which had nothing
+else against them: both are in the pool and in the set. 9d's Phantom Force and Shadow Force have the same key: the field, the step and the key in `ruleKeys`
+are 9a's, to be reconciled in 9j. Ragingbull's `onModifyType` (Tauros-Paldea-Combat Fighting, -Blaze Fire, -Aqua Water) had been a no-op; it is written now
+that the formes are species.
+
+**Event points added beyond the list:** none; the hit step above is the one pipeline step. The state gained nothing.
+
+**LATENT left:** `LATENT(9a)` in `formeChange` (stats not recomputed; 9c's `setAbility` is the general one), in the gate (Shaymin-Sky). Interactions with
+later phases: Focus Sash and Weakness Policy against Disguise (9i; `hitTypeMod` is where the policy reads `typeMod`), Skill Swap and Worry Seed against
+Disguise (9c: Disguise is `failskillswap`, its `cantsuppress` is read by `hasAbility`), Fling and Bug Bite against the masks, plates, Soul Dew and Light
+Ball (9h: their `onTakeItem` and Fling data), Phantom Force and Shadow Force's `breaksProtect` (9d).
+
 
 ### 9b findings
 

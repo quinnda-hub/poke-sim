@@ -1038,6 +1038,31 @@ data NativeId
   | NMagicBounce
   -- ^ ESCAPE HATCH: magicbounce. @onTryHit@ and @onAllyTryHitSide@ (2440-2460), the test only: a reflectable move that has not bounced is
   -- stopped with 'RBounce', and 'Engine.Turn' uses it again on the user.
+  -- slice 9a
+  | NPlateTakeItem
+  -- ^ earthplate, splashplate @onTakeItem(item, pokemon, source)@: an Arceus (num 493) holder or taker refuses.
+  | NMaskTakeItem
+  -- ^ wellspringmask, cornerstonemask @onTakeItem(item, source)@: an Ogerpon holder refuses.
+  | NOgerponMaskPower
+  -- ^ wellspringmask, cornerstonemask @onBasePower@: chainModify([4915, 4096]) for the mask's own Ogerpon forme (and its Tera forme).
+  | NSoulDewPower
+  -- ^ souldew @onBasePower@: a Latios or Latias user's Psychic and Dragon moves, chainModify([4915, 4096]).
+  | NLightBallModify
+  -- ^ lightball @onModifyAtk@ and @onModifySpA@: a Pikachu (any forme) holder, chainModify(2).
+  | NEmbodyAspectWellspring
+  | NEmbodyAspectCornerstone
+  | NEmbodyAspectHearthflame
+  -- ^ embodyaspect* @onStart@: once per ability state, a terastallized Ogerpon in the matching Tera forme gets +1 SpD, Def, Atk.
+  | NDisguiseDamage
+  -- ^ disguise @onDamage@ (priority 1): a Move's damage on an intact Mimikyu becomes 0 and sets @busted@.
+  | NDisguiseCriticalHit
+  -- ^ disguise @onCriticalHit@: an intact Mimikyu is not critically hit (unless the hit is on a Substitute or the move is blocked by immunity).
+  | NDisguiseEffectiveness
+  -- ^ disguise @onEffectiveness@: the type effectiveness is 0 against an intact Mimikyu. Read by 'Engine.Damage.hitTypeMod', not run as an event.
+  | NDisguiseUpdate
+  -- ^ disguise @onUpdate@: a busted Mimikyu changes forme to Busted and loses 1/8 of its HP.
+  | NHyperspaceFuryTry
+  -- ^ hyperspacefury @onTry@: only Hoopa-Unbound can use it.
   deriving (Eq, Show)
 
 -- | The body of each handler the engine implements (written by hand: Showdown's handlers are code). A condition
