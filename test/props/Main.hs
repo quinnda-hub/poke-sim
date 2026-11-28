@@ -1731,8 +1731,11 @@ damageAbilities dex = property $ do
       physical = mvPhysical mv
       rule = mvRule mv
       -- an ability on one Pokemon: the damage is at or above, or at or below, the damage without it
-      atLeast st a name = let (d0, d1) = (dmg st, dmg (with a name st)) in footnote (T.unpack name ++ ": " ++ show d0 ++ " -> " ++ show d1) >> assert (d1 >= d0)
-      atMost st a name = let (d0, d1) = (dmg st, dmg (with a name st)) in footnote (T.unpack name ++ ": " ++ show d0 ++ " -> " ++ show d1) >> assert (d1 <= d0)
+      -- (a damage of 32768 or more may have wrapped: `finalModify` truncates to 16 bits, `tr(baseDamage, 16)`, battle-actions.ts 1899 and 1917, so one that went past 65535 comes out
+      -- small while the same hit with a halving ability does not, and the comparison of the two says nothing)
+      wrapRisk d0 d1 = d0 >= 32768 || d1 >= 32768
+      atLeast st a name = let (d0, d1) = (dmg st, dmg (with a name st)) in footnote (T.unpack name ++ ": " ++ show d0 ++ " -> " ++ show d1) >> assert (d1 >= d0 || wrapRisk d0 d1)
+      atMost st a name = let (d0, d1) = (dmg st, dmg (with a name st)) in footnote (T.unpack name ++ ": " ++ show d0 ++ " -> " ++ show d1) >> assert (d1 <= d0 || wrapRisk d0 d1)
       same st a name = let (d0, d1) = (dmg st, dmg (with a name st)) in footnote (T.unpack name ++ ": " ++ show d0 ++ " -> " ++ show d1) >> d1 === d0
       -- for each: the hits it names move the damage one way, the others leave it alone
       only cond dir st a name = if cond then dir st a name else same st a name
@@ -1931,7 +1934,10 @@ immunityAbilities dex = property $ do
       let user = activeActor (other who) b0
           target = activeActor who b0
           -- (slice 9c: Curse by a user that is not a Ghost type is a move on itself (data/moves.ts 3277-3282), which Good as Gold lets through: `target !== source`)
-          eligible = [(i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), blockedBy dex ability mv, mvId mv /= "curse" || hasTypeNamed dex "Ghost" (monOf b0 user)]
+          -- (Ivy Cudgel is Rock, Fire or Water for an Ogerpon forme with a mask, moves.ts ivycudgel `onModifyType` (by species name), so it is no Grass move for those users)
+          userSp = speciesData dex (monSpecies (monOf b0 user))
+          ivyChanges = spBaseSpecies userSp == "Ogerpon" && spId userSp /= "ogerpon"
+          eligible = [(i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), blockedBy dex ability mv, mvId mv /= "curse" || hasTypeNamed dex "Ghost" (monOf b0 user), mvId mv /= "ivycudgel" || not ivyChanges]
       (ix, mv) <- forAll (Gen.element eligible)
       let clean m = (withAbility dex "noability" m) {monStatus = StatusNone}
           b1 = modifyMon target (withAbility dex ability) (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False)}) b0) {bQueue = SV.empty}
