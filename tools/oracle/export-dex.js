@@ -24,7 +24,7 @@ const DROP = new Set([
 	'exists', 'sourceEffect', 'rating', 'spritenum', 'color', 'heightm', 'eggGroups',
 	'cosmeticFormes', 'otherFormes', 'formeOrder', 'canHatch', 'evos', 'prevo', 'evoType',
 	'evoLevel', 'evoItem', 'evoMove', 'evoCondition', 'evoRegion', 'nfe', 'spriteid',
-	'bst', 'fling', 'naturalGift',
+	'bst', 'naturalGift',
 ]);
 
 /** Declarative fields as JSON, plus the sorted names of any handler functions. */
@@ -34,6 +34,15 @@ function exportEntry(obj) {
 	for (const [k, v] of Object.entries(obj)) {
 		if (DROP.has(k) || v === undefined) continue;
 		if (typeof v === 'function') { handlers.push(k); continue; }
+		// an item's Fling data (moves.ts fling.onPrepareHit): the power, the status or volatile its secondary adds, and whether it has an `effect` function (which is not
+		// exported, and so not a handler of the item)
+		if (k === 'fling') {
+			out[k] = { basePower: v.basePower };
+			if (v.status !== undefined) out[k].status = v.status;
+			if (v.volatileStatus !== undefined) out[k].volatileStatus = v.volatileStatus;
+			out[k].effect = typeof v.effect === 'function';
+			continue;
+		}
 		out[k] = exportValue(v, `${k}.`, handlers);
 	}
 	if (handlers.length) out.handlers = handlers.sort();

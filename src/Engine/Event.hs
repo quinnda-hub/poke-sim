@@ -737,6 +737,9 @@ data MoveEdit
   -- slice 9i
   | MENoContact
   -- ^ @delete move.flags['contact']@ (Punching Glove)
+  -- slice 9j
+  | MENoMultiAccuracy
+  -- ^ @delete move.multiaccuracy@ (Loaded Dice)
   deriving (Eq, Show)
 
 -- | Showdown's truthiness of a relay value: @false@ and 0 are falsy.

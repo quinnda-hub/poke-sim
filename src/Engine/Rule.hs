@@ -223,6 +223,8 @@ data MoveRule = MoveRule
   -- slice 9b
   , mrSleepUsable :: !Bool
   -- ^ @move.sleepUsable@ (Sleep Talk): the @slp@ condition's @onBeforeMove@ lets such a move go on (data/conditions.ts 74-77).
+  , mrCharge :: !Bool
+  -- ^ @flags.charge@ (slice 9j): Sleep Talk's @onHit@ leaves the move out of the moves it can pick, like @nosleeptalk@ (data/moves.ts 16889), so it never calls a charge move.
   , mrNoSleepTalk :: !Bool
   -- ^ @flags.nosleeptalk@: Sleep Talk's @onHit@ leaves the move out of the moves it can pick (data/moves.ts 16889).
   , mrCallsMove :: !Bool
@@ -305,6 +307,7 @@ plainRule = MoveRule
   -- slice 9b
   , mrSleepUsable = False
   , mrNoSleepTalk = False
+  , mrCharge = False
   , mrCallsMove = False
   -- slice 9c
   , mrHeal = False
@@ -475,7 +478,6 @@ inertFlags =
   , ("minimize", "only matters against a Pokemon that used Minimize, which is rejected")
   , ("gravity", "only matters under Gravity, which is rejected")
   -- slice 9d
-  , ("charge", "read by Sleep Talk (9b: LATENT(9b)), Instruct (rejected) and Parental Bond (rejected) only")
   , ("recharge", "read by Instruct (rejected) only")
   ]
 
@@ -679,6 +681,7 @@ moveRule condOf ownRejected (Object o) = do
     -- slice 9b
     , mrSleepUsable = maybe False truthy (look "sleepUsable")
     , mrNoSleepTalk = "nosleeptalk" `elem` flags
+    , mrCharge = "charge" `elem` flags
     , mrCallsMove = maybe False truthy (look "callsMove")
     -- slice 9c
     , mrHeal = "heal" `elem` flags
@@ -756,6 +759,7 @@ checkFlag f
   | f == "mustpressure" = Right () -- translated: 'mrMustPressure' (slice 8e)
   | f == "reflectable" = Right () -- translated: 'mrReflectable' (slice 8f)
   | f == "nosleeptalk" = Right () -- translated: 'mrNoSleepTalk' (slice 9b), ahead of the 'inertFlags' entry of the same name
+  | f == "charge" = Right () -- translated: 'mrCharge' (slice 9j); Instruct and Parental Bond, the other readers, are rejected
   | f == "heal" = Right () -- translated: 'mrHeal' (slice 9c)
   | f == "futuremove" = Right () -- translated: 'mrFutureMove' (slice 9e)
   | f == "cantusetwice" = Right () -- translated: 'mrCantUseTwice' (slice 9g)

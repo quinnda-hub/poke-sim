@@ -15,7 +15,7 @@ import Control.Monad (foldM)
 import Control.Monad.Trans.State.Strict (State, evalStateT, execStateT, modify', runState, runStateT, state)
 import Data.Functor.Identity (runIdentity)
 import Data.Either (isLeft)
-import Data.List (group, sort, sortOn, (\\))
+import Data.List (group, isInfixOf, sort, sortOn, (\\))
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
 import Data.String (fromString)
@@ -26,7 +26,7 @@ import qualified Data.Text as T
 import Hedgehog
 import Control.Monad.Trans.Except (ExceptT (..))
 import qualified Control.Monad.Trans.Writer.Lazy as Lazy
-import Hedgehog.Internal.Property (Journal (..), Log (..), Property (..), PropertyT (..), TestT (..), runTestT, wilsonBounds)
+import Hedgehog.Internal.Property (Journal (..), Log (..), Property (..), PropertyName (..), PropertyT (..), TestT (..), runTestT, wilsonBounds)
 import qualified Hedgehog.Gen as Gen
 import qualified Hedgehog.Main as H
 import qualified Hedgehog.Range as Range
@@ -37,8 +37,8 @@ import System.Random.SplitMix (mkSMGen)
 
 import Engine
 import Engine.Chance (runSample, speedSortWith)
-import Engine.Dex (Condition (..), Dex (..), EvMask (..), MoveData (..), SpeciesData (..), abilityId, evBit, evMaskHas, moveSpec, prefixMask, dexCondLookup, itemId, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
-import Engine.Dispatch (HitResult (..), addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry, eatItem, flingTableIds, mirrorBoostsOf, mirrorPack)
+import Engine.Dex (Condition (..), Dex (..), FlingData (..), EvMask (..), MoveData (..), SpeciesData (..), abilityId, evBit, evMaskHas, moveSpec, prefixMask, dexCondLookup, itemId, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
+import Engine.Dispatch (HitResult (..), addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry, eatItem, flingOf, mirrorBoostsOf, mirrorPack)
 import Engine.Queue (resolveAction)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
@@ -64,6 +64,9 @@ main = do
     Just "fast" -> pure "fast"
     Just o -> die ("props: POKESIM_TIER must be fast or long, got " ++ show o)
   dexDir <- fromMaybe "data/gen9" <$> lookupEnv "POKESIM_DEX"
+  -- POKESIM_ONLY=text runs only the properties whose name contains the text (a debugging aid)
+  only <- lookupEnv "POKESIM_ONLY"
+  let sel ps = maybe ps (\s -> [p | p@(PropertyName nm, _) <- ps, s `isInfixOf` nm]) only
   dex <- loadDex dexDir
   movesJson <- eitherDecodeFileStrict' (dexDir </> "moves.json") >>= either die pure
   conditionsJson <- eitherDecodeFileStrict' (dexDir </> "conditions.json") >>= either die pure
@@ -100,7 +103,7 @@ main = do
             , ("random playouts over the item teams", itemPlayouts dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
-    [ checkSequential $ Group "engine" $
+    [ checkSequential $ Group "engine" $ sel $
         [ ("random playouts keep the decision-point and state invariants", withTests (fromIntegral n) (playouts dex))
         , ("random playouts over teams heavy in self-switch moves, Rocky Helmet, Shedinja, Regenerator, Natural Cure, Eject Button, Red Card and Eject Pack keep the invariants, switch flags and mid-turn requests included",
             stat (pivotPlayouts dex))
@@ -226,14 +229,14 @@ main = do
             withTests (fromIntegral n) (recycleAndBugBite dex))
         , ("FractionalPriority: Quick Claw draws once for a queued move and adds 0.1, Custap Berry is eaten at a quarter of the HP or less for 0.1 and draws nothing, every other holder gets 0",
             withTests (fromIntegral n) (fractionalPriority dex))
-        , ("every item the dex accepts is in Fling's table",
-            withTests 1 (flingCovers dex))
+        , ("every item the dex accepts has its Fling data from the export, in a case Fling models",
+            withTests 1 (flingData dex))
         -- slice 9i
         , ("random playouts over small teams heavy in the held items of slice 9i (Air Balloon, Focus Sash, Weakness Policy, Throat Spray, Mental Herb, Mirror Herb, Sticky Barb, Metronome and the rest) keep the invariants, the items' state included, and no item is ever created",
             stat (itemPlayouts dex))
         , ("a Mirror Herb's packed boost table holds back the boosts that went in, in order", withTests (fromIntegral n) mirrorTable)
         ] ++ allCases
-    , checkSequential $ Group "arithmetic (against JavaScript semantics)"
+    , checkSequential $ Group "arithmetic (against JavaScript semantics)" $ sel
         [ ("roundDiv is Math.round(n / d)", withTests (fromIntegral n) propRoundDiv)
         , ("boostedStat is Math.floor(stat * stage multiplier)", withTests (fromIntegral n) propBoostedStat)
         , ("a paralysed action speed is floor(boosted speed * 50 / 100)", withTests (fromIntegral n) propParalysedSpeed)
@@ -478,8 +481,9 @@ healBlockHolds dex = property $ do
   hp <- forAll (Gen.int (Range.linear 1 (max 1 (monMaxHp m0))))
   amount <- forAll (Gen.int (Range.linear 0 (2 * monMaxHp m0)))
   withSource <- forAll Gen.bool
+  -- (a played battle may already hold one: `volatiles` is a map, so the volatile is replaced, never doubled, which would make a second TryHeal listener and a speed tie)
   let blocked = Volatile (fromEnum CHealBlock) noEffectState {esDuration = 3}
-      b = modifyMon a (\x -> x {monHp = if monFainted x then monHp x else hp, monVolatiles = SV.snoc (monVolatiles x) blocked}) b00
+      b = modifyMon a (\x -> x {monHp = if monFainted x then monHp x else hp, monVolatiles = SV.snoc (SV.filter (\(Volatile i _) -> i /= fromEnum CHealBlock) (monVolatiles x)) blocked}) b00
       source = if withSource then Just (activeActor (if who == P1 then P2 else P1) b) else Nothing
       (((ok, b'), draws)) = runCounter (runStateT (battleHeal dex a source Nothing Nothing amount) b)
   ok === False
@@ -646,14 +650,17 @@ selfCostMoves dex = property $ do
           m = monOf b a
           costChoices = costOf p
           switches = [c | c@(Switch _) <- legalChoices b foe]
-          residualItem = itemId dex (monItem m) `elem` ["leftovers", "blacksludge", "flameorb", "toxicorb"]
-          -- (stacking 9c: the volatiles with a Residual that takes HP from the holder, like the items above)
+          residualItem = itemId dex (monItem m) `elem` ["leftovers", "blacksludge", "flameorb", "toxicorb", "stickybarb"]
+          -- a berry the cost can trigger eats in the same step (items.ts 5768 sitrusberry onUpdate, hp <= maxhp / 2; 5510 salacberry and 3265 lansatberry, hp <= maxhp / 4)
+          triggerBerry = itemId dex (monItem m) `elem` ["sitrusberry", "salacberry", "lansatberry"]
+          -- the volatiles with a Residual that takes HP from the holder: the step compares the HP after the whole turn, like the items above
+          -- (moves.ts 10209 leechseed, 3269 curse, 15636 saltcure; conditions.ts 233-234 partiallytrapped)
           residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped]) (SV.toList (monVolatiles m))
           foeBench = SV.toList (sMons (sideOf foe b))
           foeDisturbs = any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "neutralizinggas"]) foeBench
           quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
       case (costChoices, switches) of
-        ((c, mid) : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, abilityId dex (monAbility m) /= "speedboost", not foeDisturbs -> do
+        ((c, mid) : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, not triggerBerry, abilityId dex (monAbility m) /= "speedboost", not foeDisturbs -> do
           let cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
           b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
           let m' = monOf b' (activeActor p b')
@@ -669,13 +676,15 @@ selfCostMoves dex = property $ do
                     ( 2 * monHp m > monMaxHp m && atk0 < 6 && monMaxHp m /= 1, max 1 hpHalf
                     , [if contrary then max (-6) (atk0 - 12) else 6] ++ drop 1 (stages m) )
                 | otherwise =
-                    let next = map stepStage (stages m)
+                    -- a Throat Spray holder uses the item after the sound move Clangorous Soul: its `boosts` (spa 1) go through the same boost (items.ts 6333-6347, moves.ts 2509)
+                    let throat = itemId dex (monItem m) == "throatspray"
+                        next = [if throat && st == BSpa then stepStage (stepStage v) else stepStage v | (st, v) <- zip stats (stages m)]
                      in (100 * monHp m > 33 * monMaxHp m && monMaxHp m /= 1 && next /= stages m, hpSoul, next)
           cover 5 "Belly Drum or Clangorous Soul was tried in isolation" True
           if quiet b && quiet b' && monActive m' && monHp m' > 0 && monStatus m' == StatusNone
             then
               if works
-                then (monHp m' === monHp m - cost) >> (stages m' === expected)
+                then footnoteShow (mid, itemId dex (monItem m), abilityId dex (monAbility m), itemId dex (monItem (monOf b (activeActor foe b))), monHp m, monMaxHp m, monHp m', monVolatiles m, monVolatiles m') >> (monHp m' === monHp m - cost) >> (stages m' === expected)
                 else (monHp m' === monHp m) >> (stages m' === stages m)
             else success
         _ -> success
@@ -738,8 +747,9 @@ substituteCost dex = property $ do
           usable j = maybe False (\ms -> not (msDisabled ms) && msPP ms > 0) (monMoves m SV.!? (j - 1))
           subChoices = [c | c@(Move j) <- legalChoices b p, moveId j == ["substitute"], usable j]
           switches = [c | c@(Switch _) <- legalChoices b foe]
-          residualItem = itemId dex (monItem m) `elem` ["leftovers", "blacksludge", "flameorb", "toxicorb"]
-          -- (stacking 9c: the volatiles with a Residual that takes HP from the holder, like the items above)
+          residualItem = itemId dex (monItem m) `elem` ["leftovers", "blacksludge", "flameorb", "toxicorb", "stickybarb"]
+          -- the volatiles with a Residual that takes HP from the holder: the step compares the HP after the whole turn, like the items above
+          -- (moves.ts 10209 leechseed, 3269 curse, 15636 saltcure; conditions.ts 233-234 partiallytrapped)
           residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped]) (SV.toList (monVolatiles m))
           hasSub x = any (\(Volatile i _) -> i == fromEnum CSubstitute) (SV.toList (monVolatiles x))
       case (subChoices, switches) of
@@ -1551,7 +1561,8 @@ healPath dex = property $ do
       m0 = monOf b00 a
   hp <- forAll (Gen.int (Range.linear 0 (monMaxHp m0)))
   amount <- forAll (Gen.int (Range.linear 0 (2 * monMaxHp m0)))
-  let b = modifyMon a (\x -> if monFainted x then x else x {monHp = hp}) b00
+  -- (no TryHeal listener: a played battle may hold a Heal Block, whose onTryHeal fails every heal, moves.ts 8279)
+  let b = modifyMon a (\x -> (if monFainted x then x else x {monHp = hp}) {monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CHealBlock) (monVolatiles x)}) b00
       m = monOf b a
       can = monHp m > 0 && monActive m && monHp m < monMaxHp m && amount > 0
       expected = if can then modifyMon a (\x -> x {monHp = min (monMaxHp x) (monHp x + amount)}) b else b
@@ -1971,13 +1982,14 @@ eatPath :: Dex -> Property
 eatPath dex = property $ do
   b0 <- someBattle dex
   who <- forAll Gen.enumBounded
-  berry <- forAll (Gen.frequency [(3, pure "sitrusberry"), (5, Gen.element (filter (/= "quickclaw") (berryItems dex)))])
-  ab <- forAll (Gen.frequency [(3, pure "berserk"), (2, pure "unburden"), (1, pure "noability"), (1, pure "levitate"), (1, pure "sturdy")])
+  -- (a refused eat needs Sitrus Berry, Berserk, a flag of 0 and no force: about 13% of the cases, so the coverage threshold below holds at 100 tests)
+  berry <- forAll (Gen.frequency [(5, pure "sitrusberry"), (5, Gen.element (filter (/= "quickclaw") (berryItems dex)))])
+  ab <- forAll (Gen.frequency [(6, pure "berserk"), (2, pure "unburden"), (1, pure "noability"), (1, pure "levitate"), (1, pure "sturdy")])
   hpPct <- forAll (Gen.frequency [(1, Gen.int (Range.linear 1 25)), (1, Gen.int (Range.linear 26 100))])
   status <- forAll (Gen.element [StatusNone, StatusBrn, StatusPar, StatusPsn])
   pending <- forAll (Gen.element [StaleNone, StaleInternal, StaleExternal])
   stale <- forAll (Gen.element [StaleNone, StaleInternal, StaleExternal])
-  berserkFlag <- forAll (Gen.element [-1, 0, 0, 1])
+  berserkFlag <- forAll (Gen.element [-1, 0, 0, 0, 1])
   force <- forAll (Gen.frequency [(1, pure True), (4, pure False)])
   let a = activeActor who b0
       itemIx = fromMaybe (-1) (M.lookup berry (dxItemIx dex))
@@ -2088,8 +2100,9 @@ fractionalPriority :: Dex -> Property
 fractionalPriority dex = property $ do
   b0 <- someBattle dex
   who <- forAll Gen.enumBounded
-  item <- forAll (Gen.frequency [(3, pure "quickclaw"), (3, pure "custapberry"), (2, Gen.element (supportedItems dex)), (1, pure "")])
-  hpPct <- forAll (Gen.frequency [(1, Gen.int (Range.linear 1 25)), (1, Gen.int (Range.linear 26 100))])
+  -- (only the cases with an active holder count, about 40% of them, so the weights keep every cover below well above its threshold at 100 tests)
+  item <- forAll (Gen.frequency [(3, pure "quickclaw"), (5, pure "custapberry"), (2, Gen.element (supportedItems dex)), (1, pure "")])
+  hpPct <- forAll (Gen.frequency [(2, Gen.int (Range.linear 1 25)), (1, Gen.int (Range.linear 26 100))])
   let a = activeActor who b0
       nMoves = SV.length (monMoves (monOf b0 a))
   slot <- forAll (Gen.int (Range.linear (-2) (nMoves - 1)))
@@ -2115,12 +2128,23 @@ fractionalPriority dex = property $ do
     cover 4 "Custap Berry was eaten" custapEats
     cover 1.5 "Custap Berry was held above a quarter" (item == "custapberry" && not custapEats)
 
--- | Fling can only throw an item whose data it knows ('Engine.Dispatch.flingTable'): the table covers every item the dex accepts.
-flingCovers :: Dex -> Property
-flingCovers dex = property $ do
-  let missing = [i | i <- supportedItems dex, i /= "", i `notElem` flingTableIds]
-  footnote ("items with no Fling data: " ++ show missing)
-  missing === []
+-- | Fling's data of every item the dex accepts comes from the export ('Engine.Dex.cnFling'; slice 9j: no table is written by hand), and none is a case Fling does not
+-- model: a volatile (King's Rock, Razor Fang: not accepted) or an @effect@ other than Mental Herb's. An item with no data cannot be flung.
+flingData :: Dex -> Property
+flingData dex = property $ do
+  let items = [(i, ix) | i <- supportedItems dex, i /= "", Just ix <- [M.lookup i (dxItemIx dex)]]
+      issues :: [(T.Text, String)]
+      issues =
+        [ (i, "no item") | (i, ix) <- items, Nothing <- [dxItems dex V.!? ix] ] ++
+        [ (i, "fling data differs from the export")
+        | (i, ix) <- items, Just cn <- [dxItems dex V.!? ix]
+        , fmap fst' (flingOf dex ix) /= fmap flPower (cnFling cn) ] ++
+        [ (i, "a volatile or an effect Fling does not model")
+        | (i, ix) <- items, Just cn <- [dxItems dex V.!? ix], Just fd <- [cnFling cn]
+        , flVolatile fd /= Nothing || (flEffect fd && i /= "mentalherb") ]
+      fst' (_, p) = p
+  footnote ("items whose Fling data is not the Dex's: " ++ show issues)
+  issues === []
 
 -- ---------------------------------------------------------------------------
 -- slice 9a

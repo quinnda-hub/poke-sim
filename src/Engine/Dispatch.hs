@@ -58,7 +58,8 @@ module Engine.Dispatch
   , useItem
   , eatItem -- slice 9h
   , flingPrepare
-  , flingTableIds
+  , flingOf
+  , FlingKind (..)
   , effectiveTerrain
   , addSideCondition
   , removeSideCondition
@@ -115,7 +116,7 @@ import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
 import Engine.Chance
-import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeNamed, hitTypeMod, ignoringAbility, isGrounded, isSemiInvulnerable, monTypes, moveTypeMod, suppressingAbility, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod)
+import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeNamed, hitTypeMod, ignoringAbility, isGrounded, isSemiInvulnerable, monTypes, suppressingAbility, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod)
 import Engine.Dex
 import Engine.Event
 import Engine.Format (Format (fmtTrunc), TruncRule (..))
@@ -3244,7 +3245,7 @@ runNative dx n c relay = do
     -- `target.eatItem()` (the source of the eat is the event's target, the attacker) and, if it was eaten, `chainModify(0.5)`.
     NResistBerry -> case (cMove c, resistBerryType (itemId dx (itemIx (cKey c)))) of
       (Just mv, Just ty)
-        | typeIsNamed dx (mvType mv) ty, moveTypeMod dx mv m > 0
+        | typeIsNamed dx (mvType mv) ty, hitTypeMod dx b0 holder mv > 0
         , not (isJust (monSubstituteHp m) && not (mrBypassSub (mvRule mv)) && not (mvInfiltrates mv)) -> do
             ate <- eatItem dx holder False (Just (cTarget c)) (Just (cKey c))
             if ate then chained (1, 2) else keep
@@ -3295,18 +3296,20 @@ runNative dx n c relay = do
         used <- useItem dx holder (Just (cKey c))
         if used then returning (Replace (RInt (monHp m - 1))) else keep
       _ -> keep
-    -- loadeddice.onModifyMove(move): `if (move.multiaccuracy) delete move.multiaccuracy`
-    -- LATENT(9f): 'Engine.Rule' does not model @multiaccuracy@ yet (Triple Axel, Population Bomb are rejected), so there is nothing to delete.
-    -- The hit count is in 'Engine.Turn.hitLoop' (battle-actions.ts 934-944).
-    NLoadedDiceModifyMove -> keep
+    -- loadeddice.onModifyMove(move) (items.ts 3479-3481): `if (move.multiaccuracy) delete move.multiaccuracy`, an edit of the move in use ('MoveEdit'): the later
+    -- hits of Triple Axel and Population Bomb roll no accuracy. The hit count is in 'Engine.Turn.hitLoop' (battle-actions.ts 934-944).
+    NLoadedDiceModifyMove -> case cMove c of
+      Just mv | mrMultiAccuracy (mvRule mv) -> returning (Replace (RMoveEdits (edits ++ [MENoMultiAccuracy])))
+      _ -> keep
     -- weaknesspolicy.onDamagingHit(damage, target, source, move): `!move.damage && !move.damageCallback && target.getMoveHitData(move).typeMod > 0`
     -- -> target.useItem() (the boosts are the item's `boosts`, +2 Attack and +2 Special Attack, done by useItem). The hit data's typeMod is the
-    -- hit's clamped effectiveness, as in Expert Belt ('moveTypeMod').
+    -- hit's clamped effectiveness, as in Expert Belt, stored by 'Engine.Turn.getDamage' ('mvHitTypeMod': 0 for a hit Disguise absorbed, even though the
+    -- forme has changed by the time this runs).
     -- LATENT(9g): the boost moves (Belly Drum, Clangorous Soul, Take Heart) meet the policy's capped boost like any other; the item's `boosts` go
     -- through 'boostMon', which caps them. 'useItem' sets lastItem (9h), which Recycle restores.
     NWeaknessPolicy -> case cMove c of
       Just mv
-        | mrDamage (mvRule mv) == Nothing, isNothing (moveSpec mv POwn EvDamageCallback), moveTypeMod dx mv m > 0 ->
+        | mrDamage (mvRule mv) == Nothing, isNothing (moveSpec mv POwn EvDamageCallback), mvHitTypeMod mv > 0 ->
             void (useItem dx holder (Just (cKey c))) >> keep
       _ -> keep
     -- throatspray.onAfterMoveSecondarySelf(target, source, move): `move.flags['sound']` -> target.useItem(); the target is the user, the holder
@@ -3321,14 +3324,12 @@ runNative dx n c relay = do
     -- not supported volatiles, so only the others can be held. removeVolatile runs each volatile's End, which only logs.
     -- LATENT(9b): Attract's End logs `-end ... [from] item: Mental Herb`. LATENT(9c): Heal Block's End only logs.
     NMentalHerbUpdate ->
-      let cures = [CAttract, CTaunt, CEncore, CHealBlock]
-          has cid = SV.any (\(Volatile i _) -> i == fromEnum cid) (monVolatiles m)
-       in if any has cures
-            then do
-              used <- useItem dx holder (Just (cKey c))
-              when used (modify' (modifyMon holder (\x -> foldr (removeVolatile . fromEnum) x cures)))
-              keep
-            else keep
+      if mentalHerbHas m
+        then do
+          used <- useItem dx holder (Just (cKey c))
+          when used (modify' (modifyMon holder mentalHerbCure))
+          keep
+        else keep
     -- mirrorherb.onFoeAfterBoost(boost, target, source, effect) (items.ts 4168): `if (effect?.name === 'Opportunist' || effect?.name === 'Mirror Herb')
     -- return;` then each positive entry of `boost` (the capped table, in its order) is added to the item state's `boosts` (insertion order of the
     -- stats kept) and `ready` is set. The state is packed ('mirrorPack'): 'esA' the totals, 'esB' the order of the stats.
@@ -3997,6 +3998,12 @@ moveOwnHit dx user target mv
   -- slice 9h. A flung berry's `move.onHit = function (foe) { if (this.singleEvent('Eat', item, source.itemState, foe, source, move)) {
   -- this.runEvent('EatItem', foe, source, move, item); ...} if (item.onEat) foe.ateBerry = true; }` (data/moves.ts 5758-5766): the target eats the
   -- berry the user threw (no UseItem, no TryEatItem, no staleness for a berry on the whitelist), whatever the user holds by now. It returns nothing.
+  -- slice 9j. A flung Mental Herb: `move.onHit = item.fling.effect` (items.ts 3910-3926), called with the target: the first of attract, taunt, encore, torment,
+  -- disable, healblock the target holds removes all six (pokemon.removeVolatile; Torment and Disable are not supported volatiles), and Attract's removal logs. No item
+  -- is used up: the target need hold nothing. It returns nothing.
+  | mvFlungItem mv >= 0, maybe False (maybe False flEffect . cnFling) (effectOf dx (EffectKey EffItem (mvFlungItem mv))) = do
+      modify' (modifyMon target mentalHerbCure)
+      pure (HitOk, mv)
   | mvFlungItem mv >= 0 = do
       let ix = mvFlungItem mv
       ate <- relayTruthy <$> eatEvent dx (EffectKey EffItem ix) user target (Just user) mv
@@ -4179,9 +4186,9 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
       -- ESCAPE HATCH: sleeptalk. sleeptalk.onHit(pokemon) (16883-16900): every move slot of the user whose move has neither `nosleeptalk` nor `charge` (and is no
       -- Z or Max move) is a candidate, in slot order; with none the move fails (false), else `this.sample(moves)` (one `random(n)` draw, even for one
       -- candidate) picks the move that 'Engine.Turn' then uses.
-      -- LATENT(9d): the `charge` flag (Solar Beam, Meteor Beam, Phantom Force) is not translated, so a move that has it is not accepted yet; 9d adds it to the filter.
+      -- (slice 9j: `move.flags['charge']` is the other test of the filter, so Sleep Talk never calls a charge move: Solar Beam, Meteor Beam, Phantom Force)
       NSleepTalkHit -> do
-        let candidates = [msMove ms | ms <- SV.toList (monMoves (monOf b user)), not (mrNoSleepTalk (mvRule (moveData dx (msMove ms))))]
+        let candidates = [msMove ms | ms <- SV.toList (monMoves (monOf b user)), not (mrNoSleepTalk (mvRule (moveData dx (msMove ms))) || mrCharge (mvRule (moveData dx (msMove ms))))]
         if null candidates
           then pure HitFail
           else (\i -> HitCallMove (candidates !! i)) <$> roll 0 (length candidates)
@@ -4265,49 +4272,31 @@ eatEvent dx key owner eater source mv = case effectOf dx key >>= \cn -> condSpec
 -- | @item.isBerry@ of the whitelist's items (data/items.ts): the berries that the engine supports. Bug Bite eats only these, and Fling feeds only these
 -- to its target.
 isBerryItem :: Dex -> Int -> Bool
-isBerryItem dx ix = ix /= noItem && any (\(n, k, _) -> n == itemId dx ix && k == FlingBerry) flingTable
+isBerryItem dx ix = ix /= noItem && maybe False cnIsBerry (effectOf dx (EffectKey EffItem ix))
 
 -- | The type each resist berry halves (data/items.ts: the type of its @onSourceModifyDamage@).
 resistBerryType :: T.Text -> Maybe T.Text
 resistBerryType n = lookup n
   [ ("shucaberry", "Ground"), ("colburberry", "Dark"), ("tangaberry", "Bug"), ("chopleberry", "Fighting"), ("roseliberry", "Fairy") ]
 
--- | What Fling does with an item (@item.fling@, data/items.ts and sim/dex-items.ts 146-150): a berry is eaten by the target, an item with a @status@ adds it as a
--- secondary of the move, any other only has its power. The export (@data/gen9/items.json@) does not carry @fling@, so the table is written from the
--- pinned Showdown for every item of the whitelist and every other item the engine accepts (the type items, Icy Rock); an item that is not in it
--- cannot be flung (a property checks that every item the dex supports is in it).
--- LATENT(9i): Mental Herb's @fling.effect@ (cures attract, taunt, encore, torment, disable and heal block, then ends) is not written; neither
--- Mental Herb nor those volatiles exist yet. 9a's Light Ball (paralysis) and 9i's items are in the table already.
-data FlingKind = FlingBerry | FlingPlain | FlingStatus !StatusId
+-- | What Fling does with an item (@item.fling@, data/items.ts and sim/dex-items.ts 146-150), read from the export ('cnFling'): a berry is eaten by the target, an
+-- item with an @effect@ (Mental Herb) runs it as the move's @onHit@, an item with a @status@ adds it as a secondary of the move, any other only has its power.
+-- An item with no @fling@ cannot be flung. (slice 9j: the table that stood here was copied by hand; a property checks the export against it.)
+data FlingKind = FlingBerry | FlingPlain | FlingStatus !StatusId | FlingEffect
   deriving (Eq, Show)
 
-flingTable :: [(T.Text, FlingKind, Int)]
-flingTable =
-  [ ("airballoon", FlingPlain, 10), ("assaultvest", FlingPlain, 80), ("blackbelt", FlingPlain, 30), ("blackglasses", FlingPlain, 30)
-  , ("blacksludge", FlingPlain, 30), ("boosterenergy", FlingPlain, 30), ("charcoal", FlingPlain, 30), ("chestoberry", FlingBerry, 10)
-  , ("choiceband", FlingPlain, 10), ("choicescarf", FlingPlain, 10), ("choicespecs", FlingPlain, 10), ("chopleberry", FlingBerry, 10)
-  , ("clearamulet", FlingPlain, 30), ("colburberry", FlingBerry, 10), ("cornerstonemask", FlingPlain, 60), ("covertcloak", FlingPlain, 30)
-  , ("custapberry", FlingBerry, 10), ("damprock", FlingPlain, 60), ("dragonfang", FlingPlain, 70), ("earthplate", FlingPlain, 90)
-  , ("ejectbutton", FlingPlain, 30), ("ejectpack", FlingPlain, 50), ("electricseed", FlingPlain, 10), ("expertbelt", FlingPlain, 10)
-  , ("fairyfeather", FlingPlain, 10), ("flameorb", FlingStatus Brn, 30), ("focussash", FlingPlain, 10), ("grassyseed", FlingPlain, 10)
-  , ("hardstone", FlingPlain, 100), ("heatrock", FlingPlain, 60), ("heavydutyboots", FlingPlain, 80), ("icyrock", FlingPlain, 40)
-  , ("keeberry", FlingBerry, 10), ("lansatberry", FlingBerry, 10), ("leftovers", FlingPlain, 10), ("lifeorb", FlingPlain, 30)
-  , ("lightball", FlingStatus Par, 30), ("lightclay", FlingPlain, 30), ("loadeddice", FlingPlain, 30), ("lumberry", FlingBerry, 10)
-  , ("magnet", FlingPlain, 30), ("mentalherb", FlingPlain, 10), ("metalcoat", FlingPlain, 30), ("metronome", FlingPlain, 30)
-  , ("miracleseed", FlingPlain, 30), ("mirrorherb", FlingPlain, 30), ("mistyseed", FlingPlain, 10), ("mysticwater", FlingPlain, 30)
-  , ("nevermeltice", FlingPlain, 30), ("poisonbarb", FlingStatus Psn, 70), ("powerherb", FlingPlain, 10), ("psychicseed", FlingPlain, 10)
-  , ("punchingglove", FlingPlain, 30), ("quickclaw", FlingPlain, 80), ("redcard", FlingPlain, 10), ("rockyhelmet", FlingPlain, 60)
-  , ("roseliberry", FlingBerry, 10), ("salacberry", FlingBerry, 10), ("scopelens", FlingPlain, 30), ("sharpbeak", FlingPlain, 50)
-  , ("shucaberry", FlingBerry, 10), ("silkscarf", FlingPlain, 10), ("silverpowder", FlingPlain, 10), ("sitrusberry", FlingBerry, 10)
-  , ("smoothrock", FlingPlain, 10), ("softsand", FlingPlain, 10), ("souldew", FlingPlain, 30), ("spelltag", FlingPlain, 30), ("splashplate", FlingPlain, 90)
-  , ("stickybarb", FlingPlain, 80), ("tangaberry", FlingBerry, 10), ("terrainextender", FlingPlain, 60), ("throatspray", FlingPlain, 30)
-  , ("toxicorb", FlingStatus Tox, 30), ("twistedspoon", FlingPlain, 30), ("weaknesspolicy", FlingPlain, 80), ("wellspringmask", FlingPlain, 60)
-  , ("widelens", FlingPlain, 10), ("wiseglasses", FlingPlain, 10)
-  ]
-
--- | The ids of the items 'flingTable' knows.
-flingTableIds :: [T.Text]
-flingTableIds = [n | (n, _, _) <- flingTable]
+-- | The kind and the base power of an item's Fling, or 'Nothing' for an item that cannot be flung (`if (!item.fling) return false`). The volatile a @fling@ may add
+-- (King's Razor Fang) and an @effect@ other than Mental Herb's have no accepted item; the property @flingData@ checks that.
+flingOf :: Dex -> Int -> Maybe (FlingKind, Int)
+flingOf dx ix = do
+  cn <- effectOf dx (EffectKey EffItem ix)
+  fd <- cnFling cn
+  let kind
+        | cnIsBerry cn = FlingBerry
+        | flEffect fd = FlingEffect
+        | Just st <- flStatus fd, Just sid <- lookup st [("brn", Brn), ("par", Par), ("psn", Psn), ("tox", Tox), ("frz", Frz), ("slp", Slp)] = FlingStatus sid
+        | otherwise = FlingPlain
+  pure (kind, flPower fd)
 
 -- | @fling.onPrepareHit(target, source, move)@ (data/moves.ts 5738-5773), the part of @trySpreadMoveHit@ that follows the move's @onTry@ and is run by
 -- 'Engine.Turn.useMoveWith' before the hit steps. @source.ignoringItem(true)@ needs Klutz, Embargo or Magic Room (none is supported). The item's own
@@ -4322,16 +4311,30 @@ flingPrepare dx user mv = do
   b <- get
   let ix = monItem (monOf b user)
   okTake <- if ix == noItem then pure True else itemTakeEvent dx user user user ix (Just mv)
-  case [(k, bp) | okTake, (n, k, bp) <- flingTable, ix /= noItem, n == itemId dx ix] of
+  case [(k, bp) | okTake, ix /= noItem, Just (k, bp) <- [flingOf dx ix]] of
     ((kind, bp) : _) -> do
       void (addVolatile dx user CFling)
       let rule = mvRule mv
           rule' = case kind of
             FlingBerry -> rule {mrOnHit = [EOwnHit]}
             FlingStatus st -> rule {mrSecondaries = mrSecondaries rule ++ [Secondary 100 [EStatus st] []]}
+            -- slice 9j. `else if (item.fling.effect) move.onHit = item.fling.effect` (data/moves.ts 5767-5768): Mental Herb's, the one effect an accepted item has
+            FlingEffect -> rule {mrOnHit = [EOwnHit]}
             FlingPlain -> rule
-      pure (Just mv {mvPower = bp, mvRule = rule', mvFlungItem = if kind == FlingBerry then ix else -1})
+      pure (Just mv {mvPower = bp, mvRule = rule', mvFlungItem = if kind `elem` [FlingBerry, FlingEffect] then ix else -1})
     [] -> pure Nothing
+
+-- | The volatiles Mental Herb cures, for 'NMentalHerbUpdate' and a flung Mental Herb (items.ts 3910-3926: attract, taunt, encore, torment, disable, healblock; the
+-- two that are not supported volatiles are left out).
+mentalHerbCures :: [CondId]
+mentalHerbCures = [CAttract, CTaunt, CEncore, CHealBlock]
+
+mentalHerbHas :: Mon -> Bool
+mentalHerbHas m = any (\cid -> SV.any (\(Volatile i _) -> i == fromEnum cid) (monVolatiles m)) mentalHerbCures
+
+-- | Every one of the six removed, when the Pokemon holds any.
+mentalHerbCure :: Mon -> Mon
+mentalHerbCure m = if mentalHerbHas m then foldr (removeVolatile . fromEnum) m mentalHerbCures else m
 
 -- | The entry hazards that Defog, Tidy Up and Rapid Spin remove (`removeAll`, in Showdown's order). G-Max Steelsurge, their
 -- last, is not a condition here.
@@ -4800,6 +4803,7 @@ applyMoveEdits es mv0 = foldl' edit mv0 es
       MEInfiltrates -> m {mvInfiltrates = True}
       -- slice 9i: `delete move.flags['contact']` (Punching Glove)
       MENoContact -> m {mvRule = (mvRule m) {mrContact = False}}
+      MENoMultiAccuracy -> m {mvRule = (mvRule m) {mrMultiAccuracy = False}} -- slice 9j
 
 -- | The effect of a boost caused by the move in use ('boostMon').
 moveCause :: Maybe EffectKey

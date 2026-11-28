@@ -1347,16 +1347,19 @@ hitLoop :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m
 hitLoop fmt dx user target mv = do
   let rule = mvRule mv
   -- targetHits: multihit n is fixed; [2, 5] is battle.sample([2 x7, 3 x7, 4 x3, 5 x3]), one random(20) draw
-  -- LATENT(9i): Loaded Dice (`targetHits === 10`, Population Bomb; `targetHits < 4`, the [2, 5] moves; battle-actions.ts 928-942) and Focus Sash against a
-  -- multi-hit move are not modelled
+  -- slice 9j: Loaded Dice (`targetHits === 10`, Population Bomb; `targetHits < 4`, the [2, 5] moves; battle-actions.ts 928-944); Focus Sash against a multi-hit
+  -- move needs nothing here (the sash is gone after the first hit).
   targetHits <- case mrHits rule of
     OneHit -> pure 1
-    FixedHits n -> pure n
+    -- slice 9j. battle-actions.ts 944: `if (targetHits === 10 && pokemon.hasItem('loadeddice')) targetHits -= this.battle.random(7)` (Population Bomb's
+    -- `multihit: 10`), after the sample branch, one draw
+    FixedHits n -> do
+      loaded <- gets (\b -> hasItemNamed dx "loadeddice" (monOf b user))
+      if n == 10 && loaded then (n -) <$> roll 0 7 else pure n
     TwoToFive -> do
       n <- (\i -> if i < 7 then 2 else if i < 14 then 3 else if i < 17 then 4 else 5) <$> roll 0 20
       -- slice 9i. battle-actions.ts 934-936: `if (targetHits < 4 && pokemon.hasItem('loadeddice')) targetHits = 5 - this.battle.random(2)`, a second
       -- draw after the sample, for a roll of 2 or 3 hits only.
-      -- LATENT(9f): `targetHits === 10 && hasItem('loadeddice')` (Population Bomb) and its multiaccuracy are not modelled.
       loaded <- gets (\b -> hasItemNamed dx "loadeddice" (monOf b user))
       if n < 4 && loaded then (5 -) <$> roll 0 2 else pure (n :: Int)
   (total, lastSub, firstFailed, lastDealt) <- hits targetHits (1 :: Int) 0 False 0 mv
@@ -1409,8 +1412,7 @@ hitLoop fmt dx user target mv = do
 -- truncation) this one is not truncated, and the roll is `random(100) < accuracy`. `accuracy === true` skips the scaling and the roll.
 -- A miss returns False (the loop ends: Showdown's `break`).
 -- Each stage is read through @ModifyBoost@ (the user's, then the target's unless the move ignores evasion), as @hitStepAccuracy@ does.
--- LATENT(9i): @ModifyAccuracy@ and @Accuracy@ have no listener ('Engine.Turn.useMoveWith' runs neither for the first hit either): Wide Lens's
--- @onSourceModifyAccuracy@ (9i) belongs at this call site as well as at that one.
+-- slice 9j: @ModifyAccuracy@ runs here as it does for the first hit (Wide Lens); @Accuracy@ has no listener on the whitelist.
 {-# INLINABLE multiAccuracy #-}
 multiAccuracy :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
 multiAccuracy dx user target mv
@@ -1429,8 +1431,18 @@ multiAccuracy dx user target mv
         else do
           evaStage <- clampStage <$> modifyBoost dx target BEvasion (bsEvasion (monBoosts tm))
           pure (if evaStage > 0 then afterAcc / at evaStage else if evaStage < 0 then afterAcc * at (negate evaStage) else afterAcc)
+      -- slice 9j. `accuracy = runEvent('ModifyAccuracy', target, pokemon, move, accuracy)` (battle-actions.ts 997), on the unrounded accuracy. runEvent applies the
+      -- chained modifier only `if (typeof relayVar === 'number' && relayVar === Math.abs(Math.floor(relayVar)))` (battle.ts 934-940): a whole number (no stage, or a
+      -- stage whose factor divides it, as 90 * 2) goes through Wide Lens's chainModify, a fraction comes back as it was. The event runs for the whole number only:
+      -- Wide Lens is the one listener the engine has, and it draws nothing. `Accuracy` (not for `alwaysHit`, which no accepted multiaccuracy move has) has no listener.
+      let whole = afterEva == fromIntegral (floor afterEva :: Int)
+      final <- if whole
+        then do
+          rel <- runEvent dx EvModifyAccuracy target (Just user) (Just mv) (RInt (floor afterEva))
+          pure (case rel of RInt a -> fromIntegral a; _ -> afterEva)
+        else pure afterEva
       r <- roll 0 100
-      pure (fromIntegral r < afterEva)
+      pure (fromIntegral r < final)
 
 -- | The part of 'hitLoop' after the hits (battle-actions.ts @hitStepMoveHitLoop@ 1018-1060): faint resolution, recoil, the closing @Update@
 -- and @AfterMoveSecondary@. @total@ is @move.totalDamage@, @lastSub@ whether the last hit went to a Substitute and @lastDealt@ the last hit's damage.
@@ -1771,11 +1783,13 @@ getDamage fmt dx user target mv0 = do
   -- @stellarBoostedTypes@ (never cleared: pokemon.ts 504 is the constructor). The marker is set where the state is written, the
   -- hit's result is the same either way.
   -- LATENT: Terapagos-Stellar does not push (1839); Terapagos has no supported forme.
+  -- (slice 9j: the hit data's typeMod stays on the copy of the move for the readers after the damage: 'mvHitTypeMod')
+  let mvT = mv {mvHitTypeMod = hitTypeMod dx bNow target mv}
   if stellarBoosts dx um mv
     then do
       modify' (modifyMon user (\x -> x {monStellarBoosted = setBit (monStellarBoosted x) (mvType mv)}))
-      pure (dmg, mv {mvStellarBoosted = True})
-    else pure (dmg, mv)
+      pure (dmg, mvT {mvStellarBoosted = True})
+    else pure (dmg, mvT)
 
 -- | The stat of a Pokemon a stat selector names (only the five stats the overrides can name).
 statOf :: BoostStat -> Stats -> Int

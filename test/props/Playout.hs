@@ -1800,7 +1800,10 @@ checkBattle dx b = do
           sleepTimeOk = esA (monStatusState m) >= 1 && esA (monStatusState m) <= esB (monStatusState m) && esB (monStatusState m) <= 4
       if monStatus m == StatusSlp && not (sleepState && sleepTimeOk) then bad ("asleep with the state " ++ show (monStatusState m)) else Right ()
       if sleepState && monStatus m `notElem` [StatusSlp, StatusFainted, StatusNone] then bad ("a sleep state with the status " ++ show (monStatus m)) else Right ()
-      if sleepState && monStatus m /= StatusSlp && not (monFainted m) then bad "a sleep state on a Pokemon that is neither asleep nor fainted" else Right ()
+      -- (the one exception is Rest on a Pokemon holding a Lum Berry: setStatus runs `AfterSetStatus`, the berry eats and cures the sleep (items.ts 3563-3566, pokemon.ts
+      -- 1768), and only then does rest.onHit set `statusState.time = 3; startTime = 3` (moves.ts 14988-14994), on the fresh state of a Pokemon with no status)
+      let restThenLum = monStatus m == StatusNone && esA (monStatusState m) == 3 && esB (monStatusState m) == 3 && itemId dx (monLastItem m) == "lumberry"
+      if sleepState && monStatus m /= StatusSlp && not (monFainted m) && not restThenLum then bad "a sleep state on a Pokemon that is neither asleep nor fainted" else Right ()
       if sleepState && monStatus m /= StatusSlp && not sleepTimeOk then bad ("a stale sleep state " ++ show (monStatusState m)) else Right ()
       -- Only while the battle goes on. Once it has ended, `resolveFaints` returns at once (`if (this.ended) return;`,
       -- battle.ts 2563), but the action's phazing loop still drags a Pokemon in (2866-2873), with no check of `ended`. A Pokemon
@@ -1929,7 +1932,10 @@ checkBattle dx b = do
       let held n = monItem m /= noItem && itemId dx (monItem m) == n
           inPlayReq = moveRequest && monActive m && monHp m > 0 && not (monFainted m)
           berserker = abilityId dx (monAbility m) == "berserk"
-      if inPlayReq && ((held "sitrusberry" && monHp m * 2 <= monMaxHp m && not berserker)
+      -- A Heal Block holder keeps a Sitrus Berry at half HP too: the berry's onTryEatItem runs `TryHeal` (items.ts 5768-5780), which Heal Block's onTryHeal fails
+      -- (moves.ts 8279), so the eat is refused each Update.
+      let healBlocked = any (\(Volatile i _) -> i == fromEnum CHealBlock) (SV.toList (monVolatiles m))
+      if inPlayReq && ((held "sitrusberry" && monHp m * 2 <= monMaxHp m && not berserker && not healBlocked)
                       || ((held "lansatberry" || held "salacberry") && monHp m * 4 <= monMaxHp m)
                       || (held "lumberry" && monStatus m /= StatusNone)
                       || (held "chestoberry" && monStatus m == StatusSlp))
