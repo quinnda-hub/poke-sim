@@ -3615,7 +3615,8 @@ fractionalPriority dex = property $ do
   -- get longer; the covers were within noise of their thresholds)
   item <- forAll (Gen.frequency [(4, pure "quickclaw"), (7, pure "custapberry"), (2, Gen.element (supportedItems dex)), (1, pure ""), (2, pure "laggingtail")])
   -- (slice 10b: an even share above and below a quarter: with the old 2 to 1 the cover below sat at about 6% of the cases against its 1.5% and failed 1 run in 60 at 100 tests)
-  hpPct <- forAll (Gen.frequency [(1, Gen.int (Range.linear 1 25)), (1, Gen.int (Range.linear 26 100))])
+  -- (slice 10x: the share above a quarter starts at 60%, not 26%: the HP of a low-level Pokemon is a few points, and 26% of them is already a quarter or less, so "held above a quarter" had 1% to 3% of the cases at a threshold of 1.5%)
+  hpPct <- forAll (Gen.frequency [(1, Gen.int (Range.linear 1 25)), (1, Gen.int (Range.linear 60 100))])
   let a = activeActor who b0
       nMoves = SV.length (monMoves (monOf b0 a))
   slot <- forAll (Gen.int (Range.linear (-2) (nMoves - 1)))

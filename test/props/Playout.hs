@@ -2267,7 +2267,7 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         -- (a battle that ended in the step, a foe's Life Orb or Rocky Helmet after the revive, has nothing more to say)
         if bResult b' /= Ongoing then Right () else do
          if not (monFainted m1) && monStatus m1 == StatusNone then Right () else Left (who ++ "still fainted or with a status")
-         if monHp m1 == max 1 (monMaxHp m1 `quot` 2) then Right () else Left (who ++ "HP " ++ show (monHp m1) ++ " of " ++ show (monMaxHp m1) ++ " is not half, truncated")
+         if monHp m1 == max 1 (monMaxHp m1 `quot` 2) then Right () else Left (who ++ "HP " ++ show (monHp m1) ++ " of " ++ show (monMaxHp m1) ++ " is not half, truncated " ++ show (monActive m1, monActive m0, U.toList (sSlots (sideOf p b)), U.toList (sSlots (sideOf p b')), [(monHp x, monFainted x, monActive x) | x <- SV.toList (sMons (sideOf p b))], [(monHp x, monFainted x, monActive x) | x <- SV.toList (sMons (sideOf p b'))], [(q, chose q) | q <- [P1, P2]], bTurn b, bTurn b', request b', [cnId c | CondEntry ci _ <- SV.toList (sSlotConds (sideOf p b)), Just c <- [dxFieldConds dx V.!? ci]]))
          -- (less the members that fainted in the rest of the turn: the user at the Residual, for one)
          let newFaints = length [() | (n0, n1) <- pairs p, not (monFainted n0), monFainted n1]
          if sLeft (sideOf p b') == sLeft (sideOf p b) + 1 - newFaints then Right () else Left (who ++ "pokemonLeft did not rise by one, less the faints of the step")

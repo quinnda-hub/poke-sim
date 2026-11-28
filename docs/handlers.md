@@ -4419,3 +4419,22 @@ revive flag and its slot condition together, the transformed state and the masks
 and the revert, and a refusal changing nothing) and `fusionDoubles`. The existing invariants that the entries broke are changed where Showdown differs, each with its citation: the PP drops of a transformed
 Pokemon, of a target of Instruct (two uses, 4 PP under Pressure) and of a Pokemon that Instruct made move twice; the slot-condition list; the species-change check (a Transform and its revert);
 `ignoringAbility`'s expectation for a transformed Pokemon; the offered moves under Imprison; and the Disguise and Knock Off properties' setup (they now build an untransformed Pokemon with its own base species).
+
+**The set** (`tools/oracle/gen-slice10x.js`, N = 1000: 999 traces, one seed skipped). Nine kinds of scripted opening (revive, transform, imposter, illusion, imprison, copycat, instruct, fusion) and plain random
+play with the entries on the sets. Its counters come from Showdown's own methods, which the hooks only observe: a recording with them off (`SLICE10X_NOHOOK=1`) is byte-identical, checked on 60 seeds.
+Tally over the set, none zero: Revival Blessing used 2220 times (740 revive requests, 31 with no bench, 455 refused for lack of a fainted member); Transform by the move 1049 and by Imposter 2085, refused 949
+(52 against a Substitute, 274 by an Illusion, 289 against a transformed Pokemon, 436 for the Tera rule), 695 into a Pokemon with stages, 30 with a copied Intimidate, 50 copies barred from Terastallizing, 131 Ditto into Ditto;
+Illusion masks made 2199, broken by a hit 676, by Terastallization 29, by Neutralizing Gas 47, no mask because of a Tera 82, a masked Pokemon fainting 65; Imprison used 1723 times, `cant` 73;
+Copycat used 1888, calling 1781 (17 with no last move, 90 refused by `failcopycat`); Instruct used 1950, queued 855 (870 with no last move, 139 refused by `failinstruct`, 96 for a charge or recharge move, 20 for no PP,
+33 against a transformed target, 49 with a Quick Claw holder); Fusion Bolt 1836 and Flare 1904, doubled 50 times, 104 through Copycat and 23 through Instruct. The scripted choice of an imprisoned move was refused by Showdown 1131 times
+(the recorder takes the next candidate).
+Two filters in the generator, both because the parity test replays only what the legal list holds: a battle with a state of the `record.js` quirk above is recorded again (120 times), and one whose script chose
+something outside the list is too (a `terastallize` for a locked move, which Showdown ignores and the list leaves out).
+
+**Open at the end of the phase (not settled).** The long props suite did not pass five runs in a row. The failures seen:
+- "random playouts over the slot teams" (a `slot teams` playout with Healing Wish or Lunar Dance waiting in a slot at the same time as a revive), 3 times in about 6 long runs, with two messages: the revive's `checkStep` found the revived member's HP full and the member active after the step (`HP 341 of 341 is not half`, `monActive` true at the end,
+  slot conditions `healingwish` and `revivalblessing` at the start), and the slot step found `lunardance` gone while the slot's occupant stayed. Both have a waiting Healing Wish or Lunar Dance beside a revive. The parity traces never hold the state. Cause not found: the open question is whether the revive step switches a member in
+  (Showdown's `instaswitch` of battle.ts 2824-2829 for a target at an active position, not run here) or whether the checker lacks a case. `checkStep` carries a long footnote for it.
+- "random playouts over teams heavy in self-switch moves ..." once in 11 runs: a level-23 Shedinja holding Metronome in play without the volatile. The team has none of the phase's entries.
+- "Smack Down grounds ..." once, the flake the base findings already name.
+
