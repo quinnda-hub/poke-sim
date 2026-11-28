@@ -1616,7 +1616,10 @@ substituteCost dex = property $ do
           mayBeStopped = any (\(Volatile i _) -> i `elem` map fromEnum [CConfusion, CAttract]) (SV.toList (monVolatiles m))
       case (subChoices, switches) of
         -- (slice 10i: a Truant holder that carries the volatile loses its move at BeforeMove, so no Substitute is made: abilities.ts 5193-5202)
-        (c : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, not triggersBerry, not slotPending, not (hardLocked m), not mayBeStopped, not (hasVolatileOf CTruant m), not (hasVolatileOf CEncore m {- slice 10i: moves.ts 4760, Encore's onOverrideAction swaps the chosen move for the encored one -}) -> do
+        -- (slice 10j: a foe that could bring Intimidate or Neutralizing Gas in, as 'selfCostMoves' leaves out: Intimidate can set off an Eject Pack, Adrenaline Orb or Mirror Armor
+        -- before the move, so the user never pays)
+        (c : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, not triggersBerry, not slotPending, not (hardLocked m), not mayBeStopped, not (hasVolatileOf CTruant m), not (hasVolatileOf CEncore m {- slice 10i: moves.ts 4760, Encore's onOverrideAction swaps the chosen move for the encored one -})
+                        , not (any (\x -> abilityId dx (monAbility x) `elem` ["intimidate", "neutralizinggas"]) (SV.toList (sMons (sideOf foe b)))) -> do
           let cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
           b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
           let m' = monOf b' (activeActor p b')
