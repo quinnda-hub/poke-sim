@@ -17,7 +17,6 @@ module Engine.Event
   , condName
   , condByName
   , moveVolatile -- slice 9c
-  , pendingCondIds
   , lockVolatiles
   , EffectKind (..)
   , ownPrefix
@@ -492,8 +491,8 @@ data CondId = CBrn | CPar | CPsn | CTox | CFrz | CFlinch | CProtosynthesis | CQu
   | CSubstitute
   -- slice 8b
   | CFlashFire
-  -- slice 9 (pre-added by the base so that no two phases edit these lines; each phase writes the bodies of its own, and 'pendingCondIds' lists
-  -- the ones that have none yet. A constructor no phase uses is removed in 9j.)
+  -- slice 9 (pre-added by the base so that no two phases edit these lines; each phase writes the bodies of its own;
+  -- 9j found every constructor used, and removed 'pendingCondIds'.)
   -- 9b (CSlp is the @slp@ status: its condition is in conditions.json)
   | CConfusion | CAttract | CSlp
   -- 9c
@@ -576,16 +575,6 @@ condName c = case c of
 -- the event is only run for a Pokemon that holds one; a new listener must be added here.
 lockVolatiles :: [CondId]
 lockVolatiles = [CLockedMove, CTwoTurnMove, CMustRecharge]
-
--- | The slice 9 conditions that have no body yet. 'Engine.Dex' builds each from the export as it does any other (the entry exists, or the
--- move's @condition@ block does), but the condition is unsupported until every handler the export lists for it has a body
--- ('Engine.Dex.cnSupported'), and the property that every 'CondId' is supported leaves these out. A phase removes its ids from this list
--- when it writes their bodies; a condition that Showdown gives no handlers (the charge moves' bare @meteorbeam@, @solarbeam@ and
--- @solarblade@ volatiles: @dex.conditions.get@ gives @{exists: false}@) is supported at once and stays here only until its phase says so.
-pendingCondIds :: [CondId]
-pendingCondIds =
-  -- 9b to 9i: none (every condition of slice 9 has its body)
-  []
 
 -- | The condition with a key of @conditions.json@ (or a move's own volatile).
 condByName :: T.Text -> Maybe CondId

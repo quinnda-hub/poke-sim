@@ -4,7 +4,7 @@ The goal is an agent that plays Smogon 6v6 Gen 9 OU at the highest level. The
 order of work is fixed: an exactly correct, fast simulator first, and no bot
 work until it exists.
 
-Last updated 2026-11-25.
+Last updated 2026-11-27.
 
 ## Done
 
@@ -461,9 +461,10 @@ Gen 9 OU battles simulated sooner, and each makes the later ones cheaper.
 5. **Full support for the catalog.** Every move, ability, item and species
    legal in Gen 9 OU: abilities first (30% of their usage is supported),
    then the remaining items and moves. Transform, Illusion and the forme
-   changes are escape hatches. Today 210 of the whitelist's 300 moves are
-   accepted (74.7% by usage), 22 of 85 abilities (30.0%), 31 of 71 items
-   (68.2%) and 88 of 102 species (85.3%), at slice 4c.
+   changes are escape hatches. **Step 5 is done (2026-11-27, slice 9j): the
+   whitelist is accepted in full** (`whitelist-report`): 300 of 300 moves, 85
+   of 85 abilities, 71 of 71 items, 102 of 102 species and 19 of 19 Tera
+   types, 100% by usage in each.
 
    **Abilities: done 2026-11-27** (slices 8a-8g, six phases built in parallel
    and an integration set; see handlers.md, "Abilities (slice 8)"). 82 of the
@@ -471,6 +472,13 @@ Gen 9 OU battles simulated sooner, and each makes the later ones cheaper.
    three wait for a mechanic the engine lacks: Poison Puppeteer (confusion),
    Cute Charm (Attract) and Disguise (a forme change). 8g's combined set of
    2,000 battles crossed the six phases and found no divergence.
+
+   **The rest of the whitelist: done 2026-11-27** (slices 9a-9j: nine phases
+   built in parallel, stacked, and 9j's integration set of 2,500 battles; see
+   handlers.md, "The rest of the whitelist (slice 9)"). The remaining 14
+   species, 67 moves, 3 abilities and 34 items are accepted. 9j's set crossed
+   the nine phases and found five engine divergences, which it fixed (handlers.md,
+   "9j findings").
 
    Beyond the catalog, Gen 9 OU also needs the format's own rules, wherever
    no trace has exercised them yet (its clauses, such as Sleep Clause Mod and
@@ -519,7 +527,8 @@ Gen 9 OU battles simulated sooner, and each makes the later ones cheaper.
    | 2026-11-26 | Slice 6c | Ahead: step 3 all but Eject Pack (6d) |
    | 2026-11-27 | Slice 6d | Ahead: step 3 done, about 2-4 days before the steps 1-4 milestone window |
    | 2026-11-27 | Slices 7a-7f | Ahead: step 4 done the same day, with five phases built in parallel, so steps 1-4 are done 2-4 days before their milestone window. Real OU teams still need step 5's abilities and items. |
-| 2026-11-27 | Slices 8a-8g | Ahead: step 5's abilities (the largest part of its estimate, 20-25 phases) done the same day as step 4, with six phases built in parallel. Real OU teams still need step 5's items and moves. |
+   | 2026-11-27 | Slices 8a-8g | Ahead: step 5's abilities (the largest part of its estimate, 20-25 phases) done the same day as step 4, with six phases built in parallel. Real OU teams still need step 5's items and moves. |
+   | 2026-11-27 | Slices 9a-9j | Ahead: step 5 done (the whitelist accepted in full) the same day as steps 4 and the abilities, with nine phases built in parallel. Left of the original plan: the format clauses nobody has traced, Transform, Illusion and the test infrastructure (steps 6 and 7 follow). |
 
 6. **Per-player view.** What each side can observe, as a first-class value.
 7. **Showdown seed compatibility.** Implement Showdown's own generators so a

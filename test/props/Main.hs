@@ -38,12 +38,12 @@ import System.Random.SplitMix (mkSMGen)
 import Engine
 import Engine.Chance (runSample, speedSortWith)
 import Engine.Dex (Condition (..), Dex (..), FlingData (..), EvMask (..), MoveData (..), SpeciesData (..), abilityId, evBit, evMaskHas, moveSpec, prefixMask, dexCondLookup, itemId, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
-import Engine.Dispatch (HitResult (..), addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry, eatItem, flingOf, mirrorBoostsOf, mirrorPack)
+import Engine.Dispatch (HitResult (..), addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry, eatItem, flingOf, futureMoveCause, mirrorBoostsOf, mirrorPack)
 import Engine.Queue (resolveAction)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
 import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, isGrounded, isImmune, moveTypeMod, typeIsNamed)
-import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condName, parseHandlerName, pendingCondIds, lockVolatiles, priorityScale)
+import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condName, parseHandlerName, lockVolatiles, priorityScale)
 import Engine.Format (trunc, truncBits)
 import Engine.Rule (BoostStat (..), DamageKind (..), MoveRule (..), RuleTarget (..), executable, moveRule)
 import Engine.State
@@ -515,16 +515,18 @@ destinyBondHolds dex = property $ do
   case r of
     Nothing -> success
     Just (b0, who) -> do
-      byMove <- forAll Gen.bool
-      withSource <- forAll Gen.bool
+      -- the cause: nothing, a move (twice as likely, so the first cover below holds at 100 tests), or a future move's delayed hit (its `futuremove` flag makes
+      -- Destiny Bond ignore it, moves.ts 3505)
+      cause <- forAll (Gen.element [Nothing, moveCause, moveCause, futureMoveCause])
+      withSource <- forAll (Gen.frequency [(3, pure True), (1, pure False)])
       let target = activeActor who b0
           src = activeActor (if who == P1 then P2 else P1) b0
           bond = Volatile (fromEnum CDestinyBond) noEffectState
           b1 = modifyMon target (\x -> x {monVolatiles = SV.snoc (monVolatiles x) bond}) b0 {bQueue = SV.empty}
-          queued = applyDamage target (if withSource then Just src else Nothing) (if byMove then moveCause else Nothing) (monHp (monOf b1 target)) b1
+          queued = applyDamage target (if withSource then Just src else Nothing) cause (monHp (monOf b1 target)) b1
           (((), b')) = fst (runCounter (runStateT (resolveFaints dex False True) queued))
           srcAfter = monOf b' src
-          takes = byMove && withSource && monHp (monOf b1 src) > 0
+          takes = cause == moveCause && withSource && monHp (monOf b1 src) > 0
       assert (monFainted (monOf b' target))
       assert (SV.null (bFaintQueue b'))
       monFainted srcAfter === takes
@@ -970,7 +972,7 @@ conditionsSupported dex conditionsV abilitiesV movesV = withTests 1 $ property $
   mapM_ (\c -> do
     let cn = dxConditions dex V.! fromEnum c
     footnote (T.unpack (condName c) ++ " has a handler without a body")
-    assert (cnSupported cn)) [c | c <- [minBound .. maxBound :: CondId], c `notElem` pendingCondIds]
+    assert (cnSupported cn)) [minBound .. maxBound :: CondId]
   -- the duration of each condition is the export's: `duration` of its entry in conditions.json, or of the `condition`
   -- block of its ability in abilities.json or of its move in moves.json (flinch and roost have 1; the statuses and the
   -- abilities' volatiles have none)
@@ -993,7 +995,7 @@ conditionsSupported dex conditionsV abilitiesV movesV = withTests 1 $ property $
         CTaunt -> lookupKey "condition" (lookupKey "taunt" movesV)
         CSubstitute -> lookupKey "condition" (lookupKey "substitute" movesV) -- slice 7b
         CFlashFire -> abilityCondition "flashfire" -- slice 8b
-        -- slice 9 base: the move conditions that 'pendingCondIds' lists (the charge moves' volatiles of 9d have no data: duration 0)
+        -- slice 9 base: the charge moves' volatiles of 9d have no data (duration 0)
         _ | c `elem` [CMeteorBeam, CSolarBeam, CSolarBlade] -> Null
           | Just mv <- lookup c slice9Moves -> lookupKey "condition" (lookupKey mv movesV)
         _ -> lookupKey (condName c) conditionsV

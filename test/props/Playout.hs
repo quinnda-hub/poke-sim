@@ -2187,7 +2187,7 @@ formeStep dx b b' = mconcat <$> mapM one [(p, i) | p <- [P1, P2], i <- [0 .. SV.
             held1 = itemOf m1
             guarded = (isMask held0 && spBaseSpecies s0 == "Ogerpon") || (isPlate held0 && spBaseSpecies s0 == "Arceus")
         if guarded && held1 /= held0 then Left (who ++ "a " ++ T.unpack held0 ++ " was taken or lost") else Right ()
-        -- (an Ogerpon can take a mask from a non-Ogerpon holder with Thief, Magician or Pickpocket: the mask's handler asks about the holder, so only
+        -- (an Ogerpon can take a mask from a non-Ogerpon holder with Magician or Pickpocket, not Thief, whose second TakeItem the mask refuses: the mask's handler asks about the holder, so only
         -- the plates, whose handler asks about both sides, are never gained by an Arceus)
         if isPlate held1 && spBaseSpecies s1 == "Arceus" && held0 /= held1
           then Left (who ++ "gained a " ++ T.unpack held1) else Right ()

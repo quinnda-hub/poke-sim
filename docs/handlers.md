@@ -2508,7 +2508,7 @@ or `tera`). Embody Aspect (Wellspring, Cornerstone, Hearthflame) is Teal's handl
 state. Ivy Cudgel's `onModifyType` reads `species.name`, so Wellspring is Water, Cornerstone Rock, Hearthflame Fire, and Teal and every other Pokemon
 keep Grass. Wellspring Mask and Cornerstone Mask: `onBasePower` `[4915, 4096]` when the holder's species id begins with `ogerpon<mask>` (the forme and its
 Tera forme), and `onTakeItem(item, source)`, whose `source` is the event's target: an Ogerpon holder refuses, and so does an Ogerpon that would receive it
-through Trick or Switcheroo (the single event names the receiver). A Thief, Magician or Pickpocket Ogerpon can take a mask from another species.
+through Trick or Switcheroo (the single event names the receiver). A Magician or Pickpocket Ogerpon can take a mask from another species; Thief cannot (its second `singleEvent('TakeItem', yourItem, ..., source)`, moves.ts 19326, makes the mask refuse).
 
 **The other items.** Earth Plate and Splash Plate: the type rule (`[4915, 4096]`) and `onTakeItem(item, pokemon, source)`: refused when the holder or
 the taker is an Arceus (every forme is `baseSpecies.num` 493). Soul Dew: `onBasePower` for a Latios or Latias user and a Psychic or Dragon move. Light
@@ -2590,11 +2590,11 @@ faints asleep: faint and the `''` after it leave the state alone, as they leave 
 pass (record.js writes the keys, and the compare called them unknown); the change only adds comparisons. It is on its own commit, `slice9b-compare`,
 for the lead to take or replace.
 
-**Latent.** `LATENT(9d)`: Sleep Talk's `charge` flag filter (no charge move is accepted yet), a called charge, locked or recharge move, and the fatigue
+**Latent** (all resolved by 9j, below). Sleep Talk's `charge` flag filter, a called locked or recharge move, and the fatigue
 confusion of Outrage (log only). `LATENT(9c)`: Heal Block against Rest. 9h: Lum and Chesto cure sleep by id; Lum's confusion cure is theirs
 (`LATENT(9b)` is therefore only a pointer: confusion exists now). 9i: Mental Herb cures attraction through `onUpdate`. 9g: Axe Kick's confusion needs
 nothing from 9b. Interactions found: Sleep Talk calling Facade (no doubling), Pressure, Prankster and Libero (all in the set), a Terastallized sleeper
-(Tera floor), a Prankster Sleep Talk into a Dark type, Focus Sash against confusion damage (`LATENT(9i)`, nothing yet).
+(Tera floor), a Prankster Sleep Talk into a Dark type, Focus Sash against confusion damage (9j: the sash fires, conditions.ts 193 makes the confusion hit's effect a Move).
 
 **Tests.** `sleepPlayouts` (`genSleepTeams`, both tiers): the invariants of `checkBattle` (a sleeper's `time` and `startTime`, a confusion counter of
 1 to 5, an attraction's source on the other side with the other gender, no sleep state outside sleep, a faint or a replaced faint) and of `checkStep`
@@ -2735,13 +2735,13 @@ and `MoveAborted` (313-314), each at its call site in order. `EvInvulnerability`
 `self.boosts` has none, and `selfDrops` runs for a hit on a Substitute too); `MoveRule` gains `mrBreaksProtect` (copied from 9a's e68f32f, identical:
 the lead merges the one field); `Relay` gains `RNull`. `addVolatileFull` passes a source and a move to `Start` and `Restart`; `removeVolatileEnd` is
 `pokemon.removeVolatile` with its `End`. The Residual end of a volatile now uses it for every volatile (the older ones' `End` only logs, so nothing changes).
-The flags `charge` and `recharge` are inert (Sleep Talk reads `charge`: LATENT(9b)).
+The flag `recharge` is inert; 9j translated `charge` (`mrCharge`), which Sleep Talk's filter reads (moves.ts 16889): Sleep Talk never calls a charge move.
 
 **Interactions on main.** Encore and Choice lock against a locked move: a hard lock is offered `move 1` alone, so neither disables a slot (the base),
 and the playout checks of 7c and 7f skip a hard-locked Pokemon for that reason. The recharge turn writes no PP, so an Encore that outlives it finds the
 same PP. A Choice item locks on the charge turn (`ModifyMove` runs) and BeforeMove of the second turn finds the same move.
-LATENT(9j): Phantom Force against Hurricane (9b), Smack Down (9c) and Air Balloon (9i); Power Herb is in; Sleep Talk calling a charge, locked or
-recharge move (9b); the binding moves and Fairy Lock against a lock (9c); Quick Claw against the recharge action (`FractionalPriority`, 9h).
+Left for 9j, and built there: Phantom Force against Hurricane (9b), Smack Down (9c) and Air Balloon (9i); Power Herb is in; Sleep Talk calling a locked or
+recharge move (9b; never a charge move); the binding moves and Fairy Lock against a lock (9c); Quick Claw against the recharge action (`FractionalPriority`, 9h).
 
 **Needs the lead.** (1) `test/parity/Compare.hs` is edited, two lines in `volatileKeys` (`lockedmove` and `twoturnmove` compare the recorded `move` key
 from `esB` and `esA`), as 7c did for `encore`: record.js keeps `move` for any volatile that has it, so without them every trace with a lock fails. It
@@ -2851,8 +2851,9 @@ when there is no volatile or its slot is still null. A hit on a Substitute runs 
 
 **Per-hit state on the move.** `MoveData` gains `mvHit` (`move.hit`, set by the hit loop before each hit, 1 in the dex) and `mvAllies` (`move.allies`
 as species ids). Triple Axel's power is `20 * move.hit`. Beat Up's `onModifyMove` lists the allies in slot order (the user always, the others when
-neither fainted nor statused) and sets the hit count to the list's length, through a changed `mrHits` on the copy in use. `teraFloor` and Berserk
-read the copy's `mrHits`, as Showdown reads the active move's `multihit`; Beat Up is excluded from the Tera floor by its callback anyway.
+neither fainted nor statused) and sets the hit count to the list's length, through a changed `mrHits` on the copy in use. Berserk
+reads the copy's `mrHits`, as Showdown reads the active move's `multihit`; `teraFloor` reads the dex move's `multihit` (battle-actions.ts 1718-1722), which the copy's `mrHits`
+equals except for Beat Up, which its callback excludes from the Tera floor anyway.
 
 **`multiaccuracy`.** `Rule.hs` translates it to `mrMultiAccuracy`. `Engine.Turn.multiAccuracy` is battle-actions.ts 977-994 for each hit after the
 first, run after `move.hit = hit`: the user's accuracy stage (through `ModifyBoost`), then the target's evasion stage unless the move ignores it, each
@@ -2891,8 +2892,8 @@ Payback boosted 400 and not 1,022 times, Temper Flare and Stomping Tantrum 269 a
 - LATENT(9a): Beat Up reads the species a Pokemon has when `onModifyMove` runs, where Showdown reads `set.species`; the two differ once a forme
   change (Disguise, Tera) exists.
 - LATENT(9b): Sleep Talk can call Counter and Mirror Coat (they have no `nosleeptalk` flag). There is no volatile then, and `onTry` fails.
-- LATENT(9i): Wide Lens's `onSourceModifyAccuracy` belongs at `multiAccuracy` and at the first hit's accuracy step; Focus Sash against a
-  multi-hit move, and Loaded Dice against Population Bomb (`targetHits === 10`) and Triple Axel, meet 9f's moves in the hit loop.
+- Left for 9j, and done there: Wide Lens's `onSourceModifyAccuracy` at `multiAccuracy` as well as at the first hit's accuracy step; Focus Sash against a
+  multi-hit move, and Loaded Dice against Population Bomb (`targetHits === 10`) and Triple Axel, in the hit loop.
 - The slice's generator avoids Focus Sash (9i's) until the pool lists it.
 
 ### 9g findings
@@ -2946,7 +2947,7 @@ Jealousy's), which the translation produces for those two moves alone.
 
 What the rules let in beyond the 17: Self-Destruct (`selfdestruct`), Blood Moon (`cantusetwice`), Wicked Blow, Frost Breath and Surging Strikes
 (`willCrit`). They are not on the whitelist, and the set puts each on a team. **Axe Kick stays rejected**: its secondary is `volatileStatus:
-'confusion'`, which is 9b's (`LATENT(9b)` in `Engine.Rule`); its `onMoveFail` body is written. Alluring Voice's and Throat Chop's secondaries have
+'confusion'`, which is 9b's (a note in `Engine.Rule`, since resolved); its `onMoveFail` body is written. Alluring Voice's and Throat Chop's secondaries have
 the same export names as Burning Jealousy's, and stay rejected (the filter names the move).
 
 Left for the stack: `LATENT(9c)` Destiny Bond against the faint entries; `LATENT(9i)` Weakness Policy, Mirror Herb and Throat Spray against the boost
@@ -3153,4 +3154,112 @@ Pokemon (6 and 8 per side) were the only two.
 
 ### 9j findings
 
-(9j writes this.)
+9j is the last PR of the stack: the property suite made reliable, the combined set, the `LATENT(9x)` notes resolved, Axe Kick and Insomnia accepted, Fling's data
+from the export, and the interactions the reviewers of the stack found. After it the whitelist is accepted in full (`whitelist-report`: 102/102 species, 300/300
+moves, 85/85 abilities, 71/71 items, 19/19 Tera types).
+
+**The set** (`tools/oracle/gen-slice9j.js`, 2,500 battles from the stacked engine's pool, 2,148 scripted, the rest plain random play with the interacting items and
+moves sprinkled on the sets). 20 kinds of scripted opening, one per interaction family; a scripted choice that Showdown rejects (Heal Block disables a heal move, a
+locked move accepts `move 1` alone, a faint asks for a switch) is repaired in place with the next candidate instead of cutting the script, so the interaction is
+reached rather than lost at the first rejection (the earlier generators cut: 9d's set never reached Outrage's fatigue for that reason). Parity: 2,500 of 2,500
+traces, 211,710 decision points, 470,683 draws; the whole long tier 37,200 of 37,200, 3,423,553 decision points, 6,144,029 draws. The set found three engine
+divergences (below). Tally from Showdown's own methods (`stderr` of the generator; counts are events, not battles):
+
+| Family | Counts |
+|---|---|
+| Sleep and confusion cures | Lum cured sleep 87, confusion 57; Chesto 75; Healing Wish 31, Lunar Dance 39, Heal Bell 48 (sleepers); Take Heart cured 260; Rest replaced a status 370, Rest cured at once by Lum 353, Rest on a confused Pokemon 31 |
+| Outrage | fatigue confusion 901, with a Lum Berry 35 |
+| Sleep Talk | called a move 1,132: Outrage 6, Hyper Beam 3, Counter 24, Mirror Coat 20, Sparkling Aria 22, Take Heart 21; holder of a Metronome item 70; user knew a charge move 237 |
+| Heal Block | blocked 777 heals: Wish 13, Leech Seed 314, Sitrus 106, Leftovers 264; Rest never offered (1), a drain move never offered (0: `heal` flag, disabled); Mental Herb cured it 62 |
+| Focus Sash | against Disguise 4, a multi-hit move 82, Loaded Dice 31, confusion damage 42 |
+| Loaded Dice, Wide Lens | Population Bomb 1,099 (with dice 145, Wide Lens 1,250 rolls), Triple Axel 1,401 (dice 232, Wide Lens 630); Wide Lens on a later hit 1,398 |
+| Phantom Force | against Hurricane 70, Smack Down 71, an Air Balloon holder 47 |
+| Mirror Herb, Weakness Policy | Mirror Herb on Belly Drum 18, Clangorous Soul 59, Take Heart 26, others 144; Weakness Policy at +4 or more 15, on an intact Disguise 5 |
+| Throat Chop | on a Throat Spray holder 32, a sound move blocked 70 (asleep, via Sleep Talk 23) |
+| Skill Swap, Worry Seed | Skill Swap with Disguise 71, Neutralizing Gas 63; Worry Seed on Disguise 98, Neutralizing Gas 200, a sleeper 141, gave Insomnia 1,256; Insomnia cured sleep 114; Rest by an Insomnia holder 281 |
+| Fling, Bug Bite, Recycle | Fling 532 with 78 different items, Bug Bite 95, Recycle 289 (60 items), a flung Mental Herb into a volatile 22 |
+| Destiny Bond | Explosion 22, Future Sight 9, a plain hit 41 |
+| Binding moves, Fairy Lock | on a locked Pokemon 21, a charging one 8, a recharging one 2; Fairy Lock against a lock or charge 105, against a recharge 41 |
+| Counter, Mirror Coat | used 1,497 and 1,553 times; confusion self-hits 2,097 (a Future Sight hit is never "this turn" at the next Counter) |
+| Axe Kick | used 1,031, crashed 218, confused 161 |
+| Red Card | against Explosion 52 (the user at 0 HP each time), against Future Sight 9 |
+| Belly Drum, Clangorous Soul, Substitute | under a Residual volatile 45, 32 and 28; Ghost Curse at half HP or less 15 |
+
+The one zero counter, a drain move under Heal Block, is unreachable: Heal Block disables every `heal`-flag move at the request (moves.ts 8279), and a called one is stopped
+by its `onModifyMove`; the drain's own `TryHeal` is never reached. The generator lists it as zero on purpose.
+
+**Benchmark** (banana, `taskset -c 2`, three interleaved rounds of 5 CPU seconds, `cabal bench`'s random playouts over the first 20 team pairs of each set; main is
+4bb66ff in a scratch worktree, top is 9j). Decision steps per second, the same in all three rounds to within 0.3%:
+
+| Teams | main | top | top against main |
+|---|---|---|---|
+| slice6 | 68,6xx | 55,0xx | -20% |
+| slice8g | 65,6xx | 52,0xx | -21% |
+| slice9j | main rejects the teams (unsupported moves) | 48,1xx | |
+
+Battles per second: slice6 795 against 636, slice8g 823 against 653, slice9j 602 on top. Nothing was optimised (the brief says to report); the slowdown on teams both
+engines accept is the cost of nine phases of handlers on the same hit path, and is the obvious first target of the next benchmark-backed pass.
+
+**Clean-up.** Every `CondId` constructor is used by some phase, so none was removed; `pendingCondIds` was empty and is deleted with its property exemption.
+
+**Engine fixes**, with the phase each belongs to (the lead decides where each lands):
+
+- 9b (with 9g): Sleep Talk's called move now runs its own `onAfterMove` (battle-actions.ts 365-368: `move = this.battle.activeMove`, the last move used, after `useMove`).
+  Sparkling Aria called by Sleep Talk left its volatile on the target (the stacker's first failure). Found by the set (about 20 traces).
+- 9c (with 9e): Destiny Bond ignores a Future Sight hit (moves.ts 3505, `!effect.flags['futuremove']`): the delayed hit's damage cause is `futureMoveCause` (the
+  move kind, index 1), which Destiny Bond's test does not match. Found by the set (10 traces). Curse's own direct damage now carries the move as its effect
+  (`directDamage` does `effect ||= this.effect`, battle.ts 2225-2228): a user it knocks out is queued with the move.
+- 9i: the Metronome item's `onTryMove` returns at once for a move with `callsMove` (Sleep Talk), leaving the count and the last move alone. Found by the set (4 traces).
+- 9f with 9i: Loaded Dice deletes `multiaccuracy` (items.ts 3479-3481: `MENoMultiAccuracy`, an edit of the move in use) and Population Bomb's `targetHits === 10`
+  takes `random(7)` off (battle-actions.ts 944); Wide Lens runs `ModifyAccuracy` on every later hit of a `multiaccuracy` move (997). That event applies its chained
+  modifier only to a whole-number accuracy (battle.ts 934-940), so a fraction (an accuracy stage that does not divide it) passes unchanged.
+- 9i: Weakness Policy reads the hit's stored `typeMod` (`mvHitTypeMod`, set by `getDamage`), not a recomputed one: Disguise has broken by `DamagingHit`, and a recomputed
+  value would trigger the policy on the hit Disguise absorbed. The resist berries read `hitTypeMod` (they run inside `modifyDamage`, before the bust).
+- 9b with 9c: Insomnia (`onUpdate` cures sleep, `onSetStatus` refuses it, `onTryAddVolatile` refuses Yawn) is accepted, so Worry Seed and Skill Swap hand out an
+  ability with its full body. Every other accepted ability is exact by construction (an ability with a handler that has no body is rejected).
+- 9g with 9b: Axe Kick is accepted (9g's `onMoveFail`, 9b's confusion secondary, the confusion's minimum of 3).
+- 9d with 9b: Sleep Talk never calls a charge move (moves.ts 16889 skips `flags['charge']`): the flag is translated (`mrCharge`) and the filter reads it. Before, a Sleep
+  Talk user who knew Meteor Beam sampled from a longer list: a different `random(n)`. The set has 237 such users. `twoturnmove`'s `sourceEffect` branch (a charge move
+  called by another) therefore has no caller and is not built.
+- 9h: Fling's data comes from the export: `tools/oracle/export-dex.js` writes each item's `fling` (basePower, status, volatileStatus, and whether it has an `effect`
+  function, which the export cannot carry); `Engine.Dex` parses it (`cnFling`, `cnIsBerry`); `flingTable` is gone, and a property checks that every accepted item's
+  data is the Dex's and that none is a volatile or an effect other than Mental Herb's. A flung Mental Herb now runs its effect (moves.ts 5767-5768) on the target.
+  The `data/gen9` diff is `items.json` only, 1,966 added lines and none removed: 490 items gained a `fling` object (4 with a `status`, 2 with a `volatileStatus`
+  of `flinch`, 2 with `effect: true`).
+
+**Property failures**, each decided from Showdown's code (none was an engine bug):
+
+| Failure | Verdict |
+|---|---|
+| Sparkling Aria's volatile after Sleep Talk | Engine (above). |
+| Sleep state left after a berry or Healing Wish cure | Test. Healing Wish clears the state (`setStatus('')`). The case is Rest on a Lum Berry holder: `setStatus` runs `AfterSetStatus`, Lum cures at once (items.ts 3563-3566), and only then does `rest.onHit` write `time = 3; startTime = 3` on the fresh state (moves.ts 14988-14994). Showdown leaves it, and the engine matches (353 traces pin it); the invariant now allows exactly that state with Lum as the last item. `Compare.hs` is unchanged. |
+| Sitrus held at half HP under Heal Block | Test. `onTryEatItem` runs `TryHeal`, which Heal Block fails (items.ts 5768-5780). |
+| Red Card against an Explosion user at 0 HP | Not reproduced in the final stack; the set has 52 such Red Card hits and they match. |
+| `healBlockHolds` / `healPath` and a duplicate Heal Block | Test. `volatiles` is a map: the property replaces the volatile and strips it where it assumes none. |
+| A Substitute above a quarter of the maximum HP | Not reproduced; not seen in 40 fast runs. |
+| Belly Drum and Clangorous Soul | Test, four causes, each cited in the property: a Sitrus, Salac or Lansat Berry the cost triggers in the same step; a Sticky Barb, Leftovers or a Residual volatile (the step compares the HP after the whole turn; this replaces and justifies the stacker's residual skip); a slot condition on the holder's side (Wish, Healing Wish, Lunar Dance, Future Sight act in the same step); Throat Spray after the sound move Clangorous Soul, modelled as a second Special Attack stage. |
+| Sleep counter, in the pivot and ability teams | Test. A Rest in the second half of a turn that a pivot split has no choice of its own in that step, and leaves a fresh state (time and startTime 3, a new order); narrowed to that state. |
+| PP in the slot teams | Test. A Pokemon that was active, switched out and was dragged back in by Dragon Tail in the same step has the waiting Lunar Dance restore its PP (moves.ts 10586-10589). |
+| Coverage thresholds at 100 tests | Generators, not invariants: the refused-eat case (now 13% of cases), Quick Claw and Custap Berry cases, and Destiny Bond's "took the attacker" (now with a future-move cause) are raised well above their thresholds. |
+
+The fast tier passed 6 of 6 full runs (properties and parity); `POKESIM_ONLY=text` runs only the properties whose name contains the text (a debugging aid). The long tier
+passes both suites.
+
+**`LATENT(9x)` notes.** All 59 are resolved. Built, checked by the set and made plain comments (or rewritten where they were stale): Lum, Chesto, Healing Wish and Lunar
+Dance, Heal Bell and Take Heart against sleep; Outrage's fatigue; Sleep Talk calling Outrage, Hyper Beam, Counter and Mirror Coat; Heal Block against Wish, Rest, Leech
+Seed, Sitrus and Leftovers; Focus Sash against Disguise, multi-hit moves, Loaded Dice and confusion damage; Loaded Dice and Wide Lens against Population Bomb and Triple
+Axel; Phantom Force against Hurricane, Smack Down and Air Balloon; Mirror Herb and Weakness Policy against the boost moves; Throat Chop against Throat Spray and the
+sound moves; Skill Swap and Worry Seed against Disguise, Neutralizing Gas, Insomnia and a sleeper; Fling, Bug Bite and Recycle against every item; Destiny Bond against
+Explosion, Memento and Future Sight; the binding moves and Fairy Lock against a lock, charge or recharge; Counter and Mirror Coat against Future Sight and confusion;
+Axe Kick; Red Card against Explosion and Future Sight. **Kept**, rewritten as `LATENT, kept` with the reason: Nightmare (not on the whitelist); `useMoveInner`'s
+`ignoreAbility` from a condition (no accepted condition has one); Beat Up's `set.species` and `setSpecies`'s recomputed stats (the state keeps no spread; every accepted
+forme has its species' own stats); Shaymin-Sky (in no pool); Shadow Force and Sky Drop in `Damage.hs` (not on the whitelist). Stale and deleted: the `inertFlags` entries
+for `nosleeptalk`, `heal` and `charge`; the `pendingCondIds` guard of `NLockedMoveEnd`.
+
+**Not done** (reported, with the reason in each):
+
+- The reviewers' further items that the 9j set does not need: the unification of the two Pokemon codes (`ruinSlot`, `actorCode`), the `getStatSpe` and `futureSightMove`
+  aliases, the `OwnSlot` case of `endEffect`, and the narrowing of `liberoUsed` and the Dauntless Shield check; the Arceus `onType` note and a property that Multitype stays
+  rejected; `healBellHolds` with a sleeper; the three suspicions of the 9a-9c reviewer (the ModifyType target before the move's target, the hit loop's `slp` break at
+  battle-actions.ts 954, and Insomnia after Worry Seed beyond the cure the set already checks).
+- The 9j set's benchmark (below) shows the top 20% slower than main on identical teams; nothing was optimised.
