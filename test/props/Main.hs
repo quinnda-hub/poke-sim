@@ -1409,6 +1409,13 @@ itemMoves dex = property $ do
       booster bb a = itemOf bb a /= noItem && itemId dex (itemOf bb a) == "boosterenergy"
       holdsBoosterParadox bb a = isParadox bb a && booster bb a
       present bb = [itemOf bb a | a <- [user, target], itemOf bb a /= noItem]
+      -- (slice 9a: a plate refuses to leave an Arceus or to go to one (items.ts earthplate onTakeItem: `source?.baseSpecies.num === 493 || pokemon.baseSpecies.num === 493`), and a
+      -- mask refuses to leave an Ogerpon (`source.baseSpecies.baseSpecies === 'Ogerpon'`, the holder): the property's random species and items can pair them)
+      baseSp bb a = spBaseSpecies (dxSpecies dex V.! monSpecies (monOf bb a))
+      isPlate bb a = itemOf bb a /= noItem && "plate" `T.isSuffixOf` itemId dex (itemOf bb a)
+      isMask bb a = itemOf bb a /= noItem && "mask" `T.isSuffixOf` itemId dex (itemOf bb a)
+      guarded bb holder taker = (isPlate bb holder && (baseSp bb holder == "Arceus" || baseSp bb taker == "Arceus")) || (isMask bb holder && baseSp bb holder == "Ogerpon")
+      anyGuarded bb = guarded bb user target || guarded bb target user || guarded bb user user || guarded bb target target
       -- (slice 9 base: an item taken or set also sets `pendingStaleness`)
       sameButItem a bb = (monOf bb a) {monItem = 0, monItemState = noEffectState, monVolatiles = SV.empty, monTurn = (monTurn (monOf bb a)) {mtPendingStaleness = StaleNone}}
       hasUnburden bb a = abilityId dex (monAbility (monOf bb a)) == "unburden"
@@ -1432,8 +1439,8 @@ itemMoves dex = property $ do
             else do
               sameButItem target b' === sameButItem target b
               -- (slice 8f: not while Neutralizing Gas ignores the target's ability: its onTakeItem is skipped)
-              if hasUnburden b target && not (ignoringAbility dex b target) then assert (unburdenVolatile b' target) else pure ()
-              if holdsBoosterParadox b target
+              if hasUnburden b target && not (ignoringAbility dex b target) && not (guarded b target user) then assert (unburdenVolatile b' target) else pure ()
+              if holdsBoosterParadox b target || guarded b target user
                 then itemOf b' target === itemOf b target
                 else itemOf b' target === noItem
               if itemOf b' target == noItem then monItemState (monOf b' target) === noEffectState else pure ()
@@ -1465,7 +1472,7 @@ itemMoves dex = property $ do
                 || (booster b user && isParadox b target) || (booster b target && isParadox b user)
           draws === 0
           assert ((present b' \\ present b) == [])
-          assert ((res == HitFail) == (noneToSwap || refused))
+          if anyGuarded b then pure () else assert ((res == HitFail) == (noneToSwap || refused))
           if res == HitFail
             then (itemOf b' user, itemOf b' target) === (itemOf b user, itemOf b target)
             else do
