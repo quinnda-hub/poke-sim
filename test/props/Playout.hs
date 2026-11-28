@@ -1901,7 +1901,9 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         let dbgStep = show (chose P1, chose P2, bTurn b, bTurn b', [(q, i', itemId dx (monItem x), itemId dx (monItem y), monActive x, monActive y, monHp x, monHp y, monSwitchFlag y, monForceSwitchFlag y, abilityId dx (monAbility x), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x)]) | q <- [P1, P2], (i', (x, y)) <- zip [0 :: Int ..] (zip (SV.toList (sMons (sideOf q b))) (SV.toList (sMons (sideOf q b'))))])
         let ejected = not stealing && wasOn && itemIs "ejectbutton" m0 && monItem m1 == noItem
             -- (slice 8a: a Guard Dog attacker is not forced out: its DragOut returns null, while the Red Card is still used up)
-            guardDogFoe = sHasActive (sideOf foe b) && (abilityIs "guarddog" (monOf b (Actor foe foeBefore)) || abilityIs "suctioncups" (monOf b (Actor foe foeBefore))) -- (slice 10a: Suction Cups' onDragOut is null too, abilities.ts 4693-4703)
+            -- (slice 10i: or one that took the ability in the step, from a Skill Swap the Red Card holder used before the hit: abilities.ts guarddog @onDragOut@ returns null)
+            guardDogFoe = (sHasActive (sideOf foe b) && (abilityIs "guarddog" (monOf b (Actor foe foeBefore)) || abilityIs "suctioncups" (monOf b (Actor foe foeBefore)))) -- (slice 10a: Suction Cups' onDragOut is null too, abilities.ts 4693-4703)
+              || (sHasActive (sideOf foe b') && abilityIs "guarddog" (monOf b' (activeActor foe b')))
             -- (slice 10f: Ingrain's `onDragOut` returns null (data/moves.ts 9634-9637), so a Red Card's `DragOut` does not move an attacker that holds it)
             ingrainFoe = sHasActive (sideOf foe b) && any (\(Volatile vi _) -> vi == fromEnum CIngrain) (SV.toList (monVolatiles (monOf b (Actor foe foeBefore))))
             -- A Future Sight set on the holder's slot lands in this step's Residual, and its source is the Pokemon in the user's slot then (conditions.ts 397-418), which may
