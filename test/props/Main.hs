@@ -26,7 +26,7 @@ import qualified Data.Text as T
 import Hedgehog
 import Control.Monad.Trans.Except (ExceptT (..))
 import qualified Control.Monad.Trans.Writer.Lazy as Lazy
-import Hedgehog.Internal.Property (Journal (..), Log (..), Property (..), PropertyName (..), PropertyT (..), TestT (..), runTestT, wilsonBounds)
+import Hedgehog.Internal.Property (Journal (..), Log (..), Property (..), PropertyConfig (..), PropertyName (..), PropertyT (..), TerminationCriteria (..), TestT (..), runTestT, wilsonBounds)
 import qualified Hedgehog.Gen as Gen
 import qualified Hedgehog.Main as H
 import qualified Hedgehog.Range as Range
@@ -140,8 +140,9 @@ main = do
             -- slice 10x
             , ("random playouts over the caller teams", callerPlayouts dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
-  H.defaultMain
-    [ checkSequential $ Group "engine" $ sel $
+  let
+   groups =
+    [ Group "engine" $ sel $
         [ ("random playouts keep the decision-point and state invariants", withTests (fromIntegral n) (playouts dex))
         , ("random playouts over teams heavy in self-switch moves, Rocky Helmet, Shedinja, Regenerator, Natural Cure, Eject Button, Red Card and Eject Pack keep the invariants, switch flags and mid-turn requests included",
             stat (pivotPlayouts dex))
@@ -382,7 +383,7 @@ main = do
         , ("Fusion Bolt and Fusion Flare do more damage after the other was the last successful move of the turn, and the same as ever after themselves or nothing",
             withTests (fromIntegral n) (fusionDoubles dex))
         ] ++ allCases
-    , checkSequential $ Group "arithmetic (against JavaScript semantics)" $ sel
+    , Group "arithmetic (against JavaScript semantics)" $ sel
         [ ("roundDiv is Math.round(n / d)", withTests (fromIntegral n) propRoundDiv)
         , ("boostedStat is Math.floor(stat * stage multiplier)", withTests (fromIntegral n) propBoostedStat)
         , ("a paralysed action speed is floor(boosted speed * 50 / 100)", withTests (fromIntegral n) propParalysedSpeed)
@@ -394,6 +395,12 @@ main = do
         , ("the STAB and burn modifiers are modify(value, 1.5) and modify(value, 0.5)", withTests (fromIntegral n) propDamageModifiers)
         ]
     ]
+  -- POKESIM_RECHECK="seed1 seed2 skip" with POKESIM_ONLY=name replays one failure printed as `recheckAt (Seed a b) "skip"` (a debugging aid)
+  recheckEnv <- lookupEnv "POKESIM_RECHECK"
+  case (recheckEnv, concatMap groupProperties groups) of
+    (Just r, [(_, prop)]) | [a, c, sk] <- words r -> recheckAt (Seed (read a) (read c)) (fromString sk) prop {propertyConfig = (propertyConfig prop) {propertyTerminationCriteria = NoConfidenceTermination 100000}}
+    (Just _, _) -> die "props: POKESIM_RECHECK needs \"seed1 seed2 skip\" and POKESIM_ONLY naming exactly one property"
+    _ -> H.defaultMain (map checkSequential groups)
 
 -- | A property with `cover` statements, run until they are decided. Hedgehog's 'verifiedTermination' stops at the first multiple of 100
 -- cases at which every cover's interval lies at or above its threshold (confirmed) or some cover's lies below it (refuted, and the
@@ -1225,7 +1232,9 @@ selfCostMoves dex = property $ do
                      in (100 * monHp m > 33 * monMaxHp m && monMaxHp m /= 1 && next /= stages m, hpSoul, next)
           cover 5 "Belly Drum or Clangorous Soul was tried in isolation" True
           -- (and only when the turn was played out: a foe whose incoming Pokemon a hazard knocks out asks for its replacement before the holder's move, battle.ts runAction)
-          if quiet b && quiet b' && bTurn b' > bTurn b && activeActor p b' == a && monActive m' && monHp m' > 0 && monStatus m' == StatusNone
+          -- (slice 10z: and whose ability is the one it began with: a Trace holder copies the incoming foe's ability when that foe switches in, abilities.ts trace onStart, and a copied Contrary or
+          -- Simple changes what the move does, as in 'filletAwayCost')
+          if quiet b && quiet b' && bTurn b' > bTurn b && activeActor p b' == a && monActive m' && monHp m' > 0 && monStatus m' == StatusNone && abilityId dex (monAbility m') == abilityId dex (monAbility m)
           -- (slice 10j: the Pokemon that paid is still the one in the slot)
             then
               if works
@@ -1500,7 +1509,7 @@ isolatedUse dex kit b = case request b of
                                                  , not (hardLocked m), monStatus m == StatusNone
                                                  , not (itemId dex (monItem m) `elem` ["leftovers", "blacksludge", "flameorb", "toxicorb", "stickybarb", "sitrusberry", "salacberry", "lansatberry"])
                                                  -- (confusion and infatuation may stop the move at its BeforeMove: 33% self-hit, 50% immobilised: conditions.ts 163-196, moves.ts 706-750)
-                                                 , not (any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped, CConfusion, CAttract]) (SV.toList (monVolatiles m)))
+                                                 , not (any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped, CConfusion, CAttract, CAquaRing, CIngrain {- slice 10z: their Residual heals a sixteenth of the max HP, data/moves.ts 478-482, 9626-9630 -}]) (SV.toList (monVolatiles m)))
                                                  , SV.null (sSlotConds (sideOf q b)), abilityId dex (monAbility m) /= "speedboost"
                                                  , not (any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "neutralizinggas"]) (SV.toList (sMons (sideOf foe b))))
                                                  , fWeather (bField b) == noCond, fTerrain (bField b) == noCond
@@ -1529,8 +1538,10 @@ filletAwayCost dex = property $ do
           move s v = let v' = if simple then 2 * v else v in if contrary then max (-6) (s - v') else min 6 (s + v')
           before = [boostOf st (monBoosts m) | st <- [BAtk, BSpa, BSpe]]
           after = [boostOf st (monBoosts m') | st <- [BAtk, BSpa, BSpe]]
-          raised = map (`move` 2) before
-          works = 2 * monHp m > monMaxHp m && monMaxHp m /= 1 && raised /= before
+          -- (slice 10z: a White Herb that works restores every lowered stage to 0 at the Update after the move, items.ts whiteherb onUpdate: Contrary's lowering is undone at once)
+          herb = monItem m /= noItem && itemId dex (monItem m) == "whiteherb" && not (ignoringItem dex b m)
+          raised = map (\s -> if herb then max 0 s else s) (map (`move` 2) before)
+          works = 2 * monHp m > monMaxHp m && monMaxHp m /= 1 && map (`move` 2) before /= before
           quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
       cover 5 "Fillet Away was tried in isolation" True
       -- (slice 10c, stacking: an Update berry whose trigger holds once the half is paid eats in the same step and heals or boosts, items.ts onUpdate: 'berryMayEat', as 'selfCostMoves')
@@ -1579,7 +1590,9 @@ noTargetMoves dex = property $ do
           -- (slice 10g, stacking: and the linked trapped and trapper volatiles, which go with the foe's switch-out, pokemon.ts 1548-1552 `removeLinkedVolatiles`)
           -- (slice 10i, stacking: and Truant's volatile, which its holder's BeforeMove adds when the move is attempted, abilities.ts 5191-5196: `pokemon.addVolatile('truant')`, before the no-target failure)
           let volatileIds x = [i | Volatile i st <- SV.toList (monVolatiles x), i /= fromEnum CChoiceLock, i /= fromEnum CTruant, i `notElem` map fromEnum [CTrapped, CTrapper], esDuration st == 0]
-          volatileIds m' === volatileIds m
+          -- (slice 10z: and a Glaive Rush user's volatile, which its BeforeMove removes: data/moves.ts 6676-6679 `onBeforeMove` (priority 100) `removeVolatile('glaiverush')`, before the no-target failure)
+          -- (slice 10z: and a Destiny Bond user's, which its BeforeMove removes for any move but Destiny Bond itself: moves.ts 3514-3519, and MoveAborted 3520-3522)
+          volatileIds m' === filter (`notElem` map fromEnum [CGlaiveRush, CDestinyBond]) (volatileIds m)
         else success
     _ -> success
 
@@ -1680,8 +1693,12 @@ transformCopies dex = property $ do
         assert (and [msPP ms == msMaxPP ms && msMaxPP ms == min 5 (mvPP (dxMoves dex V.! msMove ms)) && not (msDisabled ms) && not (msUsed ms) | ms <- SV.toList (monMoves m1)])
         monNoTera m1 === (bigTera && not (sTeraUsed (sideOf who b0)))
         -- the switch-out's `clearVolatile` gives back what was the user's own
-        monMoves m2 === monMoves m0
-        (monSpecies m2, monStats m2) === (monBaseSpecies m0, monBaseStoredStats m0)
+        -- (slice 10z: `this.moveSlots = this.baseMoveSlots.slice()` (pokemon.ts 1541): a slot that Mimic replaced comes back as the original one, as for the base slots above)
+        monMoves m2 === baseMoveSlotsOf m0
+        -- (slice 10z: `clearVolatile` calls `setSpecies(baseSpecies)` (pokemon.ts 1581), which computes the stats of the base species from the set (1424, `spreadModify`). The user's
+        -- `baseStoredStats` are the stats of the last species that `setSpecies` ran for without `isTransform` (1428), which a formeChange of its own (a Minior's Shields Down:
+        -- abilities.ts shieldsdown, a non-permanent one) made another one than its base species'. So a user that wears a forme gets the base species' stats from the set, and the others their `baseStoredStats`)
+        (monSpecies m2, monStats m2) === (monBaseSpecies m0, if monSpecies m0 == monBaseSpecies m0 then monBaseStoredStats m0 else snd (spreadStats (bFormat b0) dex spread (speciesData dex (monBaseSpecies m0))))
         (monTransformed m2, monNoTera m2, SV.null (monBaseMoves m2)) === (False, False, True)
 
 -- | slice 10x. Fusion Bolt and Fusion Flare (data/moves.ts 6368-6373, 6387-6392) double their power when the battle's last successful move this turn was the other of the pair:
