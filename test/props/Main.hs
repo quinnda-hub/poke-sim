@@ -83,7 +83,6 @@ main = do
             , ("Shell Armor", shellArmor dex), ("random playouts over the ability teams", abilityPlayouts dex)
             -- slice 9a
             , ("random playouts over the forme teams", formePlayouts dex), ("Disguise", disguiseDamage dex)
-
             -- slice 9b
             , ("random playouts over the sleep teams", sleepPlayouts dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")

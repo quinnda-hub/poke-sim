@@ -91,7 +91,7 @@ import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
 import Engine.Chance
-import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeNamed, hitTypeMod, ignoringAbility, isGrounded, isSemiInvulnerable, monTypes, moveTypeMod, suppressingAbility, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod)
+import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeNamed, hitTypeMod, ignoringAbility, isGrounded, isSemiInvulnerable, monTypes, suppressingAbility, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod)
 import Engine.Dex
 import Engine.Event
 import Engine.Modifier (baseMod, chainModify, modify)
