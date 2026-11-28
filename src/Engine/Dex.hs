@@ -372,7 +372,9 @@ loadDex dir = do
     abilityL <- traverse (\(k, v) -> effectFor k 7 POwn True v (abilityBodies tyOf fieldIdOf k)) abilityEntries
     itemEntries <- objectEntries itemsV
     itemL <- traverse (\(k, v) -> effectFor k 8 POwn True v (itemBodies tyOf fieldIdOf k)) itemEntries
-    speciesL <- objectEntries speciesV >>= traverse (speciesOf tix . snd)
+    -- slice 9a: a forme's @requiredItem@ must be a supported item (the gate in 'speciesOf')
+    let itemOk = \n -> any (\c -> cnId c == n && cnSupported c) itemL
+    speciesL <- objectEntries speciesV >>= traverse (speciesOf itemOk tix . snd)
     movesL <- traverse (moveOf tix condLookup (V.fromList conds) . snd) moveEntries
     struggleV <- maybe (Left "moves.json has no struggle") Right (lookup "struggle" moveEntries)
     -- Struggle's onModifyMove makes 'moveRule' reject it, so 'moveOf' gives it 'plainRule'. Its flags still apply:
@@ -648,8 +650,8 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
         _ -> False
   pure (Condition duration handlers (reject == Nothing) reject breakable ident boosts (eventBits handlers) (prefixBits handlers) cantSuppress)
 
-speciesOf :: M.Map T.Text Int -> Value -> Either String SpeciesData
-speciesOf tix v = do
+speciesOf :: (T.Text -> Bool) -> M.Map T.Text Int -> Value -> Either String SpeciesData
+speciesOf itemOk tix v = do
   ident <- field "id" v >>= asText
   ts <- field "types" v >>= asArray
   -- placeholder types of fakemon (e.g. "Bird") are not in the chart and are dropped
@@ -672,10 +674,20 @@ speciesOf tix v = do
   paradox <- case v of
     Object o | Just (Array tagVals) <- KM.lookup "tags" o -> elem "Paradox" <$> traverse asText (V.toList tagVals)
     _ -> Right False
-  -- gen-slice0.js: num > 0, not nonstandard, a base forme, not battle-only; plus Shedinja for its fixed HP
-  let supported =
+  -- slice 9a. gen-slice9a.js applies the same filter. num > 0, not nonstandard, not battle-only (a battle-only forme is not a team member: it
+  -- is reached by a forme change), plus Shedinja for its fixed HP. The slice 0 gate also dropped every non-base forme; 9a drops that clause
+  -- (docs/handlers.md, 9a findings). A forme with a @requiredItem@ is accepted only when the item is supported (Ogerpon's masks, Arceus's
+  -- plates: Arceus lists @requiredItems@, any one of which will do). One forme stays rejected for a mechanic the engine lacks:
+  let reqItems = [T.filter isAlphaNum (T.toLower n) | Object o <- [v], Just (String n) <- [KM.lookup "requiredItem" o]]
+      reqItemsAny = [T.filter isAlphaNum (T.toLower n) | Object o <- [v], Just (Array ns) <- [KM.lookup "requiredItems" o], String n <- V.toList ns]
+      itemsOk = all itemOk reqItems && (null reqItemsAny || any itemOk reqItemsAny)
+      supported =
         ident == "shedinja"
-          || (num > 0 && not (truthyField "isNonstandard" v) && not (truthyField "forme" v) && not (truthyField "battleOnly" v))
+          || (num > 0 && not (truthyField "isNonstandard" v) && not (truthyField "battleOnly" v) && itemsOk
+               -- Shaymin-Sky: its freeze (conditions.ts 92-94, @frz@ @onStart@) is a permanent forme change to Shaymin that recomputes
+               -- the stats from the set's EVs, IVs and nature (pokemon.ts 1409-1445, @setSpecies@), which the state does not hold
+               -- (a Mon keeps its computed stats only). LATENT(9a): accepted when 'Engine.Team' keeps the spread.
+               && ident /= "shayminsky")
   baseSp <- case v of
     Object o | Just (String b) <- KM.lookup "baseSpecies" o -> Right b
     _ -> Right ""

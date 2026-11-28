@@ -399,17 +399,8 @@ formeChangeTera dx a = do
   let sp = speciesData dx (monSpecies m)
       base = if T.null (spBattleOnly sp) then spId sp else spBattleOnly sp
       newId = base <> (if base == "ogerpon" then "tealtera" else "tera")
-  case (M.lookup newId (dxSpeciesIx dx), M.lookup (spAbility0 (speciesData dx (M.findWithDefault (monSpecies m) newId (dxSpeciesIx dx)))) (dxAbilityIx dx)) of
-    (Just ns, Just ab) -> do
-      let nsp = speciesData dx ns
-      modify' (modifyMon a (\x -> x {monSpecies = ns, monType1 = spType1 nsp, monType2 = spType2 nsp, monSpeed = stSpe (monStats x)}))
-      -- setAbility: singleEvent('End', oldAbility, this.abilityState, this), then the new state, then its Start
-      void (singleEvent dx EvEnd (EffectKey EffAbility (monAbility m)) (OwnMon a) Nothing Nothing RNone)
-      order <- nextEffectOrder True
-      modify' (modifyMon a (\x -> x {monAbility = ab, monAbilityState = noEffectState {esOrder = order}}))
-      void (singleEvent dx EvStart (EffectKey EffAbility ab) (OwnMon a) Nothing Nothing RNone)
-      modify' (modifyMon a (\x -> x {monBaseAbility = ab}))
-    _ -> pure ()
+  -- (slice 9a: through 'formeChange', which does what this did: species, types, speed, then `setAbility(ability0, null, null, true)`)
+  forM_ (M.lookup newId (dxSpeciesIx dx)) $ \ns -> formeChange dx a ns Nothing
 
 -- | @case 'team'@: rebuild the side's Pokemon order one action at a time. No tail.
 teamAction :: Monad m => Action -> Eng m ()
@@ -897,7 +888,10 @@ useMoveWith fmt dx user target mv = case mrTarget rule of
              -- the target's evasion stage joins the accuracy stage (battle-actions.ts 785-788)
              let staged = stagedAccuracy fmt (mvAccuracy mv) ((monBoosts um) {bsAccuracy = accStage}) ((monBoosts tm) {bsEvasion = evaStage})
              if isToxic && hasTypeNamed dx "Poison" umNow then pure True else randomChance staged 100
-         if not hits then pure False else
+         if not hits then pure False else do
+          -- slice 9a. hitStepBreakProtect (battle-actions.ts 822-845, step 5, after the accuracy step): `move.breaksProtect` (Hyperspace Fury; a
+          -- move with the `protect` flag was already blocked by the protect volatile's TryHit, so this reaches only a move that bypasses it)
+          when (mrBreaksProtect rule) (breakProtect target)
           if mrDamaging rule
             then do
               moveResult <- hitLoop fmt dx user target mv
@@ -920,6 +914,15 @@ useMoveWith fmt dx user target mv = case mrTarget rule of
     -- ID-SPECIAL: battle-actions.ts hitStepAccuracy ~797 (and hitStepInvulnerabilityEvent ~693): in gen >= 8 Toxic
     -- used by a Poison-type skips the accuracy check (`accuracy = true`), so it draws nothing
     isToxic = mrOnHit rule == [EStatus Tox] && mvId mv == "toxic"
+
+-- | @hitStepBreakProtect@ (battle-actions.ts 822-845) for the one target: @removeVolatile@ of each of banefulbunker, protect and spikyshield
+-- (burningbulwark, kingsshield, obstruct and silktrap are not supported, and none of the volatiles has an @onEnd@), and when one was there
+-- (`broke`) `delete target.volatiles['stall']` (gen >= 6). The side conditions craftyshield, matblock, quickguard and wideguard are not supported.
+breakProtect :: Monad m => Actor -> Eng m ()
+breakProtect target = modify' (modifyMon target (\m ->
+  let ids = map fromEnum [CBanefulBunker, CProtect, CSpikyShield]
+      broke = any (\(Volatile j _) -> j `elem` ids) (monVolatiles m)
+   in if broke then removeVolatile (fromEnum CStall) (foldr removeVolatile m ids) else m))
 
 -- | ESCAPE HATCH: magicbounce (slice 8f). The nested @useMove(newMove, target, { target: source })@ of Magic Bounce's @onTryHit@ and
 -- @onAllyTryHitSide@ (data/abilities.ts 2444-2447, 2454-2457): the bouncer uses the move again on the Pokemon that used it.
@@ -1494,7 +1497,9 @@ getDamage fmt dx user target mv = do
   r <- roll 0 16
   -- modifyDamage: ... runEvent('ModifyDamage', pokemon, target, move, baseDamage), then the minimum 1 and the 16-bit truncation
   -- (slice 8b: the burn's halving skips a Guts holder, `!pokemon.hasAbility('guts')`, battle-actions.ts 1874)
-  let pre = modifyDamage fmt dx um tm mv crit (hasAbility dx b user "guts") r weathered
+  -- (slice 9a: the hit's @typeMod@ is 'hitTypeMod': 0 against an intact Disguise)
+  bNow <- get
+  let pre = modifyDamage fmt dx um (hitTypeMod dx bNow target mv) mv crit (hasAbility dx b user "guts") r weathered
   dmg <- finalDamage fmt . fromRelay pre <$> runEventCrit dx crit EvModifyDamage user (Just target) (Just mv) (RInt pre)
   -- modifyDamage's STAB step (1835-1841): a Stellar user's boost marks the move in use and pushes its type onto
   -- @stellarBoostedTypes@ (never cleared: pokemon.ts 504 is the constructor). The marker is set where the state is written, the

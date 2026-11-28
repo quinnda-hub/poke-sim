@@ -139,6 +139,14 @@ abilityBodies ty wx name = case name of
   "toxicdebris" -> Just [(POwn, EvDamagingHit, BNative NToxicDebris)]
   -- embodyaspectteal: onStart (also its SwitchIn: the state is new at every switch-in, so it boosts again)
   "embodyaspectteal" -> Just [(POwn, EvStart, BNative NEmbodyAspectTeal)]
+  -- slice 9a. embodyaspectwellspring, -cornerstone, -hearthflame: the same body for their own Tera forme and stat
+  "embodyaspectwellspring" -> Just [(POwn, EvStart, BNative NEmbodyAspectWellspring)]
+  "embodyaspectcornerstone" -> Just [(POwn, EvStart, BNative NEmbodyAspectCornerstone)]
+  "embodyaspecthearthflame" -> Just [(POwn, EvStart, BNative NEmbodyAspectHearthflame)]
+  -- disguise (data/abilities.ts 969-1011): onDamage (priority 1), onCriticalHit, onEffectiveness, onUpdate
+  "disguise" ->
+    Just [ (POwn, EvDamage, BNative NDisguiseDamage), (POwn, EvCriticalHit, BNative NDisguiseCriticalHit)
+         , (POwn, EvEffectiveness, BNative NDisguiseEffectiveness), (POwn, EvUpdate, BNative NDisguiseUpdate) ]
   -- technician: onBasePower, basePower after the accumulated modifier <= 60 -> chainModify(1.5)
   "technician" -> Just [(POwn, EvBasePower, BNative NTechnician)]
   -- Slice 6c. regenerator (abilities.ts 3834): onSwitchOut heals baseMaxhp / 3 (Pokemon.heal); naturalcure (2812): onSwitchOut clears
@@ -339,6 +347,17 @@ itemBodies ty fid name = case name of
          , (POwn, EvUseItem, BNative NEjectPackUseItem), (POwn, EvUse, BNative NEjectPackUse), (POwn, EvEnd, BNative NEjectPackEnd) ]
   -- terrainextender: no handlers (the terrains' durationCallback reads the item)
   "terrainextender" -> Just []
+  -- slice 9a (data/items.ts 1177-1190 cornerstonemask, wellspringmask; earthplate, splashplate; souldew; lightball).
+  -- The plates: onBasePower `move?.type === T` -> chainModify([4915, 4096]) (the plain type check), onTakeItem (an Arceus refuses)
+  "earthplate" -> plate "Ground"
+  "splashplate" -> plate "Water"
+  -- the masks: onBasePower (the holder's own Ogerpon forme), onTakeItem (any Ogerpon holder refuses)
+  "wellspringmask" -> Just [(POwn, EvBasePower, BNative NOgerponMaskPower), (POwn, EvTakeItem, BNative NMaskTakeItem)]
+  "cornerstonemask" -> Just [(POwn, EvBasePower, BNative NOgerponMaskPower), (POwn, EvTakeItem, BNative NMaskTakeItem)]
+  -- souldew: onBasePower, a Latios or Latias user and a Psychic or Dragon move
+  "souldew" -> Just [(POwn, EvBasePower, BNative NSoulDewPower)]
+  -- lightball: onModifyAtk and onModifySpA (priority 1), a Pikachu holder -> chainModify(2)
+  "lightball" -> Just [(POwn, EvModifyAtk, BNative NLightBallModify), (POwn, EvModifySpA, BNative NLightBallModify)]
   _ -> case lookup name typeItems of
     -- onBasePower, `move.type === T` -> chainModify([4915, 4096]) (data/items.ts; each body checked against the
     -- source: the plain type check and nothing else)
@@ -351,6 +370,9 @@ itemBodies ty fid name = case name of
       i <- fid terrain
       let r = BRule (RUseItem [CTerrain [i]])
       Just [(POwn, EvStart, r), (POwn, EvTerrainChange, r)]
+    plate t = do
+      i <- ty t
+      Just [(POwn, EvBasePower, BRule (RChainModify 4915 4096 [CMoveType i])), (POwn, EvTakeItem, BNative NPlateTakeItem)]
 
 -- | Items whose only handler is the plain type check above. Excluded: souldew and the orbs (a species check),
 -- the plates and masks (onTakeItem), punchingglove, pinkbow and polkadotbow (@basePower * 1.1@), muscleband
@@ -543,6 +565,9 @@ moveBodies name = case name of
   "thief" -> Just [(POwn, EvAfterHit, BNative NThiefAfterHit)]
   -- poltergeist (13600): onTry fails against a target with no item, onTryHit only logs
   "poltergeist" -> Just [(POwn, EvTry, BNative NPoltergeistTry), (POwn, EvTryHit, BNative NLogOnly)]
+  -- slice 9a. hyperspacefury (data/moves.ts 9165-9195): onTry, only Hoopa-Unbound can use it (the self Defense drop is a plain `self.boosts`,
+  -- `breaksProtect` the hit step 'Engine.Turn.useMoveWith' runs)
+  "hyperspacefury" -> Just [(POwn, EvTry, BNative NHyperspaceFuryTry)]
   -- auroraveil (830): onTry needs snow (its condition is in 'fieldCondBodies')
   "auroraveil" -> Just [(POwn, EvTry, BNative NAuroraVeilTry)]
   -- Slice 6a. teleport (19183): onTry fails it when the side cannot switch; partingshot (13179): onHit drops Attack and Special

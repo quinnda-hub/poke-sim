@@ -19,6 +19,10 @@ module Playout
   , Counter
   , runCounter
   , stepCap
+  -- slice 9a
+  , genFormeTeams
+  , playFormes
+  , FormeSeen (..)
   ) where
 
 import Data.Bits (complement, (.&.))
@@ -1021,9 +1025,10 @@ checkBattle dx b = do
       let stellar = dxTypeNames dx V.!? monTeraType m == Just "Stellar"
           expected' = if monTerastallized m && not stellar then [monTeraType m] else expectedTypes
       if monTerastallized m && (monFainted m || roosted) then bad "terastallized and fainted, or with a Roost" else Right ()
-      -- the base ability is the set's, except in a Tera forme, where the forme change made it Embody Aspect (Teal)
+      -- the base ability is the set's, except in a Tera forme, where the forme change made it the forme's first ability, Embody Aspect of its
+      -- mask (slice 9a: the formes of the other masks, not only Teal's)
       let teraForme = spBaseSpecies sp == "Ogerpon" && spBattleOnly sp /= ""
-      if (if teraForme then abilityId dx (monBaseAbility m) == "embodyaspectteal" else monBaseAbility m == monSetAbility m)
+      if (if teraForme then abilityId dx (monBaseAbility m) == spAbility0 sp else monBaseAbility m == monSetAbility m)
         then Right () else bad "the base ability is not the set's, outside a Tera forme"
       -- the types a Stellar boost was spent on: only a Pokemon whose Tera type is Stellar has any, once its side has used its Tera,
       -- and each is a real type. They are spent while terastallized and stay when it faints, so a Pokemon with any is
@@ -1088,3 +1093,165 @@ instance MonadChance Counter where
 -- | Run, returning the result and the number of draws made.
 runCounter :: Counter a -> (a, Int)
 runCounter (Counter m) = runState m 0
+
+-- ---------------------------------------------------------------------------
+-- slice 9a
+
+-- | slice 9a: teams of one to four Pokemon weighted toward the formes of the slice and what meets them: Mimikyu with Disguise, Ogerpon in its
+-- masked formes (with its mask and a Tera type it can take), Arceus-Ground and -Water with their plates, Latios, Latias and the Pikachu formes with
+-- Soul Dew and Light Ball, Hoopa-Unbound and Hoopa with Hyperspace Fury, the Tauros-Paldea formes with Raging Bull, the moves that take items or
+-- that break protection, and the protect family. A separate generator, so that the other teams' shares are unchanged.
+genFormeTeams :: Dex -> Gen (Team, Team)
+genFormeTeams dx = (,) <$> genTeam <*> genTeam
+  where
+    species = supportedSpecies dx
+    moves = supportedMoves dx
+    abilities = supportedAbilities dx
+    items = supportedItems dx
+    ofSpecies = filter (`elem` species)
+    have = filter (`elem` moves)
+    natures = M.keys (dxNatureIx dx)
+    teraTypes = [t | t <- V.toList (dxTypeNames dx), t `notElem` ["Stellar", "???"]]
+    attackKit = have ["shadowclaw", "playrough", "earthquake", "surf", "thunderbolt", "closecombat", "knockoff", "suckerpunch", "bulletseed", "iciclespear", "rockblast"
+                     , "stoneedge", "seismictoss", "superfang", "uturn", "psychic", "dracometeor", "ivycudgel", "powerwhip", "ragingbull", "drainpunch", "willowisp", "toxic"]
+    kit = have ["knockoff", "thief", "trick", "switcheroo", "protect", "spikyshield", "banefulbunker", "endure", "substitute", "hyperspacefury", "hyperspacehole", "feint"
+               , "ivycudgel", "ragingbull", "swordsdance", "recover"]
+    pickMove = Gen.frequency [(4, Gen.element kit), (4, Gen.element attackKit), (2, Gen.element moves)]
+    -- the holders: (species, item, ability, tera types it can take)
+    holders =
+      [ (sp, it, ab, tera)
+      | (sps, it, ab, tera) <-
+          [ (["mimikyu"], "", "disguise", teraTypes)
+          , (["ogerponwellspring"], "wellspringmask", "waterabsorb", ["Water", "Grass", "Fire", "Rock", "Steel"])
+          , (["ogerponcornerstone"], "cornerstonemask", "sturdy", ["Rock", "Grass", "Water", "Fire", "Fairy"])
+          , (["ogerpon"], "", "embodyaspectteal", ["Grass", "Water", "Rock", "Fire", "Ground"])
+          , (["arceusground"], "earthplate", "noability", teraTypes)
+          , (["arceuswater"], "splashplate", "noability", teraTypes)
+          , (["latios", "latias"], "souldew", "noability", teraTypes)
+          , (["pikachu", "pikachualola", "pikachuhoenn", "pikachuworld"], "lightball", "noability", teraTypes)
+          , (["hoopaunbound", "hoopa"], "", "noability", teraTypes)
+          , (["taurospaldeacombat", "taurospaldeablaze", "taurospaldeaaqua"], "", "noability", teraTypes) ]
+      , sp <- ofSpecies sps, it `elem` items, ab `elem` abilities ]
+    genTeam = do
+      n <- Gen.int (Range.linear 1 4)
+      sets <- Gen.list (Range.singleton n) genSet
+      either (\e -> error ("genFormeTeams: parseTeam rejected a generated team: " ++ e)) pure (parseTeam dx (Array (V.fromList sets)))
+    genSet = Gen.frequency [(7, holderSet), (3, plainSet)]
+    holderSet = do
+      (sp, it, ab, teras) <- Gen.element holders
+      -- (a share of the holders lose their item or take another, so that a mask or plate is met by a foe that carries something else)
+      it' <- Gen.frequency [(8, pure it), (1, Gen.element items), (1, pure "")]
+      ms <- nub . ((case sp of
+                     "hoopaunbound" -> ["hyperspacefury"]
+                     "hoopa" -> ["hyperspacefury"]
+                     "ogerponwellspring" -> ["ivycudgel"]
+                     "ogerponcornerstone" -> ["ivycudgel"]
+                     "mimikyu" -> ["substitute"]
+                     _ -> []) ++) <$> Gen.list (Range.linear 1 4) pickMove
+      mk sp ms it' ab teras
+    plainSet = do
+      sp <- Gen.element species
+      ms <- nub <$> Gen.list (Range.linear 1 4) pickMove
+      ab <- Gen.frequency [(1, Gen.element abilities), (2, Gen.element (filter (`elem` abilities) ["disguise", "embodyaspectwellspring", "embodyaspectcornerstone", "embodyaspecthearthflame", "embodyaspectteal", "noability"]))]
+      it <- Gen.frequency [(2, Gen.element items), (1, Gen.element (filter (`elem` items) ["earthplate", "splashplate", "souldew", "lightball", "wellspringmask", "cornerstonemask", "rockyhelmet"]))]
+      mk sp ms it ab teraTypes
+    mk sp ms it ab teras = do
+      nat <- Gen.element natures
+      lvl <- Gen.frequency [(3, pure 100), (1, Gen.int (Range.linear 1 100))]
+      evs <- Gen.list (Range.singleton 6) (Gen.int (Range.linear 0 252))
+      tera <- Gen.element teras
+      pure (object
+        [ "species" .= sp, "teraType" .= tera, "moves" .= take 4 ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it
+        , "evs" .= object [K.fromText k .= v | (k, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] evs]
+        ])
+
+-- | What a slice 9a playout went through (the coverage statements of its property read it).
+data FormeSeen = FormeSeen
+  { fsBusted :: !Int
+  -- ^ a Mimikyu whose Disguise broke during a step: it was an intact Mimikyu before and is Busted after
+  , fsTera :: !Int
+  -- ^ an Ogerpon that changed to a Tera forme during a step
+  , fsMaskTaken :: !Int
+  -- ^ a mask or plate holder that kept its item through a step in which a Pokemon in play on the other side knew an item-taking move
+  , fsHyperspace :: !Int
+  -- ^ a Hoopa-Unbound whose Hyperspace Fury slot lost PP in a step
+  }
+  deriving (Eq, Show)
+
+instance Semigroup FormeSeen where
+  FormeSeen a b c d <> FormeSeen a' b' c' d' = FormeSeen (a + a') (b + b') (c + c') (d + d')
+
+instance Monoid FormeSeen where
+  mempty = FormeSeen 0 0 0 0
+
+-- | 'playChecked' with the slice 9a invariants ('formeStep') checked at every step, and what the playout went through counted.
+playFormes :: Dex -> Team -> Team -> Sample (Either String (Battle, FormeSeen))
+playFormes dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
+  where
+    go :: Int -> FormeSeen -> Battle -> Sample (Either String (Battle, FormeSeen))
+    go n seen b
+      | n > stepCap = pure (Left ("no result within " ++ show stepCap ++ " decision steps"))
+      | Left e <- checkBattle dx b = pure (Left e)
+      | otherwise = case request b of
+          Finished _ -> pure (Right (b, seen))
+          Awaiting _ a1 a2 -> do
+            cs <- pickBoth b a1 a2
+            r <- step dx b cs
+            case r of
+              Left e -> pure (Left ("step rejected legal choices " ++ show cs ++ ": " ++ show e))
+              Right b' -> case checkStep dx b b' cs >> formeStep dx b b' of
+                Left e -> pure (Left e)
+                Right d -> go (n + 1) (seen <> d) b'
+
+-- | The invariants of a step that concern formes, from Showdown's data and rules (nothing is a value taken from the engine):
+--
+-- * a Pokemon's species changes only by a forme change the slice has: an Ogerpon to its own Tera forme (@battleOnly@ is its species, or Ogerpon for
+--   Teal's) while terastallized (pokemon.ts 1449; battle-actions.ts 2010-2014), or a Mimikyu to its Busted forme (abilities.ts 1003-1005), which is
+--   permanent: a Busted Pokemon stays Busted. A fainted Ogerpon goes back to its set's forme (battle.ts 2607-2611), so a species change that is
+--   not one of these is that regression: the new species has no @battleOnly@ and is the old one's.
+-- * a Disguise break leaves the ability alone, and a Mimikyu in play that was intact before and has HP after the step with no way to be
+--   hurt but the 1/8 it pays has lost HP.
+-- * a mask or plate is never taken: a holder (Ogerpon with a mask, any Arceus with a plate) keeps its item through any step, and an Arceus
+--   never gains a plate (items.ts onTakeItem: `source.baseSpecies.baseSpecies === 'Ogerpon'`, `num === 493` of the holder or the taker).
+formeStep :: Dex -> Battle -> Battle -> Either String FormeSeen
+formeStep dx b b' = mconcat <$> mapM one [(p, i) | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1]]
+  where
+    spOf m = speciesData dx (monSpecies m)
+    isMask it = it `elem` ["wellspringmask", "cornerstonemask"]
+    isPlate it = it `elem` ["earthplate", "splashplate"]
+    itemOf m = if monItem m == noItem then "" else itemId dx (monItem m)
+    takers = ["knockoff", "thief", "trick", "switcheroo"]
+    knows m = any (\ms -> mvId (dxMoves dx V.! msMove ms) `elem` takers) (SV.toList (monMoves m))
+    one (p, i) = case (sMons (sideOf p b) SV.!? i, sMons (sideOf p b') SV.!? i) of
+      (Just m0, Just m1) -> do
+        let s0 = spOf m0
+            s1 = spOf m1
+            who = show p ++ " member " ++ show i ++ " (" ++ T.unpack (spId s0) ++ " to " ++ T.unpack (spId s1) ++ "): "
+            changed = monSpecies m0 /= monSpecies m1
+            toTera = spBaseSpecies s1 == "Ogerpon" && spBattleOnly s1 /= "" && spBattleOnly s0 == "" && monTerastallized m1
+              && spBattleOnly s1 == (if spId s0 == "ogerpon" then "ogerpon" else spId s0)
+            busted = spBattleOnly s1 == spId s0 && spBaseSpecies s1 == "Mimikyu" && spId s0 `elem` ["mimikyu", "mimikyutotem"]
+            regress = spBaseSpecies s0 == "Ogerpon" && spBattleOnly s0 /= "" && T.null (spBattleOnly s1) && monFainted m1
+              && spId s1 == (if spBattleOnly s0 == "ogerpon" then "ogerpon" else spBattleOnly s0)
+        if changed && not (toTera || busted || regress) then Left (who ++ "a species change that is no Tera forme, Disguise break or regression") else Right ()
+        if busted && abilityId dx (monAbility m1) /= abilityId dx (monAbility m0) then Left (who ++ "a Disguise break changed the ability") else Right ()
+        if T.isPrefixOf "mimikyubusted" (spId s0) && T.isPrefixOf "mimikyu" (spId s1) && not (T.isPrefixOf "mimikyubusted" (spId s1))
+          then Left (who ++ "a Busted Mimikyu is not Busted any more") else Right ()
+        let held0 = itemOf m0
+            held1 = itemOf m1
+            guarded = (isMask held0 && spBaseSpecies s0 == "Ogerpon") || (isPlate held0 && spBaseSpecies s0 == "Arceus")
+        if guarded && held1 /= held0 then Left (who ++ "a " ++ T.unpack held0 ++ " was taken or lost") else Right ()
+        -- (an Ogerpon can take a mask from a non-Ogerpon holder with Thief, Magician or Pickpocket: the mask's handler asks about the holder, so only
+        -- the plates, whose handler asks about both sides, are never gained by an Arceus)
+        if isPlate held1 && spBaseSpecies s1 == "Arceus" && held0 /= held1
+          then Left (who ++ "gained a " ++ T.unpack held1) else Right ()
+        let foeKnows = or [knows (monOf b a) | q <- [P1, P2], q /= p, sHasActive (sideOf q b), let a = activeActor q b]
+            hyper = [ () | spId s0 == "hoopaunbound", (x, y) <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1))
+                         , mvId (dxMoves dx V.! msMove x) == "hyperspacefury", msPP y < msPP x ]
+        pure FormeSeen
+          { fsBusted = fromEnum (busted && monActive m0)
+          , fsTera = fromEnum toTera
+          , fsMaskTaken = fromEnum (guarded && foeKnows && monActive m0 && held1 == held0)
+          , fsHyperspace = length hyper
+          }
+      _ -> Right mempty

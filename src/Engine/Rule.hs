@@ -192,6 +192,10 @@ data MoveRule = MoveRule
   -- slice 8f
   , mrReflectable :: !Bool
   -- ^ @flags.reflectable@ (Taunt, Encore, the hazards, Roar, ...): Magic Bounce's @onTryHit@ and @onAllyTryHitSide@ send such a move back (data/abilities.ts 2441).
+  -- slice 9a
+  , mrBreaksProtect :: !Bool
+  -- ^ @move.breaksProtect@ (Hyperspace Fury; 9d's Phantom Force and Shadow Force, Feint and Hyperspace Hole are the others): after the accuracy
+  -- check the target loses its protect volatiles and @stall@ (@hitStepBreakProtect@, battle-actions.ts 822-845).
   }
   deriving (Eq, Show)
 
@@ -238,6 +242,8 @@ plainRule = MoveRule
   , mrMustPressure = False
   -- slice 8f
   , mrReflectable = False
+  -- slice 9a
+  , mrBreaksProtect = False
   }
 
 -- | The part of the vocabulary the engine can run in the current phase (phases 1 to 3: HP effects, stat stages
@@ -319,6 +325,8 @@ ruleKeys =
   , "selfBoost", "selfSwitch", "forceSwitch"
   -- slice 7a
   , "volatileStatus"
+  -- slice 9a
+  , "breaksProtect"
   ]
 
 -- | Keys that are truthy on moves the engine accepts but cannot change the outcome, and why.
@@ -533,6 +541,8 @@ moveRule condOf ownRejected (Object o) = do
     , mrMustPressure = "mustpressure" `elem` flags
     -- slice 8f
     , mrReflectable = "reflectable" `elem` flags
+    -- slice 9a
+    , mrBreaksProtect = maybe False truthy (look "breaksProtect")
     }
   where
     -- a flag that is true or absent

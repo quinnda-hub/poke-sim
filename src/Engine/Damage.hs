@@ -22,6 +22,8 @@ module Engine.Damage
   , typeIsNamed
   , typeMod
   , moveTypeMod
+  , hitTypeMod
+  , disguiseGuards
   , baseDamage
   , modifyDamage
   , finalDamage
@@ -34,7 +36,7 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Strict as SV
 
 import Engine.Dex
-import Engine.Event (Body (..), CondId, EventId (..), HandlerSpec (..), NativeId (..), Prefix (..))
+import Engine.Event (Body (..), CondId (..), EventId (..), HandlerSpec (..), NativeId (..), Prefix (..))
 import Engine.Format (Format, trunc, truncBits)
 import Engine.Modifier (modify)
 import Engine.Rule (Hits (..), MoveRule (..), StatusId (..))
@@ -263,6 +265,31 @@ moveTypeMod dx mv m = case moveSpec mv POwn EvEffectiveness of
       NFlyingPressEffectiveness -> base + maybe 0 (\f -> case typeEffect dx t f of 1 -> 1; 2 -> -1; _ -> 0) flying
       _ -> base
 
+-- | slice 9a. The type effectiveness of a hit on the target as @getDamage@ stores it (@getMoveHitData(move).typeMod@, battle-actions.ts 1854-1857):
+-- 'moveTypeMod', except that an intact Disguise makes it 0 (@disguise.onEffectiveness@, below). Disguise is the one ability with an
+-- @Effectiveness@ handler ('moveTypeMod''s fast path is sound without running the event for it: a property exempts it), so the handler is read
+-- here. Every reader of the hit's @typeMod@ (the damage, Expert Belt, Solid Rock, Tinted Lens) goes through this.
+hitTypeMod :: Dex -> Battle -> Actor -> MoveData -> Int
+hitTypeMod dx b target mv
+  | not (mvStatus mv), disguiseGuards dx b target mv = 0
+  | otherwise = moveTypeMod dx mv (monOf b target)
+
+-- | The common guards of Disguise's @onCriticalHit@ and @onEffectiveness@ (data/abilities.ts 978-1000): the holder is an intact-species Mimikyu
+-- (@['mimikyu', 'mimikyutotem'].includes(target.species.id)@), the hit is not on its Substitute (`hitSub = target.volatiles['substitute'] &&
+-- !move.flags['bypasssub'] && !(move.infiltrates && this.gen >= 6)`), and `target.runImmunity(move)` holds (the move's @ignoreImmunity@, else
+-- no type immunity). The handler itself runs only while the ability counts: not ignored (@cantsuppress@: only a Pokemon out of play) and
+-- not suppressed by Mold Breaker (@breakable@), which 'hasAbility' and 'suppressingAbility' answer as the dispatcher does.
+disguiseGuards :: Dex -> Battle -> Actor -> MoveData -> Bool
+disguiseGuards dx b target mv =
+  -- (the cheap tests first: this runs for every damaging hit)
+  abilityId dx (monAbility m) == "disguise"
+    && spId (speciesData dx (monSpecies m)) `elem` ["mimikyu", "mimikyutotem"]
+    && hasAbility dx b target "disguise" && not (suppressingAbility dx b target)
+    && not hitSub && (mrIgnoreImmunity (mvRule mv) || not (isImmune dx b target (mvType mv)))
+  where
+    m = monOf b target
+    hitSub = any (\(Volatile i _) -> i == fromEnum CSubstitute) (monVolatiles m) && not (mrBypassSub (mvRule mv)) && not (mvInfiltrates mv)
+
 -- | @tr(tr(tr(tr(2L/5 + 2) * BP * A) / D) / 50)@.
 baseDamage :: Format -> Int -> Int -> Int -> Int -> Int
 baseDamage f level power atk def =
@@ -278,8 +305,8 @@ baseDamage f level power atk def =
 -- the base damage (`baseDamage += 2`), runs @WeatherModifyDamage@ on it (1804) and passes the result as @base1@.
 -- @roll16@ is the already drawn value of @random(16)@. @guts@ is @pokemon.hasAbility('guts')@ of the attacker (slice 8b), which the caller
 -- reads through 'hasAbility': a burned Guts holder's damage is not halved.
-modifyDamage :: Format -> Dex -> Mon -> Mon -> MoveData -> Bool -> Bool -> Int -> Int -> Int
-modifyDamage f dx attacker defender mv crit guts roll16 base1 =
+modifyDamage :: Format -> Dex -> Mon -> Int -> MoveData -> Bool -> Bool -> Int -> Int -> Int
+modifyDamage f dx attacker typeModOfHit mv crit guts roll16 base1 =
   let base2 = if crit then trunc f (base1 * 3 `quot` 2) else base1
       base3 = trunc f (trunc f (base2 * (100 - roll16)) `quot` 100)
       -- "???" never gets STAB (modifyDamage: `if (type !== '???')`); `baseDamage = this.battle.modify(baseDamage, stab)`
@@ -299,7 +326,7 @@ modifyDamage f dx attacker defender mv crit guts roll16 base1 =
         | stellarBoosts dx attacker mv = modify f base3 (if stab then 8192 else 4915)
         | stab = modify f base3 (if teraStab then 8192 else 6144)
         | otherwise = base3
-      tm = moveTypeMod dx mv defender
+      tm = typeModOfHit
       base5
         | tm > 0 = base4 * 2 ^ tm
         | tm < 0 = iterate (\x -> trunc f (x `quot` 2)) base4 !! negate tm

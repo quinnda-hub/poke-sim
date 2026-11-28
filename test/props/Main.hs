@@ -50,6 +50,10 @@ import Engine.Modifier (baseMod, chain, chainModify, finalModify, modify, modify
 import Engine.Stats (actionSpeed, boostedStat, finalSpeed, parSpe)
 import Engine.Turn (endlessBattleClause, getDamage, roundDiv, runMove, stagedAccuracy)
 import Playout
+-- slice 9a
+import Engine.Dispatch (eachEvent)
+import Engine.Dex (speciesData)
+import qualified Data.Set as Set
 
 main :: IO ()
 main = do
@@ -63,6 +67,7 @@ main = do
   movesJson <- eitherDecodeFileStrict' (dexDir </> "moves.json") >>= either die pure
   conditionsJson <- eitherDecodeFileStrict' (dexDir </> "conditions.json") >>= either die pure
   abilitiesJson <- eitherDecodeFileStrict' (dexDir </> "abilities.json") >>= either die pure
+  speciesJson <- eitherDecodeFileStrict' (dexDir </> "species.json") >>= either die pure -- slice 9a
   let n = if tier == ("fast" :: String) then 100 else 2000 :: Int
       -- the properties with `cover` thresholds on rare events decide them statistically, not at a fixed count: 'stat'.
       stat = statistical 400
@@ -75,7 +80,9 @@ main = do
             , ("Substitute", substituteCost dex), ("Magic Bounce", magicBounceHolds dex), ("Sucker Punch and Thunderclap", punchMoves dex)
             , ("damage abilities", damageAbilities dex), ("random playouts over the guard teams", guardPlayouts dex)
             , ("Magic Guard, Sturdy and Poison Heal", damageGuards dex), ("the immunity abilities", immunityAbilities dex)
-            , ("Shell Armor", shellArmor dex), ("random playouts over the ability teams", abilityPlayouts dex) ] ]
+            , ("Shell Armor", shellArmor dex), ("random playouts over the ability teams", abilityPlayouts dex)
+            -- slice 9a
+            , ("random playouts over the forme teams", formePlayouts dex), ("Disguise", disguiseDamage dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $
@@ -98,6 +105,13 @@ main = do
             withTests (fromIntegral n) (healPath dex))
         , ("Endless Battle Clause: nothing before turn 101, a tie after turn 1000, and from turn 101 it triggers exactly when every side is stale, one externally, and some side is trapped or has no live non-stale Pokemon to switch to",
             withTests (fromIntegral n) (endlessClause dex))
+        -- slice 9a
+        , ("random playouts over teams heavy in the formes (Mimikyu with Disguise, Ogerpon with its masks, Arceus with its plates, Hoopa, Latios, Pikachu) and the item and protection moves that meet them keep the invariants, the forme changes and the untakeable masks and plates included",
+            stat (formePlayouts dex))
+        , ("Disguise: a Move's damage to an intact Mimikyu deals nothing and sets busted, any other damage and any other holder is unchanged; the Update that follows busts it into its Busted forme for exactly an eighth of its HP, once",
+            stat (disguiseDamage dex))
+        , ("the species gate: a battle-only forme is not a team member, nor one whose required item is unsupported nor Shaymin-Sky, and every other forme is",
+            withTests 1 (speciesGate dex speciesJson))
         , ("every move translates to Right or Left and supported moves are executable",
             withTests 1 (translation dex movesJson))
         , ("every condition the engine runs is supported: a body for each handler the export lists",
@@ -638,7 +652,8 @@ moveEventsOnlyOfMoves dex = withTests 1 $ property $ do
       tables = [("ability", dxAbilities dex), ("item", dxItems dex), ("condition", dxConditions dex), ("field condition", dxFieldConds dex)]
   mapM_ (\(what, table) -> mapM_ (\c -> do
     footnote (what ++ " " ++ T.unpack (cnId c) ++ " listens to an event only moves run")
-    assert (null [() | (_, e, spec) <- cnHandlers c, e `elem` moveOnly, Just _ <- [hsBody spec]])) (V.toList table)) tables
+    -- (slice 9a: Disguise's @onEffectiveness@ is the one other listener: 'Engine.Damage.hitTypeMod' reads it, so the fast path is sound)
+    assert (null [() | (_, e, spec) <- cnHandlers c, e `elem` moveOnly, Just _ <- [hsBody spec], not (what == "ability" && cnId c == "disguise" && e == EvEffectiveness)])) (V.toList table)) tables
 
 -- | @LockMove@ (slice 9 base): 'getLockedMove' and 'hardLocked' skip the event for a Pokemon that holds none of 'lockVolatiles', which is exact only
 -- while no other effect the dex accepts has a @LockMove@ handler: no ability, item, field condition or move of its own, and among the conditions
@@ -1478,3 +1493,103 @@ shellArmor dex = property $ do
       if aliveShell && alivePlain then drawsShell === drawsPlain else success
       assert (lossShell <= lossPlain)
       cover 15 "the critical hit would have changed the damage" (lossShell < lossPlain)
+
+-- ---------------------------------------------------------------------------
+-- slice 9a
+
+-- | 'playouts' over 'genFormeTeams': every state and step is checked as in 'pivotPlayouts', and 'formeStep' holds at each step (a species changes only
+-- by a Tera forme change, a Disguise break or a faint's regression; a Busted Mimikyu stays Busted; a mask or plate holder keeps its item). The
+-- coverage statements fail the property if the teams stop reaching the mechanics.
+formePlayouts :: Dex -> Property
+formePlayouts dex = property $ do
+  (t1, t2) <- forAll (genFormeTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playFormes dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      cover 2 "a Disguise broke in a step" (fsBusted seen > 0)
+      cover 6 "an Ogerpon terastallized into its Tera forme" (fsTera seen > 0)
+      cover 4 "a mask or plate holder kept its item against a foe that knows an item-taking move" (fsMaskTaken seen > 0)
+      cover 3 "a Hoopa-Unbound used Hyperspace Fury" (fsHyperspace seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | Disguise (data/abilities.ts 969-1011) on the target of a damage, through 'damageMon' and the Update event, against a Pokemon of the same
+-- species with no ability:
+--
+-- * an intact Mimikyu or Mimikyu-Totem with Disguise takes nothing from a Move's damage (the result is 0) and its ability state is busted; any other
+--   effect's damage, and any other species holding Disguise, is the baseline's;
+-- * after the Update event a busted one is its Busted forme, has lost exactly an eighth of its maximum HP (rounded down; at most what it had),
+--   keeps Disguise, and a second Update changes nothing (the forme change is permanent and no longer a Mimikyu).
+disguiseDamage :: Dex -> Property
+disguiseDamage dex = property $ do
+  r <- reachedBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      spName <- forAll (Gen.frequency [(5, pure "mimikyu"), (1, pure "mimikyutotem"), (2, Gen.element (filter (`M.member` dxSpeciesIx dex) ["rotom", "pikachu", "arceus", "ogerpon"]))])
+      cause <- forAll (Gen.frequency [(5, pure (EffectKey EffMove 0)), (3, Gen.element [EffectKey EffStatus (fromEnum CBrn), EffectKey EffStatus (fromEnum CPsn), EffectKey EffRecoil 0])])
+      hpFrac <- forAll (Gen.int (Range.linear 1 100))
+      let target = activeActor who b0
+          spIx = fromMaybe 0 (M.lookup spName (dxSpeciesIx dex))
+          m0 = monOf b0 target
+          mk name = (withAbility dex name m0) {monSpecies = spIx, monHp = max 1 (monMaxHp m0 * hpFrac `quot` 100)}
+          hp0 = monHp (mk "disguise")
+      amount <- forAll (Gen.frequency [(3, Gen.int (Range.linear 1 (max 1 hp0))), (3, Gen.int (Range.linear hp0 (2 * hp0 + 1)))])
+      let start name = modifyMon target (const (mk name)) b0
+          run name = let (((res, _), b'), _) = runCounter (runStateT ((,) <$> damageMon dex target Nothing Nothing (Just cause) amount <*> pure ()) (start name))
+                      in (res, monOf b' target)
+          (resD, mD) = run "disguise"
+          (resN, mN) = run "noability"
+          intact = spName `elem` ["mimikyu", "mimikyutotem"]
+          isMove = cause == EffectKey EffMove 0
+      footnote ("species " ++ show spName ++ ", cause " ++ show cause ++ ", amount " ++ show amount ++ ", hp " ++ show hp0 ++ ": " ++ show (resD, monHp mD) ++ " against " ++ show (resN, monHp mN))
+      if intact && isMove
+        then do
+          resD === Just 0
+          monHp mD === hp0
+          esA (monAbilityState mD) === 1
+          -- the Update that follows
+          let (((), b2), _) = runCounter (runStateT (eachEvent dex EvUpdate) (modifyMon target (const mD) (start "disguise")))
+              (((), b3), _) = runCounter (runStateT (eachEvent dex EvUpdate) b2)
+              m2 = monOf b2 target
+              eighth = monMaxHp m0 `quot` 8
+              bustedId = if spName == "mimikyutotem" then "mimikyubustedtotem" else "mimikyubusted"
+          spId (speciesData dex (monSpecies m2)) === bustedId
+          monHp m2 === max 0 (hp0 - eighth)
+          abilityId dex (monAbility m2) === "disguise"
+          monOf b3 target === m2
+        else do
+          resD === resN
+          (monHp mD, monStatus mD) === (monHp mN, monStatus mN)
+          esA (monAbilityState mD) === esA (monAbilityState mN)
+      cover 10 "an intact Mimikyu met a move's damage" (intact && isMove)
+      cover 6 "an intact Mimikyu met another damage" (intact && not isMove)
+      cover 5 "another species held Disguise" (not intact)
+
+-- | The species gate ('Engine.Dex.speciesOf') against Showdown's species data, for the formes slice 9a lets in: a species with a @battleOnly@ base
+-- is not a team member, nor is one whose required item (@requiredItem@, or none of @requiredItems@) is not a supported item, nor Shaymin-Sky;
+-- every other species with @num > 0@ that is not nonstandard is, whatever its @forme@ (Rotom-Wash, Landorus-Therian, Hoopa-Unbound, ...).
+speciesGate :: Dex -> Value -> Property
+speciesGate dex speciesJson = withTests 1 $ property $ do
+  let supported = Set.fromList (supportedSpecies dex)
+      items = Set.fromList (supportedItems dex)
+      toId = T.filter (`elem` ['a' .. 'z'] ++ ['0' .. '9']) . T.toLower
+      entries = [(K.toText k, v) | Object o <- [speciesJson], (k, Object v) <- KM.toList o]
+      field k v = KM.lookup k v
+      truthy k v = case field k v of Just (Bool x) -> x; Just (String t) -> not (T.null t); Just (Number n) -> n /= 0; Just (Array _) -> True; Just (Object _) -> True; _ -> False
+      required v = [toId n | Just (String n) <- [field "requiredItem" v]]
+      requiredAny v = [toId n | Just (Array ns) <- [field "requiredItems" v], String n <- V.toList ns]
+      itemsOk v = all (`Set.member` items) (required v) && (null (requiredAny v) || any (`Set.member` items) (requiredAny v))
+      isNum v = case field "num" v of Just (Number n) -> n > 0; _ -> False
+      candidate v = isNum v && not (truthy "isNonstandard" v) && not (truthy "battleOnly" v)
+  mapM_ (\(k, v) -> do
+    footnote ("species " ++ T.unpack k)
+    if k == "shedinja" then assert (k `Set.member` supported)
+    else if candidate v && itemsOk v && k /= "shayminsky" then assert (k `Set.member` supported)
+    else assert (not (k `Set.member` supported))) entries
+  -- the formes the whitelist names are team members
+  mapM_ (\k -> assert (k `Set.member` supported))
+    ["ogerponwellspring", "ogerponcornerstone", "samurotthisui", "slowkinggalar", "landorustherian", "deoxysspeed", "weezinggalar", "tornadustherian", "hoopaunbound"
+    , "ninetalesalola", "moltresgalar", "zapdosgalar", "goodrahisui", "rotomwash"]

@@ -67,6 +67,7 @@ module Engine.Dispatch
   , clearStatus
   , resolveFaints
   , endAbilityAndItem
+  , formeChange
   , checkWin
   , win
   , applyDamage
@@ -86,7 +87,7 @@ import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
 import Engine.Chance
-import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, isGrounded, isSemiInvulnerable, monTypes, suppressingAbility, moveTypeMod, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod)
+import Engine.Damage (disguiseGuards, hasAbility, hasItemNamed, hasTypeNamed, hitTypeMod, ignoringAbility, isGrounded, isSemiInvulnerable, monTypes, suppressingAbility, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod)
 import Engine.Dex
 import Engine.Event
 import Engine.Modifier (baseMod, chainModify, modify)
@@ -1320,12 +1321,12 @@ runNative dx n c relay = do
     NExpertBelt -> do
       b <- get
       case (cMove c, cSource c) of
-        (Just mv, Just d) | moveTypeMod dx mv (monOf b d) > 0 -> chained (4915, 4096)
+        (Just mv, Just d) | hitTypeMod dx b d mv > 0 -> chained (4915, 4096) -- (slice 9a: 'hitTypeMod', 0 against an intact Disguise)
         _ -> keep
     -- filter, solidrock, prismarmor .onSourceModifyDamage(damage, source, target, move): the holder is the target
     -- (the event's source): `typeMod > 0` -> chainModify(0.75)
     NFilterLike -> case cMove c of
-      Just mv | moveTypeMod dx mv m > 0 -> chained (3, 4)
+      Just mv | hitTypeMod dx b0 holder mv > 0 -> chained (3, 4) -- (slice 9a: 'hitTypeMod')
       _ -> keep
     -- The moves' own @onBasePower@ (run by 'runEventOnEffect': the holder is the attacker, the event's target, and the
     -- source the defender, as in the move's `onBasePower(basePower, pokemon, target)`).
@@ -2038,6 +2039,73 @@ runNative dx n c relay = do
           modify' (modifyMon holder (\x -> x {monAbilityState = (monAbilityState x) {esA = 1}}))
           void (boostMon dx Nothing Nothing (Just (cKey c)) holder [(BSpe, 1)]) >> keep
       | otherwise -> keep
+    -- slice 9a. The other three Embody Aspects (data/abilities.ts 1197-1245): the same handler, for the Tera forme of their own mask
+    -- (`pokemon.baseSpecies.name === 'Ogerpon-Cornerstone-Tera'` ...) and their own stat: Cornerstone Def, Hearthflame Atk, Wellspring SpD.
+    NEmbodyAspectWellspring -> embodyAspect "ogerponwellspringtera" BSpd
+    NEmbodyAspectCornerstone -> embodyAspect "ogerponcornerstonetera" BDef
+    NEmbodyAspectHearthflame -> embodyAspect "ogerponhearthflametera" BAtk
+    -- earthplate, splashplate .onTakeItem(item, pokemon, source) (data/items.ts 1469-1476): `(source?.baseSpecies.num === 493) ||
+    -- pokemon.baseSpecies.num === 493` -> false. `pokemon` is the event's target (the holder here), `source` its source (the taker). Every Arceus
+    -- forme has num 493, so its base species name is Arceus. (An unset source is the holder itself: takeItem's default.)
+    NPlateTakeItem
+      | arceus m || maybe False (arceus . monOf b0) (cSource c) -> returning stop
+      | otherwise -> keep
+    -- wellspringmask, cornerstonemask .onTakeItem(item, source) (1180-1184): `source.baseSpecies.baseSpecies === 'Ogerpon'` -> false. The
+    -- handler's `source` is the event's target, the holder here, as for Booster Energy's.
+    -- LATENT(9h): Fling and Bug Bite on a mask, plate, Soul Dew or Light Ball (Fling's own `onTakeItem`-free path reads the item's `fling` data).
+    NMaskTakeItem
+      | spBaseSpecies (speciesData dx (monSpecies m)) == "Ogerpon" -> returning stop
+      | otherwise -> keep
+    -- wellspringmask, cornerstonemask .onBasePower(basePower, user, target, move) (1174-1179): `user.baseSpecies.name.startsWith('Ogerpon-Wellspring')`
+    -- -> chainModify([4915, 4096]). The name is the species id's (the forme and its Tera forme begin with it); no move check, so a status move
+    -- never runs the event (BasePower is a damaging move's).
+    NOgerponMaskPower -> case cKey c of
+      EffectKey EffItem ix
+        | ("ogerpon" <> T.dropEnd 4 (itemId dx ix)) `T.isPrefixOf` spId (speciesData dx (monSpecies m)) -> chained (4915, 4096)
+      _ -> keep
+    -- souldew.onBasePower(basePower, user, target, move) (1155-1161): `move && (user.baseSpecies.num === 380 || user.baseSpecies.num === 381) &&
+    -- (move.type === 'Psychic' || move.type === 'Dragon')` -> chainModify([4915, 4096]); Latias is 380, Latios 381
+    NSoulDewPower
+      | spBaseSpecies (speciesData dx (monSpecies m)) `elem` ["Latias", "Latios"]
+      , Just mv <- cMove c, typeIsNamed dx (mvType mv) "Psychic" || typeIsNamed dx (mvType mv) "Dragon" -> chained (4915, 4096)
+      | otherwise -> keep
+    -- lightball.onModifyAtk(atk, pokemon), onModifySpA (priority 1; 1207-1220): `pokemon.baseSpecies.baseSpecies === 'Pikachu'` -> chainModify(2)
+    NLightBallModify
+      | spBaseSpecies (speciesData dx (monSpecies m)) == "Pikachu" -> chained (2, 1)
+      | otherwise -> keep
+    -- disguise.onDamage(damage, target, source, effect) (data/abilities.ts 970-977, priority 1): `effect?.effectType === 'Move' &&
+    -- ['mimikyu', 'mimikyutotem'].includes(target.species.id)` -> `-activate`, `this.effectState.busted = true` (the ability state's esA, 1), return 0.
+    -- A falsy 0 ends the event ('runEventFull'), so no later Damage handler (Sturdy, Berserk, ...) sees the hit; 'damageMon' deals nothing.
+    -- LATENT(9i): Focus Sash's onDamage (full HP, damage >= HP) is another Damage handler of the same hit: its order against this one is items.ts's
+    -- (read it in 9i). Weakness Policy's `typeMod > 0` reads 'hitTypeMod' (0 against an intact Disguise).
+    -- LATENT(9c): Skill Swap and Worry Seed cannot change Disguise (`failskillswap`, `cantsuppress`).
+    NDisguiseDamage -> case cEffect c of
+      Just (EffectKey EffMove _) | mimikyu m -> do
+        setState c (\st -> st {esA = 1})
+        returning (Replace (RInt 0))
+      _ -> keep
+    -- disguise.onCriticalHit(target, source, move) (978-989): returns false (no critical hit) for an intact Mimikyu, unless the hit is on a
+    -- Substitute or `target.runImmunity(move)` fails ('disguiseGuards'). It runs after the crit roll's draw (getDamage 1704-1706).
+    NDisguiseCriticalHit -> case cMove c of
+      Just mv | disguiseGuards dx b0 holder mv -> returning stop
+      _ -> keep
+    -- disguise.onEffectiveness: read by 'Engine.Damage.hitTypeMod' (the type chart is a pure function, so the event is not run); no
+    -- handler runs for it ('moveTypeMod' needs no listener list).
+    NDisguiseEffectiveness -> keep
+    -- disguise.onUpdate(pokemon) (1001-1008): `['mimikyu', 'mimikyutotem'].includes(pokemon.species.id) && this.effectState.busted` ->
+    -- `pokemon.formeChange(speciesid, this.effect, true)` (Mimikyu-Busted, or Mimikyu-Busted-Totem), then `this.damage(pokemon.baseMaxhp / 8,
+    -- pokemon, pokemon, species)`. The forme change is permanent and, for Disguise, leaves the ability alone (pokemon.ts 1495); the damage's
+    -- effect is the species, which is no Move, Ability or Status ('damageMon' with no cause). The Damage event runs for it (Mimikyu's
+    -- other abilities, were it to have them, would see it).
+    NDisguiseUpdate
+      | mimikyu m, esA (monAbilityState m) == 1 -> do
+          let bustedId = if spId (speciesData dx (monSpecies m)) == "mimikyutotem" then "mimikyubustedtotem" else "mimikyubusted"
+          forM_ (M.lookup bustedId (dxSpeciesIx dx)) $ \ns -> do
+            formeChange dx holder ns (Just (cKey c))
+            void (damageMon dx holder (Just holder) Nothing Nothing (monMaxHp m `quot` 8))
+          keep
+      | otherwise -> keep
+    NHyperspaceFuryTry -> keep
     -- slice 8a. The boost abilities. Each `this.boost(...)` of a handler runs inside an event, so Showdown fills the arguments it leaves
     -- null from `this.event` (battle.ts 2044-2048): the target and source of the running event, and the effect, which is the
     -- running ability (`this.effect`). The handler's own call passes them explicitly except where noted.
@@ -2169,7 +2237,7 @@ runNative dx n c relay = do
     NTintedLens -> do
       b <- get
       case (cMove c, cSource c) of
-        (Just mv, Just d) | moveTypeMod dx mv (monOf b d) < 0 -> chained (2, 1)
+        (Just mv, Just d) | hitTypeMod dx b d mv < 0 -> chained (2, 1) -- (slice 9a: 'hitTypeMod')
         _ -> keep
     -- sniper.onModifyDamage: `target.getMoveHitData(move).crit` -> chainModify(1.5); the crit of this hit is the event's 'cCrit'
     NSniper
@@ -2554,6 +2622,20 @@ runNative dx n c relay = do
     chained nd = do
       fmt <- gets bFormat
       pure (Res Keep (chainModify fmt (cMod c) nd))
+    -- slice 9a. embodyaspect*.onStart(pokemon): `pokemon.baseSpecies.name === '<forme>-Tera' && pokemon.terastallized && !this.effectState.embodied`
+    -- -> `embodied = true` (the ability state's esA, 1), `this.boost({stat: 1}, pokemon)`. baseSpecies is the species: only a Tera forme change
+    -- (permanent) differs from it, and a fainted one is back to the set's forme
+    embodyAspect sid stat = do
+      b <- get
+      let hm = monOf b (cHolder c)
+      if spId (speciesData dx (monSpecies hm)) == sid && monTerastallized hm && esA (monAbilityState hm) /= 1
+        then do
+          modify' (modifyMon (cHolder c) (\x -> x {monAbilityState = (monAbilityState x) {esA = 1}}))
+          void (boostMon dx Nothing Nothing (Just (cKey c)) (cHolder c) [(stat, 1)])
+          pure (Res Keep (cMod c))
+        else pure (Res Keep (cMod c))
+    arceus x = spBaseSpecies (speciesData dx (monSpecies x)) == "Arceus"
+    mimikyu x = spId (speciesData dx (monSpecies x)) `elem` ["mimikyu", "mimikyutotem"]
     disableStatus ms =
       let mv = moveData dx (msMove ms)
        in if mvStatus mv && mvId mv /= "mefirst" then ms {msDisabled = True} else ms
@@ -2663,10 +2745,19 @@ singleMoveEvent dx ev user target mv = case moveSpec mv POwn ev >>= hsBody of
       -- terrainpulse onModifyMove: `this.field.terrain && pokemon.isGrounded()` -> move.basePower *= 2
       NTerrainPulseModifyMove | fTerrain (bField b) /= noCond, isGrounded dx b user -> mv {mvPower = mvPower mv * 2}
       -- ivycudgel onModifyType: Ogerpon-Wellspring, -Hearthflame and -Cornerstone (and their Tera forms) change the type.
-      -- LATENT: those forms are not species here (the engine has base formes only), so the type never changes.
+      -- (slice 9a: the formes are species now. `switch (pokemon.species.name)`: the species' own name, so an Ogerpon in its Tera forme
+      -- is the Tera forme's species, and Ogerpon and its Teal Tera forme keep Grass)
+      NIvyCudgelType -> byForme b [("ogerponwellspring", "Water"), ("ogerponwellspringtera", "Water"), ("ogerponhearthflame", "Fire")
+                                , ("ogerponhearthflametera", "Fire"), ("ogerponcornerstone", "Rock"), ("ogerponcornerstonetera", "Rock")]
+      -- slice 9a. ragingbull onModifyType (data/moves.ts 14654-14666): `switch (pokemon.species.name)` Tauros-Paldea-Combat Fighting, -Blaze Fire, -Aqua Water
+      NRagingBullType -> byForme b [("taurospaldeacombat", "Fighting"), ("taurospaldeablaze", "Fire"), ("taurospaldeaaqua", "Water")]
       -- expandingforce onModifyMove: under Psychic Terrain with a grounded user `move.target = 'allAdjacentFoes'`, which
       -- in singles is the one foe it already hits (no spread, so no spread modifier; the target is re-picked as the same foe).
       _ -> mv
+    -- the move's type by the user's species id (slice 9a)
+    byForme b table = case (lookup (spId (speciesData dx (monSpecies (monOf b user)))) table >>= typeIdNamed dx) of
+      Just ty -> mv {mvType = ty}
+      Nothing -> mv
     weatherTypes =
       [ (["sunnyday", "desolateland"], "Fire"), (["raindance", "primordialsea"], "Water")
       , (["sandstorm"], "Rock"), (["hail", "snowscape"], "Ice") ] :: [([T.Text], T.Text)]
@@ -2905,6 +2996,10 @@ moveTry dx user target mv = case moveSpec mv POwn EvTry >>= hsBody of
     _ -> False)
   -- poltergeist.onTry(source, target): `return !!target.item`
   Just (BNative NPoltergeistTry) -> gets (\b -> monItem (monOf b target) /= noItem)
+  -- slice 9a. hyperspacefury.onTry(source) (data/moves.ts 9172-9186): `source.species.name === 'Hoopa-Unbound'` returns (the move goes on);
+  -- every other user fails it with `-fail` (Hoopa, with `[forme]`) and null: a falsy result that is not NOT_FAIL, so no `moveThisTurnResult`
+  -- null (the move result is false, as for Poltergeist)
+  Just (BNative NHyperspaceFuryTry) -> gets (\b -> spId (speciesData dx (monSpecies (monOf b user))) == "hoopaunbound")
   _ -> pure True
 
 -- | @singleEvent('PrepareHit', move, {}, targets[0], pokemon, move)@ (battle-actions.ts 657) of a move on the user, whose handler can
@@ -3231,6 +3326,42 @@ endAbilityAndItem dx a = do
   m <- gets (`monOf` a)
   void (singleEvent dx EvEnd (EffectKey EffAbility (monAbility m)) (OwnMon a) Nothing Nothing RNone)
   when (monItem m /= noItem) (void (singleEvent dx EvEnd (EffectKey EffItem (monItem m)) (OwnMon a) Nothing Nothing RNone))
+
+-- | @pokemon.formeChange(species, source, true)@ (pokemon.ts 1449-1518) for a permanent change, the one engine path for every forme change
+-- (slice 9a; Ogerpon's Tera forme and Disguise's bust). @source@ is the effect that causes it, 'Nothing' for the Tera forme (battle-actions.ts 2010-2014).
+--
+-- 1. @setSpecies@ (1409-1445): the species, @setType(species.types, true)@, the stats from the new base stats and the set, and
+--    `this.speed = this.storedStats.spe`. LATENT(9a): the stats are not recomputed, because the state keeps no EVs, IVs or nature, and every forme
+--    changed to here (an Ogerpon Tera forme, Mimikyu-Busted) has its species' own base stats (Shaymin-Sky, whose freeze changes them, is not
+--    accepted). The Pokemon's speed is read from the stats that are there. @runEvent('ModifySpecies')@ has no listener.
+-- 2. `isPermanent`: @baseSpecies = rawSpecies@ ('monSpecies' is both: the engine has no change that is not permanent), a @detailschange@ log,
+--    @updateMaxHp()@ (no change for the same base HP), and the @formeRegression@ flag of a Tera forme (@source@ null), which 'regressForme' reads
+--    from the species (a battle-only Ogerpon forme).
+-- 3. `isPermanent && (!source || !['disguise', 'iceface'].includes(source.id))`: the new species' first ability replaces the ability through
+--    @setAbility(ability, null, null, true)@ (pokemon.ts 1930-1968, the forme-change form): nothing for a Pokemon with no HP, the old ability's
+--    @End@, a fresh state (the next effect order), the new ability's @Start@; then @baseAbility@ is that ability. Disguise's own change keeps the
+--    ability, and a Tera forme change (no source) leaves an ability with the @cantsuppress@ flag (1509: Disguise), though @baseAbility@ still becomes the new one.
+-- LATENT(9c): 9c's @setAbility@ (Skill Swap, Worry Seed) is the general one; this is its @isFromFormeChange@ case.
+formeChange :: MonadChance m => Dex -> Actor -> Int -> Maybe EffectKey -> Eng m ()
+formeChange dx a ns source = do
+  m <- gets (`monOf` a)
+  let nsp = speciesData dx ns
+      -- `source || !this.getAbility().flags['cantsuppress']` (1509): the Tera forme (no source) does not override a permanent ability (Disguise)
+      keepsAbility = case source of
+        Just (EffectKey EffAbility i) -> abilityId dx i `elem` ["disguise", "iceface"]
+        Nothing -> False
+        _ -> False
+      keepsPermanent = isNothing source && maybe False cnCantSuppress (effectOf dx (EffectKey EffAbility (monAbility m)))
+  modify' (modifyMon a (\x -> x {monSpecies = ns, monType1 = spType1 nsp, monType2 = spType2 nsp, monSpeed = stSpe (monStats x)}))
+  unless keepsAbility $ forM_ (M.lookup (spAbility0 nsp) (dxAbilityIx dx)) $ \ab -> do
+    when (monHp m > 0 && not keepsPermanent) $ do
+      void (singleEvent dx EvEnd (EffectKey EffAbility (monAbility m)) (OwnMon a) Nothing Nothing RNone)
+      b <- get
+      let (order, b') = takeEffectOrder b
+      modify' (const b')
+      modify' (modifyMon a (\x -> x {monAbility = ab, monAbilityState = noEffectState {esOrder = order}}))
+      void (singleEvent dx EvStart (EffectKey EffAbility ab) (OwnMon a) Nothing Nothing RNone)
+    modify' (modifyMon a (\x -> x {monBaseAbility = ab}))
 
 -- | @battle.heal@ + @Pokemon.heal@: restore up to max HP; nothing for 0, or at full HP, or when fainted.
 healMon :: Actor -> Int -> Battle -> Battle
