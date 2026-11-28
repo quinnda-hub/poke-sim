@@ -3045,7 +3045,58 @@ effect, and Fling, Bug Bite and Recycle against every 9i item through the table)
 
 ### 9i findings
 
-(9i writes this.)
+**What it adds.** The 14 items of the 9i row: Air Balloon, Focus Sash, Loaded Dice, Covert Cloak, Weakness Policy, Mental Herb, Mirror Herb, Throat
+Spray, Wide Lens, Scope Lens, Sticky Barb, Clear Amulet, Punching Glove and the Metronome item. `whitelist-report` lists 20 unsupported items, down from
+34; the 20 are 9a's and 9h's. Bodies are in `Engine.Effects.itemBodies` (`-- slice 9i`) and `Engine.Dispatch.runNative`. Two bodies are reused:
+Covert Cloak is Shield Dust's `onModifySecondaries`, Clear Amulet is Clear Body's `onTryBoost`.
+
+**Events added at their call sites.** `ModifyAccuracy` (`hitStepAccuracy`, battle-actions.ts 779) for Wide Lens: it runs for every target move that
+reaches accuracy, with the hidden `true` for a move that never misses. `TryMove` (`useMoveInner`, 555-559) for the Metronome volatile: after the
+Pressure PP, before the hit steps. Two existing events got a call site. `Hit` (`runMoveEffects`, 1340-1342): Sticky Barb's `onHit` runs after the
+move's own `onHit` for a damaging hit. `AfterMoveSecondarySelf` now also runs after a status move (and a side or field move) that did something
+(`useMoveInner` 609-613). It used to run for damaging moves only, because Life Orb and Magician return for a Status move. Throat Spray acts on
+Metal Sound, Roar, Parting Shot and Howl, so it needs the call. `TryMove`, `Hit` on a status move and `ModifyAccuracy` on a move on the user are
+not run where no handler could act (comments say where).
+
+**State.** One new volatile id, `CMetronome`: the item's `onStart` adds the `metronome` volatile, whose state is `numConsecutive` (`esA`) and `lastMove`
+(`esB`: a dex move index, -1 for `''`, -2 for Struggle). The design's State table put these in the item state; Showdown keeps them in the volatile
+(items.ts, the item's `condition` block), and record.js's snapshot lists volatiles by name, so the volatile must exist. Mirror Herb's `boosts`
+table is packed into the item state's two integers (`mirrorPack`, `mirrorBoostsOf`): `esB` is -1 for no table, else the count (bits 0-2) and the
+stat indices in insertion order (3 bits each); `esA` holds each total in 6 bits. A property checks the round trip, and `checkBattle` that every
+Mirror Herb in play holds a table that decodes.
+
+**Things that surprised me.**
+- Air Balloon's pop does not call `useItem`: no `UseItem` event, no `lastItem`, no `usedItemThisTurn`, no boost. It runs `AfterUseItem` (Unburden).
+- Showdown's `isGrounded` ends with `item !== 'airballoon'`, after the Flying and Levitate returns. `Engine.Damage.isGrounded` reads it, so every
+  site that asks (the hazards, the terrains, Earthquake's halving, Ground immunity) sees it.
+- Focus Sash (priority -40) comes after Sturdy (-30) and Endure (-10): a holder with Sturdy never uses the sash at full HP. Its `effect?.effectType
+  === 'Move'` test excludes confusion, residual and recoil damage.
+- Loaded Dice makes a second draw: for a [2, 5] move that rolled 2 or 3 hits, `5 - random(2)` (battle-actions.ts 934-936), after the sample.
+- The bounced use of Magic Bounce is the holder's own use: its `TryMove` and `AfterMoveSecondarySelf` run, so a Metronome volatile or a Throat Spray
+  on the holder changes. The Magic Bounce property excludes those two holders (comment at the property).
+- The Metronome item's `onTryMove` reads `moveLastTurnResult` (base) and `pokemon.volatiles['twoturnmove']` (9d: read by id).
+
+**Not modelled, left as `LATENT`.** `LATENT(9f)`: Loaded Dice's `multiaccuracy` deletion and the `targetHits === 10` case (Population Bomb). `LATENT(9a)`,
+`(9b)`, `(9f)`: Focus Sash against Disguise, confusion damage and multi-hit moves. `LATENT(9d)`: Phantom Force against Air Balloon, and the Metronome's
+`twoturnmove` branch. `LATENT(9c)`: Throat Chop against Throat Spray, Heal Block's End in Mental Herb. `LATENT(9b)`: Attract's End in Mental Herb, and
+`move.callsMove` (Sleep Talk) in the Metronome's `onTryMove`. `LATENT(9g)`: the boost moves against Weakness Policy and Mirror Herb. `LATENT(9h)`:
+`useItem` sets `lastItem` (Recycle), and Fling, Bug Bite and Recycle meet every new item. Klutz, Embargo and Magic Room (`ignoringItem`) are not on the
+whitelist. `Gravity`'s clause in Air Balloon's `onStart` and `isGrounded` is not modelled (Gravity is rejected).
+
+**Properties.** `itemPlayouts` (random playouts over `genItemTeams`, with the invariants of `checkBattle` and `checkStep`, no item ever created, and
+covers on the events); `mirrorTable` (the packed table reads back what was packed). `checkBattle` gained `itemRules`: an Air Balloon holder in play is
+never grounded, a Mirror Herb's state decodes to distinct positive totals, and a Metronome holder in play has its volatile. The covers are one on
+the items used up together (11%, threshold 4), and three on the commonest items (rates 4 to 5%, 2%; thresholds 1.5, 1.5, 0.5). Two existing properties
+changed: `moveEventsOnlyOfMoves` no longer lists `AfterSubDamage` (Air Balloon listens), and the Magic Bounce property skips a Throat Spray or
+Metronome holder (above).
+
+**The set.** `slice9i`, 1200 traces from `tools/oracle/gen-slice9i.js`: a quarter plain random play with the items sprinkled on the sets, the rest scripted
+openings of 13 kinds (balloon, sash, dice, cloak, policy, throat, mental, mirror, lens, barb, amulet, glove, metronome). Every new item is on a team. The
+generator's tally (observation of Showdown's own methods) has no counter at zero.
+
+**Found, not mine.** A property failure that predates this phase and is in `slice9-base`: `pivotPlayouts` can end a playout with "a faint queue at a
+decision point" (a Pokemon fainted by Stealth Rock on a switch-in that a pivot or a drag caused; one reproduction: Farigiraf and Crawdaunt against three
+Abomasnow with Teleport, Roar, U-turn, Eject Button and Red Card, seed 4848114412711053395). It fails the same on the base, so it is the base's.
 
 ### 9j findings
 

@@ -251,6 +251,9 @@ data MoveRule = MoveRule
   , mrMindBlownRecoil :: !Bool
   -- ^ @move.mindBlownRecoil@ (Steel Beam): @applyRecoilDamage@ takes @round(maxhp / 2)@ after the hits (battle-actions.ts 1442).
   , mrSelfDestruct :: !SelfDestruct
+  -- slice 9i
+  , mrPunch :: !Bool
+  -- ^ @flags.punch@: Punching Glove's @onBasePower@ and @onModifyMove@ (data/items.ts). Iron Fist, the other reader, is not accepted.
   }
   deriving (Eq, Show)
 
@@ -316,6 +319,8 @@ plainRule = MoveRule
   , mrCrashDamage = False
   , mrMindBlownRecoil = False
   , mrSelfDestruct = NoSelfDestruct
+  -- slice 9i
+  , mrPunch = False
   }
 
 -- | The part of the vocabulary the engine can run in the current phase (phases 1 to 3: HP effects, stat stages
@@ -688,6 +693,8 @@ moveRule condOf ownRejected (Object o) = do
     , mrCrashDamage = maybe False truthy (look "hasCrashDamage")
     , mrMindBlownRecoil = maybe False truthy (look "mindBlownRecoil")
     , mrSelfDestruct = selfDestruct
+    -- slice 9i
+    , mrPunch = "punch" `elem` flags
     }
   where
     -- a flag that is true or absent
@@ -752,6 +759,7 @@ checkFlag f
   | f == "heal" = Right () -- translated: 'mrHeal' (slice 9c)
   | f == "futuremove" = Right () -- translated: 'mrFutureMove' (slice 9e)
   | f == "cantusetwice" = Right () -- translated: 'mrCantUseTwice' (slice 9g)
+  | f == "punch" = Right () -- translated: 'mrPunch' (slice 9i), ahead of the 'inertFlags' entry of the same name
   | Just _ <- lookup f inertFlags = Right ()
   | otherwise = Left ("not modelled: flag " <> f)
 

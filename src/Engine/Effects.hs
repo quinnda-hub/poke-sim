@@ -383,6 +383,37 @@ itemBodies ty fid name = case name of
   -- custapberry: onFractionalPriority (priority -2), onEat empty; quickclaw: onFractionalPriority (priority -2)
   "custapberry" -> Just [(POwn, EvFractionalPriority, BNative NCustapFractionalPriority), (POwn, EvEat, BNative NLogOnly)]
   "quickclaw" -> Just [(POwn, EvFractionalPriority, BNative NQuickClawFractionalPriority)]
+  -- slice 9i (data/items.ts)
+  -- airballoon: onStart logs (the switch-in; no state), onDamagingHit and onAfterSubDamage pop it; airborneness is Pokemon#isGrounded
+  "airballoon" ->
+    Just [ (POwn, EvStart, BNative NLogOnly), (POwn, EvDamagingHit, BNative NAirBalloonDamagingHit)
+         , (POwn, EvAfterSubDamage, BNative NAirBalloonDamagingHit) ]
+  -- focussash: onDamage (priority -40, from the export)
+  "focussash" -> Just [(POwn, EvDamage, BNative NFocusSash)]
+  -- loadeddice: onModifyMove deletes multiaccuracy; the hit count is in hitStepMoveHitLoop ('Engine.Turn.hitLoop')
+  "loadeddice" -> Just [(POwn, EvModifyMove, BNative NLoadedDiceModifyMove)]
+  -- covertcloak: onModifySecondaries, `secondaries.filter(effect => !!effect.self)`: Shield Dust's body
+  "covertcloak" -> Just [(POwn, EvModifySecondaries, BNative NShieldDustModifySecondaries)]
+  "weaknesspolicy" -> Just [(POwn, EvDamagingHit, BNative NWeaknessPolicy)]
+  "mentalherb" -> Just [(POwn, EvUpdate, BNative NMentalHerbUpdate)]
+  -- mirrorherb (items.ts 4168): onFoeAfterBoost, onAnySwitchIn (priority -3), onAnyAfterMove, onAnyAfterTerastallization,
+  -- onResidual (order 29), onUse, onEnd; onAnyAfterMega never fires in Gen 9 and its handler is dropped by 'Engine.Dex'
+  "mirrorherb" ->
+    Just [ (PFoe, EvAfterBoost, BNative NMirrorHerbFoeAfterBoost), (PAny, EvSwitchIn, BNative NMirrorHerbTrigger)
+         , (PAny, EvAfterMove, BNative NMirrorHerbTrigger), (PAny, EvAfterTerastallization, BNative NMirrorHerbTrigger)
+         , (POwn, EvResidual, BNative NMirrorHerbTrigger), (POwn, EvUse, BNative NMirrorHerbUse), (POwn, EvEnd, BNative NMirrorHerbEnd) ]
+  "throatspray" -> Just [(POwn, EvAfterMoveSecondarySelf, BNative NThroatSpray)]
+  -- widelens: onSourceModifyAccuracy (priority -2); scopelens: onModifyCritRatio
+  "widelens" -> Just [(PSource, EvModifyAccuracy, BNative NWideLens)]
+  "scopelens" -> Just [(POwn, EvModifyCritRatio, BNative NScopeLens)]
+  -- stickybarb: onResidual (order 28, subOrder 3), onHit
+  "stickybarb" -> Just [(POwn, EvResidual, BNative NStickyBarbResidual), (POwn, EvHit, BNative NStickyBarbHit)]
+  -- clearamulet: onTryBoost (priority 1), the body of Clear Body
+  "clearamulet" -> Just [(POwn, EvTryBoost, BNative NClearBodyTryBoost)]
+  -- punchingglove: onBasePower (priority 23), onModifyMove (priority 1)
+  "punchingglove" -> Just [(POwn, EvBasePower, BNative NPunchingGloveBasePower), (POwn, EvModifyMove, BNative NPunchingGloveModifyMove)]
+  -- metronome: onStart adds the volatile whose bodies are 'Engine.Event.nativeBody' CMetronome's
+  "metronome" -> Just [(POwn, EvStart, BNative NMetronomeItemStart)]
   _ -> case lookup name typeItems of
     -- onBasePower, `move.type === T` -> chainModify([4915, 4096]) (data/items.ts; each body checked against the
     -- source: the plain type check and nothing else)

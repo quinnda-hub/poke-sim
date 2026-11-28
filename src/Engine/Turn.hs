@@ -868,7 +868,7 @@ useMovePressure fmt dx fromPPless user target mv = do
         slotOf = SV.findIndex (\ms -> mvId (moveData dx (msMove ms)) == payer) (monMoves (monOf b user))
     when (extraPP > 0) $ forM_ slotOf $ \i ->
       modify' (modifyMon user (\m -> m {monMoves = SV.imap (\j x -> if j == i && msPP x > 0 then x {msPP = max 0 (msPP x - extraPP)} else x) (monMoves m)}))
-  -- slice 9d. battle-actions.ts 539-546: `singleEvent('TryMove', move, null, pokemon, target, move)` then `runEvent('TryMove', pokemon, target, move)`, after
+  -- slice 9d. battle-actions.ts 539-546: `singleEvent('TryMove', move, null, pokemon, target, move)` (553) then `runEvent('TryMove', pokemon, target, move)` (555), after (slice 9i: its Metronome item's volatile listens to the runEvent, 'moveTryMove')
   -- the Pressure PP and before the target checks and the hit steps (a charge move charges against a target that has fainted). A falsy result is
   -- the use's result and ends it: `return tryMoveResult`, where `useMove` then writes `moveThisTurnResult = null` (null: the charge turn)
   tried <- moveTryMove dx user target mv
@@ -947,13 +947,13 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
     -- on one (a Protect user holds no protect volatile when it moves, and only the volatile's own TryHit would). Dancer, Instruct and
     -- the like, which let a Pokemon move twice in a turn, are not supported.
     -- (trySpreadMoveHit's first return, `if (!hitResult) return hitResult === NOT_FAIL` (battle-actions.ts 664): false, and no null)
-    if ran then statusMove dx user user mv else pure False
+    if ran then afterSecondarySelf user user (statusMove dx user user mv) else pure False
   -- getMoveTargets (pokemon.ts 812): foeSide -> the foes (fainted ones too), allySide -> the allies and the user,
   -- all -> both, and tryMoveHit takes targets[0]: the foe for foeSide, the user for allySide and all
-  TargetFoeSide -> sideMove dx user target mv
-  TargetAllySide -> sideMove dx user user mv
-  TargetAllyTeam -> sideMove dx user user mv -- slice 9c: tryMoveHit (battle-actions.ts 573: `allyTeam` goes through it as `allySide` does)
-  TargetAll -> sideMove dx user user mv
+  TargetFoeSide -> afterSecondarySelf user target (sideMove dx user target mv)
+  TargetAllySide -> afterSecondarySelf user user (sideMove dx user user mv)
+  TargetAllyTeam -> afterSecondarySelf user user (sideMove dx user user mv) -- slice 9c: tryMoveHit (battle-actions.ts 573: `allyTeam` goes through it as `allySide` does)
+  TargetAll -> afterSecondarySelf user user (sideMove dx user user mv)
   TargetFoe -> do
     b <- get
     let tm = monOf b target
@@ -1010,6 +1010,11 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
          -- hitStepAccuracy
          -- (the user as it is now: Libero and Protean's PrepareHit may have changed its types, which Toxic's check reads)
          umNow <- gets (`monOf` user)
+         -- slice 9i. hitStepAccuracy (battle-actions.ts 779): `accuracy = runEvent('ModifyAccuracy', target, pokemon, move, accuracy)`, before the stage
+         -- step: Wide Lens's onSourceModifyAccuracy. A move that never misses carries the hidden `true`, which a handler leaves alone.
+         -- LATENT: the event is not run for a move on the user (the hit steps of 'TargetSelf' are skipped) nor for an OHKO move (not accepted).
+         accRelay <- runEvent dx EvModifyAccuracy target (Just user) (Just mv) (if mvAccuracy mv == neverMisses then RBool True else RInt (mvAccuracy mv))
+         let acc0 = case accRelay of RInt a -> a; _ -> mvAccuracy mv
          hits <- if mvAccuracy mv == neverMisses then pure True
            else do
              -- slice 8b. `accuracy !== true` (battle-actions.ts 779-791): the user's @ModifyBoost@ event, then (`if (!move.ignoreEvasion)`) the
@@ -1018,7 +1023,7 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
              accStage <- modifyBoost dx user BAccuracy (bsAccuracy (monBoosts um))
              evaStage <- if mrIgnoreEvasion rule || mvIgnoreEvasion mv then pure 0 else modifyBoost dx target BEvasion (bsEvasion (monBoosts tm))
              -- the target's evasion stage joins the accuracy stage (battle-actions.ts 785-788)
-             let staged = stagedAccuracy fmt (mvAccuracy mv) ((monBoosts um) {bsAccuracy = accStage}) ((monBoosts tm) {bsEvasion = evaStage})
+             let staged = stagedAccuracy fmt acc0 ((monBoosts um) {bsAccuracy = accStage}) ((monBoosts tm) {bsEvasion = evaStage})
              if isToxic && hasTypeNamed dx "Poison" umNow then pure True else randomChance staged 100
          if not hits then pure False else do
           -- slice 9a. hitStepBreakProtect (battle-actions.ts 822-845, step 5, after the accuracy step): `move.breaksProtect` (Hyperspace Fury; a
@@ -1042,9 +1047,16 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
               -- `futuremove.onEnd` makes the Life Orb call itself, 'Engine.Dispatch.futureMoveEnd'; the flag also guards `!move.flags['futuremove']` of 604)
               when (moveResult && not (mrFutureMove rule)) (void (runEvent dx EvAfterMoveSecondarySelf user (Just target) (Just mv) RNone))
               pure moveResult
-            else statusMove dx user target mv
+            else afterSecondarySelf user target (statusMove dx user target mv)
   where
     rule = mvRule mv
+    -- slice 9i. useMoveInner (battle-actions.ts 609-613): a status move that did something runs `runEvent('AfterMoveSecondarySelf', pokemon,
+    -- target, move)` as a damaging one does (below, in the damaging branch). Life Orb and Magician return for a Status move; Throat Spray acts
+    -- on a sound one (Metal Sound, Roar, Parting Shot, Howl). The move result is `moveResult`.
+    afterSecondarySelf u t run = do
+      r <- run
+      when r (void (runEvent dx EvAfterMoveSecondarySelf u (Just t) (Just mv) RNone))
+      pure r
     -- ID-SPECIAL: battle-actions.ts hitStepAccuracy ~797 (and hitStepInvulnerabilityEvent ~693): in gen >= 8 Toxic
     -- used by a Poison-type skips the accuracy check (`accuracy = true`), so it draws nothing
     isToxic = mrOnHit rule == [EStatus Tox] && mvId mv == "toxic"
@@ -1340,7 +1352,13 @@ hitLoop fmt dx user target mv = do
   targetHits <- case mrHits rule of
     OneHit -> pure 1
     FixedHits n -> pure n
-    TwoToFive -> (\i -> if i < 7 then 2 else if i < 14 then 3 else if i < 17 then 4 else 5) <$> roll 0 20
+    TwoToFive -> do
+      n <- (\i -> if i < 7 then 2 else if i < 14 then 3 else if i < 17 then 4 else 5) <$> roll 0 20
+      -- slice 9i. battle-actions.ts 934-936: `if (targetHits < 4 && pokemon.hasItem('loadeddice')) targetHits = 5 - this.battle.random(2)`, a second
+      -- draw after the sample, for a roll of 2 or 3 hits only.
+      -- LATENT(9f): `targetHits === 10 && hasItem('loadeddice')` (Population Bomb) and its multiaccuracy are not modelled.
+      loaded <- gets (\b -> hasItemNamed dx "loadeddice" (monOf b user))
+      if n < 4 && loaded then (5 -) <$> roll 0 2 else pure (n :: Int)
   (total, lastSub, firstFailed, lastDealt) <- hits targetHits (1 :: Int) 0 False 0 mv
   -- slice 8c. `if (hit === 1) return damage.fill(false)` (battle-actions.ts 1037): a first hit whose damage event failed ends the move
   -- here, with no faint resolution, recoil or Update, and the move has failed (`moveResult` false)
@@ -1662,6 +1680,10 @@ hitTargetRest dx user target mv mv' dealt = do
   when (mrOnHit (mvRule mv) == [EOwnVolatile]) $
     forM_ (moveVolatile (mvId mv)) (\c -> addVolatileSrc dx target c (Just user) (Just mv) moveCause)
   moved <- if mrOnHit (mvRule mv) == [EOwnHit] then snd <$> moveOwnHit dx user target mv else pure mv
+  -- slice 9i. runMoveEffects (battle-actions.ts 1340-1342): `if (!isSelf && !isSecondary) this.battle.runEvent('Hit', target, source, move)`, right
+  -- after the move's own onHit: Sticky Barb moves to a contact attacker with no item. A hit on a Substitute has a null target and runs none.
+  -- LATENT: a status move runs it too ('statusMoveHit'); the barb needs contact and no accepted status move has it.
+  void (runEvent dx EvHit target (Just user) (Just moved) RNone)
   -- runMoveEffects' selfSwitch steps (1349-1353, 1369-1372): the hit landed, so the move did something (damage is a number)
   when (mvSelfSwitch moved) (setSelfSwitchFlag user)
   pure (Just dealt, mv', False)

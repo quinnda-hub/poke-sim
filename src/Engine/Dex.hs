@@ -380,7 +380,7 @@ loadDex dir = do
     let tix = M.fromList (zip (V.toList tnames) [0 ..])
     chart <- chartOf tnames typesV
     immune <- immunityOf tnames typesV
-    conds <- traverse (conditionFor conditionsV abilitiesV movesV) [minBound .. maxBound]
+    conds <- traverse (conditionFor conditionsV abilitiesV movesV itemsV) [minBound .. maxBound]
     let tyOf n = M.lookup n tix
     abilityEntries <- objectEntries abilitiesV
     -- the field-condition table first: its ids (the weathers, then the terrains and the rest in the order of moves.json)
@@ -484,8 +484,8 @@ immunityOf names v = do
 -- protosynthesis, quarkdrive and unburden the @condition@ block of the ability, and for roost's volatile the @condition@
 -- block of the move (@dex.conditions.get@ finds it there: dex-conditions.ts 692-699), whose handler names are the owner's
 -- @condition.on...@ entries. See 'effectFor'.
-conditionFor :: Value -> Value -> Value -> CondId -> Either String Condition
-conditionFor conditionsV abilitiesV movesV c
+conditionFor :: Value -> Value -> Value -> Value -> CondId -> Either String Condition
+conditionFor conditionsV abilitiesV movesV itemsV c
   -- slice 9 base: the volatile a charge move adds under its own id (`attacker.addVolatile(effect.id)`, conditions.ts twoturnmove onStart) has no
   -- data: `dex.conditions.get` makes `{name: id, exists: false}` (dex-conditions.ts 706), a condition with no callbacks
   -- slice 9g: Sparkling Aria's volatile is no condition either (the move has no `condition` block)
@@ -494,6 +494,8 @@ conditionFor conditionsV abilitiesV movesV c
   (v, typeOrder) <- case (abilityOf c, moveOf' c) of
     (Just ab, _) -> owned abilitiesV ab
     (_, Just mv) -> owned movesV mv
+    -- slice 9i: the Metronome item's @condition@ block (data/items.ts)
+    _ | c == CMetronome -> owned itemsV "metronome"
     _ -> do
       v <- field (condName c) conditionsV
       effectType <- field "effectType" v >>= asText
@@ -617,14 +619,15 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
     Object o | Just hs <- KM.lookup "handlers" o -> asArray hs >>= traverse asText
     _ -> Right []
   -- the @condition.on...@ handlers of these abilities belong to their volatile ('conditionFor'), not to the ability
-  let names1 = if ident `elem` ["protosynthesis", "quarkdrive", "unburden", "flashfire" {- slice 8b -}] && startAsSwitchIn
+  let names1 = if ident `elem` ["protosynthesis", "quarkdrive", "unburden", "flashfire" {- slice 8b -}, "metronome" {- slice 9i: the item's condition block -}] && startAsSwitchIn
         then filter (not . ("condition." `T.isPrefixOf`)) names0
         else names0
       -- naturalcure.onCheckShow (abilities.ts 2813, run only by a plain switch action, battle.ts 2818) returns at once in singles
       -- (`side.active.length === 1`) and its `showCure` is log-only: no event point, no body
       names2 = if ident == "naturalcure" && startAsSwitchIn then filter (/= "onCheckShow") names1 else names1
       -- ejectpack.onAnyAfterMega (items.ts 1739) runs `afterMega` events, which Gen 9 has none of (no Mega Evolution): no event point, no body
-      names3 = if ident == "ejectpack" && startAsSwitchIn then filter (/= "onAnyAfterMega") names2 else names2
+      -- slice 9i: mirrorherb.onAnyAfterMega (items.ts 4168) likewise
+      names3 = if ident `elem` ["ejectpack", "mirrorherb"] && startAsSwitchIn then filter (/= "onAnyAfterMega") names2 else names2
       -- slice 8c: Shell Armor's @onCriticalHit: false@ is not a function, so the export does not list it under @handlers@; Showdown still
       -- collects it as a handler whose callback is the constant (battle.ts 'findPokemonEventHandlers', 'runEvent' 903-905). The ability
       -- carries it as a key, and the engine runs it as a constant body ('BConst').

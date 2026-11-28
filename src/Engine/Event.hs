@@ -248,7 +248,7 @@ data EventId
   -- slice 9d
   | EvTryMove
   -- ^ @singleEvent('TryMove', move, null, pokemon, target, move)@ then @runEvent('TryMove', pokemon, target, move)@ in @useMoveInner@ (battle-actions.ts
-  -- 539-546), after the Pressure PP and before the hit steps: the move's own @onTryMove@ (the charge moves). A falsy result ends the use with
+  -- 553-556), after the Pressure PP and before the hit steps: the move's own @onTryMove@ (the charge moves). A falsy result ends the use with
   -- that value (@null@ for the charge turn: 'RNull'). No supported effect listens to the @runEvent@ (the abilities' @onFoeTryMove@ and
   -- @onAnyTryMove@ have no body).
   | EvInvulnerability
@@ -284,6 +284,11 @@ data EventId
   -- ^ @runEvent('FractionalPriority', pokemon, null, move, 0)@ in @queue.resolveAction@ (battle-queue.ts 249), once for each queued @move@ action, before
   -- @getActionSpeed@. The relay value is the priority so far, scaled by 'priorityScale' ('RInt'); a handler returns the fraction (Quick Claw and Custap
   -- Berry: 0.1, that is 1). Quick Claw draws @randomChance(1, 5)@ here.
+  -- slice 9i
+  | EvModifyAccuracy
+  -- ^ @runEvent('ModifyAccuracy', target, pokemon, move, accuracy)@ in @hitStepAccuracy@ (battle-actions.ts 779), before the stage step: the relay value is
+  -- the move's accuracy ('RInt'), or the hidden @true@ ('RBool' True) for a move that never misses, which a handler leaves alone (`typeof accuracy ===
+  -- 'number'`). Wide Lens's @onSourceModifyAccuracy@ (the user's item, priority -2).
   deriving (Eq, Show, Enum, Bounded)
 
 -- | How @runEvent@ orders the handlers of an event (battle.ts 797-803).
@@ -432,6 +437,8 @@ eventName e = case e of
   EvEat -> "Eat"
   EvEatItem -> "EatItem"
   EvFractionalPriority -> "FractionalPriority"
+  -- slice 9i
+  EvModifyAccuracy -> "ModifyAccuracy"
 
 -- | Which Pokemon a handler reacts to: the holder (@onX@), its allies (@onAllyX@), its foes (@onFoeX@), the
 -- source of the event (@onSourceX@) or anyone (@onAnyX@).
@@ -499,6 +506,8 @@ data CondId = CBrn | CPar | CPsn | CTox | CFrz | CFlinch | CProtosynthesis | CQu
   | CSparklingAria
   -- slice 9h: Fling's volatile (data/moves.ts 5774-5792), which the design's list of pre-added ids left out
   | CFling
+  -- slice 9i
+  | CMetronome
   deriving (Eq, Show, Enum, Bounded)
 
 -- | The key of the condition in @conditions.json@ (data/conditions.ts).
@@ -559,6 +568,8 @@ condName c = case c of
   CSparklingAria -> "sparklingaria"
   -- slice 9h
   CFling -> "fling"
+  -- slice 9i
+  CMetronome -> "metronome"
 
 -- | The volatiles with a @LockMove@ handler (conditions.ts: @lockedmove@, @twoturnmove@, @mustrecharge@): the only effects that lock a Pokemon into a
 -- move. A property checks the dex for a @LockMove@ handler anywhere else. 'Engine.Choice.hardLocked' and 'Engine.Dispatch.getLockedMove' read it, so
@@ -573,7 +584,7 @@ lockVolatiles = [CLockedMove, CTwoTurnMove, CMustRecharge]
 -- @solarblade@ volatiles: @dex.conditions.get@ gives @{exists: false}@) is supported at once and stays here only until its phase says so.
 pendingCondIds :: [CondId]
 pendingCondIds =
-  -- 9b, 9c, 9d and 9f: none (every condition of these phases has its body)
+  -- 9b to 9i: none (every condition of slice 9 has its body)
   []
 
 -- | The condition with a key of @conditions.json@ (or a move's own volatile).
@@ -723,6 +734,9 @@ data MoveEdit
   -- ^ @move.ignoreAbility = true@ (Mold Breaker)
   | MEInfiltrates
   -- ^ @move.infiltrates = true@ (Infiltrator)
+  -- slice 9i
+  | MENoContact
+  -- ^ @delete move.flags['contact']@ (Punching Glove)
   deriving (Eq, Show)
 
 -- | Showdown's truthiness of a relay value: @false@ and 0 are falsy.
@@ -1453,6 +1467,47 @@ data NativeId
   -- ^ bugbite @onHit@ (data/moves.ts 1923-1934): eats the target's berry.
   | NRecycleHit
   -- ^ recycle @onHit@ (14831-14842): restores @lastItem@.
+  -- slice 9i (held items, data/items.ts)
+  | NAirBalloonDamagingHit
+  -- ^ airballoon @onDamagingHit@ and @onAfterSubDamage@: the item pops (no @useItem@: no @lastItem@, no boosts, no @UseItem@ event).
+  | NFocusSash
+  -- ^ focussash @onDamage@ (priority -40).
+  | NLoadedDiceModifyMove
+  -- ^ loadeddice @onModifyMove@: @delete move.multiaccuracy@ (LATENT(9f): no accepted move has one).
+  | NWeaknessPolicy
+  -- ^ weaknesspolicy @onDamagingHit@.
+  | NThroatSpray
+  -- ^ throatspray @onAfterMoveSecondarySelf@.
+  | NMentalHerbUpdate
+  -- ^ mentalherb @onUpdate@.
+  | NMirrorHerbFoeAfterBoost
+  -- ^ mirrorherb @onFoeAfterBoost@: the item state holds the accumulated boosts ('mirrorBoostsOf').
+  | NMirrorHerbTrigger
+  -- ^ mirrorherb @onAnySwitchIn@, @onAnyAfterMove@, @onAnyAfterTerastallization@ and @onResidual@.
+  | NMirrorHerbUse
+  -- ^ mirrorherb @onUse@.
+  | NMirrorHerbEnd
+  -- ^ mirrorherb @onEnd@.
+  | NWideLens
+  -- ^ widelens @onSourceModifyAccuracy@ (priority -2).
+  | NScopeLens
+  -- ^ scopelens @onModifyCritRatio@.
+  | NStickyBarbResidual
+  -- ^ stickybarb @onResidual@ (order 28, subOrder 3).
+  | NStickyBarbHit
+  -- ^ stickybarb @onHit@ (the event @Hit@ run on the target after the move's own @onHit@).
+  | NPunchingGloveBasePower
+  -- ^ punchingglove @onBasePower@ (priority 23).
+  | NPunchingGloveModifyMove
+  -- ^ punchingglove @onModifyMove@ (priority 1): a punch move loses its contact flag ('MENoContact').
+  | NMetronomeItemStart
+  -- ^ the Metronome item's @onStart@: `pokemon.addVolatile('metronome')`.
+  | NMetronomeStart
+  -- ^ the @metronome@ volatile's @onStart@: `lastMove = ''`, `numConsecutive = 0` ('esB' and 'esA').
+  | NMetronomeTryMove
+  -- ^ the volatile's @onTryMove@ (priority -2).
+  | NMetronomeModifyDamage
+  -- ^ the volatile's @onModifyDamage@.
   deriving (Eq, Show)
 
 -- | The body of each handler the engine implements (written by hand: Showdown's handlers are code). A condition
@@ -1563,6 +1618,10 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CMirrorCoat, EvDamagingHit) -> Just NCounterDamagingHit
   -- slice 9h. fling's volatile (data/moves.ts 5774-5792). Lansat Berry's onEat adds 9c's focusenergy volatile (its handlers are 9c's, above)
   (CFling, EvUpdate) -> Just NFlingUpdate
+  -- slice 9i. metronome (data/items.ts, the @condition@ block of the item): onStart, onTryMove (priority -2, from the export), onModifyDamage
+  (CMetronome, EvStart) -> Just NMetronomeStart
+  (CMetronome, EvTryMove) -> Just NMetronomeTryMove
+  (CMetronome, EvModifyDamage) -> Just NMetronomeModifyDamage
   (_, EvModifyAtk) | paradox c -> Just NParadoxAtk
   (_, EvModifyDef) | paradox c -> Just NParadoxDef
   (_, EvModifySpA) | paradox c -> Just NParadoxSpA
