@@ -2855,7 +2855,8 @@ checkBattle dx b = do
         _ -> Right ()
       -- flinch (duration 1) lives only on an active Pokemon with HP, and never survives to a move request
       -- (Residual removes it); the one exception is a battle that ends mid-residual
-      if flinched && (not (monActive m) || monFainted m || monHp m <= 0) then bad "flinch on a Pokemon that is not active or has no HP" else Right ()
+      -- (slice 10i: a double KO that ends the battle in the step leaves both Pokemon at 0 HP before their faints are resolved: the flinch a Zen Headbutt gave one stays)
+      if flinched && (case request b of Finished _ -> False; _ -> True) && (not (monActive m) || monFainted m || monHp m <= 0) then bad "flinch on a Pokemon that is not active or has no HP" else Right ()
       case request b of
         Awaiting MoveRequest _ _ | flinched -> bad "flinch at a move request"
         _ -> Right ()
