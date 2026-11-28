@@ -3506,3 +3506,70 @@ to 591 (-2.6%), slice9j 583 to 569 (-2.4%). The cost is `revertForme` (a record 
 too: `someBattle` can reach a Pokemon that Smack Down has already grounded, and the property then expects a Magnet Rise lift. Not touched.
 
 **A second unreproduced long-tier failure.** One long run of "every case of: random playouts over the slot teams" failed at `test/props/Main.hs` 2206 (footnote not kept); 7 later long runs of the props, and 3 of that property alone, passed. Not seen on the fast tier.
+
+### 10-base-b findings
+
+The base adds no entry and changes no behaviour: the long tier replays with the counts of the top of slice 9, a dump of every accepted move's rule, handlers
+and ignore-ability flag, of every accepted ability, item and species and of every condition is identical before and after (compared field by field, the new
+fields set aside), and the new properties check the rest.
+
+**Event points** (all `EventId`s, none with a listener; each costs one mask test where no effect in reach hears it):
+`Accuracy` (`Engine.Turn.useMoveHit`'s accuracy step, battle-actions.ts 802, and `multiAccuracy`, 1000: after the stage step, not for Toxic from a Poison type;
+the relay is the staged accuracy or the hidden `true` of a move that never misses, and a `true` result skips the draw; the multi-accuracy relay carries the
+floor of a fractional accuracy and only a `true` result counts, as every `Accuracy` handler returns `true` or the accuracy back);
+`ModifyWeight` (`Engine.Dispatch.getWeight`, monadic; `basePowerCallback` of Low Kick, Grass Knot, Heavy Slam, Heat Crash asks the target's first, as
+moves.ts 8487 does); `MaybeTrapPokemon` (`Engine.Turn.endTurn`, after `TrapPokemon`; the condition `!knownType || getImmunity('trapped', pokemon)` is
+always true, the typechart having no `trapped` key; the `FoeMaybeTrapPokemon` loop only writes `maybeTrapped`, which is not compared: left out, with the
+citation); `ModifySTAB` (`getDamage`, after the random-factor draw and before `modifyDamage`, which now takes the result: the relay is the multiplier scaled by
+4096, 4096, 6144 or 8192, and `stabModifier` computes what Showdown computes before the event); `NegateImmunity` (`Engine.Dispatch.isImmuneEv`, the hit step's
+`runImmunity`; Showdown passes the type as the event's source, which an engine event cannot carry, so the type name is the relay and the verdict is read from the
+result; `isGroundedWith` takes the `negateImmunity` of the Flying clause. `disguiseGuards`, a pure helper, still asks the plain form: LATENT(10b), Ring Target
+meeting Mimikyu); `HitSide` (`moveHitSide`: the move's own `onHitSide`, a new `EOwnHitSide` effect, beside `onHitField`); `SideConditionStart`
+(`addSideCondition`, with `findSideEventHandlers` and `runEventSide`, the Side-target collector of battle.ts 1049-1116: the source's handlers, then for each
+side the active Pokemon's and the side's conditions, `on` for the target's side and `onFoe` for the other, `onAny` for both, then the field's); `Flinch` (the
+volatile's `onBeforeMove`); `Attract` (the volatile's `onStart`, after the gender check, a falsy result fails the volatile); `PseudoWeatherChange`
+(`addPseudoWeather`); `BattleStart` (`startAction`, for every Pokemon in `sSlots` order, p1 first; `battleStartSpecies` is the hook, a no-op until 10b: the species
+conditions are no effects the engine holds). `runEventFull` now splits into the gate and `runSorted`, which `runEventSide` shares.
+
+**Shared helpers.** `ignoringItem` (pokemon.ts 900-907: not in play, Embargo, Magic Room, Klutz unless the item has `ignoreKlutz`; `ignoringItemFling` for
+Fling's own check, now made in `flingPrepare`) is read by `hasItemNamed`, whose signature gained the `Battle` (every call site, and the two item gates of
+`runEvent` and `singleEvent`, which also exempt `SetAbility`); the property helpers that read the raw item use `holdsRaw`. `Dex` carries `dxKlutz`, `dxMagicRoom`,
+`dxGravity`, `dxUmbrella` and `dxUmbrellaWeathers` so each test is an integer comparison, and `Condition` gained `cnIgnoreKlutz`, `cnSuppressWeather` and
+`cnFlags` (an ability's `notrace`, `failroleplay`, ...). `suppressingWeather`, `effectiveWeather` and `effectiveWeatherOf` take the `Dex` (field.ts 106-115: a
+holder in play, not fainted, not ignoring its ability, `suppressWeather`, not ending); the per-Pokemon one drops sun and rain for an Utility Umbrella holder, and
+the sites that Showdown reads as `field.isWeather` keep the field's. `checkMoveMakesContact` (Protective Pads) replaces the inline tests at the seven sites that
+Showdown asks it (Rocky Helmet, Rough Skin, Gooey, Static and Flame Body, Cute Charm, Sticky Barb, the protect family); Pickpocket reads the flag directly, as
+Showdown does. `isGroundedWith` has the Gravity, Ingrain, Iron Ball and Telekinesis clauses in Showdown's order (LATENT: the Burn Up `???` clause, which needs the
+type base-a adds); `isSemiInvulnerable` has the whole list (LATENT: Sky Drop's foe clause, a Past move).
+
+**Rule translation.** `MoveFlag` and `mrFlags` (a bit set) carry gravity, failcopycat, failinstruct, recharge, minimize, pulse, bite, dance, metronome, nosketch,
+failmimic, noparentalbond, wind and pledgecombo; `charge` stays `mrCharge`. Singles targets: `adjacentAlly` is the new `TargetNone`, which `useMoveInner` ends
+before Pressure (battle-actions.ts 529-532), `adjacentAllyOrSelf` the user, `adjacentFoe` the foe. `mrOhko`, `mrIgnoreAbility` (the move in use starts with it),
+`status: 'slp'` and a top-level `confusion` translate. **Decision for the lead:** none of them, and none of the combinations the lanes list ([EBoost, EConfuse],
+[EBoost, EStatus], [EBoost, EOwnVolatile], [EConfuse]), is *executable*: each would make handler-less moves (Moongeist Beam, Fissure, Confuse Ray, Flatter,
+Swagger, Toxic Thread, Spore, Coaching) accepted with no trace, so `executable` refuses the ohko, ignore-ability, sleep and no-target rules (a clause each, for the
+owning phase to delete) and the combinations are the phases' to add as shapes beside their traces. The closed list a phase may add from: [EBoost, EConfuse], [EBoost, EStatus], [EBoost, EOwnVolatile] (on the foe and on the user) and [EConfuse] (on the foe); likewise the binding-move rows (Sand Tomb, Thunder Cage, Wrap, Bind). For the same reason the binding moves with a supported
+condition (Sand Tomb, Thunder Cage, Wrap, Bind) are not in the volatile table. `volatileRows` (Rule.hs) is the one table of the volatiles a move's keys add, and
+replaces the hand lists of Rule.hs and Dex.hs: `moveRule` translates a `volatileStatus`, `self.volatileStatus` or secondary's volatile only through a row,
+`Engine.Dex` accepts the move only when each condition its rows name is supported (one check for what slices 7a to 9h checked by hand, the same messages), and
+`moveVolatile` reads the row. Constant handler values are translated in `effectFor`: a non-function `on<Event>` key that names an engine event is a handler, named
+and given `BConst` unless the effect's table has a body (so the old Shell Armor, mustrecharge and Phantom Force special cases are gone); `FractionalPriority` is in
+tenths of a bracket. A property reads the export and the handlers of every supported ability and item. `abilitySubOrder` is the data of battle.ts 993-997
+(Poison Touch and Perish Body 6, Stall 9). `conditionField` knows Echoed Voice's handler-added pseudo-weather.
+
+**Move edits.** `MEAddSecondary`, `MEMultiplySecondaryChance`, `MEFixHits`, `MEDeleteFlag` and `MENoProtect` (beside `MENoContact`), `MEIgnoreImmunityType`
+(`mvIgnoreImmunityTypes`, read by the hit step), `METypeChangerBoosted` (`mvTypeChangerBoosted`: the ability index, compared with the holder's) and `MESheerForce`
+(`mvHasSheerForce` and `muHasSheerForce` on `MoveInUse`, the one State change outside the design: it lets `suppressingSecondaries` read the move in use as
+`suppressingAbility` does). The Ruin fields for Atk, Def and SpD sit beside `mvRuinedSpA`. `suppressingSecondaries` gates `AfterMoveSecondarySelf` (battle-actions.ts
+604, in three places) and `AfterMoveSecondary` (1068), which covers Life Orb, Throat Spray, Magician, Eject Button, Red Card, Kee Berry, Pickpocket; Berserk's
+`onDamage` reads it, and Ceaseless Edge, Stone Axe, Rapid Spin, Mortal Spin and Sparkling Aria read `hasSheerForce` as moves.ts does. Nothing sets any of them.
+
+**CondIds.** Forty-four volatiles are pre-added in a `-- slice 10 base` block (the lanes' moves, `trapped`, `trapper`, `gem`, `micleberry`, `leppaberry`, `truant`,
+`embargo`, `telekinesis`, `skydrop`, and the bare ones of the charge moves), each with the data of conditions.json, the move's or the item's `condition` block, or none
+(`conditionFor` now reads a move's block by name, with no list). `pendingCondIds` returns, in blocks by phase; Embargo, Sky Drop and Telekinesis have no phase (Past
+moves; helpers read them) and stay. Side conditions and pseudo-weathers already have field-condition ids (the table is built from every move's key).
+
+**Existing-path corrections.** Bug Bite and Fling run `EatItem` only when `Eat` returned truthy and set `ateBerry` only for a berry with an `onEat` that is not the
+constant false (`itemHasOnEat`); `eatItem`'s 0-HP refusal exempts Jaboca and Rowap; Fling's kinds gain `FlingVolatile` (King's Rock, Razor Fang: a no-chance secondary
+through the volatile table) and the effect is dispatched by item (`flingEffect`; Mental Herb's is the one with a body).
+
