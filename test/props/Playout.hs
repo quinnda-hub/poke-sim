@@ -1374,8 +1374,10 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
             guardDogFoe = sHasActive (sideOf foe b) && abilityIs "guarddog" (monOf b (Actor foe foeBefore))
             -- A Future Sight set on the holder's slot lands in this step's Residual, and its source is the Pokemon in the user's slot then (conditions.ts 397-418), which may
             -- be one that switched in during the step, not the one active at its start. The Red Card forces that one out (items.ts redcard onAfterMoveSecondary, the drag in
-            -- the action tail, battle.ts runAction), and the drag can bring the start-of-step Pokemon back in. So with a futuremove waiting the tracked foe is not the attacker.
-            futureLanding = any (\(CondEntry ci _) -> maybe "" cnId (dxFieldConds dx V.!? ci) == "futuremove") (SV.toList (sSlotConds (sideOf p b)))
+            -- the action tail, battle.ts runAction), and the drag can bring the start-of-step Pokemon back in. So in the step where a futuremove lands the tracked foe is not the attacker.
+            -- (the step where it lands: the futuremove is on the holder's side before the step and gone after it)
+            hasFuture bb = any (\(CondEntry ci _) -> maybe "" cnId (dxFieldConds dx V.!? ci) == "futuremove") (SV.toList (sSlotConds (sideOf p bb)))
+            futureLanding = hasFuture b && not (hasFuture b')
             carded = not stealing && not forcing && wasOn && itemIs "redcard" m0 && monItem m1 == noItem
             -- an Eject Pack that is gone (slice 6d) was used because its holder dropped a stage, and the use flagged the holder: it is
             -- still in the active slot with the flag, or it was benched by the switch (a Red Card drag clears the flag) or fainted
