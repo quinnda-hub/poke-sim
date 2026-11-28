@@ -88,6 +88,11 @@ module Engine.Dispatch
   , checkWin
   , win
   , applyDamage
+  -- slice 10 base
+  , setSpeciesMon
+  , setSpreadOf
+  , updateMaxHpMon
+  , revertForme
   , damageMon
   , applyMoveEdits
   , healMon
@@ -127,6 +132,7 @@ import Engine.Rule (BoostStat (..), Effect (..), Hits (..), MoveRule (..), RuleT
 import Engine.State
 import Engine.Format (trunc, truncBits)
 import Engine.Stats (actionSpeed, boostedStat, parSpe)
+import Engine.Team (spreadStats)
 
 -- | The engine monad: battle state over the chance monad.
 type Eng m = StateT Battle m
@@ -2533,7 +2539,7 @@ runNative dx n c relay = do
       | mimikyu m, esA (monAbilityState m) == 1 -> do
           let bustedId = if spId (speciesData dx (monSpecies m)) == "mimikyutotem" then "mimikyubustedtotem" else "mimikyubusted"
           forM_ (M.lookup bustedId (dxSpeciesIx dx)) $ \ns -> do
-            formeChange dx holder ns (Just (cKey c))
+            formeChange dx holder ns (Just (cKey c)) True
             void (damageMon dx holder (Just holder) Nothing Nothing (monMaxHp m `quot` 8))
           keep
       | otherwise -> keep
@@ -4898,36 +4904,82 @@ endAbilityAndItem dx a = do
   void (singleEvent dx EvEnd (EffectKey EffAbility (monAbility m)) (OwnMon a) Nothing Nothing RNone)
   when (monItem m /= noItem) (void (singleEvent dx EvEnd (EffectKey EffItem (monItem m)) (OwnMon a) Nothing Nothing RNone))
 
--- | @pokemon.formeChange(species, source, true)@ (pokemon.ts 1449-1518) for a permanent change, the one engine path for every forme change
--- (slice 9a; Ogerpon's Tera forme and Disguise's bust). @source@ is the effect that causes it, 'Nothing' for the Tera forme (battle-actions.ts 2010-2014).
+-- | @pokemon.setSpecies(rawSpecies, source)@ (pokemon.ts 1409-1445, @isTransform@ false) as a function of the Pokemon: the species, @setType(species.types, true)@
+-- (the stored types, and @addedType@ cleared: 1416, 2146), @weighthg@ (read from the species, whose weight 'Engine.Dex.spWeight' is), the stats from the new base
+-- stats and the set's spread (@spreadModify@: 'Engine.Team.spreadStats'), both @baseStoredStats@ and @storedStats@, and @this.speed = this.storedStats.spe@.
+-- The Pokemon already has HP (@if (!this.maxhp)@ does not run). @runEvent('ModifySpecies')@ has no listener.
+setSpeciesMon :: Format -> Dex -> SetSpread -> Int -> Mon -> Mon
+setSpeciesMon fmt dx spread ns m = m
+  { monSpecies = ns
+  , monType1 = spType1 nsp
+  , monType2 = spType2 nsp
+  , monAddedType = -1
+  , monBaseStoredStats = st
+  , monStats = st
+  , monSpeed = stSpe st
+  }
+  where
+    nsp = speciesData dx ns
+    st = snd (spreadStats fmt dx spread nsp)
+
+-- | The set's spread of a Pokemon.
+setSpreadOf :: Battle -> Actor -> SetSpread
+setSpreadOf b (Actor p o) = sSetSpreads (sideOf p b) SV.! o
+
+-- | @pokemon.updateMaxHp()@ (pokemon.ts 1530-1540): the base max HP of the species from the set (@statModify@, which has no @maxHP@ override), and when it differs the
+-- HP keeps its distance from the maximum (at least 1, or 0 for a Pokemon with no HP). There is no Dynamax, so @baseMaxhp@ and @maxhp@ are 'monMaxHp'.
+updateMaxHpMon :: Format -> Dex -> SetSpread -> Mon -> Mon
+updateMaxHpMon fmt dx spread m
+  | newMax == monMaxHp m = m
+  | otherwise = m {monMaxHp = newMax, monHp = if monHp m <= 0 then 0 else max 1 (newMax - (monMaxHp m - monHp m))}
+  where
+    newMax = fst (spreadStats fmt dx spread (speciesData dx (monSpecies m)))
+
+-- | The species part of @clearVolatile@ (pokemon.ts 1581, @this.setSpecies(this.baseSpecies)@), used where the engine clears a Pokemon's volatile state (a switch-out
+-- and a faint): a non-permanent forme reverts, and the stored types, @addedType@, the stats and the cached speed are the base species' again. A Pokemon that is
+-- already its base species takes the stats of @baseStoredStats@ (the same ones, so no recomputation); one that is not (after the faint path's @formeRegression@
+-- moved @baseSpecies@) recomputes them from the set.
+revertForme :: Format -> Dex -> SetSpread -> Mon -> Mon
+revertForme fmt dx spread m
+  | monSpecies m == monBaseSpecies m =
+      m {monType1 = spType1 sp, monType2 = spType2 sp, monAddedType = -1, monStats = monBaseStoredStats m, monSpeed = stSpe (monBaseStoredStats m)}
+  | otherwise = setSpeciesMon fmt dx spread (monBaseSpecies m) m
+  where
+    sp = speciesData dx (monSpecies m)
+
+-- | @pokemon.formeChange(species, source, isPermanent)@ (pokemon.ts 1449-1528), the one engine path for every forme change (Ogerpon's Tera forme, Disguise's bust).
+-- @source@ is the effect that causes it, 'Nothing' for the Tera forme (battle-actions.ts 2010-2014).
 --
--- 1. @setSpecies@ (1409-1445): the species, @setType(species.types, true)@, the stats from the new base stats and the set, and
---    `this.speed = this.storedStats.spe`. LATENT, kept: the stats are not recomputed, because the state keeps no EVs, IVs or nature, and every forme
---    changed to here (an Ogerpon Tera forme, Mimikyu-Busted) has its species' own base stats (Shaymin-Sky, whose freeze changes them, is not
---    accepted). The Pokemon's speed is read from the stats that are there. @runEvent('ModifySpecies')@ has no listener.
--- 2. `isPermanent`: @baseSpecies = rawSpecies@ ('monSpecies' is both: the engine has no change that is not permanent), a @detailschange@ log,
---    @updateMaxHp()@ (no change for the same base HP), and the @formeRegression@ flag of a Tera forme (@source@ null), which 'regressForme' reads
---    from the species (a battle-only Ogerpon forme).
+-- 1. 'setSpeciesMon' (1409-1445): the species, types, stats and speed.
+-- 2. `isPermanent`: @baseSpecies = rawSpecies@, @updateMaxHp()@, and the @formeRegression@ flag of a Tera forme (@source@ null), which 'regressForme' reads from the species (a
+--    battle-only Ogerpon forme). A non-permanent change stops after step 1 (the @-formechange@ log): 'clearVolatile' undoes it ('revertForme').
 -- 3. `isPermanent && (!source || !['disguise', 'iceface'].includes(source.id))`: the new species' first ability replaces the ability through
 --    @setAbility(ability, null, null, true)@ (pokemon.ts 1930-1968, the forme-change form): nothing for a Pokemon with no HP, the old ability's
 --    @End@, a fresh state (the next effect order), the new ability's @Start@; then @baseAbility@ is that ability. Disguise's own change keeps the
 --    ability, and a Tera forme change (no source) leaves an ability with the @cantsuppress@ flag (1509: Disguise), though @baseAbility@ still becomes the new one.
 -- (The ability change is 9c's @setAbility@ in its @isFromFormeChange@ case.)
-formeChange :: MonadChance m => Dex -> Actor -> Int -> Maybe EffectKey -> Eng m ()
-formeChange dx a ns source = do
-  m <- gets (`monOf` a)
-  let nsp = speciesData dx ns
-      -- `source || !this.getAbility().flags['cantsuppress']` (1509): the Tera forme (no source) does not override a permanent ability (Disguise)
-      keepsAbility = case source of
-        Just (EffectKey EffAbility i) -> abilityId dx i `elem` ["disguise", "iceface"]
-        Nothing -> False
-        _ -> False
-      keepsPermanent = isNothing source && maybe False cnCantSuppress (effectOf dx (EffectKey EffAbility (monAbility m)))
-  modify' (modifyMon a (\x -> x {monSpecies = ns, monType1 = spType1 nsp, monType2 = spType2 nsp, monSpeed = stSpe (monStats x)}))
-  unless keepsAbility $ forM_ (M.lookup (spAbility0 nsp) (dxAbilityIx dx)) $ \ab -> do
-    -- (slice 9c's 'setAbility', its forme-change form: nothing without HP; the old ability's End, a fresh state, the new ability's Start)
-    unless keepsPermanent (void (setAbility dx a ab Nothing Nothing True False))
-    modify' (modifyMon a (\x -> x {monBaseAbility = ab}))
+--
+-- Every forme changed to so far has its base species' stats, so the recomputation changes nothing on the corpus (parity checks it).
+formeChange :: MonadChance m => Dex -> Actor -> Int -> Maybe EffectKey -> Bool -> Eng m ()
+formeChange dx a ns source permanent = do
+  b0 <- get
+  let fmt = bFormat b0
+      spread = setSpreadOf b0 a
+  modify' (modifyMon a (setSpeciesMon fmt dx spread ns))
+  when permanent $ do
+    modify' (modifyMon a (\x -> updateMaxHpMon fmt dx spread (x {monBaseSpecies = ns})))
+    m <- gets (`monOf` a)
+    let nsp = speciesData dx ns
+        -- `source || !this.getAbility().flags['cantsuppress']` (1509): the Tera forme (no source) does not override a permanent ability (Disguise)
+        keepsAbility = case source of
+          Just (EffectKey EffAbility i) -> abilityId dx i `elem` ["disguise", "iceface"]
+          Nothing -> False
+          _ -> False
+        keepsPermanent = isNothing source && maybe False cnCantSuppress (effectOf dx (EffectKey EffAbility (monAbility m)))
+    unless keepsAbility $ forM_ (M.lookup (spAbility0 nsp) (dxAbilityIx dx)) $ \ab -> do
+      -- (slice 9c's 'setAbility', its forme-change form: nothing without HP; the old ability's End, a fresh state, the new ability's Start)
+      unless keepsPermanent (void (setAbility dx a ab Nothing Nothing True False))
+      modify' (modifyMon a (\x -> x {monBaseAbility = ab}))
 
 -- | @battle.heal@ + @Pokemon.heal@: restore up to max HP; nothing for 0, or at full HP, or when fainted.
 healMon :: Actor -> Int -> Battle -> Battle
@@ -4955,7 +5007,7 @@ healMon a amount b
 -- recoil, Substitute's cost) runs no Damage event and calls 'applyDamage' itself.
 -- LATENT: @onEffect@ (the @true@ argument) lets the damaging effect's own @onDamage@ run too; only a move is looked up (none has
 -- one), and no other effect that deals damage has an @onDamage@.
--- LATENT: @pokemon.hurtThisTurn@ and @source.lastDamage@ (battle.ts 2155-2156) are not in the state.
+-- slice 10 base: @pokemon.hurtThisTurn@ (battle.ts 2155) is written. LATENT: @source.lastDamage@ (2156) is not in the state.
 {-# INLINABLE damageMon #-}
 damageMon :: MonadChance m => Dex -> Actor -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Int -> Eng m (Maybe Int)
 damageMon dx target source mv cause amount0 = do
@@ -4985,6 +5037,8 @@ damageMon dx target source mv cause amount0 = do
                   let requested = if v == 0 then 0 else max 1 v
                       dealt = min requested (monHp m)
                   modify' (applyDamage target source cause requested)
+                  -- slice 10 base. battle.ts 2154-2155: `retVals[i] = targetDamage = target.damage(...); if (targetDamage !== 0) target.hurtThisTurn = target.hp`
+                  when (dealt /= 0) (modify' (modifyMon target (modTurn (\tn -> tn {mtHurtThisTurn = max 0 (monHp m - dealt)}))))
                   pure (Just dealt)
 
 -- | @Pokemon.damage(d, source, effect)@ / @faint(source, effect)@: reduce HP and queue the faint, with that source and effect, when it reaches zero
@@ -5029,7 +5083,7 @@ resolveFaints dx checkWinIfNoFaints checkWin' = do
         Nothing -> pure (lastEntry, forced)
         Just (fd, rest) -> do
           let left = SV.length (bFaintQueue bb) -- `faintQueueLeft`
-              a@(Actor p _) = feTarget fd
+              a@(Actor p fo) = feTarget fd
           modify' (\x -> x {bFaintQueue = rest})
           m <- gets (\x -> monOf x a)
           if monFainted m
@@ -5045,34 +5099,36 @@ resolveFaints dx checkWinIfNoFaints checkWin' = do
               -- pokemon.clearVolatile(false) resets the stat stages, the volatiles and the cached speed (setSpecies)
               -- slice 8e: `setSpecies(baseSpecies)` (pokemon.ts 1581) also gives back the species' types (Libero and Protean's setType)
               -- slice 9 base: and the per-turn state, 'clearVolatileTurnState' (move results, attackedBy, newlySwitched, volatileStaleness)
-              modify' (modifyMon a (clearVolatileTurnState . resetTypes dx . regressForme dx . \mm -> mm
-                { monSpeed = stSpe (monStats mm)
-                , monBoosts = noBoosts
+              -- slice 10 base: pokemon.ts 1581, `setSpecies(baseSpecies)` ('revertForme'), after the faint path's `baseSpecies = set.species` ('regressForme'); then
+              -- battle.ts 2618-2623, for a `formeRegression` Pokemon: `updateMaxHp()` (the Pokemon has no HP, so only the maximum can change)
+              bF <- get
+              let fmtF = bFormat bF
+                  spreadF = setSpreadOf bF a
+                  regressed = monBaseSpecies (monOf bF a) /= monBaseSpecies (regressForme dx (monOf bF a))
+              modify' (modifyMon a ((if regressed then updateMaxHpMon fmtF dx spreadF else id) . clearVolatileTurnState . revertForme fmtF dx spreadF . regressForme dx . \mm -> mm
+                { monBoosts = noBoosts
                 , monVolatiles = SV.empty
                 , monLastMove = -1 -- slice 7c: clearVolatile's `this.lastMove = null` (pokemon.ts 1563)
+                , monLastMoveUsed = -1 -- slice 10 base: `this.lastMoveUsed = null` (1565)
                 , monFainted = True
                 , monActive = False
                 , monTerastallized = False -- delete pokemon.terastallized (battle.ts 2617)
                 }))
+              -- slice 10 base. battle.ts 2625: `pokemon.side.faintedThisTurn = pokemon`
+              modify' (modifySide p (\s -> s {sFaintedThisTurn = fo}))
               -- `if (this.faintQueue.length >= faintQueueLeft) checkWin = true` (battle.ts 2635-2639)
               after <- gets (SV.length . bFaintQueue)
               faintLoop (Just fd) (forced || after >= left)
 
--- | The types of the Pokemon's species: @clearVolatile@'s @setSpecies(baseSpecies)@ (pokemon.ts 1581) undoes @setType@.
-resetTypes :: Dex -> Mon -> Mon
-resetTypes dx m = m {monType1 = spType1 sp, monType2 = spType2 sp}
-  where
-    sp = speciesData dx (monSpecies m)
-
 -- | The formeRegression branch of the faint path (battle.ts 2607-2611, 2618-2623) and @clearVolatile@'s @ability = baseAbility@
 -- and @setSpecies(baseSpecies)@ (pokemon.ts 1544, 1581), for a Pokemon that fainted. A Pokemon in a Tera forme (a battle-only
--- Ogerpon forme: @formeRegression@ is set by its permanent Tera forme change) has its @baseSpecies@ set back to the set's
--- species (the forme's @battleOnly@) and its @baseAbility@ to the set's ability; then its species and ability follow them.
--- LATENT: @updateMaxHp@ (2621) changes nothing, since every Ogerpon forme has the same base stats.
+-- Ogerpon forme: @formeRegression@ is set by its permanent Tera forme change; it is read from the species, as no other forme sets it yet) has its
+-- @baseSpecies@ set back to the set's species (the forme's @battleOnly@) and its @baseAbility@ to the set's ability; its species, stats and ability follow
+-- ('revertForme' and the ability here).
 regressForme :: Dex -> Mon -> Mon
 regressForme dx m
   | spBaseSpecies sp == "Ogerpon", spBattleOnly sp /= "" =
-      m { monSpecies = M.findWithDefault (monSpecies m) (spBattleOnly sp) (dxSpeciesIx dx)
+      m { monBaseSpecies = M.findWithDefault (monSpecies m) (spBattleOnly sp) (dxSpeciesIx dx)
         , monBaseAbility = monSetAbility m
         , monAbility = monSetAbility m }
   | otherwise = m {monAbility = monBaseAbility m}

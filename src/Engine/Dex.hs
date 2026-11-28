@@ -88,6 +88,12 @@ data SpeciesData = SpeciesData
   -- ^ @toID(species.abilities['0'])@: what a permanent forme change gives.
   , spBattleOnly :: !T.Text
   -- ^ @toID(species.battleOnly)@, or "" (a battle-only forme's base: Ogerpon-Teal-Tera's is "ogerpon").
+  -- slice 10 base
+  , spNfe :: !Bool
+  -- ^ @species.nfe@ (data/pokedex.ts, sim/dex-species.ts): the species can still evolve. Eviolite reads it (10b). The export added the field.
+  , spRequiredItems :: ![T.Text]
+  -- ^ @species.requiredItems@ as item ids ('requiredItem' when the list is absent): the items a set of this forme must hold, or none when empty. Team
+  -- acceptance reads it (team-validator.ts 1663-1666, 1685-1690).
   }
   deriving (Show)
 
@@ -203,6 +209,10 @@ data Condition = Condition
   -- ^ An item's @fling@ object (data/items.ts), as @tools/oracle/export-dex.js@ writes it; 'Nothing' for an item that cannot be flung (`if (!item.fling) return false`).
   , cnIsBerry :: !Bool
   -- ^ @item.isBerry@.
+  -- slice 10 base
+  , cnForcedForme :: !T.Text
+  -- ^ An item's @forcedForme@ as a species id ("" for none): a set whose base species holds it is changed by the validator (team-validator.ts 1709-1710), which
+  -- team acceptance refuses.
   }
   deriving (Show)
 
@@ -724,7 +734,10 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
   let isBerry = case v of
         Object o -> maybe False truthy (KM.lookup "isBerry" o)
         _ -> False
-  pure (Condition duration handlers (reject == Nothing) reject breakable ident boosts (eventBits handlers) (prefixBits handlers) cantSuppress failSkillSwap fling isBerry)
+      forcedForme = case v of
+        Object o | Just (String f) <- KM.lookup "forcedForme" o -> T.filter isAlphaNum (T.toLower f)
+        _ -> ""
+  pure (Condition duration handlers (reject == Nothing) reject breakable ident boosts (eventBits handlers) (prefixBits handlers) cantSuppress failSkillSwap fling isBerry forcedForme)
 
 speciesOf :: (T.Text -> Bool) -> M.Map T.Text Int -> Value -> Either String SpeciesData
 speciesOf itemOk tix v = do
@@ -775,7 +788,8 @@ speciesOf itemOk tix v = do
       battleOnly = case v of
         Object o | Just (String b) <- KM.lookup "battleOnly" o -> T.filter isAlphaNum (T.toLower b)
         _ -> ""
-  pure (SpeciesData ident t1 t2 (U.fromList base) gender maxHp supported weight paradox baseSp ability0 battleOnly)
+  pure (SpeciesData ident t1 t2 (U.fromList base) gender maxHp supported weight paradox baseSp ability0 battleOnly (truthyField "nfe" v)
+    (if null reqItemsAny then reqItems else reqItemsAny))
 
 typeIx :: M.Map T.Text Int -> T.Text -> Either String Int
 typeIx tix t = maybe (Left ("unknown type " ++ T.unpack t)) Right (M.lookup t tix)

@@ -9,6 +9,9 @@ module Engine.Team
   , parseTeam
   , teamSets
   , buildSide
+  -- slice 10 base
+  , spreadStats
+  , checkFormeItem
   ) where
 
 import Data.Aeson (Value (..))
@@ -16,6 +19,7 @@ import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.Map.Strict as M
 import Data.List (nub)
+import Data.Char (isAlphaNum)
 import Data.Maybe (fromMaybe)
 import Data.Scientific (toBoundedInteger)
 import qualified Data.Text as T
@@ -116,6 +120,8 @@ parseSet dx (Object o) = do
     Just (String "") -> Right Nothing
     Just (String t) -> maybe (Left ("unknown teraType " ++ T.unpack t)) (Right . Just) (V.elemIndex t (dxTypeNames dx))
     Just _ -> Left "teraType must be a string"
+  -- slice 10 base: a set the validator would change is not a team member
+  -- checkFormeItem dx species item
   pure (SetSpec species moves nature evs ivs level ability item gender teraType)
   where
     str k = case KM.lookup k o of
@@ -134,6 +140,43 @@ parseSet dx (Object o) = do
           Just _ -> Left (K.toString k ++ "." ++ T.unpack s ++ " must be an integer in 0.." ++ show (hi :: Int))) statKeys
       Just _ -> Left (K.toString k ++ " must be an object")
 parseSet _ _ = Left "set is not an object"
+
+-- | slice 10 base. Team acceptance: the validator forces formes and items, and the parity of several entries depends on the pairing, so a set that
+-- the validator (team-validator.ts, @validateSet@) would change is refused:
+--
+-- * a forme with @requiredItems@ must hold one of them (1663-1666: Arceus holding its plate, a Genesect holding its drive, Ogerpon's masks, Dialga-Origin's
+--   crystal; the validator rejects the others, "needs to hold ...");
+-- * a set of a base species holding an item whose @forcedForme@ is a forme of it is changed to that forme (1709-1710, @item.forcedForme && species.name ===
+--   dex.species.get(item.forcedForme).baseSpecies@), so is refused: Arceus holding a plate, Dialga holding the Adamant Crystal. A forme holding the
+--   item that is not the base is the first case's, and an item with no @forcedForme@ (the Rusted Sword: Zacian's change is in battle) never refuses.
+--
+-- The battle-only formes of the validator's @species.battleOnly@ branch (1630-1662) are not team members ('Engine.Dex.speciesOf').
+checkFormeItem :: Dex -> Int -> Int -> Either String ()
+checkFormeItem dx species item = do
+  let sp = speciesData dx species
+      held = if item == noItem then "" else maybe "" cnId (dxItems dx V.!? item)
+  if null (spRequiredItems sp) || held `elem` spRequiredItems sp
+    then Right ()
+    else Left (T.unpack (spId sp) ++ " needs to hold " ++ T.unpack (T.intercalate " or " (spRequiredItems sp)))
+  case dxItems dx V.!? item of
+    Just c | not (T.null (cnForcedForme c))
+           , Just fi <- M.lookup (cnForcedForme c) (dxSpeciesIx dx)
+           , T.filter isAlphaNum (T.toLower (spBaseSpecies (speciesData dx fi))) == spId sp ->
+      Left (T.unpack (spId sp) ++ " holding " ++ T.unpack (cnId c) ++ " would become " ++ T.unpack (cnForcedForme c))
+    _ -> Right ()
+
+-- | @battle.spreadModify(species.baseStats, set)@ (battle.ts 2362-2395) for a species and a set's spread: the HP stat and the other five, as
+-- @statModify@ computes them. 'Engine.Team.buildMon' (the constructor's @setSpecies@) and @Engine.Dispatch.setSpecies@ both use it.
+spreadStats :: Format -> Dex -> SetSpread -> SpeciesData -> (Int, Stats)
+spreadStats fmt dx sp s0 = (hpStat fmt (base 0) (iv 0) (ev 0) level, Stats (other' 1) (other' 2) (other' 3) (other' 4) (other' 5))
+  where
+    level = spLevel sp
+    base i = spBase s0 U.! i
+    iv i = spIvs sp U.! i
+    ev i = spEvs sp U.! i
+    nat = dxNatures dx V.! spNature sp
+    other' i = otherStat fmt (base i) (iv i) (ev i) level
+                 (if natPlus nat == i - 1 then 1 else if natMinus nat == i - 1 then -1 else 0)
 
 -- | An ability or item by id; it must be supported ('Engine.Dex.cnSupported').
 effectIx :: String -> M.Map T.Text Int -> V.Vector Condition -> T.Text -> Either String Int
@@ -164,6 +207,10 @@ buildSide fmt dx (Team team) = do
     , sTotalFainted = 0
     -- slice 9 base
     , sSetItems = U.fromList (map ssItem team)
+    -- slice 10 base
+    , sSetSpreads = SV.fromList [SetSpread (ssLevel t) (ssNature t) (ssEvs t) (ssIvs t) | t <- team]
+    , sFaintedThisTurn = -1
+    , sFaintedLastTurn = -1
     -- slice 9e
     , sSlotConds = SV.empty
     }
@@ -180,19 +227,13 @@ buildMon fmt dx s = do
       FixedGenderless -> pure GenderNone
       GenderFree -> (\r -> if r == 0 then GenderM else GenderF) <$> roll 0 2
   let level = ssLevel s
-      base i = spBase sp U.! i
-      iv i = ssIvs s U.! i
-      ev i = ssEvs s U.! i
-      nat = dxNatures dx V.! ssNature s
-      other' i = otherStat fmt (base i) (iv i) (ev i) level
-                   (if natPlus nat == i - 1 then 1 else if natMinus nat == i - 1 then -1 else 0)
-      stats = Stats (other' 1) (other' 2) (other' 3) (other' 4) (other' 5)
+      (hpS, stats) = spreadStats fmt dx (SetSpread level (ssNature s) (ssEvs s) (ssIvs s)) sp
       -- pokemon.ts setSpecies: `if (this.species.maxHP) stats.hp = this.species.maxHP`
-      maxHp = if spMaxHp sp /= 0 then spMaxHp sp else hpStat fmt (base 0) (iv 0) (ev 0) level
+      maxHp = if spMaxHp sp /= 0 then spMaxHp sp else hpS
       slot m =
         let md = moveData dx m
             pp = if mvNoPPBoosts md || mvId md == "trumpcard" then mvPP md else mvPP md * 8 `quot` 5
-         in MoveSlot m pp pp False
+         in MoveSlot m pp pp False False
   pure Mon
     { monSpecies = ssSpecies s
     , monLevel = level
@@ -229,5 +270,10 @@ buildMon fmt dx s = do
     -- slice 9 base: pokemon.ts 479-496 (the constructor), then `this.clearVolatile()` (525) sets `newlySwitched`, `moveThisTurnResult` and
     -- `moveLastTurnResult` (1565-1573); `trapped` and `usedItemThisTurn` start false, `staleness` fields undefined
     , monTrapped = False
+    -- slice 10 base: pokemon.ts 469, 485, 1428 (setSpecies at construction: baseSpecies is the species, baseStoredStats its stats)
+    , monBaseSpecies = ssSpecies s
+    , monBaseStoredStats = stats
+    , monLastMoveUsed = -1
+    , monAddedType = -1
     , monTurn = freshTurn
     }

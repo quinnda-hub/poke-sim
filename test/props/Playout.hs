@@ -68,6 +68,7 @@ import Engine.Choice (hardLocked)
 import Engine.Dispatch (mirrorBoostsOf, mirrorPack)
 import Engine.Event (CondId (..), EventId (..), Prefix (..))
 import Engine.State
+import Engine.Team (spreadStats)
 
 -- | Decision steps after which a playout counts as not having ended.
 stepCap :: Int
@@ -1564,7 +1565,22 @@ checkBattle dx b = do
   suppression
   slotConditions
   itemRules -- slice 9i
+  formeStats -- slice 10 base
   where
+    -- slice 10 base. The forme state of every member, in play or not (pokemon.ts 1409-1445, 1530-1582): @baseStoredStats@ is the stats of @baseSpecies@ computed from the
+    -- set's spread (@spreadModify@, which nothing but a forme change or a faint's formeRegression moves); a Pokemon whose species is its base species has them as its
+    -- stored stats, its cached speed is the stored Spe unless it is in play (@updateSpeed@ changes it there), and the types it has not been given are its species'.
+    -- The set's spread on the side matches the Pokemon's level.
+    formeStats = mapM_ formeOne [Actor p i | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1]]
+    formeOne a@(Actor p i) = do
+      let m = monOf b a
+          who = show p ++ " member " ++ show i ++ ": "
+          spread = sSetSpreads (sideOf p b) SV.! i
+          expected = snd (spreadStats (bFormat b) dx spread (speciesData dx (monBaseSpecies m)))
+      if spLevel spread == monLevel m then Right () else Left (who ++ "the set's level is not the Pokemon's")
+      if monBaseStoredStats m == expected then Right () else Left (who ++ "baseStoredStats " ++ show (monBaseStoredStats m) ++ " is not the base species' " ++ show expected)
+      if monSpecies m /= monBaseSpecies m || monStats m == monBaseStoredStats m then Right () else Left (who ++ "a base-species Pokemon's stored stats differ from baseStoredStats")
+      if monActive m || monSpeed m == stSpe (monStats m) then Right () else Left (who ++ "a benched Pokemon's cached speed is not its stored Spe")
     -- slice 9i. The held items' state at a decision point. An active Air Balloon holder is never grounded (pokemon.ts 2181; a popped balloon is
     -- gone from the item slot). A Mirror Herb's table (items.ts 4168) is empty or holds one to seven distinct stats, each with a positive total, and
     -- is kept as 'mirrorPack' packs it. An active Pokemon with HP that holds the Metronome item has its volatile: the item's onStart adds it at every

@@ -14,7 +14,7 @@ import qualified Data.Aeson.KeyMap as KM
 import Control.Monad (foldM)
 import Control.Monad.Trans.State.Strict (State, evalStateT, execStateT, modify', runState, runStateT, state)
 import Data.Functor.Identity (runIdentity)
-import Data.Either (isLeft)
+import Data.Either (isLeft, isRight)
 import Data.List (group, isInfixOf, sort, sortOn, (\\))
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
@@ -52,7 +52,8 @@ import Engine.Stats (actionSpeed, boostedStat, finalSpeed, parSpe)
 import Engine.Turn (endlessBattleClause, getDamage, roundDiv, runMove, stagedAccuracy)
 import Playout
 -- slice 9a
-import Engine.Dispatch (eachEvent)
+import Engine.Dispatch (eachEvent, revertForme, setSpeciesMon, setSpreadOf, updateMaxHpMon)
+import Engine.Team (checkFormeItem, spreadStats)
 import Engine.Dex (speciesData)
 import qualified Data.Set as Set
 
@@ -72,6 +73,7 @@ main = do
   conditionsJson <- eitherDecodeFileStrict' (dexDir </> "conditions.json") >>= either die pure
   abilitiesJson <- eitherDecodeFileStrict' (dexDir </> "abilities.json") >>= either die pure
   speciesJson <- eitherDecodeFileStrict' (dexDir </> "species.json") >>= either die pure -- slice 9a
+  itemsJson <- eitherDecodeFileStrict' (dexDir </> "items.json") >>= either die pure -- slice 10 base
   let n = if tier == ("fast" :: String) then 100 else 2000 :: Int
       -- the properties with `cover` thresholds on rare events decide them statistically, not at a fixed count: 'stat'.
       stat = statistical 400
@@ -133,6 +135,11 @@ main = do
             stat (disguiseDamage dex))
         , ("the species gate: a battle-only forme is not a team member, nor one whose required item is unsupported nor Shaymin-Sky, and every other forme is",
             withTests 1 (speciesGate dex speciesJson))
+        -- slice 10 base
+        , ("team acceptance: a species and item pairing is accepted exactly when the validator would not change the set (the forme's required items, an item's forcedForme on its base species)",
+            withTests (fromIntegral n) (formeItemAcceptance dex speciesJson itemsJson))
+        , ("a non-permanent forme change is undone by clearVolatile: the species, types, stats and speed are the base species' again, and setSpecies's stats are the set's spread on the species",
+            withTests (fromIntegral n) (revertFormeUndoes dex))
         -- slice 9e
         , ("random playouts over teams heavy in Wish, Healing Wish, Lunar Dance and Future Sight, and in what meets them, keep the invariants, the slot conditions included",
             stat (slotPlayouts dex))
@@ -399,7 +406,7 @@ callbackMoves dex = property $ do
         (_, Just (d, s), True) -> [Volatile (fromEnum condId) (EffectState 0 1 (2 * d) s False)]
         (_, Nothing, True) -> [Volatile (fromEnum condId) (EffectState 0 1 0 (-1) False)]
         _ -> []
-      bA = modifyMon user (\m -> (stripped m) {monMoves = SV.singleton (MoveSlot ix 5 5 False), monVolatiles = SV.fromList state0}) (modifyMon target stripped b0)
+      bA = modifyMon user (\m -> (stripped m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False), monVolatiles = SV.fromList state0}) (modifyMon target stripped b0)
       u = monHp (monOf bA user)
       t = monHp (monOf bA target)
       immune = isImmune dex bA target (mvType mv)
@@ -1548,7 +1555,9 @@ magicBounceHolds dex = property $ do
               landed = monStatus m' /= monStatus m0 || monBoosts m' /= monBoosts m0 || monVolatiles m' /= monVolatiles m0 || userSide b' /= userSide b0
                 || not (monActive m') || monHp m' /= monHp m0
           -- (slice 9 base: the bounced move is the holder's own use, which writes its `moveThisTurnResult`, battle-actions.ts 434-438)
-          modTurn (\t -> t {mtMoveThisTurnResult = MoveUndefined}) (monOf b' holder) === modTurn (\t -> t {mtMoveThisTurnResult = MoveUndefined}) (monOf b0 holder)
+          -- (slice 10 base: and its `lastMoveUsed`, which `useMoveInner` sets, battle-actions.ts 455)
+          let bounced x = (modTurn (\t -> t {mtMoveThisTurnResult = MoveUndefined}) x) {monLastMoveUsed = -1}
+          bounced (monOf b' holder) === bounced (monOf b0 holder)
           holderSide b' === holderSide b0
           cover 20 "the bounced move changed the user or its side" landed
           -- (the move's PP is in the holder's Mon: a Pressure user must not take PP from the holder's slot of the bounced move)
@@ -1668,7 +1677,7 @@ punchMoves dex = property $ do
         ]))
       interleaved <- forAll (Gen.shuffle (relevant ++ noise))
       let clean m = m {monStatus = StatusNone, monVolatiles = SV.empty}
-          withQueue q = (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False)}) b0) {bQueue = SV.fromList q}
+          withQueue q = (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.fromList q}
           bA = withQueue interleaved
           bB = withQueue [a | a <- interleaved, acKind a == KMove, acActor a == Just target]
           tryOf bb = fst (runCounter (evalStateT (moveTry dex user target mv) bb))
@@ -1940,7 +1949,7 @@ immunityAbilities dex = property $ do
           eligible = [(i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), blockedBy dex ability mv, mvId mv /= "curse" || hasTypeNamed dex "Ghost" (monOf b0 user), mvId mv /= "ivycudgel" || not ivyChanges]
       (ix, mv) <- forAll (Gen.element eligible)
       let clean m = (withAbility dex "noability" m) {monStatus = StatusNone}
-          b1 = modifyMon target (withAbility dex ability) (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False)}) b0) {bQueue = SV.empty}
+          b1 = modifyMon target (withAbility dex ability) (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.empty}
           (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b1) dex user 0) b1)
           t0 = monOf b1 target
           t1 = monOf b' target
@@ -1977,7 +1986,7 @@ shellArmor dex = property $ do
                      , mrDamage (mvRule mv) == Nothing, mvCritRatio mv >= 1 ]
       (ix, mv) <- forAll (Gen.element eligible)
       let clean m = (withAbility dex "noability" m) {monStatus = StatusNone}
-          prepared name = modifyMon target (\m -> (withAbility dex name m) {monHp = monMaxHp m}) (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False)}) b0) {bQueue = SV.empty}
+          prepared name = modifyMon target (\m -> (withAbility dex name m) {monHp = monMaxHp m}) (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.empty}
           run name = let b1 = prepared name
                          (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b1) dex user 0) b1)
                       in (monMaxHp (monOf b1 target) - monHp (monOf b' target), draws, monHp (monOf b' target) > 0)
@@ -2257,7 +2266,11 @@ disguiseDamage dex = property $ do
       let target = activeActor who b0
           spIx = fromMaybe 0 (M.lookup spName (dxSpeciesIx dex))
           m0 = monOf b0 target
-          mk name = (withAbility dex name m0) {monSpecies = spIx, monHp = max 1 (monMaxHp m0 * hpFrac `quot` 100)}
+          -- (slice 10 base: the species is worn through 'setSpeciesMon' and 'updateMaxHpMon', so the stats and the maximum HP are its own, as a forme change's
+          -- `updateMaxHp` reads them from the set)
+          spread0 = setSpreadOf b0 target
+          mk name = let worn = updateMaxHpMon (bFormat b0) dex spread0 ((setSpeciesMon (bFormat b0) dex spread0 spIx (withAbility dex name m0)) {monBaseSpecies = spIx})
+                     in worn {monHp = max 1 (monMaxHp worn * hpFrac `quot` 100)}
           hp0 = monHp (mk "disguise")
       amount <- forAll (Gen.frequency [(3, Gen.int (Range.linear 1 (max 1 hp0))), (3, Gen.int (Range.linear hp0 (2 * hp0 + 1)))])
       let start name = modifyMon target (const (mk name)) b0
@@ -2277,7 +2290,7 @@ disguiseDamage dex = property $ do
           let (((), b2), _) = runCounter (runStateT (eachEvent dex EvUpdate) (modifyMon target (const mD) (start "disguise")))
               (((), b3), _) = runCounter (runStateT (eachEvent dex EvUpdate) b2)
               m2 = monOf b2 target
-              eighth = monMaxHp m0 `quot` 8
+              eighth = monMaxHp (mk "disguise") `quot` 8
               bustedId = if spName == "mimikyutotem" then "mimikyubustedtotem" else "mimikyubusted"
           spId (speciesData dex (monSpecies m2)) === bustedId
           monHp m2 === max 0 (hp0 - eighth)
@@ -2316,6 +2329,71 @@ speciesGate dex speciesJson = withTests 1 $ property $ do
   mapM_ (\k -> assert (k `Set.member` supported))
     ["ogerponwellspring", "ogerponcornerstone", "samurotthisui", "slowkinggalar", "landorustherian", "deoxysspeed", "weezinggalar", "tornadustherian", "hoopaunbound"
     , "ninetalesalola", "moltresgalar", "zapdosgalar", "goodrahisui", "rotomwash"]
+-- | slice 10 base. Team acceptance ('Engine.Team.checkFormeItem') against Showdown's data, read as the validator reads it (team-validator.ts 1663-1666, 1709-1710):
+-- a set is refused when its species has @requiredItems@ and the item's name is not one of them, or when the item has a @forcedForme@ whose @baseSpecies@ is the
+-- species' own name (the validator would change the species). Pairings are drawn with weight on the cases that matter: an item with a forced forme with its forme, its
+-- base and the species of its family, and a species with required items with its item and another.
+formeItemAcceptance :: Dex -> Value -> Value -> Property
+formeItemAcceptance dex speciesJson itemsJson = property $ do
+  let entries v = M.fromList [(K.toText k, e) | Object o <- [v], (k, Object e) <- KM.toList o]
+      spJ = entries speciesJson
+      itJ = entries itemsJson
+      str k e = case KM.lookup k e of Just (String t) -> Just t; _ -> Nothing
+      toId = T.filter (`elem` ['a' .. 'z'] ++ ['0' .. '9']) . T.toLower
+      species = supportedSpecies dex
+      items = supportedItems dex
+      forced = [(i, toId f) | i <- items, Just e <- [M.lookup i itJ], Just f <- [str "forcedForme" e], M.member (toId f) spJ]
+      required = [(sp, [toId n | Just (Array ns) <- [KM.lookup "requiredItems" e], String n <- V.toList ns]) | sp <- species, Just e <- [M.lookup sp spJ], KM.member "requiredItems" e]
+      baseOf f = maybe "" (toId . fromMaybe "" . str "baseSpecies") (M.lookup f spJ)
+  (sp, it) <- forAll $ Gen.frequency
+    [ (3, Gen.element species >>= \x -> (,) x <$> Gen.element items)
+    , (3, if null forced then Gen.discard else Gen.element forced >>= \(i, f) -> Gen.element [f, baseOf f] >>= \x -> pure (x, i))
+    , (3, if null required then Gen.discard else Gen.element required >>= \(x, rs) -> (,) x <$> Gen.element (rs ++ ["", "leftovers"])) ]
+  let spIx = M.findWithDefault 0 sp (dxSpeciesIx dex)
+      itIx = if T.null it then noItem else M.findWithDefault noItem it (dxItemIx dex)
+      nameOf k e = fromMaybe "" (str k e)
+      heldName = maybe "" (nameOf "name") (M.lookup it itJ)
+      spE = fromMaybe KM.empty (M.lookup sp spJ)
+      reqNames = [n | Just (Array ns) <- [KM.lookup "requiredItems" spE], String n <- V.toList ns]
+      wrongItem = not (null reqNames) && heldName `notElem` reqNames
+      changed = case M.lookup it itJ >>= str "forcedForme" of
+        Just f -> maybe False (\fe -> nameOf "baseSpecies" fe == nameOf "name" spE) (M.lookup (toId f) spJ)
+        Nothing -> False
+      expected = not wrongItem && not changed
+  footnote ("species " ++ T.unpack sp ++ ", item " ++ show it)
+  isRight (checkFormeItem dex spIx itIx) === expected
+  cover 15 "the pairing is accepted" expected
+  cover 15 "the pairing is refused" (not expected)
+  cover 5 "refused for a missing required item" wrongItem
+  cover 3 "refused for a base species holding a forcing item" (changed && not wrongItem)
+
+-- | slice 10 base. @setSpecies@ and @clearVolatile@ (pokemon.ts 1409-1445, 1581): a Pokemon made to wear any species by 'setSpeciesMon' without a permanent change
+-- (so its base species stays) has that species' types, the stats of the set's spread on it ('spreadStats') and its Spe as the cached speed, and 'revertForme' gives
+-- back everything that the change moved: the Pokemon is as 'revertForme' alone leaves it.
+revertFormeUndoes :: Dex -> Property
+revertFormeUndoes dex = property $ do
+  b <- someBattle dex
+  who <- forAll Gen.enumBounded
+  ix <- forAll (Gen.int (Range.linear 0 (SV.length (sMons (sideOf who b)) - 1)))
+  other' <- forAll (Gen.element (supportedSpecies dex))
+  let a = Actor who ix
+      m0 = monOf b a
+      fmt = bFormat b
+      spread = setSpreadOf b a
+      ns = M.findWithDefault 0 other' (dxSpeciesIx dex)
+      nsp = speciesData dex ns
+      m1 = setSpeciesMon fmt dex spread ns m0
+      m2 = revertForme fmt dex spread m1
+  monSpecies m1 === ns
+  (monType1 m1, monType2 m1) === (spType1 nsp, spType2 nsp)
+  monStats m1 === snd (spreadStats fmt dex spread nsp)
+  monSpeed m1 === stSpe (monStats m1)
+  monBaseSpecies m1 === monBaseSpecies m0
+  -- (the Pokemon as clearVolatile alone leaves it: a Libero or Protean type is undone by it too)
+  m2 === revertForme fmt dex spread m0
+  monSpeed m2 === stSpe (monStats m0)
+  cover 30 "another species" (ns /= monSpecies m0)
+
 -- | A battle a few steps in with both active Pokemon in play with HP, for the slot-condition properties, with what could touch the slot conditions'
 -- targets taken away: no field, no side conditions, and no ability, item, volatile or status on any Pokemon.
 slotBattle :: Dex -> PropertyT IO (Maybe (Battle, Player))
