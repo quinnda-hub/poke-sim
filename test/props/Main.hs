@@ -1153,8 +1153,9 @@ selfCostMoves dex = property $ do
           foeBench = SV.toList (sMons (sideOf foe b))
           -- (a foe that switches in with Mirror Armor reflects a drop back at the holder: the Sticky Web on its side lowers the incoming Pokemon's Speed with the holder as the source,
           -- abilities.ts mirrorarmor `onTryBoost`, moves.ts stickyweb `onSwitchIn`)
-          foeDisturbs = any (\x -> abilityId dex (monAbility x) `elem` (["intimidate", "neutralizinggas", "mirrorarmor"] ++ [ab | itemId dex (monItem m) == "mirrorherb", ab <- ["dauntlessshield", "intrepidsword"]])) foeBench
+          foeDisturbs = any (\x -> abilityId dex (monAbility x) `elem` (["intimidate", "neutralizinggas", "mirrorarmor", "supersweetsyrup"] ++ [ab | itemId dex (monItem m) == "mirrorherb", ab <- ["dauntlessshield", "intrepidsword"]])) foeBench
           -- (a Mirror Herb holder copies the stage a foe raises as it switches in, Dauntless Shield's Defense or Intrepid Sword's Attack: items.ts mirrorherb `onFoeAfterBoost`)
+          -- (slice 10i: Supersweet Syrup lowers the foe's evasion at its switch-in, which a Competitive or Defiant user answers: abilities.ts 4713-4730)
           quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
       case (costChoices, switches) of
         -- (slice 10i: a Truant holder with the volatile loses the move at BeforeMove: abilities.ts 5193-5202)
