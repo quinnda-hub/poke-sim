@@ -14,6 +14,7 @@
 module Engine.Dispatch
   ( Eng
   , runEvent
+  , runEventMove
   , runEventCrit
   , runEventEff
   , runEventOnEffect
@@ -1185,6 +1186,9 @@ sortHandlers ev hs = case eventSort ev of
 
 -- | What a handler did: returned @undefined@ (keep going), or returned a value (the new relay value).
 data Outcome = Keep | Replace !Relay
+  | KeepMarked !Int
+  -- ^ slice 9j: 'Keep', and the handler wrote @move.ruinedSpA@ (the slot of the Pokemon it names) on the move in use; 'runEventMove' passes the marked move to the
+  -- handlers after it and returns it. Only Vessel of Ruin writes it; another Ruin ability would add its own mark (@ruinedAtk@, @ruinedDef@, @ruinedSpD@).
 
 -- | The return @false@ of a handler.
 stop :: Outcome
@@ -1259,7 +1263,15 @@ runEventEff dx = runEventFull dx False False
 
 -- | 'runEventCrit' with the @onEffect@ flag and the source effect.
 runEventFull :: MonadChance m => Dex -> Bool -> Bool -> Maybe EffectKey -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m Relay
-runEventFull dx crit onEffect eff ev target source mv relay0 = do
+runEventFull dx crit onEffect eff ev target source mv relay0 = fst <$> runEventFullMove dx crit onEffect eff ev target source mv relay0
+
+-- | 'runEvent' that also returns the move in use as the handlers left it: Showdown's handlers write to the one @ActiveMove@ object (@move.ruinedSpA@),
+-- here a handler returns 'KeepMarked' and the move with the mark is passed on. @getDamage@ keeps it for the rest of the use.
+runEventMove :: MonadChance m => Dex -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m (Relay, Maybe MoveData)
+runEventMove dx = runEventFullMove dx False False Nothing
+
+runEventFullMove :: MonadChance m => Dex -> Bool -> Bool -> Maybe EffectKey -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m (Relay, Maybe MoveData)
+runEventFullMove dx crit onEffect eff ev target source mv relay0 = do
   b <- get
   let fmt = bFormat b
       own = [ Handler (EffectKey EffMove 0) (OwnMon target) (Just target) spec (sortKey ev spec (monSpeedKey b ev target) noEffectState) 0 False 0 False
@@ -1267,22 +1279,22 @@ runEventFull dx crit onEffect eff ev target source mv relay0 = do
   -- No effect in reach has a handler for the event: the list is empty, the sort of an empty list draws nothing and the
   -- relay value comes back as it went in. This is what the collection below finds, without building it.
   if null own && not (eventHeard dx b ev target source)
-    then pure (finish fmt relay0 baseMod)
+    then pure (finish fmt relay0 baseMod, mv)
     else do
       sorted <- sortHandlers ev (own ++ findEventHandlers dx b ev target source)
-      go fmt sorted relay0 baseMod
+      go fmt sorted relay0 baseMod mv
   where
     -- after the handlers: `typeof relayVar === 'number' && relayVar === Math.abs(Math.floor(relayVar))`
     finish fmt r md = case r of
       RInt v | v >= 0 -> RInt (modify fmt v md)
       _ -> r
-    go fmt [] r md = pure (finish fmt r md)
-    go fmt (h : hs) r md = do
+    go fmt [] r md mvC = pure (finish fmt r md, mvC)
+    go fmt (h : hs) r md mvC = do
       b <- get
       if skipped dx ev b h
-        then go fmt hs r md
+        then go fmt hs r md mvC
         else case hsBody (hSpec h) of
-          Nothing -> go fmt hs r md
+          Nothing -> go fmt hs r md mvC
           Just body -> do
             -- `this.effectState.target = effectHolder` (battle.ts 908-909) when the callback is a function: a field state
             -- gets its target (the Field) the first time one of its callbacks runs through runEvent.
@@ -1294,15 +1306,16 @@ runEventFull dx crit onEffect eff ev target source mv relay0 = do
             -- a side or field handler is called with the event's own arguments: the Pokemon is the event's target
             -- a ModifyType or ModifyMove handler sees the move as the earlier handlers left it (one ActiveMove object in Showdown)
             let mvNow = case r of
-                  RMoveEdits es@(_ : _) -> applyMoveEdits es <$> mv
-                  _ -> mv
+                  RMoveEdits es@(_ : _) -> applyMoveEdits es <$> mvC
+                  _ -> mvC
             Res out md' <- runBody dx body (Ctx (fromMaybe target (hHolder h)) (hOwner h) (hKey h) source mvNow md eff crit target) r
             case out of
-              Keep -> go fmt hs r md'
+              Keep -> go fmt hs r md' mvC
+              KeepMarked slot -> go fmt hs r md' ((\m -> m {mvRuinedSpA = slot}) <$> mvC)
               Replace r'
                 -- priorityEvent (fastExit): `if (!relayVar || fastExit) break` on the first returned value (927-934)
-                | relayTruthy r' && not (eventFastExit ev) -> go fmt hs r' md'
-                | otherwise -> pure (finish fmt r' md')
+                | relayTruthy r' && not (eventFastExit ev) -> go fmt hs r' md' mvC
+                | otherwise -> pure (finish fmt r' md', mvC)
 
 -- | The call-time gates of @runEvent@ (battle.ts 870-914), as documented there. They concern a Pokemon's own
 -- effects; a side or field condition has none (the weather gate joins with weather).
@@ -1376,7 +1389,7 @@ singleBodyFx dx ev body key owner holder source mv eff relay = do
     then pure relay
     else do
       Res out _ <- runBody dx body (Ctx holder owner key source mv baseMod eff False holder) relay
-      pure (case out of Keep -> relay; Replace r -> r)
+      pure (case out of Replace r -> r; _ -> relay)
 
 -- | @battle.eachEvent@ (battle.ts 470), for @Update@, @BeforeTurn@, @Weather@ and @WeatherChange@: speed-sort the active Pokemon by their cached
 -- @speed@ (ties are shuffled) and run the event on each.
@@ -2729,16 +2742,16 @@ runNative dx n c relay = do
       | fallen >= 1, fallen <= 5 -> chained ([4096, 4506, 4915, 5325, 5734, 6144] !! fallen, 4096)
       | otherwise -> keep
       where fallen = esA (monAbilityState m)
-    -- vesselofruin.onAnyModifySpA(spa, source, target, move) (data/abilities.ts 5271): the event's target is `source`, the attacker.
+    -- vesselofruin.onAnyModifySpA(spa, source, target, move) (data/abilities.ts 5287): the event's target is `source`, the attacker.
     -- `if (source.hasAbility('Vessel of Ruin')) return` (a holder's own special attack is not lowered, nor by the other holder);
-    -- `if (!move.ruinedSpA) move.ruinedSpA = abilityHolder; if (move.ruinedSpA !== abilityHolder) return`: a move is lowered by one holder only.
-    -- In singles the attacker holds no Vessel of Ruin here, so the holder is the defender and the only one: the move's mark is the holder or
-    -- unset, so reading it is exact and the handler does not write it (a handler cannot change the move in use; nothing could tell).
-    -- LATENT: with more than one foe in play the first holder's mark would have to be written.
+    -- `if (!move.ruinedSpA) move.ruinedSpA = abilityHolder; if (move.ruinedSpA !== abilityHolder) return`: a move is lowered by one holder only, the
+    -- first whose handler reaches the line (the event's handler order). The mark is written on the move in use ('KeepMarked'), as Showdown writes it on the
+    -- ActiveMove, so it holds for the rest of the use. Both active Pokemon can hold it when the attacker is benched (a future move's hit).
     NVesselOfRuinSpA -> case cMove c of
       Just mv
         | hasAbility dx b0 (cTarget c) "vesselofruin" -> keep
-        | mvRuinedSpA mv /= -1 && mvRuinedSpA mv /= ruinSlot holder -> keep
+        | mvRuinedSpA mv == -1 -> pure (Res (KeepMarked (ruinSlot holder)) (chainModify fmt (cMod c) (3, 4)))
+        | mvRuinedSpA mv /= ruinSlot holder -> keep
         | otherwise -> chained (3, 4)
       Nothing -> keep
     -- unaware.onAnyModifyBoost(boosts, pokemon) (data/abilities.ts 5217): `pokemon` is the event's target. The holder's own stages are left alone.

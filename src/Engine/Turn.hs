@@ -1776,7 +1776,9 @@ getDamage fmt dx user target mv0 = do
       defense0 = boostedStat defStat defStageM
   -- getDamage: attack = runEvent('ModifyAtk' | 'ModifySpA', source, target, move, attack) and the defender's
   -- runEvent('ModifyDef' | 'ModifySpD', target, source, move, defense)
-  attack <- fromRelay attack0 <$> runEvent dx atkEv user (Just target) (Just mv) (RInt attack0)
+  -- (slice 9j: a handler can mark the move in use, Vessel of Ruin's `move.ruinedSpA`; the marked copy is the one that is returned)
+  (attackR, mvMarked) <- runEventMove dx atkEv user (Just target) (Just mv) (RInt attack0)
+  let attack = fromRelay attack0 attackR
   defense <- fromRelay defense0 <$> runEvent dx defEv target (Just user) (Just mv) (RInt defense0)
   let base = baseDamage fmt (monLevel um) power attack defense
   -- modifyDamage (battle-actions.ts 1783-1804): `baseDamage += 2`, then (the spread and Parental Bond modifiers are not
@@ -1795,7 +1797,7 @@ getDamage fmt dx user target mv0 = do
   -- hit's result is the same either way.
   -- LATENT: Terapagos-Stellar does not push (1839); Terapagos has no supported forme.
   -- (slice 9j: the hit data's typeMod stays on the copy of the move for the readers after the damage: 'mvHitTypeMod')
-  let mvT = mv {mvHitTypeMod = hitTypeMod dx bNow target mv}
+  let mvT = (fromMaybe mv mvMarked) {mvHitTypeMod = hitTypeMod dx bNow target mv}
   if stellarBoosts dx um mv
     then do
       modify' (modifyMon user (\x -> x {monStellarBoosted = setBit (monStellarBoosted x) (mvType mv)}))

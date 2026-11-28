@@ -25,6 +25,8 @@
 //   counter      Counter and Mirror Coat against Future Sight's hit and confusion's self-hit
 //   axekick      Axe Kick (a miss, a Protect, a Substitute, a Ghost) with the confusion secondary
 //   redcard      Red Card against Explosion (the user at 0 HP) and Future Sight's delayed hit
+//   ruin         a Future Sight or Doom Desire hit landing on a Vessel of Ruin holder while its user is benched, with a second holder on the foe's side
+//                (both active Pokemon hold it: the ability lowers the special attack once, from the first holder in the handler order) and with the defender alone
 //   residual     Belly Drum, Clangorous Soul and Substitute under Leech Seed, Salt Cure, Curse and a binding move; Curse at low HP
 //
 // Usage: node gen-slice9j.js <outDir> <count> <poolFile> [firstSeed=1]
@@ -129,7 +131,7 @@ function assign(scenario0, pool, seed) {
 	}
 	const kinds = [
 		['random', 15], ['sleepitems', 7], ['sleepcure', 7], ['restreplace', 4], ['outrage', 5], ['sleeptalk', 9], ['healblock', 6], ['sash', 9], ['dice', 6],
-		['phantom', 4], ['boost', 6], ['throat', 4], ['swap', 6], ['fling', 6], ['destiny', 4], ['binding', 4], ['counter', 4], ['axekick', 3], ['redcard', 4], ['residual', 3],
+		['phantom', 4], ['boost', 6], ['throat', 4], ['swap', 6], ['fling', 6], ['destiny', 4], ['binding', 4], ['counter', 4], ['axekick', 3], ['redcard', 4], ['residual', 3], ['ruin', 4],
 	];
 	let kind = 'random', acc = 0;
 	const roll = int(100);
@@ -367,6 +369,18 @@ function assign(scenario0, pool, seed) {
 			scenario.choices = [full(), hc('move 1', 'move 1'), hc('move 2', 'move 2'), hc('move 3', 'move 3'), hc('move 1', 'move 4'), hc('move 2', 'move 2'), hc('move 3', 'move 3')];
 		} else
 		scenario.choices = [full(), ...Array.from({ length: 6 }, (_, k) => hc(`move ${1 + (k % 3)}`, v === 0 ? 'move 1' : `move ${1 + (k % 2)}`))];
+	} else if (kind === 'ruin') {
+		// the future move is set on turn 1 and lands at the end of turn 3; its user switches out on turn 2, so the attacker is benched when it hits and
+		// Vessel of Ruin's `source.hasAbility` is false for it. v 0, 1: the replacement holds Vessel of Ruin too (both holders in play); v 2, 3: the defender alone
+		const v = int(4);
+		duel(int(2) === 0);
+		const fm = v % 2 === 1 && has('doomdesire') ? 'doomdesire' : 'futuresight';
+		ab(H, 'vesselofruin');
+		steady(benchO(1), 100, 0);
+		if (v < 2) ab(benchO(1), 'vesselofruin');
+		set(O, fm, idle(), idle(), idle());
+		set(H, idle(), idle(), idle(), idle());
+		scenario.choices = [full(), hc('move 1', 'move 1'), hc('move 2', 'switch 2'), hc('move 3', 'move 3'), hc('move 1', 'move 4'), hc('move 2', 'move 2')];
 	} else if (kind === 'residual') {
 		const v = int(5);
 		duel(int(2) === 0);
