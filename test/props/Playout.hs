@@ -1723,9 +1723,14 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         let freshRest = esA (monStatusState m1) == 3 && esB (monStatusState m1) == 3 && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
         -- (slice 10d: an Effect Spore holder in play puts a sleeper that woke at its BeforeMove and then made a contact move to sleep again (abilities.ts 1161-1175:
         -- `source.trySetStatus('slp', target)` after the move's hit), a new state with time and startTime equal (conditions.ts 52-69, slp.onStart))
+        -- (slice 10i: a sleeper that woke at its BeforeMove and then met a foe's Relic Song (moves.ts 14939, `secondary: {chance: 10, status: 'slp'}`) is asleep again with a fresh
+        -- state: a new counter, equal to its start time, and a later effect order. The foe is the one Pokemon in play on the other side, and it knows the move)
         let freshSpore = esA (monStatusState m1) == esB (monStatusState m1) && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
               && or [abilityId dx (monAbility x) == "effectspore" | bb <- [b, b'], p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' bb)), monActive x]
-        if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest && not freshRest && not freshSpore
+        let foeA = activeActor (otherP p) b
+            foeRelic = sHasActive (sideOf (otherP p) b) && any (\ms -> mvId (dxMoves dx V.! msMove ms) == "relicsong") (SV.toList (monMoves (monOf b foeA)))
+            freshRelic = foeRelic && esA (monStatusState m1) == esB (monStatusState m1) && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
+        if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest && not freshRest && not freshSpore && not freshRelic
           then do
             if esA (monStatusState m1) > esA (monStatusState m0) || esA (monStatusState m1) < esA (monStatusState m0) - 2 || esB (monStatusState m1) /= esB (monStatusState m0)
               then Left (who ++ "the sleep counter went up or down by more than a turn's step (Early Bird's two), or its start time changed, while it stayed asleep: " ++ show (monStatusState m0, monStatusState m1, chose p, itemId dx (monItem m0), itemId dx (monLastItem m1), abilityId dx (monAbility m0), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m0)])) else Right ()
@@ -2153,8 +2158,8 @@ checkBattle dx b = do
     -- * the species: a member of the families of this slice is its set's species, or one of the formes that the abilities and moves of the slice give. A change that does not last
     --   (Shields Down, Hunger Switch, Gulp Missile, Relic Song: non-permanent, undone at the switch-out and the faint) leaves 'monBaseSpecies' alone; a permanent one (Zero to Hero,
     --   Tera Shift and the Stellar Tera forme, Ice Face, Shaymin-Sky's freeze, Morpeko's Terastallization) moves it. LATENT(10x): Transform copies a species without moving it.
-    -- * the ability a forme needs: Meteor Minior, Eiscue-Noice, Palafin-Hero and the Cramorant formes can only come from their cantsuppress ability, which no effect removes
-    --   (@failskillswap@, @cantsuppress@: abilities.ts 197, 248, 241, 278).
+    -- * the ability a forme needs: Meteor Minior, Eiscue-Noice and Palafin-Hero can only come from their ability, which no effect removes (@failskillswap@ and @cantsuppress@:
+    --   abilities.ts 4240-4284, 1970-2025, 5628-5647).
     -- * the once-only flags (Battle Bond, Supersweet Syrup, Intrepid Sword) are set by the ability, not by anything else: its holder, or its set, or a Skill Swap, as the Dauntless Shield
     --   boost is.
     -- * Tera Shell's @resisted@ ('esA' 1) is only on a Terapagos-Terastal that has the ability; Ice Face's @busted@ ('esA' 1) only on an Eiscue or Eiscue-Noice; Slow Start's counter is
@@ -2194,14 +2199,15 @@ checkBattle dx b = do
       needs "miniormeteor" "shieldsdown"
       needs "eiscuenoice" "iceface"
       needs "palafinhero" "zerotohero"
-      needs "cramorantgulping" "gulpmissile"
-      needs "cramorantgorging" "gulpmissile"
+      -- (Gulp Missile is no @failskillswap@ ability: a Skill Swap can take it from a Cramorant in a Gulping or Gorging forme, abilities.ts 1746-1771)
       if flagOk "battlebond" (monBondTriggered m) then Right () else Left (who ++ "a Battle Bond boost on another ability")
       if flagOk "supersweetsyrup" (monSyrupTriggered m) then Right () else Left (who ++ "a Supersweet Syrup trigger on another ability")
       if flagOk "intrepidsword" (monSwordBoost m) then Right () else Left (who ++ "an Intrepid Sword boost on another ability")
+      -- (for a Pokemon in play: a benched or fainted one keeps the state of the ability it had in play, which a switch-out and a faint leave alone (pokemon.ts clearVolatile) while
+      -- they put the set's ability back: a terastallized Ogerpon holding Ice Face has Embody Aspect's state, 'esA' 1, after its faint)
       let st = esA (monAbilityState m)
-      if abilityNow == "terashell" && st == 1 && id' cur /= "terapagosterastal" then Left (who ++ "Tera Shell resisted on another species") else Right ()
-      if abilityNow == "iceface" && st == 1 && spBaseSpecies cur /= "Eiscue" then Left (who ++ "Ice Face busted on another species") else Right ()
+      if monActive m && abilityNow == "terashell" && st == 1 && id' cur /= "terapagosterastal" then Left (who ++ "Tera Shell resisted on another species") else Right ()
+      if monActive m && abilityNow == "iceface" && st == 1 && spBaseSpecies cur /= "Eiscue" then Left (who ++ "Ice Face busted on another species") else Right ()
       if abilityNow == "slowstart" && monActive m && (st < (-1) || st > 5) then Left (who ++ "Slow Start's counter out of range") else Right ()
     -- slice 10 base. The forme state of every member, in play or not (pokemon.ts 1409-1445, 1530-1582): @baseStoredStats@ is the stats of @baseSpecies@ computed from the
     -- set's spread (@spreadModify@, which nothing but a forme change or a faint's formeRegression moves); a Pokemon whose species is its base species has them as its

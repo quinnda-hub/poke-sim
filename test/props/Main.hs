@@ -3090,7 +3090,8 @@ eatPath dex = property $ do
       restorative = berry == "sitrusberry"
       stages = ab `elem` ["unburden", "berserk", "noability", "levitate", "sturdy"]
   if not ok0 then success else do
-    draws === 0
+    -- (slice 10i: an As One foe adds a second @TryEatItem@ handler (onFoeTryEatItem), which can tie with the holder's own (Berserk's) and so draws the speedSort shuffle, battle.ts 795-801)
+    if unnervedBy dex b who && not force then assert (draws <= 1) else draws === 0
     ate === not refused
     if not ate then b' === b else do
       monItem m' === noItem
@@ -3206,7 +3207,8 @@ fractionalPriority dex = property $ do
       m = monOf b a
       ac = Action {acKind = KMove, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just a, acArg = slot, acPranksterBoosted = False, acFractional = 0}
       (((ac', b'), draws)) = runCounter (runStateT (resolveAction dex ac) b)
-      custapEats = item == "custapberry" && monHp m * 4 <= monMaxHp m
+      -- (slice 10i: a foe with As One keeps the berry uneaten, `onFoeTryEatItem`: abilities.ts 249-272)
+      custapEats = item == "custapberry" && monHp m * 4 <= monMaxHp m && not (unnervedBy dex b who)
       ready = awaiting b0 && monActive m && not (monFainted m) && monHp m > 0
   if not ready then success else do
     assert (acFractional ac' `elem` [-1, 0, 1])
