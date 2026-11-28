@@ -249,6 +249,8 @@ function assign(scenario0, pool, seed) {
 			'moxie', 'sturdy', 'flashfire', 'sapsipper', 'waterabsorb', 'soundproof', 'goodasgold', 'magicbounce', 'protean', 'libero', 'unaware', 'multiscale', 'dauntlessshield', 'guarddog'].filter(abilityIn);
 		const worry = int(3) === 0;
 		setAb(A, pick(swapAbs)); setAb(B, pick(swapAbs));
+		// (a target with an ability that cannot be suppressed: Worry Seed fails at its onTryHit)
+		if (worry && int(3) === 0) setAb(B, pick(['protosynthesis', 'quarkdrive'].filter(abilityIn)));
 		A.moves = [...new Set([worry ? 'worryseed' : 'skillswap', pickFor(attacks, B), pick(worry ? ['skillswap', 'worryseed'] : ['worryseed', 'skillswap']), pick(IDLE)])];
 		moves(B, pickFor(attacks, A), pickFor(attacks, A), pick(['skillswap', 'worryseed', 'toxic']));
 		const variant = int(4);
@@ -257,8 +259,8 @@ function assign(scenario0, pool, seed) {
 			A2.ability = A.ability;
 			scenario.choices = [full, duoC('move 1', 'move 1'), duoC('move 2', 'move 2'), duoC('switch 2', 'move 1'), duoC('move 1', 'move 1'), duoC('switch 2', 'move 1')];
 		} else if (variant === 1) {
-			// a bench member that swaps in (Intimidate on the swap)
-			setAb(A2, 'intimidate'); setAb(B, pick(['', 'contrary', 'defiant', 'clearbody', 'guarddog', 'mirrorarmor'].filter(abilityIn)));
+			// Intimidate on either side of the swap: its Start runs for the new holder (a foe's Attack drops, or a Contrary, Defiant, Clear Body... answers)
+			setAb(int(2) ? A : B, 'intimidate'); setAb(int(2) ? A : B, pick(['', 'contrary', 'defiant', 'clearbody', 'guarddog', 'mirrorarmor'].filter(abilityIn)));
 			scenario.choices = [full, duoC('move 1', 'move 1'), duoC('move 1', 'move 2'), duoC('move 2', 'move 1'), duoC('move 1', 'move 1')];
 		} else {
 			scenario.choices = [full, ...cycle(6, (i) => duoC(i % 3 === 2 ? 'move 3' : 'move 1', `move ${(i % 3) + 1}`))];
@@ -269,8 +271,9 @@ function assign(scenario0, pool, seed) {
 		const variant = int(4);
 		if (variant === 0) {
 			// A rises, B uses Ground moves into it (immune), then Smack Down ends the rise and the Ground move lands
-			moves(A, 'magnetrise', pickFor(attacks, B), 'substitute'); B.moves = [...new Set([pick(ground), pick(ground), 'smackdown', pickFor(attacks, A)])];
-			scenario.choices = [full, duoC('move 1', 'move 1'), duoC('move 2', 'move 1'), duoC('move 2', 'move 3'), duoC('move 1', 'move 1'), duoC('move 2', 'move 2')];
+			moves(A, 'magnetrise', pickFor(attacks, B), 'substitute'); B.moves = [...new Set(['smackdown', pick(ground), pick(ground), pickFor(attacks, A)])];
+			while (B.moves.length < 4) B.moves.push(pick(IDLE.filter(m => !B.moves.includes(m))));
+			scenario.choices = [full, duoC('move 1', 'move 2'), duoC('move 2', 'move 2'), duoC('move 2', 'move 1'), duoC('move 1', 'move 2'), duoC('move 2', 'move 3')];
 		} else if (variant === 1) {
 			// A smacks a Flying type or Levitate holder (it applies), then the Ground move lands; Magnet Rise fails against the volatile
 			if (flyers.length) species(B, pick(flyers));
@@ -312,9 +315,13 @@ function assign(scenario0, pool, seed) {
 		const sts = present(STATUSERS);
 		B.moves = [...new Set([pick(sts), pick(sts), pick(sts), pickFor(attacks, A)])];
 		while (B.moves.length < 4) B.moves.push(pick(IDLE.filter(m => !B.moves.includes(m))));
-		for (const s of scenario.teams[aIdx].slice(1)) if (int(100) < 45) setAb(s, pick(['soundproof', 'goodasgold', 'soundproof'].filter(abilityIn)));
+		for (const s of scenario.teams[aIdx].slice(1)) if (int(100) < 60) setAb(s, pick(['soundproof', 'goodasgold', 'soundproof'].filter(abilityIn)));
 		setAb(A, pick(['', 'moldbreaker', 'neutralizinggas', ''].filter(abilityIn)));
-		scenario.choices = [full, duoC('move 2', 'move 1'), duoC('switch 2', 'move 2'), duoC('move 2', 'move 3'), duoC('switch 3', 'move 1'), duoC('move 2', 'move 2'), duoC('move 1', 'move 4'), duoC('switch 4', 'move 1'), duoC('move 1', 'move 1')];
+		// B statuses the lead and each bench member as they come in (the statusers' moves are slots 1 to 3); A heals the team at various points
+		const early = int(3) === 0;
+		scenario.choices = early
+			? [full, duoC('move 1', 'move 4'), duoC('move 1', 'move 1')]
+			: [full, duoC('move 2', 'move 1'), duoC('switch 2', 'move 2'), duoC('switch 3', 'move 3'), duoC('switch 4', 'move 1'), duoC('move 1', 'move 4'), duoC('move 2', 'move 2'), duoC('move 1', 'move 1')];
 	} else if (kind === 'fairy') {
 		steady(A); steady(B);
 		if (int(3) === 0 && ghosts.length) species(B, pick(ghosts));
@@ -385,7 +392,6 @@ function install() {
 			if ((id === 'leechseed' || id === 'partiallytrapped') && eff && (eff.id === 'rapidspin' || eff.id === 'mortalspin')) {
 				if (id === 'leechseed') c.leechSeed.removedBySpin++; else c.trap.bindingRemovedBySpin++;
 			}
-			if (id === 'magnetrise' && eff && eff.id === 'smackdown') c.ground.smackDownEndedRise++;
 		}
 		return r;
 	};
@@ -525,17 +531,25 @@ function install() {
 	Battle.prototype.singleEvent = function (eventid, effect, state, target, source, sourceEffect, ...rest) {
 		const c = t();
 		if (c && eventid === 'TryImmunity' && effect && effect.id === 'leechseed' && target && target.hasType && target.hasType('Grass')) c.leechSeed.intoGrassImmune++;
-		return singleEvent.call(this, eventid, effect, state, target, source, sourceEffect, ...rest);
+		if (c && eventid === 'Start' && effect && effect.id === 'smackdown' && target && target.volatiles && target.volatiles.magnetrise) c.ground.smackDownEndedRise++;
+		const r = singleEvent.call(this, eventid, effect, state, target, source, sourceEffect, ...rest);
+		if (c && eventid === 'TryHit' && effect && effect.id === 'worryseed' && !r) c.swap.worrySeedFailed++;
+		return r;
 	};
 }
 
 // counters that cannot be hit by construction or are rare by nature
-// - healBlock.healBlocked: only Wish, Rest, healing moves outside BeforeMove (a called move) reach TryHeal with another effect: the moves are stopped first
+// - healBlock.healBlocked, drainBlocked: only Wish, Rest and a called move reach TryHeal with a Heal Block on the healer: BeforeMove stops the others first
+// - refused.*, focus.stockpileRefused: Stockpile's third layer is refused by its onTry before addVolatile; Curse, Destiny Bond and the like do not fail in addVolatile
+// - swap.worrySeedFailed: Worry Seed's onTryHit fails for an ability with `cantsuppress`, and none that the engine accepts has it (Disguise, 9a, is the one on the whitelist)
+// - healBell.failed: Heal Bell with nobody to cure is a rare script
+// - healBell.soundproofSkipped, goodAsGoldSkipped: `ally !== source && ally.hasAbility(...)`: the only active ally in singles is the user, which is exempt, and a
+//   benched Pokemon has no ability in play (`ignoringAbility`), so the branches cannot be reached; the benched Soundproof and Good as Gold members are cured
 // - trap.ghostNotTrapped: a Ghost foe of a binding or Fairy Lock user (a share of the scripts)
 // - destinyBond.bothFainted: the foe's last Pokemon too; counted and reported, not required
 // - swap.worrySeedFailed, swap.skillSwapFailed: failures need a Neutralizing Gas, a Paradox or another unswappable ability on one side
-const STRUCTURAL_ZERO = ['healBlock.healBlocked', 'destinyBond.bothFainted', 'trap.fairyLockSet', 'curse.failedAlreadyCursed', 'added.healblock', 'refused.healblock',
-	'added.stockpile', 'refused.stockpile'];
+const STRUCTURAL_ZERO = ['healBlock.healBlocked', 'healBlock.drainBlocked', 'destinyBond.bothFainted', 'trap.fairyLockSet', 'curse.failedAlreadyCursed', 'refused.curse',
+	'refused.destinybond', 'refused.stockpile', 'focus.stockpileRefused', 'healBell.failed', 'healBell.soundproofSkipped', 'healBell.goodAsGoldSkipped', 'swap.worrySeedFailed'];
 
 function recordWithPolicy(scenario) {
 	for (let k = 0; ; k++) {

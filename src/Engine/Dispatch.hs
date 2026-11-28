@@ -1504,10 +1504,11 @@ runNative dx n c relay = do
     -- slice 7b: substitute's move bodies are run by 'moveStatusTryHit' and 'moveOwnHit'
     NSubstituteTryHit -> keep
     NSubstituteHit -> keep
-    -- substitute.condition.onStart(target, source, effect): `this.effectState.hp = Math.floor(target.maxhp / 4)` (the state's 'esA'); the
-    -- partiallytrapped clause is LATENT: no trapping move is supported.
+    -- substitute.condition.onStart(target, source, effect): `this.effectState.hp = Math.floor(target.maxhp / 4)` (the state's 'esA'); then (data/moves.ts
+    -- 18342-18345; slice 9c: partial trapping exists) `if (target.volatiles['partiallytrapped'])` it is deleted (no End event), so a Substitute frees the Pokemon.
     NSubstituteStart -> do
       modify' (modifyMon holder (\x -> x {monVolatiles = SV.map (\v@(Volatile j st) -> if j == fromEnum CSubstitute then Volatile j st {esA = monMaxHp x `quot` 4} else v) (monVolatiles x)}))
+      modify' (modifyMon holder (removeVolatile (fromEnum CPartiallyTrapped)))
       keep
     -- ESCAPE HATCH: substitute. condition.onTryPrimaryHit(target, source, move) (data/moves.ts 18348-18381), the test:
     -- `if (target === source || move.flags['bypasssub'] || move.infiltrates) return;` (slice 8e: Infiltrator sets `infiltrates`).
@@ -2938,6 +2939,8 @@ runNative9c dx n c relay = do
     -- destinybond.onFaint(target, source, effect) (3496-3507): `if (!source?.hp || !effect || target.isAlly(source)) return;` then, for a move that is not
     -- a future move, `source.faint()`: no source and no effect for the new queue entry (battle.ts: the faint queue takes it, and `resolveFaints` goes on to it).
     -- The effect is the move when it is 'moveCause' (the faint queue keeps it). LATENT(9e): a Future Sight hit has the `futuremove` flag, which Destiny Bond ignores.
+    -- LATENT(9g): an Explosion or Memento user faints by `faint(pokemon, pokemon, move)` (battle-actions.ts 562): its own queue entry has the move as effect and itself as source, so
+    -- a Destiny Bond holder that the explosion knocks out takes the user (already queued) with it by the same test, and a user holding Destiny Bond reads its own faint here.
     NDestinyBondFaint -> case (cSource c, cEffect c) of
       (Just src, Just eff) | eff == EffectKey EffMove 0, monHp (monOf b src) > 0, playerOf src /= playerOf holder ->
         modify' (\bb -> applyDamage src Nothing Nothing (monHp (monOf bb src)) bb) >> keep
@@ -2951,6 +2954,8 @@ runNative9c dx n c relay = do
     -- healblock.durationCallback(target, source, effect) (8287-8296): `effect?.name === "Psychic Noise"` is 2; a Persistent source 7 (LATENT: not on the whitelist); else 5
     NHealBlockDuration -> pure (Res (Replace (RInt (if isMove "psychicnoise" then 2 else 5))) (cMod c))
     -- healblock.onStart(pokemon, source) (8297-8300): `source.moveThisTurnResult = true`. `useMove` keeps a result that the move wrote itself (battle-actions.ts 436-438)
+    -- LATENT(9e, 9b, 9h): Wish, Rest and Sitrus Berry heal through 'battleHeal' (Heal Block's TryHeal fails them), and Rest's and Sleep Talk's called moves meet its onModifyMove;
+    -- LATENT(9i): Mental Herb cures it (items.ts 3913-3928, its `conditions` list).
     NHealBlockStart -> modify' (modifyMon source (modTurn (\t -> t {mtMoveThisTurnResult = MoveTrue}))) >> keep
     -- healblock.onDisableMove(pokemon) (8301-8307): every slot whose move has the `heal` flag
     NHealBlockDisable -> disableWhere (mrHeal . mvRule)
@@ -2968,6 +2973,7 @@ runNative9c dx n c relay = do
       | otherwise -> do
           when (monMoveThisTurnResult (monOf b source) /= MoveTrue) (modify' (modifyMon source (modTurn (\t -> t {mtMoveThisTurnResult = MoveFalse}))))
           keep
+    -- LATENT(9i): Throat Spray (a sound move raises the user's Special Attack) meets Throat Chop's `sound` tests only through the move's flag.
     -- throatchop.onDisableMove(pokemon) (19412-19418): every slot whose move has the `sound` flag
     NThroatChopSecondaryHit -> keep
     NThroatChopDisable -> disableWhere (mrSound . mvRule)
@@ -2977,6 +2983,8 @@ runNative9c dx n c relay = do
     -- smackdown.onStart(pokemon) (16979-17003): it applies to a Flying type or a Levitate holder (`hasAbility`, so not under Neutralizing Gas), and not to a Pokemon
     -- with Iron Ball, Ingrain or Gravity (LATENT: none is supported); a Fly or Bounce volatile (LATENT: not supported) and a Telekinesis volatile (LATENT) make it
     -- apply; a Magnet Rise volatile makes it apply and is deleted (no End event). `if (!applies) return false` cancels the volatile.
+    -- LATENT(9d, 9i): a Pokemon in the semi-invulnerable turn of Phantom Force (and Fly, Bounce) loses it here and the queued move is cancelled (`queue.cancelMove`,
+    -- `removeVolatile('twoturnmove')`); Air Balloon (`isGrounded`, items.ts 196) and Iron Ball are not supported.
     NSmackDownStart -> do
       let rising = hasVolatileId CMagnetRise m
           applies = hasTypeNamed dx "Flying" m || hasAbility dx b holder "levitate" || rising
@@ -3028,6 +3036,8 @@ runNative9c dx n c relay = do
     NPartiallyTrappedTrap -> case myState of
       Just st | esA st >= 0, monActive (monOf b (codeActor (esA st))) -> void (tryTrap dx holder) >> keep
       _ -> keep
+    -- LATENT(9d): a binding move or Fairy Lock meets a locked or charging move (the trap holds; `pokemon.trapped` and `getLockedMove` are independent: Showdown's
+    -- `getMoveRequestData` sets `trapped` for a lock too).
     -- fairylock.onTrapPokemon(pokemon) (5069-5071): `pokemon.tryTrap()`
     NFairyLockTrap -> void (tryTrap dx holder) >> keep
     _ -> keep
@@ -3394,7 +3404,8 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
       -- skillswap.onHit(target, source, move) (16594-16601): `return this.skillSwap(source, target)`: undefined (true) when it happened, else false or null
       NSkillSwapHit -> (\ok -> if ok then HitOk else HitFail) <$> skillSwap dx user target
       -- worryseed.onHit(target, source) (21082-21086): `oldAbility = target.setAbility('insomnia')`, a falsy result is returned (the move fails); a sleeping target is woken
-      -- (`cureStatus`). LATENT(9b): Insomnia is not a supported ability, so it has no @SetStatus@, @Update@ or @TryAddVolatile@ handler yet.
+      -- (`cureStatus`). LATENT(9b): Insomnia is not a supported ability, so it has no @SetStatus@, @Update@ or @TryAddVolatile@ handler yet. LATENT(9a): Disguise has
+      -- `cantsuppress` and `failskillswap` (read from the data), so Worry Seed and Skill Swap fail on it; its `busted` state is 9a's.
       NWorrySeedHit -> case M.lookup "insomnia" (dxAbilityIx dx) of
         Just ins -> do
           changed <- setAbility dx target ins Nothing moveCause False False

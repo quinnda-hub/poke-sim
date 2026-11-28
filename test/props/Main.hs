@@ -38,10 +38,10 @@ import System.Random.SplitMix (mkSMGen)
 import Engine
 import Engine.Chance (runSample, speedSortWith)
 import Engine.Dex (Condition (..), Dex (..), EvMask (..), MoveData (..), SpeciesData (..), abilityId, evBit, evMaskHas, moveSpec, prefixMask, dexCondLookup, itemId, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
-import Engine.Dispatch (HitResult (..), addSideCondition, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveFieldHit, moveOwnHit, moveTry)
+import Engine.Dispatch (HitResult (..), addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
-import Engine.Damage (hasAbility, hasTypeNamed, ignoringAbility, moveTypeMod, typeIsNamed)
+import Engine.Damage (hasAbility, hasTypeNamed, ignoringAbility, isGrounded, moveTypeMod, typeIsNamed)
 import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condName, parseHandlerName, pendingCondIds, lockVolatiles)
 import Engine.Format (trunc, truncBits)
 import Engine.Rule (BoostStat (..), DamageKind (..), MoveRule (..), RuleTarget (..), executable, moveRule)
@@ -168,6 +168,19 @@ main = do
         -- slice 8d
         , ("random playouts over small teams heavy in Flame Body, Static, Rough Skin, Toxic Chain, Synchronize, Magician, Pickpocket, Berserk, Moxie, Shield Dust and Bad Dreams keep the invariants, and no item is ever created",
             stat (abilityPlayouts dex))
+        -- slice 9c
+        , ("random playouts over small teams heavy in the volatile moves (Psychic Noise, Curse, Salt Cure, Destiny Bond, the binding moves, Leech Seed, Magnet Rise, Smack Down, Throat Chop, Focus Energy, Stockpile, Fairy Lock, Heal Bell, Skill Swap, Worry Seed) keep the invariants, and reach their volatiles, the traps and a trapped Pokemon",
+            stat (volatilePlayouts dex))
+        , ("Heal Block: every heal of its holder fails, changes nothing and draws nothing",
+            withTests (fromIntegral n) (healBlockHolds dex))
+        , ("Smack Down grounds whatever the types and ability, Magnet Rise (without it) lifts, and with neither a Pokemon is grounded as before",
+            withTests (fromIntegral n) (groundedHolds dex))
+        , ("Destiny Bond: a Pokemon holding it that is knocked out by a move takes the attacker with it (one faint queued behind the other), and by anything else it takes nothing",
+            withTests (fromIntegral n) (destinyBondHolds dex))
+        , ("Heal Bell cures every member of the user's team that has HP and a status, and nothing else, and fails exactly when it cured none",
+            withTests (fromIntegral n) (healBellHolds dex))
+        , ("Skill Swap exchanges the two abilities (leaving the base abilities) or changes neither, fails exactly for a fainted Pokemon or an unswappable ability, and a second swap puts them back",
+            withTests (fromIntegral n) (skillSwapHolds dex))
         ] ++ allCases
     , checkSequential $ Group "arithmetic (against JavaScript semantics)"
         [ ("roundDiv is Math.round(n / d)", withTests (fromIntegral n) propRoundDiv)
@@ -317,6 +330,141 @@ abilityPlayouts dex = property $ do
       case request b of
         Finished _ -> success
         Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | slice 9c. 'playouts' over 'genVolatileTeams': the invariants of 'checkBattle' (the volatiles' states and durations, the trap at a request) and 'checkStep' at every state and
+-- step. The covers keep the generator reaching the volatiles of the phase, a trapped Pokemon at a request (a binding move or Fairy Lock) and a Destiny Bond faint.
+volatilePlayouts :: Dex -> Property
+volatilePlayouts dex = property $ do
+  (t1, t2) <- forAll (genVolatileTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playChecked dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      -- (the thresholds sit well under the rates the generator reaches: about 6, 15, 38, 18, 11 and 44 percent; a Smack Down is held in about 1 percent of the playouts, too few to cover)
+      cover 3 "a Heal Block was held after a step" (seenHealBlock seen > 0)
+      cover 8 "a Leech Seed was held after a step" (seenLeechSeed seen > 0)
+      cover 15 "a partiallytrapped volatile was held after a step" (seenBound seen > 0)
+      cover 5 "a Stockpile was held after a step" (seenStockpile seen > 0)
+      cover 5 "a Magnet Rise was held after a step" (seenRisen seen > 0)
+      cover 20 "a Pokemon was trapped (and not locked) at a move request" (seenTrappedAtRequest seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | slice 9c. Heal Block (data/moves.ts 8279): a Pokemon in play with the volatile is never healed through @battle.heal@, whatever the amount, its HP, the source or the effect
+-- (@onTryHeal@ returns false: the Z-power and Pollen Puff exceptions are not supported), and the call changes nothing and draws nothing.
+healBlockHolds :: Dex -> Property
+healBlockHolds dex = property $ do
+  b00 <- someBattle dex
+  who <- forAll Gen.enumBounded
+  let a = activeActor who b00
+      m0 = monOf b00 a
+  hp <- forAll (Gen.int (Range.linear 1 (max 1 (monMaxHp m0))))
+  amount <- forAll (Gen.int (Range.linear 0 (2 * monMaxHp m0)))
+  withSource <- forAll Gen.bool
+  let blocked = Volatile (fromEnum CHealBlock) noEffectState {esDuration = 3}
+      b = modifyMon a (\x -> x {monHp = if monFainted x then monHp x else hp, monVolatiles = SV.snoc (monVolatiles x) blocked}) b00
+      source = if withSource then Just (activeActor (if who == P1 then P2 else P1) b) else Nothing
+      (((ok, b'), draws)) = runCounter (runStateT (battleHeal dex a source Nothing Nothing amount) b)
+  ok === False
+  b' === b
+  draws === 0
+
+-- | slice 9c. @isGrounded@ (pokemon.ts 2170): a Smack Down volatile grounds whatever the Pokemon's types and ability (the clause comes first), a Magnet Rise volatile without one lifts
+-- it, and with neither the answer is the one the Pokemon gives without them (the Flying type and Levitate decide it).
+groundedHolds :: Dex -> Property
+groundedHolds dex = property $ do
+  b0 <- someBattle dex
+  who <- forAll Gen.enumBounded
+  smack <- forAll Gen.bool
+  rise <- forAll Gen.bool
+  let a = activeActor who b0
+      with c = modifyMon a (\x -> x {monVolatiles = SV.snoc (monVolatiles x) (Volatile (fromEnum c) noEffectState)})
+      plain = isGrounded dex b0 a
+      b1 = (if smack then with CSmackDown else id) ((if rise then with CMagnetRise else id) b0)
+      expected | smack = True
+               | rise = False
+               | otherwise = plain
+  isGrounded dex b1 a === expected
+
+-- | slice 9c. Destiny Bond (data/moves.ts 3485) through the faint queue: the holder knocked out by a Move whose source is a Pokemon of the other side with HP queues a faint of that
+-- source, which 'resolveFaints' takes in the same call (so both are fainted and the queue is empty); knocked out by anything else (an effect that is no move, or no source), it takes nothing.
+destinyBondHolds :: Dex -> Property
+destinyBondHolds dex = property $ do
+  r <- reachedBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      byMove <- forAll Gen.bool
+      withSource <- forAll Gen.bool
+      let target = activeActor who b0
+          src = activeActor (if who == P1 then P2 else P1) b0
+          bond = Volatile (fromEnum CDestinyBond) noEffectState
+          b1 = modifyMon target (\x -> x {monVolatiles = SV.snoc (monVolatiles x) bond}) b0 {bQueue = SV.empty}
+          queued = applyDamage target (if withSource then Just src else Nothing) (if byMove then moveCause else Nothing) (monHp (monOf b1 target)) b1
+          (((), b')) = fst (runCounter (runStateT (resolveFaints dex False True) queued))
+          srcAfter = monOf b' src
+          takes = byMove && withSource && monHp (monOf b1 src) > 0
+      assert (monFainted (monOf b' target))
+      assert (SV.null (bFaintQueue b'))
+      monFainted srcAfter === takes
+      cover 8 "Destiny Bond took the attacker" takes
+      cover 20 "Destiny Bond took nothing" (not takes)
+
+-- | slice 9c. Heal Bell (data/moves.ts 8246): through the move's own hit, every member of the user's team with HP and a status is cured (the benched ones too: a benched Pokemon has no
+-- ability in play to protect it, and the user is exempt from the check), nothing else on either side changes, and the result is a failure exactly when none was cured.
+healBellHolds :: Dex -> Property
+healBellHolds dex = property $ do
+  b0 <- someBattle dex
+  who <- forAll Gen.enumBounded
+  statuses <- forAll (Gen.list (Range.singleton 6) (Gen.element [StatusNone, StatusBrn, StatusPar, StatusPsn, StatusTox, StatusFrz]))
+  let user = activeActor who b0
+      Actor up _ = user
+      n = SV.length (sMons (sideOf up b0))
+      b1 = foldl (\bb (o, st) -> modifyMon (Actor up o) (\x -> x {monStatus = if monFainted x then monStatus x else st}) bb) b0 (zip [0 .. n - 1] statuses)
+      Just mv = V.find ((== "healbell") . mvId) (dxMoves dex)
+      (((res, _), b')) = fst (runCounter (runStateT (moveOwnHit dex user user mv) b1))
+      before o = monOf b1 (Actor up o)
+      after o = monOf b' (Actor up o)
+      curable o = monHp (before o) > 0 && monStatus (before o) /= StatusNone
+      expectedAfter o = if curable o then (before o) {monStatus = StatusNone, monStatusState = noEffectState} else before o
+  mapM_ (\o -> after o === expectedAfter o) [0 .. n - 1]
+  sideOf (if up == P1 then P2 else P1) b' === sideOf (if up == P1 then P2 else P1) b1
+  (res == HitOk) === any curable [0 .. n - 1]
+
+-- | slice 9c. @battle.skillSwap@ (battle.ts 1325): it fails exactly when a Pokemon has fainted or an ability has @failskillswap@, and changes nothing then; otherwise the two abilities are
+-- exchanged (the base abilities stay), and a second swap puts them back.
+skillSwapHolds :: Dex -> Property
+skillSwapHolds dex = property $ do
+  r <- reachedBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      ab1 <- forAll (Gen.element (V.toList (V.findIndices (const True) (dxAbilities dex))))
+      ab2 <- forAll (Gen.element (V.toList (V.findIndices (const True) (dxAbilities dex))))
+      let source = activeActor who b0
+          target = activeActor (if who == P1 then P2 else P1) b0
+          b1 = modifyMon target (\x -> x {monAbility = ab2}) (modifyMon source (\x -> x {monAbility = ab1}) b0) {bQueue = SV.empty}
+          fails i = maybe False cnFailSkillSwap (dxAbilities dex V.!? i)
+          expectOk = not (monFainted (monOf b1 source) || monFainted (monOf b1 target) || fails ab1 || fails ab2)
+          run bb = fst (runCounter (runStateT (skillSwap dex source target) bb))
+          (ok, b2) = run b1
+          (ok2, b3) = run b2
+      ok === expectOk
+      monBaseAbility (monOf b2 source) === monBaseAbility (monOf b1 source)
+      monBaseAbility (monOf b2 target) === monBaseAbility (monOf b1 target)
+      if expectOk
+        then do
+          monAbility (monOf b2 source) === ab2
+          monAbility (monOf b2 target) === ab1
+          ok2 === True
+          monAbility (monOf b3 source) === ab1
+          monAbility (monOf b3 target) === ab2
+        else do
+          monAbility (monOf b2 source) === ab1
+          monAbility (monOf b2 target) === ab2
+      cover 10 "a swap happened" expectOk
+      cover 3 "a swap failed" (not expectOk)
 
 -- | ESCAPE HATCH: substitute (slice 7b). A Pokemon that uses Substitute with the foe switching (so that nothing else hits it) loses
 -- exactly @floor(maxhp / 4)@ and has a substitute with that HP, or, when the move fails (it has one already, its HP is at most a quarter
