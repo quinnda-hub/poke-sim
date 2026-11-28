@@ -618,7 +618,7 @@ switchIn dx how p target = do
         -- `volatileStaleness` (pokemon.ts 1565-1576): 'clearVolatileTurnState')
         -- (slice 10 base: and `setSpecies(baseSpecies)` (pokemon.ts 1581): 'revertForme' gives back the species, its types (Libero and Protean's setType is undone: slice 8e),
         -- `addedType`, the stats and the cached speed)
-        modify' (\b -> modifyMon o (clearVolatileTurnState . revertForme (bFormat b) dx (setSpreadOf b o) . \m -> m {monBoosts = noBoosts, monVolatiles = SV.empty, monLastMove = -1 {- slice 7c: clearVolatile, pokemon.ts 1563 -}, monLastMoveUsed = -1 {- slice 10 base: 1565 -}, monAbility = monBaseAbility m,
+        modify' (\b -> modifyMon o (clearVolatileTurnState . revertForme (bFormat b) dx (setSpreadOf b o) . revertAbility {- slice 10c -} . \m -> m {monBoosts = noBoosts, monVolatiles = SV.empty, monLastMove = -1 {- slice 7c: clearVolatile, pokemon.ts 1563 -}, monLastMoveUsed = -1 {- slice 10 base: 1565 -}, 
           monSwitchFlag = NoSwitch, monForceSwitchFlag = False}) b {bQueue = cancelAction o (bQueue b)})
       _ -> pure ()
     case old of

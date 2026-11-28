@@ -83,6 +83,7 @@ module Engine.Dispatch
   , checkMoveMakesContact -- slice 10 base
   , battleStartSpecies
   , moveOwnDisable -- slice 10c
+  , revertAbility
   , clampStage
   , trySetStatus
   -- slice 8d
@@ -5901,9 +5902,18 @@ regressForme dx m
       m { monBaseSpecies = M.findWithDefault (monSpecies m) (spBattleOnly sp) (dxSpeciesIx dx)
         , monBaseAbility = monSetAbility m
         , monAbility = monSetAbility m }
-  | otherwise = m {monAbility = monBaseAbility m}
+  | otherwise = revertAbility m
   where
     sp = speciesData dx (monSpecies m)
+
+-- | slice 10c. @clearVolatile@'s `this.ability = this.baseAbility` (pokemon.ts 1544), for a switch-out and a faint. It keeps the ability state object, whose keys are those of the
+-- ability that Skill Swap or Worry Seed put there; the base ability reads none of them (Cud Chew's `berry`, Berserk's `checkedBerserk`, Gluttony's `gluttony` are different keys),
+-- but the engine's state has two numbers that every ability shares, so a reverted ability starts from a fresh state (its effect order stays). An ability that never changed keeps
+-- its own state (Cud Chew's berry outlives a switch-out).
+revertAbility :: Mon -> Mon
+revertAbility m
+  | monAbility m /= monBaseAbility m = m {monAbility = monBaseAbility m, monAbilityState = noEffectState {esOrder = esOrder (monAbilityState m)}}
+  | otherwise = m
 
 -- | @battle.checkWin@: end the battle if a side has no Pokemon left. Returns whether it ended.
 checkWin :: Monad m => Maybe Actor -> Eng m Bool
