@@ -487,8 +487,7 @@ fieldCondBodies name = case name of
 -- 'Engine.Event.nativeBody'.
 --
 -- Not implemented: mistyexplosion has the @onBasePower@ of expandingforce under Misty Terrain, but its @selfdestruct@
--- keeps the move rejected, so a body would run on no path. Payback, triplekick and tripleaxel (per-turn history,
--- per-hit accuracy) are later phases.
+-- keeps the move rejected, so a body would run on no path. Slice 9f adds payback, tripleaxel and the others below.
 --
 -- Slice 4d takes items: knockoff, trick, switcheroo, thief and poltergeist. Not accepted, with the reason: covet (not on the
 -- whitelist; it would share thief's body), bugbite and pluck (eat the target's berry), fling, recycle, embargo, magicroom and
@@ -637,8 +636,29 @@ moveBodies name = case name of
   "futuresight" -> Just [(POwn, EvTry, BNative NFutureSightTry)]
   "healingwish" -> Just [(POwn, EvTryHit, BNative NHealingWishTryHit)]
   "lunardance" -> Just [(POwn, EvTryHit, BNative NHealingWishTryHit)]
+  -- slice 9f. counter (data/moves.ts 2990), mirrorcoat (11993): beforeTurnCallback adds the volatile, damageCallback reads it, onTry fails without
+  -- a recorded hit (the volatile's handlers are in 'Engine.Event.nativeBody')
+  "counter" -> Just counterMove
+  "mirrorcoat" -> Just counterMove
+  -- endeavor (4790): damageCallback and onTryImmunity
+  "endeavor" -> Just [(POwn, EvDamageCallback, BNative NEndeavorDamage), (POwn, EvTryImmunity, BNative NEndeavorTryImmunity)]
+  -- the basePowerCallbacks that read the per-turn state: payback (13191), temperflare (19192), stompingtantrum (18056), avalanche (908),
+  -- eruption (4894), electroball (4594), tripleaxel (20012: `20 * move.hit`)
+  "payback" -> Just [(POwn, EvBasePowerCallback, BNative NPaybackPower)]
+  "temperflare" -> Just [(POwn, EvBasePowerCallback, BNative NFailedMovePower)]
+  "stompingtantrum" -> Just [(POwn, EvBasePowerCallback, BNative NFailedMovePower)]
+  "avalanche" -> Just [(POwn, EvBasePowerCallback, BNative NAvalanchePower)]
+  "eruption" -> Just [(POwn, EvBasePowerCallback, BNative NEruptionPower)]
+  "electroball" -> Just [(POwn, EvBasePowerCallback, BNative NElectroBallPower)]
+  "tripleaxel" -> Just [(POwn, EvBasePowerCallback, BNative NTripleAxelPower)]
+  -- beatup (1150): basePowerCallback shifts `move.allies`, onModifyMove makes the list
+  "beatup" -> Just [(POwn, EvBasePowerCallback, BNative NBeatUpPower), (POwn, EvModifyMove, BNative NBeatUpModifyMove)]
   _ -> Nothing
   where
+    -- slice 9f: the handlers counter and mirrorcoat share
+    counterMove =
+      [ (POwn, EvBeforeTurnCallback, BNative NCounterBeforeTurn), (POwn, EvDamageCallback, BNative NCounterDamage)
+      , (POwn, EvTry, BNative NCounterTry) ]
     -- slice 7a: the handlers the four moves share
     stallingMove = [(POwn, EvPrepareHit, BNative NStallPrepareHit), (POwn, EvHit, BNative NStallHit)]
 

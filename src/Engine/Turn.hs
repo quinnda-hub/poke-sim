@@ -142,7 +142,11 @@ choiceActions dx b kind lock p c = case (kind, c) of
     | mustStruggle b p -> Just [mk KMove active 0 (-1)]
     -- battle-queue.ts 242-247: `unshift` of a 'priorityChargeMove' action when the move has a `priorityChargeCallback` (Chilly
     -- Reception), ahead of the move; its speed is the Pokemon's action speed ('Engine.Queue.resolveAction')
-    | otherwise -> Just ([mk KPriorityChargeMove active 0 (n - 1) | charges n] ++ [mk KMove active 0 (n - 1)])
+    -- slice 9f. battle-queue.ts 207-211, the first `unshift` of resolveAction: a 'beforeTurnMove' action when the move has a `beforeTurnCallback` (Counter,
+    -- Mirror Coat), ahead of the move and behind the terastallize and priorityChargeMove actions unshifted after it: [priorityChargeMove,
+    -- terastallize, beforeTurnMove, move]. Its order is 5 and its speed the Pokemon's action speed ('Engine.Queue.resolveAction').
+    -- LATENT: the locked-move and Struggle choices above skip it, as no lock move or Struggle has a `beforeTurnCallback`.
+    | otherwise -> Just ([mk KPriorityChargeMove active 0 (n - 1) | charges n] ++ [mk KBeforeTurnMove active 0 (n - 1) | beforeTurns n] ++ [mk KMove active 0 (n - 1)])
   -- battle-queue.ts 230-236: `unshift` of a 'terastallize' action (only when the Pokemon is not already terastallized),
   -- ahead of the move; its priority is unset (0) and its speed the Pokemon's action speed ('Engine.Queue.resolveAction').
   -- The priority charge is unshifted after it (242), so it comes first in the list: [priorityChargeMove, terastallize, move].
@@ -161,6 +165,10 @@ choiceActions dx b kind lock p c = case (kind, c) of
     switchTo k n = (\o -> [mk k active 0 o]) <$> sSlots s U.!? (n - 1)
     charges n = case monMoves (activeMon p b) SV.!? (n - 1) of
       Just ms -> isJust (moveSpec (moveData dx (msMove ms)) POwn EvPriorityChargeCallback)
+      Nothing -> False
+    -- slice 9f
+    beforeTurns n = case monMoves (activeMon p b) SV.!? (n - 1) of
+      Just ms -> isJust (moveSpec (moveData dx (msMove ms)) POwn EvBeforeTurnCallback)
       Nothing -> False
 
 -- ---------------------------------------------------------------------------
@@ -350,6 +358,16 @@ runAction dx ac = do
       case acActor ac of
         Just a | monActive (monOf b a), not (monFainted (monOf b a)), Just ms <- monMoves (monOf b a) SV.!? acArg ac -> do
           movePriorityCharge dx a (moveData dx (msMove ms))
+          afterAction dx ac
+        _ -> pure ()
+    -- slice 9f. battle.ts 2784-2791: `case 'beforeTurnMove'`: `if (!pokemon.isActive) return false; if (pokemon.fainted) return false;` (no tail), `target =
+    -- this.getTarget(pokemon, move, targetLoc); if (!target) return false;` (in singles the foe: 'Engine.Rule' scripted), then
+    -- `move.beforeTurnCallback.call(this, pokemon, target)`, then the shared tail. The foe is always there at the turn's start.
+    KBeforeTurnMove -> do
+      b <- get
+      case acActor ac of
+        Just a | monActive (monOf b a), not (monFainted (monOf b a)), Just ms <- monMoves (monOf b a) SV.!? acArg ac -> do
+          moveBeforeTurn dx a (moveData dx (msMove ms))
           afterAction dx ac
         _ -> pure ()
     KRunSwitch -> do
@@ -1277,6 +1295,8 @@ hitLoop :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m
 hitLoop fmt dx user target mv = do
   let rule = mvRule mv
   -- targetHits: multihit n is fixed; [2, 5] is battle.sample([2 x7, 3 x7, 4 x3, 5 x3]), one random(20) draw
+  -- LATENT(9i): Loaded Dice (`targetHits === 10`, Population Bomb; `targetHits < 4`, the [2, 5] moves; battle-actions.ts 928-942) and Focus Sash against a
+  -- multi-hit move are not modelled
   targetHits <- case mrHits rule of
     OneHit -> pure 1
     FixedHits n -> pure n
@@ -1299,8 +1319,13 @@ hitLoop fmt dx user target mv = do
           if monHp (monOf b target) <= 0
             then pure (acc, sub, False, lastD)
             else do
-              (mdealt, m', onSub) <- hitMove fmt dx user target m
-              case mdealt of
+              -- slice 9f. `move.hit = hit` (battle-actions.ts 969), then the multiaccuracy roll of a hit after the first (977-994: Triple Axel,
+              -- Population Bomb): a miss ends the loop, with the hits so far (at least one) counted
+              let m1 = m {mvHit = hit}
+              accurate <- if mrMultiAccuracy (mvRule m) && hit > 1 then multiAccuracy dx user target m1 else pure True
+              if not accurate then pure (acc, sub, False, lastD) else do
+               (mdealt, m', onSub) <- hitMove fmt dx user target m1
+               case mdealt of
                 -- slice 8c. spreadMoveHit's spreadDamage gave `false` (`damage event failed`): the target is dropped from the later steps (no
                 -- onHit, self drops, secondaries or DamagingHit) and `if (!moveDamage.some(val => val !== false)) break;` (battle-actions.ts
                 -- 1019) ends the loop before this hit's Update. At the first hit the whole move failed ('hitLoop').
@@ -1311,13 +1336,43 @@ hitLoop fmt dx user target mv = do
                 -- result is no `false`, so the loop goes on and that hit's Update runs (battle-actions.ts 1019-1029; 1150 then drops the target from targetsCopy). The engine's Damage
                 -- event cannot tell the two apart ('stop' is `false`), and no supported handler returns `null` for a Move cause (Magic Guard and
                 -- Poison Heal return `false`, Sturdy and Endure a damage), so only `false` is modelled. `gotAttacked` is not in the state.
-                Nothing -> pure (acc, True, hit == 1, lastD)
-                Just dealt -> do
-                  hitEffects dx user target m' onSub
+                 Nothing -> pure (acc, True, hit == 1, lastD)
+                 Just dealt -> do
+                  hitEffects dx user target m' onSub dealt
                   eachEvent dx EvUpdate -- eachEvent('Update') after each hit
                   -- `if (!pokemon.hp && targets.length === 1) break;`
                   userDown <- gets (\bb -> monHp (monOf bb user) <= 0)
                   if userDown then pure (acc + dealt, onSub, False, dealt) else hits n (hit + 1) (acc + dealt) onSub dealt m'
+
+-- | slice 9f. The accuracy roll of a hit after the first of a @multiaccuracy@ move (battle-actions.ts @hitStepMoveHitLoop@ 977-994: Triple Axel, Population
+-- Bomb): the accuracy is scaled by the user's accuracy stage and then the target's evasion stage, each from the table @[1, 4/3, 5/3, 2, 7/3, 8/3, 3]@ by
+-- multiplication or division in a JavaScript number, then @ModifyAccuracy@ and @Accuracy@ and `randomChance(accuracy, 100)`. The arithmetic is
+-- 'Double' with the same operations in the same order, so the result is the same float: unlike @hitStepAccuracy@ (battle-actions.ts 790-793, integer
+-- truncation) this one is not truncated, and the roll is `random(100) < accuracy`. `accuracy === true` skips the scaling and the roll.
+-- A miss returns False (the loop ends: Showdown's `break`).
+-- Each stage is read through @ModifyBoost@ (the user's, then the target's unless the move ignores evasion), as @hitStepAccuracy@ does.
+-- LATENT(9i): @ModifyAccuracy@ and @Accuracy@ have no listener ('Engine.Turn.useMoveWith' runs neither for the first hit either): Wide Lens's
+-- @onSourceModifyAccuracy@ (9i) belongs at this call site as well as at that one.
+{-# INLINABLE multiAccuracy #-}
+multiAccuracy :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
+multiAccuracy dx user target mv
+  | mvAccuracy mv == neverMisses = pure True
+  | otherwise = do
+      b <- get
+      let um = monOf b user
+          tm = monOf b target
+          table = [1, 4 / 3, 5 / 3, 2, 7 / 3, 8 / 3, 3] :: [Double]
+          at i = table !! i
+      -- `!move.ignoreAccuracy`: no move here has it
+      accStage <- clampStage <$> modifyBoost dx user BAccuracy (bsAccuracy (monBoosts um))
+      let afterAcc = if accStage > 0 then fromIntegral (mvAccuracy mv) * at accStage else fromIntegral (mvAccuracy mv) / at (negate accStage)
+      afterEva <- if mrIgnoreEvasion (mvRule mv) || mvIgnoreEvasion mv
+        then pure afterAcc
+        else do
+          evaStage <- clampStage <$> modifyBoost dx target BEvasion (bsEvasion (monBoosts tm))
+          pure (if evaStage > 0 then afterAcc / at evaStage else if evaStage < 0 then afterAcc * at (negate evaStage) else afterAcc)
+      r <- roll 0 100
+      pure (fromIntegral r < afterEva)
 
 -- | The part of 'hitLoop' after the hits (battle-actions.ts @hitStepMoveHitLoop@ 1018-1060): faint resolution, recoil, the closing @Update@
 -- and @AfterMoveSecondary@. @total@ is @move.totalDamage@, @lastSub@ whether the last hit went to a Substitute and @lastDealt@ the last hit's damage.
@@ -1368,8 +1423,8 @@ afterHits dx user target mv total lastSub lastDealt = do
 -- the @DamagingHit@ event. They run even when the hit fainted the target (its faint is only queued), so the
 -- secondary rolls are drawn but a status or flinch cannot be applied to it.
 {-# INLINABLE hitEffects #-}
-hitEffects :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Bool -> Eng m ()
-hitEffects dx user target mv onSub = do
+hitEffects :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Bool -> Int -> Eng m ()
+hitEffects dx user target mv onSub dealt = do
   let rule = mvRule mv
   -- selfDrops: `self.boosts` always draws random(100) (the chance, when absent, always passes) and applies
   -- to the user. move.selfDropped stops a repeat only for a single hit (`if (!move.multihit)`), so a
@@ -1406,7 +1461,8 @@ hitEffects dx user target mv onSub = do
    forceSwitchStep dx user target mv
    -- runEvent('DamagingHit') (after the secondaries, per hit): frz.onDamagingHit cures a frozen target hit by
    -- a damaging Fire move. The target and the damage are one-element arrays in Showdown.
-   void (runEvent dx EvDamagingHit target (Just user) (Just mv) RNone)
+   -- (slice 9f: the relay value is the hit's damage, `damagedDamage[i]`: Counter's and Mirror Coat's volatiles read it)
+   void (runEvent dx EvDamagingHit target (Just user) (Just mv) (RInt dealt))
    -- spreadMoveHit (battle-actions.ts 1184-1186): `if (moveData.onAfterHit && pokemon.hp) singleEvent('AfterHit', moveData, {}, t,
    -- pokemon, move)` for each damaged target, after DamagingHit (gen >= 5) and once per hit. The user's HP is read now: a Rocky
    -- Helmet or Rough Skin that has just brought it to 0 stops the move's AfterHit (its faint is only queued).
@@ -1472,7 +1528,7 @@ hitDamage fmt dx user target mv = do
   b <- get
   -- getDamage (battle-actions.ts 1665): `if (move.damageCallback) return move.damageCallback.call(...)`: the damage, with no
   -- crit roll, BasePower, random factor or modifier (and so no draw)
-  callback <- damageCallback mv target
+  callback <- damageCallback mv user target
   -- `if (move.damage === 'level') return source.level; else if (move.damage) return move.damage` (1666-1670), right after the
   -- damageCallback line and before the crit roll too: the same early return, so no draw (Seismic Toss, Night Shade)
   let um = monOf b user
@@ -1569,13 +1625,14 @@ hitTargetRest dx user target mv mv' dealt = do
 -- Sacred Sword), the base damage, then @modifyDamage@.
 {-# INLINABLE getDamage #-}
 getDamage :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Int, MoveData)
-getDamage fmt dx user target mv = do
+getDamage fmt dx user target mv0 = do
   b <- get
   let um = monOf b user
       tm = monOf b target
   -- getDamage: `basePower = move.basePowerCallback.call(this.battle, source, target, move)` (1675-1677, before the crit
   -- roll), then `basePower = this.battle.clampIntRange(basePower, 1)`
-  bp0 <- basePowerCallback dx user target mv
+  -- (slice 9f: the callback can change the move in use, Beat Up's `move.allies.shift()`; the rest of the hit reads that copy, and it is returned)
+  (bp0, mv) <- basePowerCallback dx user target mv0
   -- getDamage (battle-actions.ts 1680-1693, slice 9 base): `critRatio = this.battle.runEvent('ModifyCritRatio', source, target, move,
   -- move.critRatio || 0)`, then `clampIntRange(critRatio, 0, 4)` (gen >= 7: the table @[0, 24, 8, 2, 1]@, which 'critDenominator' indexes and clamps),
   -- before the crit roll

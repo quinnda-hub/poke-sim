@@ -467,6 +467,8 @@ data ActionKind
   | KTerastallize
   | KPriorityChargeMove
   -- ^ @priorityChargeMove@ (order 107): a move's @priorityChargeCallback@, queued ahead of the move (battle-queue.ts 242-247).
+  | KBeforeTurnMove
+  -- ^ slice 9f. @beforeTurnMove@ (order 5): a move's @beforeTurnCallback@, queued ahead of the move (battle-queue.ts 207-211; Counter, Mirror Coat).
   | KMove
   | KResidual
   deriving (Eq, Show)
