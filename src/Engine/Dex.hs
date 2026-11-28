@@ -763,6 +763,8 @@ speciesOf itemOk tix v = do
                -- Shaymin-Sky: its freeze (conditions.ts 92-94, @frz@ @onStart@) is a permanent forme change to Shaymin that recomputes
                -- the stats from the set's EVs, IVs and nature (pokemon.ts 1409-1445, @setSpecies@), which the state does not hold
                -- (a Mon keeps its computed stats only). LATENT, kept: accepted when 'Engine.Team' keeps the spread (Shaymin-Sky is in no pool: its freeze is a permanent forme change).
+               -- LATENT, kept: the @arceus@ species condition's @onType@ (conditions.ts 856-870, a Plate holder's type) is not modelled. Only Multitype reads it, and
+               -- Multitype is rejected (a property checks), so no accepted Pokemon can feel it.
                && ident /= "shayminsky")
   baseSp <- case v of
     Object o | Just (String b) <- KM.lookup "baseSpecies" o -> Right b

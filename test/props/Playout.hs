@@ -1567,7 +1567,8 @@ checkBattle dx b = do
           st = monItemState m
           table = mirrorBoostsOf st
           stats = map fst table
-      if monActive m && hasItemNamed dx "airballoon" m && isGrounded dx b a then Left (who ++ "an Air Balloon holder is grounded") else Right ()
+      -- (a Smack Down volatile grounds first, pokemon.ts 2170-2171: a Pokemon it grounded may be given a balloon later)
+      if monActive m && hasItemNamed dx "airballoon" m && isGrounded dx b a && not (any (\(Volatile vi _) -> vi == fromEnum CSmackDown) (SV.toList (monVolatiles m))) then Left (who ++ "an Air Balloon holder is grounded") else Right ()
       if hasItemNamed dx "mirrorherb" m && ((esB st < 0 && esA st /= -1) || (esB st >= 0 && (null table || any ((<= 0) . snd) table || length (nub stats) /= length stats || mirrorPack table st /= st)))
         then Left (who ++ "a Mirror Herb's state is not a table of distinct positive boosts: " ++ show (esA st, esB st)) else Right ()
       if monActive m && monHp m > 0 && hasItemNamed dx "metronome" m && null [() | Volatile j _ <- SV.toList (monVolatiles m), j == fromEnum CMetronome]
@@ -1764,10 +1765,12 @@ checkBattle dx b = do
       if any (\x -> x < -6 || x > 6) stages then bad ("stage outside -6..6: " ++ show stages) else Right ()
       -- slice 8a: only a Dauntless Shield holder has spent the boost
       -- (slice 9c: Skill Swap can hand the ability to a Pokemon whose set has another, and it spends the boost there; nothing resets it)
-      -- (narrowed: the holder has the ability now, or a Skill Swap or Worry Seed is in play and some Pokemon has Dauntless Shield in its set (the ability can come and go by swaps,
-      -- and be swapped back to the original, which no single state tells apart))
-      if monShieldBoost m && abilityId dx (monSetAbility m) /= "dauntlessshield"
-           && not (abilityId dx (monAbility m) == "dauntlessshield" || (swapMovesIn dx b && any (\x -> abilityId dx (monSetAbility x) == "dauntlessshield") (concatMap (SV.toList . sMons) [bP1 b, bP2 b]))) then bad "a Dauntless Shield boost on another ability" else Right ()
+      -- (the tightest rule the state supports: the boost is spent only by a holder, and the ability reaches a Pokemon that has none of its own only by Skill Swap (Worry Seed
+      -- gives Insomnia). So a Pokemon with the boost has the ability now, or its set has it, or a Skill Swap is in play (a Pokemon may have held it and swapped it back, which
+      -- no single state tells apart) and some Pokemon in the battle has it as its set, base or current ability)
+      let shield x = any (\f -> abilityId dx (f x) == "dauntlessshield") [monAbility, monSetAbility, monBaseAbility]
+          skillSwapIn = or [mvId (dxMoves dx V.! msMove ms) == "skillswap" | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x)]
+      if monShieldBoost m && not (shield m || (skillSwapIn && any shield (concatMap (SV.toList . sMons) [bP1 b, bP2 b]))) then bad "a Dauntless Shield boost on another ability" else Right ()
       if monFainted m && monHp m /= 0 then bad "fainted with hp > 0" else Right ()
       -- slice 9 base: the per-turn state (docs/handlers.md, 9-base findings). `endTurn` (battle.ts 1690-1727) puts it in order for the Pokemon
       -- in play just before the move request: a request after it finds no Pokemon newly switched, no move result of this turn, every attacker of
@@ -1935,7 +1938,9 @@ checkBattle dx b = do
       -- (battle.ts 2913-2975: `return true` after makeRequest('switch') comes before it), as the engine's afterAction does.
       let held n = monItem m /= noItem && itemId dx (monItem m) == n
           inPlayReq = moveRequest && monActive m && monHp m > 0 && not (monFainted m)
-          berserker = abilityId dx (monAbility m) == "berserk"
+          -- Berserk's onTryEatItem returns `checkedBerserk`, false only after a single-hit move's damage until its AfterMoveSecondary (abilities.ts 415-428): the
+          -- engine's ability state 0; -1 is "not set yet" (undefined, which blocks nothing) and 1 is true
+          berserker = abilityId dx (monAbility m) == "berserk" && esA (monAbilityState m) == 0
       -- A Heal Block holder keeps a Sitrus Berry at half HP too: the berry's onTryEatItem runs `TryHeal` (items.ts 5768-5780), which Heal Block's onTryHeal fails
       -- (moves.ts 8279), so the eat is refused each Update.
       let healBlocked = any (\(Volatile i _) -> i == fromEnum CHealBlock) (SV.toList (monVolatiles m))
@@ -1954,7 +1959,11 @@ checkBattle dx b = do
       -- (slice 9c: the type a Libero or Protean holder took outlives the ability, which Skill Swap and Worry Seed can change: the types stay until the Pokemon leaves the field
       -- (pokemon.ts setType, clearVolatile 1581). So with such a move in play a Pokemon in play with one stored type may hold one the ability gave it)
       let swapMoves = swapMovesIn dx b
-          liberoUsed = monActive m && ((ability "libero" || ability "protean") && esA (monAbilityState m) == 1 || (swapMoves && length storedTypes == 1))
+          -- a Pokemon whose ability came and went keeps the type it took: only a single stored type that differs from its species' own, with some Pokemon in the battle
+          -- that has Libero or Protean as its base ability (the only way to have taken one), is exempt
+          speciesTypes = [t | t <- [spType1 sp, spType2 sp], t /= noType]
+          someLibero = any (\x -> abilityId dx (monBaseAbility x) `elem` ["libero", "protean"]) (concatMap (SV.toList . sMons) [bP1 b, bP2 b])
+          liberoUsed = monActive m && ((ability "libero" || ability "protean") && esA (monAbilityState m) == 1 || (swapMoves && someLibero && length storedTypes == 1 && storedTypes /= speciesTypes))
           baseTypes = if liberoUsed then storedTypes else [t | t <- [spType1 sp, spType2 sp], t /= noType]
           storedTypes = [t | t <- [monType1 m, monType2 m], t /= noType]
           (g1, g2) = monTypes dx m

@@ -190,7 +190,7 @@ ignoringAbility dx b a
 -- @onModifyMove@ sets ('Engine.Event.MEIgnoreAbility', applied by 'Engine.Turn.useMove').
 suppressingAbility :: Dex -> Battle -> Actor -> Bool
 suppressingAbility dx b a = case bActiveMove b of
-  Just (MoveInUse user ignore) -> ignore && monActive (monOf b user) && user /= a && not (hasItemNamed dx "abilityshield" (monOf b a))
+  Just (MoveInUse user ignore _) -> ignore && monActive (monOf b user) && user /= a && not (hasItemNamed dx "abilityshield" (monOf b a))
   Nothing -> False
 
 -- | @pokemon.hasAbility(ability)@ (pokemon.ts): false while 'ignoringAbility', otherwise the ability's id is @ability@. Every test of a

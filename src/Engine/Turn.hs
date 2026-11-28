@@ -216,8 +216,8 @@ turnLoop dx = do
 {-# INLINABLE turnLoop #-}
 
 -- | @battle.setActiveMove@ (battle.ts 375-379): the move in use and its user.
-setActiveMove :: Monad m => Actor -> MoveData -> Eng m ()
-setActiveMove user mv = modify' (\b -> b {bActiveMove = Just (MoveInUse user (mvIgnoreAbility mv))})
+setActiveMove :: Monad m => Dex -> Actor -> MoveData -> Eng m ()
+setActiveMove dx user mv = modify' (\b -> b {bActiveMove = Just (MoveInUse user (mvIgnoreAbility mv) (M.findWithDefault (-1) (mvId mv) (dxMoveIx dx)))})
 
 -- | @battle.clearActiveMove@ (battle.ts 381-389).
 clearActiveMove :: Monad m => Eng m ()
@@ -732,7 +732,7 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
       -- (battle.getRandomTarget: `self`, `all`, `allySide` and `allyTeam` return the Pokemon; foeSide the foe)
       let eventTarget = if mrTarget (mvRule mv) `elem` [TargetSelf, TargetAllySide, TargetAllyTeam, TargetAll] then user else target
       -- runMove (battle-actions.ts 302): `this.battle.setActiveMove(move, pokemon, target)`, before BeforeMove
-      setActiveMove user mv
+      setActiveMove dx user mv
       beforeRelay <- runEvent dx EvBeforeMove user (Just eventTarget) (Just mv) RNone
       let proceed = relayTruthy beforeRelay
       -- a move stopped here: `runEvent('MoveAborted', pokemon, target, move)` (slice 9d: twoturnmove's `onMoveAborted` ends a charge, and Destiny Bond's, 9c),
@@ -768,14 +768,18 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
           -- pokemon.moveUsed(move, targetLoc) (battle-actions.ts 354; pokemon.ts 920-935): `this.lastMove = move`
           modify' (modifyMon user (\m -> m {monLastMove = mix}))
           useMove fmt dx (if locked then PPNone else PPOwn) user target mv
-          -- runMove (battle-actions.ts 366-368), after useMove: `singleEvent('AfterMove', move, null, pokemon, target, move)` (no supported
-          -- move has an onAfterMove) then `runEvent('AfterMove', pokemon, target, move)`: Eject Pack's onAnyAfterMove. The move is the
-          -- one chosen: Showdown passes the ActiveMove after useMove's changes, which no handler of AfterMove reads.
-          -- A move stopped before useMove (BeforeMove, the PP check) returns earlier and reaches neither.
-          void (singleMoveEvent dx EvAfterMove user (Just target) mv)
+          -- runMove (battle-actions.ts 363-369), after useMove: `if (this.battle.activeMove) move = this.battle.activeMove`, then `singleEvent('AfterMove', move, null,
+          -- pokemon, target, move)` and `runEvent('AfterMove', pokemon, target, move)` (Eject Pack's onAnyAfterMove). Gen 9 restores no active move after a nested use
+          -- (416 is for gen <= 4), so after Sleep Talk `move` is the move it called (and after a Magic Bounce the bounced one, the same move); a move that cleared
+          -- the active move leaves the chosen one. A move stopped before useMove (BeforeMove, the PP check) returns earlier and reaches neither.
+          active <- gets bActiveMove
+          let lastMv = case active of
+                Just (MoveInUse _ _ ix) | ix >= 0, ix /= M.findWithDefault (-1) (mvId mv) (dxMoveIx dx) -> moveData dx ix
+                _ -> mv
+          void (singleMoveEvent dx EvAfterMove user (Just target) lastMv)
           -- (slice 9g: the move's own onAfterMove has a body to run: Sparkling Aria's volatile and burn cure)
-          moveAfterMove dx user target mv
-          void (runEvent dx EvAfterMove user (Just target) (Just mv) RNone)
+          moveAfterMove dx user target lastMv
+          void (runEvent dx EvAfterMove user (Just target) (Just lastMv) RNone)
           -- resolveFaints(); checkWin()
           resolveFaints dx False True
           void (checkWin Nothing)
@@ -813,11 +817,14 @@ useMoveInner fmt dx fromPPless user target mv0 = do
   -- runEvent('ModifyMove') run the other effects' handlers (a frozen user of a defrost move thaws:
   -- conditions.ts frz.onModifyMove; no other supported effect changes the move). The target they see is the one
   -- `getRandomTarget` gives (a move on the user targets the user). Every later step of the use reads the changed move.
+  -- LATENT, kept: Showdown re-picks the target (`getRandomTarget`) after a ModifyMove that changes `move.target` (battle-actions.ts 497-503): a non-Ghost Curse then has
+  -- its user as the target of the next events, where this keeps the move's own target for them. No ModifyType or ModifyMove handler reads the event's target (the
+  -- holder is the user), and Curse is the only move that retargets there, so the difference is unobservable on the whitelist.
   let eventTarget = if mrTarget (mvRule mv0) `elem` [TargetSelf, TargetAllySide, TargetAllyTeam, TargetAll] then user else target
   -- useMoveInner (battle-actions.ts 492): `this.battle.setActiveMove(move, pokemon, target)`, before the ModifyType and ModifyMove events.
   -- Showdown's ActiveMove is one object that those handlers mutate: 'mvIgnoreAbility' of the changed move is set again after them
   -- (Mold Breaker sets it in onModifyMove, 8f). There is no restore after a nested useMove in Gen 9 (battle-actions.ts 415-417 restores only for `gen <= 4`).
-  setActiveMove user mv0
+  setActiveMove dx user mv0
   mvT <- singleMoveEvent dx EvModifyType user (Just eventTarget) mv0
   mv1 <- singleMoveEvent dx EvModifyMove user (Just eventTarget) mvT
   -- the holders' handlers edit the move ('MoveEdit'): ModifyType's result is the move ModifyMove sees (battle-actions.ts 502-503)
@@ -827,7 +834,7 @@ useMoveInner fmt dx fromPPless user target mv0 = do
   mvTy <- (`edited` mv1) <$> runEvent dx EvModifyType user (Just eventTarget) (Just mv1) (RMoveEdits [])
   modifyRelay <- runEvent dx EvModifyMove user (Just eventTarget) (Just mvTy) (RMoveEdits [])
   let mv = modifyRelay `edited` mvTy
-  setActiveMove user mv
+  setActiveMove dx user mv
   -- slice 9c. battle-actions.ts 504-506: `move = this.battle.runEvent('ModifyMove', ...)`; `if (!move || pokemon.fainted) return false`: a handler that returns false
   -- (Heal Block's and Throat Chop's `onModifyMove`, for a move that `BeforeMove` did not see: a called one) ends the use before Pressure and the hit steps
   stillThere <- gets (\bb -> not (monFainted (monOf bb user)))
@@ -912,7 +919,7 @@ futureSightMove = futureSightTry
 {-# INLINABLE futureHit #-}
 futureHit :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m ()
 futureHit fmt dx source target mv = do
-  setActiveMove source mv
+  setActiveMove dx source mv
   void (useMoveWith' fmt dx source target mv)
 
 -- | 'useMoveWith' for a move that is not Future Sight's setup: Fling's @PrepareHit@ (slice 9h), then the hit steps.
@@ -1104,7 +1111,7 @@ bounceMove dx bouncer source mv = do
 sideMove :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
 sideMove dx user target mv = do
   -- tryMoveHit (battle-actions.ts 887): `this.battle.setActiveMove(move, pokemon, targets[0])`
-  setActiveMove user mv
+  setActiveMove dx user mv
   -- tryMoveHit (battle-actions.ts 889-891): `singleEvent('Try') && singleEvent('PrepareHit') && runEvent('PrepareHit')`; the move's
   -- own onTry (Aurora Veil needs snow) comes first and a falsy result fails the move before anything else
   tried <- moveTry dx user target mv
@@ -1252,11 +1259,6 @@ statusMoveHit dx user tgt mv0 = do
           let foe = activeActor (other (playerOfActor user)) bNow
           let called = (moveData dx ix) {mvPriority = mvPriority mv0, mvPranksterBoosted = mvPranksterBoosted mv0}
           useMove (bFormat bNow) dx (PPOf (mvId mv0)) user foe called
-          -- slice 9j. runMove's tail (battle-actions.ts 365-368) reads `if (this.battle.activeMove) move = this.battle.activeMove`: after Sleep Talk the active move is
-          -- the one it called, so the called move's own `onAfterMove` (Sparkling Aria's volatile and burn cure) runs, and Sleep Talk's has none. It runs here, right
-          -- after the nested use, not after the rest of Sleep Talk's own steps (a Throat Spray holder's AfterMoveSecondarySelf, the Update): the engine keeps no
-          -- active-move object to read at the tail. The one effect, Sparkling Aria's, touches the target's volatile and burn only.
-          moveAfterMove dx user foe called
         _ -> pure ()
       pure (r /= HitFail, m)
     -- slice 7a, runMoveEffects (battle-actions.ts 1294-1296, 1338): `target.addVolatile(moveData.volatileStatus, source, move)` (the move's own
@@ -1368,6 +1370,9 @@ hitLoop fmt dx user target mv = do
       -- draw after the sample, for a roll of 2 or 3 hits only.
       loaded <- gets (\b -> hasItemNamed dx "loadeddice" (monOf b user))
       if n < 4 && loaded then (5 -) <$> roll 0 2 else pure (n :: Int)
+  -- LATENT, kept: the loop's `if (hit > 1 && pokemon.status === 'slp' && (!isSleepUsable || this.battle.gen === 4)) break;` (battle-actions.ts 954) is not here. It needs
+  -- the user to fall asleep between two hits of its own multi-hit move, and nothing accepted does that: Spore, Sleep Powder and Hypnosis are banned by Sleep Moves Clause,
+  -- Effect Spore is not on the whitelist, and Rest and Yawn are the user's own. A sleeper's multi-hit move is Sleep Talk's call, which is `isSleepUsable` and goes on.
   (total, lastSub, firstFailed, lastDealt) <- hits targetHits (1 :: Int) 0 False 0 mv
   -- slice 8c. `if (hit === 1) return damage.fill(false)` (battle-actions.ts 1037): a first hit whose damage event failed ends the move
   -- here, with no faint resolution, recoil or Update, and the move has failed (`moveResult` false)

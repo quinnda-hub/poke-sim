@@ -2748,7 +2748,7 @@ runNative dx n c relay = do
     -- It zeroes the stages that stat and accuracy reads see; the boost events (ChangeBoost, TryBoost, AfterEachBoost: Intimidate,
     -- Defiant, Contrary) see the real ones (slice 8g's set checks it against each). Breakable, so Mold Breaker skips it.
     NUnawareModifyBoost -> case (relay, bActiveMove b0) of
-      (RBoosts table, Just (MoveInUse active _))
+      (RBoosts table, Just (MoveInUse active _ _))
         | pokemon /= holder ->
             let activeTarget = activeActor (other (playerOf active)) b0
                 zeroed =
@@ -3467,7 +3467,7 @@ runNative dx n c relay = do
       Just (EffectKey EffAbility i) -> abilityId dx i == name
       _ -> False
     -- vesselofruin: `move.ruinedSpA` names the holder; the slot is the side and the original position
-    ruinSlot (Actor p o) = playerIx p * 6 + o
+    ruinSlot = actorCode -- (slice 9j: the one code of a Pokemon, side * 8 + position)
     oppositeGenders g1 g2 = (g1 == GenderM && g2 == GenderF) || (g1 == GenderF && g2 == GenderM)
     -- flamebody, static: a contact move and a 3 in 10 draw, then the attacker's status (effect: the ability, source: the holder)
     contactStatus st = case (cMove c, cSource c) of

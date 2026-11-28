@@ -231,6 +231,9 @@ main = do
             withTests (fromIntegral n) (fractionalPriority dex))
         , ("every item the dex accepts has its Fling data from the export, in a case Fling models",
             withTests 1 (flingData dex))
+        -- slice 9j
+        , ("Multitype stays rejected: the arceus species condition's onType (conditions.ts 856-870) is not modelled, and only Multitype reads it",
+            withTests 1 (multitypeRejected dex))
         -- slice 9i
         , ("random playouts over small teams heavy in the held items of slice 9i (Air Balloon, Focus Sash, Weakness Policy, Throat Spray, Mental Herb, Mirror Herb, Sticky Barb, Metronome and the rest) keep the invariants, the items' state included, and no item is ever created",
             stat (itemPlayouts dex))
@@ -534,16 +537,16 @@ destinyBondHolds dex = property $ do
       cover 20 "Destiny Bond took nothing" (not takes)
 
 -- | slice 9c. Heal Bell (data/moves.ts 8246): through the move's own hit, every member of the user's team with HP and a status is cured (the benched ones too: a benched Pokemon has no
--- ability in play to protect it, and the user is exempt from the check), nothing else on either side changes, and the result is a failure exactly when none was cured.
+-- ability in play to protect it, and the user is exempt from the check; a sleeper has its sleep state, which the cure resets), nothing else on either side changes, and the result is a failure exactly when none was cured.
 healBellHolds :: Dex -> Property
 healBellHolds dex = property $ do
   b0 <- someBattle dex
   who <- forAll Gen.enumBounded
-  statuses <- forAll (Gen.list (Range.singleton 6) (Gen.element [StatusNone, StatusBrn, StatusPar, StatusPsn, StatusTox, StatusFrz]))
+  statuses <- forAll (Gen.list (Range.singleton 6) (Gen.element [StatusNone, StatusBrn, StatusPar, StatusPsn, StatusTox, StatusFrz, StatusSlp]))
   let user = activeActor who b0
       Actor up _ = user
       n = SV.length (sMons (sideOf up b0))
-      b1 = foldl (\bb (o, st) -> modifyMon (Actor up o) (\x -> x {monStatus = if monFainted x then monStatus x else st}) bb) b0 (zip [0 .. n - 1] statuses)
+      b1 = foldl (\bb (o, st) -> modifyMon (Actor up o) (\x -> if monFainted x then x else x {monStatus = st, monStatusState = if st == StatusSlp then noEffectState {esA = 2, esB = 3} else noEffectState}) bb) b0 (zip [0 .. n - 1] statuses)
       mv = fromMaybe (error "healbell is not in the dex") (V.find ((== "healbell") . mvId) (dxMoves dex))
       (((res, _), b')) = fst (runCounter (runStateT (moveOwnHit dex user user mv) b1))
       before o = monOf b1 (Actor up o)
@@ -1687,7 +1690,7 @@ damageAbilities dex = property $ do
       clean m = m {monAbility = ix "noability", monAbilityState = noEffectState, monItem = noItem, monItemState = noEffectState, monStatus = StatusNone, monStatusState = noEffectState, monVolatiles = SV.empty}
       base = modifyMon target (\m -> (clean m) {monBoosts = boostsT}) (modifyMon user (\m -> (clean m) {monBoosts = boostsU}) b0)
       -- the damage of a state, with the move in use set as the move loop does
-      dmg st = fst (fst (runTape draws (evalStateT (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False)})))
+      dmg st = fst (fst (runTape draws (evalStateT (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1))})))
       with a name = modifyMon a (\m -> m {monAbility = ix name})
       -- the target at full HP, and one below it (when it has an HP to lose)
       full = modifyMon target (\m -> m {monHp = monMaxHp m})
@@ -2132,6 +2135,11 @@ fractionalPriority dex = property $ do
     cover 4 "Quick Claw held" (item == "quickclaw")
     cover 4 "Custap Berry was eaten" custapEats
     cover 1.5 "Custap Berry was held above a quarter" (item == "custapberry" && not custapEats)
+
+-- | slice 9j. Multitype is not accepted (the Arceus @onType@ it reads is not modelled).
+multitypeRejected :: Dex -> Property
+multitypeRejected dex = withTests 1 $ property $ do
+  assert ("multitype" `notElem` supportedAbilities dex)
 
 -- | Fling's data of every item the dex accepts comes from the export ('Engine.Dex.cnFling'; slice 9j: no table is written by hand), and none is a case Fling does not
 -- model: a volatile (King's Rock, Razor Fang: not accepted) or an @effect@ other than Mental Herb's. An item with no data cannot be flung.

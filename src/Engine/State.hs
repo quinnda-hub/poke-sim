@@ -520,6 +520,9 @@ data Action = Action
 data MoveInUse = MoveInUse
   { muUser :: !Actor
   , muIgnoreAbility :: !Bool
+  , muMove :: !Int
+  -- ^ slice 9j: the dex index of the move set as active, or -1 for a move the dex has under no id of its own (the @recharge@ placeholder). @runMove@'s tail reads
+  -- it: `if (this.battle.activeMove) move = this.battle.activeMove` (battle-actions.ts 367), so after Sleep Talk the move there is the one it called.
   }
   deriving (Eq, Show)
 
