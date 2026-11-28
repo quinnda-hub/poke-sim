@@ -941,9 +941,6 @@ moveOf tix condLookup conds v = do
                   Just ("condition twoturnmove or " <> ident <> " is not supported: " <> fromMaybe "" (cnReject cn))
         -- slice 9e: Future Sight's onTry adds the futuremove slot condition, so the move is supported when the condition is
         Nothing | ident `elem` ["futuresight", "doomdesire"], Left why <- condLookup "futuremove" -> Just why
-        -- slice 10j. The rules that 10j makes executable (a sleep status, a confusion with or without boosts) also fit the translation-only moves of 10k, which no trace of this
-        -- phase holds: they stay out until 10k's set records them (slice 10k deletes this clause)
-        Nothing | ident `elem` ["spore", "sleeppowder", "sing", "supersonic", "sweetkiss", "teeterdance", "swagger"] -> Just "slice 10k records it"
         -- slice 7a: a move that adds its own volatile (the protect family) also adds stall, so both conditions must be supported
         Nothing | EOwnVolatile `elem` mrOnHit rule, any ((== ident) . condName) [minBound .. maxBound :: CondId]
                 , cn <- conds V.! fromEnum CStall, not (cnSupported cn) ->
