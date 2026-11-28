@@ -481,8 +481,8 @@ abilityBodies ty wx name = case name of
     Just [ (PFoe, EvAfterBoost, BNative NMirrorHerbFoeAfterBoost), (PAny, EvSwitchIn, BNative NOpportunistTrigger)
          , (PAny, EvAfterMove, BNative NOpportunistTrigger), (PAny, EvAfterTerastallization, BNative NOpportunistTrigger)
          , (POwn, EvResidual, BNative NOpportunistTrigger), (POwn, EvEnd, BNative NMirrorHerbEnd) ]
-  -- queenlymajesty (3717): onFoeTryMove
-  "queenlymajesty" -> Just [(PFoe, EvTryMove, BNative NQueenlyMajestyTryMove)]
+  -- queenlymajesty (3717): onFoeTryMove, armortail's and dazzling's body (slice 10a)
+  "queenlymajesty" -> Just [(PFoe, EvTryMove, BNative NPriorityBlockTryMove)]
   -- rockhead (3907): onDamage
   "rockhead" -> Just [(POwn, EvDamage, BNative NRockHeadDamage)]
   _ -> Nothing

@@ -1698,7 +1698,7 @@ data NativeId
   | NAnalyticBasePower
   -- ^ analytic @onBasePower@ (priority 21).
   | NPriorityBlockTryMove
-  -- ^ armortail, dazzling and (10d) queenlymajesty @onFoeTryMove@: one body, three abilities.
+  -- ^ armortail, dazzling and queenlymajesty @onFoeTryMove@: one body, three abilities (10a's, 10d's).
   | NRuinModify !RuinStat
   -- ^ tabletsofruin @onAnyModifyAtk@, swordofruin @onAnyModifyDef@, beadsofruin @onAnyModifySpD@ (vesselofruin's @NVesselOfRuinSpA@ is the fourth, kept as it was).
   | NSinglesNoOp
@@ -1905,8 +1905,6 @@ data NativeId
   -- ^ poisonpoint @onDamagingHit@.
   | NPoisonTouchDamagingHit
   -- ^ poisontouch @onSourceDamagingHit@.
-  | NQueenlyMajestyTryMove
-  -- ^ queenlymajesty @onFoeTryMove@: a move with priority above 0.1 against the holder's side fails.
   | NRainDishWeather
   -- ^ raindish @onWeather@: rain heals a sixteenth.
   | NRattledDamagingHit

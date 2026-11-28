@@ -3120,20 +3120,6 @@ runNative dx n c relay = do
           when hit (void (trySetStatusFx dx target Psn (Just holder) (Just (cKey c))))
         _ -> pure ()
       keep
-    -- queenlymajesty.onFoeTryMove(target, source, move) (3717): the event is `runEvent('TryMove', user, target, move)`, so the event's target is the user and its source the
-    -- move's target. `move.target === 'foeSide'` or `'all'` (except perishsong, flowershield, rototiller) returns; else `(source.isAlly(holder) || move.target === 'all') &&
-    -- move.priority > 0.1` -> false. The move's priority is the queued one (battle.ts 2699-2703 writes it back, gen > 5). Breakable.
-    -- LATENT(10a): Armor Tail and Dazzling have this body (data/abilities.ts 66, 1004); 10a's parametrized native may replace this one.
-    NQueenlyMajestyTryMove -> case cMove c of
-      Just mv
-        | tgt == TargetFoeSide || (tgt == TargetAll && mvId mv `notElem` ["perishsong", "flowershield", "rototiller"]) -> keep
-        | (maybe False (\s -> playerOf s == playerOf holder) moveTarget || tgt == TargetAll) && mvPriority mv > 0 -> returning stop
-        where
-          tgt = mrTarget (mvRule mv)
-          -- the move's target is the user for a move on the user's side (`getMoveTargets`, pokemon.ts 812-873: 'allySide' and 'allyTeam' target the user and its allies;
-          -- the default branch's `getRandomTarget` gives a 'self' move its user), which the engine passes as the foe here
-          moveTarget = if tgt `elem` [TargetSelf, TargetAllySide, TargetAllyTeam] then Just (cTarget c) else cSource c
-      _ -> keep
     -- raindance's Rain Dish.onWeather(target, source, effect) (3760): `target.effectiveWeather() !== effect.id` returns; rain or Primordial Sea -> `this.heal(target.baseMaxhp / 16)`
     NRainDishWeather -> do
       let rainy = weatherEffectIs ["raindance", "primordialsea"]
@@ -3864,15 +3850,18 @@ runNative dx n c relay = do
     NAnalyticBasePower
       | all (isNothing . willMove b0) [a | a <- getAllActive False b0, a /= holder] -> chained (5325, 4096)
       | otherwise -> keep
-    -- armortail, dazzling .onFoeTryMove(target, source, move) (215, 864): `runEvent('TryMove', pokemon, target, move)` has no relay value, so `target` is the user and
-    -- `source` the move's target. A `foeSide` move, and an `all` move but Perish Song, Flower Shield and Rototiller, return; else when the move's target is an ally of the
-    -- holder (singles: the holder itself, which is its own ally) or the move is an `all` one, and `move.priority > 0.1` (a whole number: the modified priority of the
-    -- move in use), the move fails (false: `cant`). A move on the user (target `self`) has the user as `source`, no ally of the foe holder.
-    NPriorityBlockTryMove -> case (cMove c, cSource c) of
-      (Just mv, Just src)
+    -- armortail (215), dazzling (864), queenlymajesty (3717) .onFoeTryMove(target, source, move): one body for the three (slice 10a and 10d, joined at stacking): the event is `runEvent('TryMove', user, target, move)`, so the event's target is the user and its source the
+    -- move's target. `move.target === 'foeSide'` or `'all'` (except perishsong, flowershield, rototiller) returns; else `(source.isAlly(holder) || move.target === 'all') &&
+    -- move.priority > 0.1` -> false. The move's priority is the queued one (battle.ts 2699-2703 writes it back, gen > 5). Breakable.
+    NPriorityBlockTryMove -> case cMove c of
+      Just mv
         | tgt == TargetFoeSide || (tgt == TargetAll && mvId mv `notElem` ["perishsong", "flowershield", "rototiller"]) -> keep
-        | playerOf src == playerOf holder || tgt == TargetAll, mvPriority mv > 0 -> returning stop
-        where tgt = mrTarget (mvRule mv)
+        | (maybe False (\s -> playerOf s == playerOf holder) moveTarget || tgt == TargetAll) && mvPriority mv > 0 -> returning stop
+        where
+          tgt = mrTarget (mvRule mv)
+          -- the move's target is the user for a move on the user's side (`getMoveTargets`, pokemon.ts 812-873: 'allySide' and 'allyTeam' target the user and its allies;
+          -- the default branch's `getRandomTarget` gives a 'self' move its user), which the engine passes as the foe here
+          moveTarget = if tgt `elem` [TargetSelf, TargetAllySide, TargetAllyTeam] then Just (cTarget c) else cSource c
       _ -> keep
     -- tabletsofruin.onAnyModifyAtk(atk, source, target, move) (4874), swordofruin.onAnyModifyDef(def, target, source, move) (4821), beadsofruin.onAnyModifySpD (384), as
     -- vesselofruin's (see 'NVesselOfRuinSpA'): the event's target is the Pokemon whose stat it is. `if (target.hasAbility('X')) return` (Tablets: `source.hasAbility`: the
