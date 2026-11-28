@@ -2555,7 +2555,9 @@ checkBattle dx b = do
             | i == fromEnum CBeakBlast = livePlay && esDuration st == 1 && not moveRequest && knowsNamed "beakblast"
             | i == fromEnum CFocusPunch = livePlay && esDuration st == 1 && not moveRequest && knowsNamed "focuspunch" && esA st `elem` [-1, 1]
             | i == fromEnum CBurningBulwark = livePlay && esDuration st == 1 && (midTurnRequest || finished)
-            | i == fromEnum CDisable = livePlay && esDuration st >= 1 && esDuration st <= 5 && knows m (esA st)
+            -- (slice 10h, stacking: Disable's `onStart` accepts the last move whose slot no longer holds it, moves.ts 3680-3690 loops over the slots without requiring a match; Mimic and
+            -- Sketch put the copied move in the user's slot (moves.ts 11848, 16557), so the move that stays is Mimic's or Sketch's own id)
+            | i == fromEnum CDisable = livePlay && esDuration st >= 1 && esDuration st <= 5 && (knows m (esA st) || esA st `elem` [ix | n <- ["mimic", "sketch"], Just ix <- [M.lookup n (dxMoveIx dx)]])
             | i == fromEnum CFuryCutter = livePlay && esDuration st >= 1 && esDuration st <= 2 && esA st `elem` [1, 2, 4] && knowsNamed "furycutter"
             | i == fromEnum CLockOn = livePlay && esDuration st >= 1 && esDuration st <= 2 && esA st >= 0 && esA st < 16
             | i == fromEnum CAllySwitch = livePlay && esDuration st >= 1 && esDuration st <= 2 && esA st `elem` [3, 9, 27, 81, 243, 729]
