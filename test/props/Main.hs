@@ -2595,10 +2595,13 @@ focusBand dex = property $ do
           (hpBand, drawsBand) = run band
           (hpPlain, drawsPlain) = run noItem
       footnote ("hp " ++ show hp ++ ", damage " ++ show amount ++ ", kind " ++ show kind ++ ": band " ++ show hpBand ++ ", plain " ++ show hpPlain)
-      drawsBand === 1
+      -- (slice 10g: an ignored item (a Magic Room in the played battle, Klutz, Embargo) has no handlers: battle.ts 881, pokemon.ts 900-907)
+      let ignored = ignoringItem dex (prepare band) (monOf (prepare band) a)
+          saves = lucky && kind == 0 && amount >= hp && not ignored
+      drawsBand === (if ignored then 0 else 1)
       drawsPlain === 0
-      if lucky && kind == 0 && amount >= hp then hpBand === 1 else hpBand === hpPlain
-      cover 5 "a Focus Band saved its holder" (lucky && kind == 0 && amount >= hp)
+      if saves then hpBand === 1 else hpBand === hpPlain
+      cover 5 "a Focus Band saved its holder" saves
 
 -- | slice 10e. Big Root (items.ts 482-492, @onTryHeal@ at priority 1): a heal whose effect is a drain, Leech Seed, Ingrain, Aqua Ring or Strength Sap is
 -- `chainModify([5324, 4096])` of the amount, and any other heal is left as it is.
@@ -2624,7 +2627,9 @@ bigRoot dex = property $ do
     (gainPlain, _) <- pure (run noItem)
     drawsRoot === 0
     gainPlain === min room amount
-    gainRoot === (if listed then min room boosted else min room amount)
+    -- (slice 10g: an item that is ignored (a Magic Room in the played battle, Klutz, Embargo) has no handlers: battle.ts 881, pokemon.ts 900-907)
+    let ignored = ignoringItem dex (prepare root) (monOf (prepare root) a)
+    gainRoot === (if listed && not ignored then min room boosted else min room amount)
     cover 20 "a listed heal went through a Big Root" listed
 
 -- | slice 10e. partiallytrapped (conditions.ts 224-231): a source holding Grip Claw makes it last 8 turns with no draw, any other source draws `random(5, 7)`; the divisor
@@ -2645,9 +2650,11 @@ bindingItems dex = property $ do
       if not ok then success else do
         let st = case [x | Volatile i x <- SV.toList (monVolatiles (monOf b' victim)), i == fromEnum CPartiallyTrapped] of { (x : _) -> Just x; [] -> Nothing }
         footnote ("held " ++ show held ++ ", state " ++ show (fmap (\x -> (esA x, esB x, esDuration x)) st) ++ ", draws " ++ show draws)
-        fmap esB st === Just (if held == "bindingband" then 6 else 8)
-        fmap esDuration st === Just (if held == "gripclaw" then 8 else 5)
-        length draws === (if held == "gripclaw" then 0 else 1)
+        -- (slice 10g: an ignored item (a Magic Room in the played battle, Klutz, Embargo) is not held: `source.hasItem` is false, pokemon.ts 900-907 and 1993)
+        let eff = if ignoringItem dex b1 (monOf b1 binder) then "" else held
+        fmap esB st === Just (if eff == "bindingband" then 6 else 8)
+        fmap esDuration st === Just (if eff == "gripclaw" then 8 else 5)
+        length draws === (if eff == "gripclaw" then 0 else 1)
 
 -- ---------------------------------------------------------------------------
 -- slice 9h: berries and eating
@@ -2956,11 +2963,13 @@ shedShellTrap dex = property $ do
           -- Fairy Lock in the field traps too (`onTrapPokemon` of the pseudo-weather, conditions.ts 'fairylock'), whoever holds the item
           fairyUp = any (\(CondEntry i _) -> Just i == M.lookup "fairylock" (dxFieldIx dex)) (SV.toList (fPseudo (bField b0)))
           -- (slice 10g: a foe's Shadow Tag, Arena Trap or Magnet Pull traps it too, `TrapPokemon` (battle.ts 1743-1744), and Shed Shell frees it of those as well, last)
-          expected = (bound || fairyUp || foeTrapsByAbility dex b1 who) && not shell && not ghost
+          -- (and an ignored item (a Magic Room in the played battle, Klutz, Embargo) has no handlers, so a Shed Shell then frees nothing: battle.ts 881, pokemon.ts 900-907, as 'checkBattle')
+          shellWorks = shell && not (ignoringItem dex b1 (monOf b1 target))
+          expected = (bound || fairyUp || foeTrapsByAbility dex b1 who) && not shellWorks && not ghost
       footnote ("shell " ++ show shell ++ ", bound " ++ show bound ++ ", fairy lock " ++ show fairyUp ++ ", ghost " ++ show ghost)
       monTrapped (monOf b2 target) === expected
-      cover 10 "a Shed Shell holder was bound and was freed" (shell && bound && not ghost)
-      cover 10 "a bound Pokemon without the item was trapped" (not shell && bound && not ghost)
+      cover 10 "a Shed Shell holder was bound and was freed" (shellWorks && bound && not ghost)
+      cover 10 "a bound Pokemon without the item was trapped" (not shellWorks && bound && not ghost)
 
 -- | slice 10b. The 68 items that need only @Just []@, from Showdown's items.ts (each has no handler, no @onPlate@, no @forcedForme@ and no @isGem@).
 dataItemList10b :: [T.Text]
