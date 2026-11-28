@@ -698,7 +698,8 @@ selfCostMoves dex = property $ do
                         next = [if throat && st == BSpa then stepStage (stepStage v) else stepStage v | (st, v) <- zip stats (stages m)]
                      in (100 * monHp m > 33 * monMaxHp m && monMaxHp m /= 1 && next /= stages m, hpSoul, next)
           cover 5 "Belly Drum or Clangorous Soul was tried in isolation" True
-          if quiet b && quiet b' && monActive m' && monHp m' > 0 && monStatus m' == StatusNone
+          -- (and only when the turn was played out: a foe whose incoming Pokemon a hazard knocks out asks for its replacement before the holder's move, battle.ts runAction)
+          if quiet b && quiet b' && bTurn b' > bTurn b && monActive m' && monHp m' > 0 && monStatus m' == StatusNone
             then
               if works
                 then (monHp m' === monHp m - cost) >> (stages m' === expected)
@@ -787,7 +788,7 @@ substituteCost dex = property $ do
               works = not (hasSub m) && 4 * monHp m > monMaxHp m && monMaxHp m /= 1
               subHp = [esA st | Volatile i st <- SV.toList (monVolatiles m'), i == fromEnum CSubstitute]
           cover 1 "a Substitute was tried in isolation" True
-          if fieldQuiet && monActive m' && monHp m' > 0
+          if fieldQuiet && bTurn b' > bTurn b && monActive m' && monHp m' > 0
             then if works then (monHp m' === monHp m - q) >> (subHp === [q]) else (monHp m' === monHp m) >> (hasSub m' === hasSub m)
             else success
         _ -> success
