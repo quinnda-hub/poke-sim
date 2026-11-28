@@ -194,6 +194,7 @@ diffMon dex path orig m ev =
       StatusPsn -> "psn"
       StatusTox -> "tox"
       StatusFrz -> "frz"
+      StatusSlp -> "slp"
 
 -- | Fields of a snapshot that the engine does not model must hold their defaults, so a trace that uses an
 -- out-of-slice mechanic fails loudly instead of going unchecked.
