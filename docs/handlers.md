@@ -4301,9 +4301,14 @@ Hypnosis, Confuse Ray and Flatter. They are in the set too.
 - Quash returns true 19 times in the set: a Substitute blocks it and the move counts as done (the null result).
 - Showdown accepts `move 1 terastallize` for a Pokemon locked into a charge move, though the request does not offer it. The trace's choice must be legal, so the generator
   strips the `terastallize` from a scripted choice that is not in the legal list and records again.
-- The sleep invariant had to learn two cases: a sleeper that wakes at its own BeforeMove and is put to sleep again by the foe's sleep move in the same step, and the
-  foe's Spite taking PP from a sleeper's slot. Spite also breaks the "at most 2 PP per slot per step" invariant (4 PP). Each exemption is for the foe's Pokemon that knows the move
-  (a sleep rule, or Spite) and lost PP, and cites moves.ts.
+- The playout invariants had to learn the new moves. Each exemption is for a step in which a Pokemon that knows the move lost PP (it used it, or Sleep Talk called it), on
+  either side because Magic Bounce sends a reflectable move back (abilities.ts 2441):
+  - a sleeper that wakes at its own BeforeMove and is put to sleep again in the same step by a sleep move (a new status state);
+  - Spite takes up to 4 PP from the slot of its target's last move (moves.ts 17646-17660): the 2-PP-per-slot bound, a sleeper's PP, a recharging or locked Pokemon's PP;
+  - Snore is `sleepUsable` like Sleep Talk, so a sleeper may lose its PP;
+  - a confusion that a berry cured can be put on again by a confusion move with a fresh counter, so the "falls by at most one" bound holds only where no such move was used;
+  - Substitute's cost is checked only when the step ends at a move request or the end of the battle: the foe's switch-in can make a mid-turn request (Eject Pack after
+    Sticky Web) before the Substitute is used. That one is not about the new moves: it is a flake of the old property, found by the long run.
 
 **For the lead:**
 - **Splash** is not accepted. It has no effect at all (`onTry` for Gravity, `onTryHit` log) and no `executable` shape covers a status move on the user with no effect. The
@@ -4321,7 +4326,7 @@ Hypnosis, Confuse Ray and Flatter. They are in the set too.
 
 **The set** (`tools/oracle/gen-slice10k.js`, 1,200 battles from the stacked engine's pool, 1,014 scripted). 15 kinds: random 186, sleep 78, confuse 124, bind 64, ignore 73,
 swapboost 89, stockpile 64, hp 68, metalburst 79, charge 74, misc 137, wind 47, terrain 47, shell 35, spite 35. Every move of the phase is on a team and was used.
-Parity: 1,200 of 1,200 traces, 108,392 decision points, 228,701 draws. Tally from Showdown's own methods (events, not battles):
+Parity: 1,200 of 1,200 traces, 108,392 decision points, 228,701 draws; the whole long tier 38,400 of 38,400, 3,533,092 decision points, 6,372,605 draws. Tally from Showdown's own methods (events, not battles):
 
 | Family | Counts |
 |---|---|
