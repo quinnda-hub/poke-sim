@@ -1,5 +1,97 @@
-# Revision history for poke-sim
+# Changelog
 
-## 0.1.0.0 -- YYYY-mm-dd
+Revision history for poke-sim. The project has no tagged releases: each entry is a
+slice of the engine, merged into main by pull request, newest first. Every slice
+passes the long test tier, which replays every recorded Showdown battle with
+identical draws and state. PR numbers are those of
+[quinnda-hub/poke-sim](https://github.com/quinnda-hub/poke-sim). Design notes for
+each slice are in [docs/handlers.md](docs/handlers.md).
 
-* First version. Released on an unsuspecting world.
+## Unreleased
+
+- **Slice 10 (in progress):** the rest of Gen 9 singles, meaning everything legal
+  in Showdown's Gen 9 dex that slice 9 left out (20 species, 213 abilities, 170
+  items and 178 moves at the end of slice 9; 37 of those abilities have no legal
+  Gen 9 holder and stay rejected). @@S10: phases, PR numbers and trace counts@@
+
+## Slice 9: the rest of the whitelist (2026-11-28)
+
+Everything on the Gen 9 OU usage whitelist is now accepted: 102 of 102 species,
+300 of 300 moves, 85 of 85 abilities, 71 of 71 items and 19 of 19 Tera types. The
+long tier then checked 37,200 battles, 3,427,331 decision points and 6,145,760
+draws.
+
+- #47 Slice 9j: the combined set (2,500 battles), cross-phase fixes, Fling data.
+- #46 Slice 9i: held items.
+- #45 Slice 9h: berries and eating.
+- #44 Slice 9g: one-off moves.
+- #43 Slice 9f: power and damage callbacks.
+- #42 Slice 9e: slot conditions.
+- #41 Slice 9d: locked and charging moves.
+- #40 Slice 9c: volatile moves.
+- #39 Slice 9b: sleep, confusion and attraction.
+- #38 Slice 9a: formes.
+- #37 Slice 9 base: design, locks, trapping, one heal path, per-turn state.
+
+## Slice 8: abilities (2026-11-28)
+
+- #36 Slice 8g: the combined set (2,000 battles), statistical coverage checks.
+- #35 Slice 8f: Mold Breaker, Neutralizing Gas, Magic Bounce.
+- #34 Slice 8e: the move pipeline (Pressure, Prankster, Libero, Protean, Liquid
+  Voice, Infiltrator).
+- #33 Slice 8d: on-hit and after-move abilities.
+- #32 Slice 8c: immunities and damage guards.
+- #31 Slice 8b: damage and stat abilities.
+- #30 Slice 8a: stat stages and switch-in abilities.
+- #29 Slice 8 base: design, boost and damage paths, the move in use, a 128-event
+  mask.
+
+## Infrastructure (2026-11-27 to 2026-11-28)
+
+- #28 Property fix: 0 HP and not fainted is a fault only while the battle goes on.
+- #27 Trace format v2: packed lossless traces and a typed parity comparison. The
+  corpus went from 11 GB of JSON to 163 MB packed (at 15,600 battles).
+- #26 GHC warnings, and `-funbox-small-strict-fields` in the common stanza.
+- #25 Retired the legacy simulator.
+- #17 Research notes: Jaxcalibur and PokeRus.
+
+## Slice 7: volatile conditions (2026-11-27)
+
+- #24 Slice 7f: the combined set (2,000 battles), and the slice 7 docs.
+- #23 Slice 7b: Substitute, the first escape hatch.
+- #22 Slice 7c: Encore and Taunt.
+- #21 Slice 7e: the Choice items and `choicelock`.
+- #20 Slice 7d: Sucker Punch and Thunderclap.
+- #19 Slice 7a: the protect family.
+- #18 Slice 7 base: design, queue helpers, volatile state in parity.
+
+## Slice 6: switching (2026-11-27)
+
+- #16 Slice 6d: Eject Pack.
+- #15 Collect event handlers strictly and skip effects by prefix.
+- #14 Slice 6c: switch-out abilities and switching items.
+- #13 Slice 6b: moves that force the target out.
+- #12 Speed up the engine 2.9x and the parity test 2.7x.
+- #11 Slice 6a: moves that switch the user out.
+
+## Slice 5: Terastallization (2026-11-26 to 2026-11-27)
+
+- #10 Slice 5b: the Stellar Tera type.
+- #9 Slice 5a: Terastallization without Stellar.
+
+## Slice 4: a move's own handlers (2026-11-26)
+
+- #8 Slice 4d: Knock Off and item removal.
+- #7 Slice 4c: removing and moving field state.
+- #6 Slice 4b: healing, Roost and the stat overrides.
+- #5 Slice 4a: a move's own handlers.
+
+## Slice 3: field state (2026-11-26)
+
+- #4 Hazards, screens, Trick Room, weather and terrain.
+
+## Slices 0 to 2 (2026-11-25)
+
+- #3 Slice 2: the event dispatcher, the first abilities and items.
+- #2 Slice 1: the rule vocabulary, stat stages and status conditions.
+- #1 Slice 0: the engine core, the Showdown parity test and the usage whitelist.

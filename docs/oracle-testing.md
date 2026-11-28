@@ -73,123 +73,126 @@ back to `local/showdown`.
 | `gen-slice5.js <outDir> <count> <poolFile> [firstSeed]` | Slice 3's and slice 0's teams with a Tera type on every set (about half from usage, the rest uniform over the 18 types; about a quarter of sets are then made Stellar), recorded with Tera choices offered (`tera: true`, a `teraChance` of 0.1-0.5), plus scripted double Teras, Trick Room Teras and resistance duels, then a tally of each Tera branch. Deterministic per seed and pool. |
 | `gen-slice6.js <outDir> <count> <poolFile> [firstSeed]` | Slice 5's teams, each Pokémon with a pivot move (U-turn, Flip Turn, Volt Switch, Teleport, Parting Shot, Chilly Reception), with Tera offered. About a third random play, the rest scripted openings: each move into each hazard, a pivot into Rocky Helmet, a pivot that KOs, no switch target, both sides pivoting, Volt Switch into Ground, Parting Shot at -6, Chilly Reception with and without snow; and for 6b, each forcing move (Roar, Whirlwind, Dragon Tail, Circle Throw) into each hazard, a drag with one and with several candidates, no switch target, Dragon Tail into Rocky Helmet, two -6 movers, and a drag on the turn of a pivot; and for 6c, Regenerator and Natural Cure through each kind of switch, damaging pivots and Dragon Tail into Eject Button and Red Card, no switch target, a KO on the holder, and both items in one turn; and for 6d, Eject Pack after self-drops, foe drops, Sticky Web on each kind of switch-in, Parting Shot, a stat at -6, two packs on one move, no switch target, Red Card and pivots in the same turn, and a holder dragged back in. Its teams alone cover every accepted move, species, ability and item. |
 | `gen-slice7a.js` ... `gen-slice7f.js <outDir> <count> <poolFile> [firstSeed]` | Slice 7 (volatile conditions), one generator per phase, each on slice 6's teams with its own kit added and a tally from Showdown's own events: 7a the protect family and the stall counter (blocks, contact punishments, Endure, moving last, counter climbs); 7b Substitute (multi-hit, recoil and drain, status moves, forced switches, pivots, items, low HP, secondaries, Struggle); 7c Encore and Taunt (before and after the target moves, PP running out, switching, both at once); 7d Sucker Punch and Thunderclap (status, faster and slower targets, switches, pivots, Tera, priority ties); 7e the Choice items (locks, Trick and Switcheroo both ways, Knock Off, Thief, Scarf ties, pivots, PP, Tera). 7f crosses the five phases (the punches into Protect and Substitute, Protect under Encore and Taunt and against locked attackers, bypasssub moves, Encore against a Choice lock, Trick onto an encored or taunted Pokémon, Endure against a multi-hit through a Substitute, Scarf against priority), with about 40% random play. Deterministic per seed and pool. |
+| `gen-slice8a.js` ... `gen-slice8g.js <outDir> <count> <poolFile> [firstSeed]` | Slice 8 (abilities), one generator per phase: 8a stat stages and switch-in abilities, 8b damage and stat abilities, 8c immunities and damage guards, 8d on-hit and after-move abilities, 8e the move pipeline (Pressure, Prankster, Libero, Protean, Liquid Voice, Infiltrator), 8f suppression and reflection (Mold Breaker, Neutralizing Gas, Magic Bounce). 8g crosses the six phases. Each prints a tally from Showdown's own events. Deterministic per seed and pool. |
+| `gen-slice9a.js` ... `gen-slice9j.js <outDir> <count> <poolFile> [firstSeed]` | Slice 9 (the rest of the whitelist), one generator per phase: 9a formes, 9b sleep, confusion and attraction, 9c volatile moves, 9d locked and charging moves, 9e slot conditions, 9f power and damage callbacks, 9g one-off moves, 9h berries and eating, 9i held items. 9j crosses the nine phases with about 20 kinds of scripted opening, one per interaction family, repairing a scripted choice that Showdown rejects instead of cutting the script. Deterministic per seed and pool. |
 | `gen-slice4.js <outDir> <count> <poolFile> [firstSeed]` | Slice 3's teams, with move slots weighted toward the moves with handler code and the conditions their bodies branch on (weights, statuses, boosts, held and used items, weather, terrain, grounding), recorded, then a tally of each branch from Showdown's own events. Deterministic per seed and pool. |
 | `gen-slice2.js <outDir> <count> <poolFile> [firstSeed] [profile]` | Slice 1's teams (or, with `struggle`, slice 0's Struggle teams) with abilities and items from the engine's pool, recorded, then a tally of the outcomes that distinguish each handler, observed by wrapping Showdown's event methods. Deterministic per seed and pool. |
 | `export-dex.js [outDir] [mod]` | Export species, moves, abilities, items, types and natures to `data/gen9/`. |
 
 ### Recording traces
 
-Generators write JSON to `local/record/<set>`. The pool files and the packed
-sets live in `local/traces`, so create both first. After a set passes, pack it
-(see "Trace format v2").
+This section is the single home of the corpus recipe. Generators write JSON to
+`local/record/<set>`. The pool files and the packed sets live in
+`local/traces`, so create both first. After a set passes, pack it (see "Trace
+format v2") and delete its JSON.
 
 ```sh
 mkdir -p local/record local/traces
-node tools/oracle/gen-slice0.js local/record/slice0 500
-node tools/oracle/gen-slice0.js local/record/slice0 300 1 gen9ou struggle
 ```
 
-The generator has two profiles, because random battles alone never reach some
-in-scope behaviour:
+**Pools.** From slice 1 on, a generator takes a pool file: the moves, species,
+abilities and items the engine accepts, printed by
+
+```sh
+cabal run -v0 engine-pool > local/traces/<set>-pool.json
+```
+
+Only the choice of battles comes from the engine. The expected draws and states
+still come from Showdown, so a wrong rule cannot agree with itself. Each
+generator copies the pool into its output as `<set>-moves.json` and
+`<set>-species.json` (slice 1) and, from slice 2, also `<set>-abilities.json` and
+`<set>-items.json`; the parity
+test checks that each list is accepted by the engine and that the lists
+together cover everything it accepts.
+
+**Which pool a set uses.** Record each set from a fresh pool, built from the
+engine of the branch that adds the set's mechanics:
+
+- a phase set (slice 7a to 7e, 8a to 8f, 9a to 9i) from its own phase branch's
+  pool, because phases are built in parallel and each phase's engine accepts
+  only its own additions;
+- an integration set (7f, 8g, 9j) from the stacked engine, so that it covers the
+  interactions between the phases;
+- slices 0 to 6 from the engine of their own slice.
+
+When the engine accepts more moves, abilities or items, re-record only the
+newest slice's set, from a fresh pool. Earlier sets stay as recorded: each set's
+pool must still be accepted by the engine, and the newest set's pool covers what
+is new. Until it is re-recorded the parity test fails, because some accepted
+move is in no set's pool list. The long tier also requires every accepted move,
+species, ability and item to appear in some trace's teams.
+
+**The sets.** Run each line as `node tools/oracle/<generator> local/record/<set> <count> [<pool>] [<extra args>]`,
+with the pool at `local/traces/<set>-pool.json`. Counts are the traces in the
+packed set at the last full run.
+
+| Set | Generator | Count | Pool | Extra arguments and notes |
+|---|---|---|---|---|
+| slice0 | `gen-slice0.js` | 500 | none | Profile `random`. |
+| slice0 | `gen-slice0.js` | 300 | none | Same set directory, arguments `1 gen9ou struggle` (first seed, format, profile). 800 in all. |
+| slice1 | `gen-slice1.js` | 600 | slice1 | |
+| slice2 | `gen-slice2.js` | 600 | slice2 | |
+| slice2 | `gen-slice2.js` | 300 | slice2 | Same set directory, arguments `1 struggle`. 900 in all. |
+| slice3 | `gen-slice3.js` | 1500 | slice3 | |
+| slice4 | `gen-slice4.js` | 1500 | slice4 | |
+| slice5 | `gen-slice5.js` | 1200 | slice5 | |
+| slice6 | `gen-slice6.js` | 2500 | slice6 | |
+| slice7a, b, c, e | `gen-slice7a.js`, `7b`, `7c`, `7e` | 1000 each | own phase | |
+| slice7d | `gen-slice7d.js` | 600 | own phase | |
+| slice7f | `gen-slice7f.js` | 2000 | stacked | Integration set. |
+| slice8a, c, d, e, f | `gen-slice8a.js`, `8c`, `8d`, `8e`, `8f` | 1000 each | own phase | |
+| slice8b | `gen-slice8b.js` | 1200 | own phase | |
+| slice8g | `gen-slice8g.js` | 2000 | stacked | Integration set. |
+| slice9a, b | `gen-slice9a.js`, `9b` | 1200 each | own phase | |
+| slice9c | `gen-slice9c.js` | 1500 | own phase | |
+| slice9d | `gen-slice9d.js` | 1200 | own phase | |
+| slice9e | `gen-slice9e.js` | 1000 | own phase | |
+| slice9f, g, h, i | `gen-slice9f.js`, `9g`, `9h`, `9i` | 1200 each | own phase | |
+| slice9j | `gen-slice9j.js` | 2500 | stacked | Integration set, re-recorded with the `ruin` kind (a Future Sight or Doom Desire hit on a Vessel of Ruin holder). |
+
+The corpus is 37,200 traces in 30 sets. @@S10: new sets, counts and total@@
+
+Re-recording one set, for example:
+
+```sh
+cabal run -v0 engine-pool > local/traces/slice9j-pool.json
+node tools/oracle/gen-slice9j.js local/record/slice9j 2500 local/traces/slice9j-pool.json
+cabal run -v0 trace-pack -- pack local/record/slice9j local/traces/slice9j --jobs 4
+```
+
+Generators are deterministic per seed and pool. Each prints a tally to stderr,
+counted from Showdown's own events by wrapping its methods (the wrappers only
+observe: they pass every argument through and run nothing Showdown would not
+run). A tally should show no counter at zero, except one that a generator lists
+as unreachable on purpose.
+
+**Slice 0 profiles.** `gen-slice0.js` has two, because random battles alone
+never reach some behaviour:
 
 | Profile | Teams | What it reaches |
 |---|---|---|
 | `random` (default) | Six random Pokémon with four random plain moves | Speed ties, priority, never-miss and high-crit moves, immunities, varied levels and spreads |
 | `struggle` | One to three Ghost types with one low-PP Normal or Fighting move | PP running out, Struggle and its recoil, both sides fainting at once, both sides replacing at once, Shedinja's fixed 1 HP |
 
-Slice 1 takes its pool from the engine instead of computing one:
+`gen-slice2.js` takes the same two profiles. Its `random` profile biases ability
+draws toward observable cases (a pinch ability with a move of its type,
+Technician with a weak move) and item draws toward the residual items, so that
+two of them tie on speed. Its `struggle` profile puts the items and abilities
+that act on Struggle in play: Rocky Helmet (Struggle makes contact), Life Orb,
+Technician and Huge Power. A set without ability and item lists draws only "No
+Ability" and no item.
 
-```sh
-cabal run -v0 engine-pool > local/traces/slice1-pool.json
-node tools/oracle/gen-slice1.js local/record/slice1 600 local/traces/slice1-pool.json
-```
+**Known exception: the fractional Substitute.** Metal Burst or Comeuppance into
+a Substitute can leave it at a fractional HP in Showdown. The trace format and
+the engine use integers, so the generators re-record those seeds instead of
+checking them.
 
-`engine-pool` prints the moves and species the engine accepts. Only the
-choice of battles comes from the engine. The expected draws and states still
-come from Showdown, so a wrong rule cannot agree with itself. When the engine
-accepts more moves, abilities or items, only the newest slice's set is
-recorded again, from a fresh pool. Earlier sets stay as recorded: each set's
-pool must still be accepted by the engine, and the newest set's pool covers
-what is new. Until it is re-recorded the parity test fails, because some
-accepted move is in no set's pool list. The long tier also requires every
-accepted move, species, ability and item to appear in some trace's teams. A third of the move slots are drawn from
-moves with the slice's mechanics, so that rare cases are reached. The coverage
-tally (multi-hit counts, drain at full HP, recoil knockouts, a failed heal,
-spread moves into an immunity, every pool move used) should show none at zero.
+The trace has no battle log, so a wrong order of events (for example several
+hazards on one switch-in) fails only the traces where it changes HP, a side
+condition or a later draw.
 
-Slice 2 adds abilities and items, drawn from the pool, to the same teams:
-
-```sh
-cabal run -v0 engine-pool > local/traces/slice2-pool.json
-node tools/oracle/gen-slice2.js local/record/slice2 600 local/traces/slice2-pool.json
-node tools/oracle/gen-slice2.js local/record/slice2 300 local/traces/slice2-pool.json 1 struggle
-```
-
-Slice 3 (field state) records from the same kind of pool:
-
-```sh
-cabal run -v0 engine-pool > local/traces/slice3-pool.json
-node tools/oracle/gen-slice3.js local/record/slice3 1500 local/traces/slice3-pool.json
-```
-
-Slice 4 (a move's own handlers) records the same way:
-
-```sh
-cabal run -v0 engine-pool > local/traces/slice4-pool.json
-node tools/oracle/gen-slice4.js local/record/slice4 1500 local/traces/slice4-pool.json
-```
-
-Slice 5 (Terastallization) records with Tera choices offered:
-
-```sh
-cabal run -v0 engine-pool > local/traces/slice5-pool.json
-node tools/oracle/gen-slice5.js local/record/slice5 1200 local/traces/slice5-pool.json
-cabal run -v0 engine-pool > local/traces/slice6-pool.json
-node tools/oracle/gen-slice6.js local/record/slice6 2500 local/traces/slice6-pool.json
-```
-
-Slice 7 (volatile conditions) has one set per phase. Each of 7a to 7e was
-recorded from its own phase branch's pool, in parallel; 7f from the stacked
-engine:
-
-```sh
-for x in a b c e; do
-  cabal run -v0 engine-pool > local/traces/slice7$x-pool.json
-  node tools/oracle/gen-slice7$x.js local/traces/slice7$x 1000 local/traces/slice7$x-pool.json
-done
-cabal run -v0 engine-pool > local/traces/slice7d-pool.json
-node tools/oracle/gen-slice7d.js local/record/slice7d 600 local/traces/slice7d-pool.json
-cabal run -v0 engine-pool > local/traces/slice7f-pool.json
-node tools/oracle/gen-slice7f.js local/record/slice7f 2000 local/traces/slice7f-pool.json
-```
-
-Its teams put the moves with handler code where their bodies branch: weights
-across the weight-based bands, statused targets and users, boosts, items held
-and used up, each weather and terrain, grounded and ungrounded targets, and
-Grassy Glide in priority ties. Its tally counts each branch from Showdown's
-own events.
-
-Slice 3's teams are built so that hazards are set, stack and fire on switch-in, often two or three on one side. The order of several hazards on one side is visible only through effects on later draws and state, such as a knockout before the next hazard or a Poison type absorbing Toxic Spikes. The trace has no battle log, so a wrong order fails only the traces where it changes HP or a side condition.
-
-The set writes four lists: `slice2-moves.json`, `slice2-species.json`,
-`slice2-abilities.json` and `slice2-items.json`. A set without the last two
-draws only "No Ability" and no item. The pool check and the long tier's
-coverage check cover abilities and items as well as moves and species.
-
-The two profiles reach different things:
-- **`random`:** biases ability draws toward observable cases (a pinch ability
-  with a move of its type, Technician with a weak move) and item draws
-  toward the residual items, so that two of them tie on speed.
-- **`struggle`:** puts the items and abilities that act on Struggle in play:
-  Rocky Helmet (Struggle makes contact), Life Orb, Technician and Huge Power.
-
-The tally should show no counter at zero. The wrappers only observe: they
-pass every argument through and run nothing Showdown would not run.
-
-Traces live under `local/` and are not committed. Slice 0's 800 battles take
-about 280 MB, slice 1's 600 about 320 MB, slice 2's 900 about 340 MB and slice 3's 1,500
-about 1.0 GB, slice 4's 1,500 about 1.0 GB and slice 5's 1,200 about 769 MB. They
-are reproducible from the seeds.
+Traces live under `local/` and are not committed. The packed corpus takes about
+400 MB on disk (`du`; 190 MB of trace bytes). It is reproducible from the seeds and pools.
 
 To isolate one behaviour, write a scenario by hand and give it explicit choices:
 
@@ -334,10 +337,14 @@ Besides replaying each trace, it checks that:
 - the trace is version 1, format `gen9ou`;
 - every snapshot field the engine does not model holds its default value, so a
   trace that uses a mechanic outside the current slice fails loudly;
-- each set's `<set>-moves.json` and `<set>-species.json`, written by its
-  generator, list only moves and species the engine accepts, and together the
-  sets list everything it accepts, so the engine accepts exactly what it has
-  been tested on;
+- each set's `<set>-moves.json`, `<set>-species.json`, `<set>-abilities.json` and
+  `<set>-items.json`, written by its generator, list only moves, species,
+  abilities and items the engine accepts, and together the sets list everything it
+  accepts, so the engine accepts exactly what it has been tested on (the fast
+  tier makes this check too);
+- in the long tier only, every accepted move, species, ability and item appears
+  in some trace's teams. This is a check over the whole corpus, which a sample
+  cannot make;
 - `step` returns the right error for each kind of bad input.
 
 ## Debugging a divergence

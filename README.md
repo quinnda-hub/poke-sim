@@ -1,40 +1,61 @@
 # poke-sim
 
-A Pokémon battle simulator in Haskell, built to reproduce
-[Pokémon Showdown](https://github.com/smogon/pokemon-showdown)'s Gen 9 OU
-singles exactly and to run fast enough for game-tree search and self-play.
+A Pokémon battle simulator in Haskell that reproduces
+[Pokémon Showdown](https://github.com/smogon/pokemon-showdown)'s Gen 9 singles
+draw for draw, and is built to run fast enough for game-tree search and
+self-play.
 
 The long-term goal is an agent that plays Smogon 6v6 Gen 9 OU at the highest
-level. The simulator comes first.
+level. The simulator comes first: no bot work starts until it is exact and fast.
 
 ## Status
 
-Early. The reference tooling works, and the engine core matches Showdown
-exactly on everything it accepts.
+The engine is complete for the Gen 9 OU usage whitelist and is being extended to
+all of Gen 9 singles.
 
-- **Working:** recording battles on a pinned Showdown build with every random
-  draw captured, and exporting game data from that build.
-- **Working:** the new engine core, through slice 2b. It covers:
-  - team preview, damaging moves, Struggle, switching, fainting and forced
-    replacement;
-  - 313 moves described as data;
-  - stat stages, status conditions and flinch;
-  - an event dispatcher that mirrors Showdown's;
-  - the first 28 items and 10 abilities.
+- **Merged (slices 0 to 9):** everything on the whitelist is supported, which is
+  the first 80% of the planned scope: 102 of 102 species, 300 of 300 moves, 85 of
+  85 abilities, 71 of 71 items and 19 of 19 Tera types. In all the engine accepts
+  507 moves, 876 species, 98 abilities and 80 items.
+- **Correctness:** the engine replays 37,200 recorded Showdown battles in 30
+  trace sets. The long test tier checks 3,427,331 decision points and 6,145,760
+  random draws, all identical to Showdown's.
+- **Speed:** about 615 battles/s and 48,000 decision steps/s on one core of the
+  workstation (Core Ultra 7 265K, `cabal bench` on slice 9 teams). That is about
+  20% slower than before slice 9, because more of Showdown's event points now
+  have listeners. A speed pass is planned after the catalog.
+- **In progress (slice 10):** the rest of the Gen 9 dex. @@S10: one-line status@@
+- **Scope:** full Gen 9 singles, meaning everything legal in Showdown's Gen 9
+  dex, Ubers and OU bans included. Doubles is out of scope.
+- **Not started:** the bot.
 
-  It replays 2,300 recorded battles with identical random draws and identical
-  state.
-- **Not started:** field effects (weather, terrain, hazards, screens), most
-  abilities and items, Terastallization, and everything about the bot.
+Order of work: slice 10, then a broad random-team campaign (10,000 to 20,000
+battles from random legal sets across the whole dex) before Gen 9 singles parity
+is declared, then a speed pass, then the bot.
+
+One recorded exception to the parity test: Metal Burst or Comeuppance into a
+Substitute can leave it at a fractional HP in Showdown. The trace format and the
+engine use integers, so the generators re-record those seeds instead of checking
+them.
 
 See [docs/roadmap.md](docs/roadmap.md).
 
-## How correctness is tested
+## How correctness is defined and tested
 
-Given the same teams, the same choices and the same random draws, the engine
-must make the same draws in the same order as Showdown and reach the same state
-at every decision point. Battles are recorded on Showdown and replayed through
-the engine; any difference is a failure.
+Showdown 0.11.11 (commit `c7fa6f1`, format `gen9ou`) is the referee. Given the
+same teams, the same choices and the same random draws, the engine must make the
+same draws in the same order as Showdown and reach the same state at every
+decision point.
+
+Battles are recorded on a pinned Showdown build with every draw captured, then
+replayed through the engine. Any difference in a draw range, a draw result, a
+legal choice or a state field is a failure. The test is never loosened to make
+it pass.
+
+Tests come in two tiers. The fast tier replays every 10th trace of each set and
+runs the property tests at 100 cases each. The long tier replays every trace and
+runs the properties at 2,000 cases each. On the workstation the fast tier takes
+22 to 33 s and the long tier about 89 s, with 8 parity threads.
 
 See [docs/oracle-testing.md](docs/oracle-testing.md).
 
@@ -47,60 +68,62 @@ tooling.
 cabal build all
 ```
 
-To run the parity test, first set up the pinned Showdown checkout (the steps
-are in [docs/oracle-testing.md](docs/oracle-testing.md)), then:
+The parity test needs two things under `local/`, which is not committed:
 
-Generators write JSON to `local/record/<set>`. The pool files and the packed
-sets the test reads live in `local/traces`.
+1. **The pinned Showdown checkout** (`local/showdown`). The commands are in
+   [docs/oracle-testing.md](docs/oracle-testing.md), "Setting it up".
+2. **The trace corpus** (`local/traces`), about 400 MB on disk once packed. It is not
+   distributed. Record it with the generators, one set at a time, following the
+   table in [docs/oracle-testing.md](docs/oracle-testing.md), "Recording
+   traces", then pack each set with `trace-pack`.
+
+Then:
 
 ```sh
-mkdir -p local/record local/traces
-node tools/oracle/gen-slice0.js local/record/slice0 500
-node tools/oracle/gen-slice0.js local/record/slice0 300 1 gen9ou struggle
-cabal run -v0 engine-pool > local/traces/slice1-pool.json
-node tools/oracle/gen-slice1.js local/record/slice1 600 local/traces/slice1-pool.json
-cabal run -v0 engine-pool > local/traces/slice2-pool.json
-node tools/oracle/gen-slice2.js local/record/slice2 600 local/traces/slice2-pool.json
-node tools/oracle/gen-slice2.js local/record/slice2 300 local/traces/slice2-pool.json 1 struggle
-cabal run -v0 engine-pool > local/traces/slice3-pool.json
-node tools/oracle/gen-slice3.js local/record/slice3 1500 local/traces/slice3-pool.json
-cabal run -v0 engine-pool > local/traces/slice4-pool.json
-node tools/oracle/gen-slice4.js local/record/slice4 1500 local/traces/slice4-pool.json
-cabal run -v0 engine-pool > local/traces/slice5-pool.json
-node tools/oracle/gen-slice5.js local/record/slice5 1200 local/traces/slice5-pool.json
-cabal run -v0 engine-pool > local/traces/slice6-pool.json
-node tools/oracle/gen-slice6.js local/record/slice6 2500 local/traces/slice6-pool.json
-for x in a b c d e f; do
-  n=1000; [ $x = d ] && n=600; [ $x = f ] && n=2000
-  cabal run -v0 engine-pool > local/traces/slice7$x-pool.json
-  node tools/oracle/gen-slice7$x.js local/record/slice7$x $n local/traces/slice7$x-pool.json
-done
-for d in local/record/*/; do
-  cabal run -v0 trace-pack -- pack "$d" "local/traces/$(basename "$d")" --jobs 4
-done
+# fast tier, for development
+POKESIM_TIER=fast cabal test --test-show-details=direct
+
+# long tier (the default when POKESIM_TIER is unset), before merging into main
+cabal test --test-show-details=direct
+
+# the parity test alone
 cabal test parity --test-show-details=direct
+
+# one-core playout benchmark; teams from POKESIM_TRACES, default local/traces/slice0
+POKESIM_TRACES=local/traces/slice9j cabal bench
 ```
 
-The parity test also reads a JSON set directly
-(`POKESIM_TRACES=local/record`). After packing, `local/record` can be
-deleted.
+Parity checks traces on several threads, by default half the processors and at
+most 8. Set `POKESIM_JOBS` to change that; each thread takes about 150 MB.
+Showdown's own throughput on the same teams:
+`node tools/bench/showdown-bench.js . local/traces/slice9j`.
 
 ## Layout
 
 | Path | Contents |
 |---|---|
-| `src/Engine/` | The new engine core. |
-| `tools/oracle/` | Node scripts that record Showdown battles and export its data. |
+| `src/Engine/` | The engine: state, turn loop, event dispatcher, rule vocabulary, damage, data tables. |
+| `test/parity/` | The parity test against recorded Showdown traces. |
+| `test/props/` | Hedgehog property tests of engine invariants. |
+| `test/trace/` | The typed trace model and its packed binary format (trace format v2). |
+| `bench/` | The playout benchmark. |
+| `tools/oracle/` | Node scripts that record Showdown battles, generate trace sets and export its data. |
+| `tools/engine-pool/`, `tools/trace-pack/`, `tools/whitelist-report/` | Haskell tools: the list of what the engine accepts, trace packing, whitelist coverage. |
+| `tools/usage/`, `tools/bench/` | The usage whitelist generator and the Showdown throughput benchmark. |
 | `data/gen9/` | Game data exported from the pinned Showdown build. |
+| `data/usage/` | The Gen 9 OU usage whitelist. |
 | `docs/` | Design, testing, roadmap and research notes. |
-| `local/` | Not committed: the Showdown checkout and recorded battles. |
+| `local/` | Not committed: the Showdown checkout, recorded battles and packed traces. |
 
 ## Documentation
 
 - [Architecture](docs/architecture.md): the engine's design decisions.
-- [Testing against Showdown](docs/oracle-testing.md): setup, tools, trace
-  format, debugging.
+- [Testing against Showdown](docs/oracle-testing.md): setup, tools, the corpus
+  recipe, trace format, debugging.
+- [Handler design log](docs/handlers.md): how abilities, items, moves and
+  conditions run on the event dispatcher, slice by slice.
 - [Roadmap](docs/roadmap.md): done, in progress, next.
+- [Changelog](CHANGELOG.md): what each merged slice added.
 - [Research notes](docs/research.md): prior work and the planned method for the
   bot.
 

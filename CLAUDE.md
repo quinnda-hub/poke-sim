@@ -20,7 +20,7 @@ correct, fast simulator first, and no bot work until it exists.
   weaker run. Parity checks traces on several threads, by default half the
   processors and at most 8; set `POKESIM_JOBS` to change that (each thread
   takes about 150 MB).
-- Test timings, wall clock after a build (measured 2026-11-27). Check
+- Test timings, wall clock after a build (measured 2026-11-28 for banana). Check
   `hostname` before you compare a run against them:
 
   | Machine | CPU | Traces | Parity threads | Fast | Long |
@@ -32,45 +32,13 @@ correct, fast simulator first, and no bot work until it exists.
 - Benchmark: `cabal bench` (teams from `POKESIM_TRACES`, default
   `local/traces/slice0`). Showdown's own throughput on the same teams:
   `node tools/bench/showdown-bench.js . local/traces/slice3`.
-- Record traces (generators write JSON to `local/record/<set>`; pack each set
-  into `local/traces` afterwards, below): `node tools/oracle/gen-slice0.js local/record/slice0 500`,
-  then `node tools/oracle/gen-slice0.js local/record/slice0 300 1 gen9ou struggle`,
-  then `cabal run -v0 engine-pool > local/traces/slice1-pool.json` and
-  `node tools/oracle/gen-slice1.js local/record/slice1 600 local/traces/slice1-pool.json`,
-  then `cabal run -v0 engine-pool > local/traces/slice2-pool.json`,
-  `node tools/oracle/gen-slice2.js local/record/slice2 600 local/traces/slice2-pool.json`
-  and `node tools/oracle/gen-slice2.js local/record/slice2 300 local/traces/slice2-pool.json 1 struggle`,
-  then `cabal run -v0 engine-pool > local/traces/slice3-pool.json` and
-  `node tools/oracle/gen-slice3.js local/record/slice3 1500 local/traces/slice3-pool.json`,
-  then `cabal run -v0 engine-pool > local/traces/slice4-pool.json` and
-  `node tools/oracle/gen-slice4.js local/record/slice4 1500 local/traces/slice4-pool.json`,
-  then `cabal run -v0 engine-pool > local/traces/slice5-pool.json` and
-  `node tools/oracle/gen-slice5.js local/record/slice5 1200 local/traces/slice5-pool.json`,
-  then `cabal run -v0 engine-pool > local/traces/slice6-pool.json` and
-  `node tools/oracle/gen-slice6.js local/record/slice6 2500 local/traces/slice6-pool.json`,
-  then for slice 7 (step 4), each phase from a fresh pool:
-  `cabal run -v0 engine-pool > local/traces/slice7X-pool.json` and
-  `node tools/oracle/gen-slice7X.js local/record/slice7X N local/traces/slice7X-pool.json`
-  for X = a, b, c, e with N = 1000, d with 600 and f with 2000. Sets 7a to 7e
-  were each recorded from the pool of their own phase branch, built in
-  parallel. 7f was recorded from the stacked engine and covers their
-  interactions.
-  Then for slice 8 (the abilities), the same way:
-  `cabal run -v0 engine-pool > local/traces/slice8X-pool.json` and
-  `node tools/oracle/gen-slice8X.js local/record/slice8X N local/traces/slice8X-pool.json`
-  for X = a, c, d, e, f with N = 1000, b with 1200 and g with 2000. Sets 8a
-  to 8f were each recorded from the pool of their own phase branch, built in
-  parallel. 8g was recorded from the stacked engine and covers their
-  interactions.
-  Then for slice 9 (the rest of the whitelist), the same way:
-  `cabal run -v0 engine-pool > local/traces/slice9X-pool.json` and
-  `node tools/oracle/gen-slice9X.js local/record/slice9X N local/traces/slice9X-pool.json`
-  for X = a, b, d, f, g, h, i with N = 1200, c with 1500, e with 1000 and j
-  with 2500. Sets 9a to 9i were each recorded from the pool of their own
-  phase branch, built in parallel. 9j was recorded from the stacked engine and
-  covers their interactions; its generator repairs a scripted choice that
-  Showdown rejects instead of cutting the script.
-  The parity test can read a JSON set directly
+- Record traces: the table of every set (generator, count, pool) is in
+  `docs/oracle-testing.md`, "Recording traces". Generators write JSON to
+  `local/record/<set>`, each from a fresh pool (`cabal run -v0 engine-pool >
+  local/traces/<set>-pool.json`). A phase set of a slice (7a, 8b, 9c, ...) is
+  recorded from the pool of its own branch, with phases built in parallel; the
+  slice's integration set (7f, 8g, 9j) is recorded from the stacked engine and
+  covers the interactions. The parity test can read a JSON set directly
   (`POKESIM_TRACES=local/record`) while it is being debugged. Once it passes,
   pack it: `cabal run -v0 trace-pack -- pack local/record/<set> local/traces/<set>`
   (see `docs/oracle-testing.md`, "Trace format v2"), and delete its JSON.
@@ -132,7 +100,7 @@ by nothing else.
   `tools/usage/gen-whitelist.js`; regenerate it, never edit it by hand.
 - `local/` is gitignored. It holds the Showdown checkout (`local/showdown`,
   read-only), the packed trace corpus and the pool files (`local/traces`,
-  about 255 MB for the current 23,800 battles), and JSON sets being recorded
+  about 400 MB on disk (`du`; 190 MB of trace bytes) for the current 37,200 battles), and JSON sets being recorded
   (`local/record`). Write throwaway scripts elsewhere.
 - Scope is bounded by Gen 9 OU usage. Do not implement mechanics for other
   generations or build a generation-agnostic framework.
