@@ -17,7 +17,6 @@ module Engine.Event
   , condName
   , condByName
   , moveVolatile -- slice 9c
-  , pendingCondIds
   , lockVolatiles
   , EffectKind (..)
   , ownPrefix
@@ -492,8 +491,8 @@ data CondId = CBrn | CPar | CPsn | CTox | CFrz | CFlinch | CProtosynthesis | CQu
   | CSubstitute
   -- slice 8b
   | CFlashFire
-  -- slice 9 (pre-added by the base so that no two phases edit these lines; each phase writes the bodies of its own, and 'pendingCondIds' lists
-  -- the ones that have none yet. A constructor no phase uses is removed in 9j.)
+  -- slice 9 (pre-added by the base so that no two phases edit these lines; each phase writes the bodies of its own;
+  -- 9j found every constructor used, and removed 'pendingCondIds'.)
   -- 9b (CSlp is the @slp@ status: its condition is in conditions.json)
   | CConfusion | CAttract | CSlp
   -- 9c
@@ -576,16 +575,6 @@ condName c = case c of
 -- the event is only run for a Pokemon that holds one; a new listener must be added here.
 lockVolatiles :: [CondId]
 lockVolatiles = [CLockedMove, CTwoTurnMove, CMustRecharge]
-
--- | The slice 9 conditions that have no body yet. 'Engine.Dex' builds each from the export as it does any other (the entry exists, or the
--- move's @condition@ block does), but the condition is unsupported until every handler the export lists for it has a body
--- ('Engine.Dex.cnSupported'), and the property that every 'CondId' is supported leaves these out. A phase removes its ids from this list
--- when it writes their bodies; a condition that Showdown gives no handlers (the charge moves' bare @meteorbeam@, @solarbeam@ and
--- @solarblade@ volatiles: @dex.conditions.get@ gives @{exists: false}@) is supported at once and stays here only until its phase says so.
-pendingCondIds :: [CondId]
-pendingCondIds =
-  -- 9b to 9i: none (every condition of slice 9 has its body)
-  []
 
 -- | The condition with a key of @conditions.json@ (or a move's own volatile).
 condByName :: T.Text -> Maybe CondId
@@ -737,6 +726,9 @@ data MoveEdit
   -- slice 9i
   | MENoContact
   -- ^ @delete move.flags['contact']@ (Punching Glove)
+  -- slice 9j
+  | MENoMultiAccuracy
+  -- ^ @delete move.multiaccuracy@ (Loaded Dice)
   deriving (Eq, Show)
 
 -- | Showdown's truthiness of a relay value: @false@ and 0 are falsy.
@@ -1112,6 +1104,13 @@ data NativeId
   -- ^ sweetveil @onAllySetStatus@: sleep is blocked (LATENT(sleep): no sleep status).
   | NSweetVeilTryAddVolatile
   -- ^ sweetveil @onAllyTryAddVolatile@: yawn is blocked (LATENT(sleep): Yawn is not accepted).
+  -- slice 9j
+  | NInsomniaUpdate
+  -- ^ insomnia @onUpdate@: a sleeping holder is cured (a Worry Seed on a sleeper, a Skill Swap that hands it the ability).
+  | NInsomniaSetStatus
+  -- ^ insomnia @onSetStatus@: sleep is refused.
+  | NInsomniaTryAddVolatile
+  -- ^ insomnia @onTryAddVolatile@: yawn is refused (Yawn is not accepted).
   -- slice 8d
   | NFlameBodyDamagingHit
   -- ^ flamebody @onDamagingHit@: a contact move burns its user on a 3 in 10 draw.
@@ -1315,7 +1314,7 @@ data NativeId
   | NLockedMoveAfterMove
   -- ^ lockedmove @onAfterMove@ (273-277): with @duration === 1@ the volatile is removed.
   | NLockedMoveEnd
-  -- ^ lockedmove @onEnd@ (278-281): @trueDuration <= 1@ adds @confusion@ (LATENT(9b)).
+  -- ^ lockedmove @onEnd@ (278-281): @trueDuration <= 1@ adds @confusion@ (the fatigue; in the slice 9j set).
   | NLockedMoveLockMove
   -- ^ lockedmove @onLockMove@ (282-285): the move's id.
   | NMustRechargeBeforeMove
@@ -1473,7 +1472,7 @@ data NativeId
   | NFocusSash
   -- ^ focussash @onDamage@ (priority -40).
   | NLoadedDiceModifyMove
-  -- ^ loadeddice @onModifyMove@: @delete move.multiaccuracy@ (LATENT(9f): no accepted move has one).
+  -- ^ loadeddice @onModifyMove@: @delete move.multiaccuracy@ (Triple Axel, Population Bomb; 'MENoMultiAccuracy').
   | NWeaknessPolicy
   -- ^ weaknesspolicy @onDamagingHit@.
   | NThroatSpray

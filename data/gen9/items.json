@@ -7,6 +7,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": true,
   "isGem": false,
@@ -24,6 +28,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Abomasnow": "Abomasnow-Mega"
   },
@@ -47,6 +55,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Absol": "Absol-Mega"
   },
@@ -70,6 +82,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Absol": "Absol-Mega-Z"
   },
@@ -93,6 +109,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -136,6 +156,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 60,
+   "effect": false
+  },
   "itemUser": [
    "Dialga"
   ],
@@ -157,6 +181,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -177,6 +205,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Aerodactyl": "Aerodactyl-Mega"
   },
@@ -200,6 +232,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Aggron": "Aggron-Mega"
   },
@@ -223,6 +259,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -242,6 +282,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -261,6 +305,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Alakazam": "Alakazam-Mega"
   },
@@ -303,6 +351,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Altaria": "Altaria-Mega"
   },
@@ -326,6 +378,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Ampharos": "Ampharos-Mega"
   },
@@ -349,6 +405,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -367,6 +427,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -381,6 +445,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -399,6 +467,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -418,6 +490,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Audino": "Audino-Mega"
   },
@@ -441,6 +517,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -455,6 +535,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -473,6 +557,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Banette": "Banette-Mega"
   },
@@ -496,6 +584,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Barbaracle": "Barbaracle-Mega"
   },
@@ -519,6 +611,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Baxcalibur": "Baxcalibur-Mega"
   },
@@ -556,6 +652,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Beedrill": "Beedrill-Mega"
   },
@@ -579,6 +679,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -594,6 +698,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -617,6 +725,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -634,6 +746,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -671,6 +787,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 130,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -685,6 +805,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -703,6 +827,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -717,6 +845,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -752,6 +884,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -770,6 +906,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -788,6 +928,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -821,6 +965,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Blastoise": "Blastoise-Mega"
   },
@@ -844,6 +992,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Blaziken": "Blaziken-Mega"
   },
@@ -889,6 +1041,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -904,6 +1060,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -918,6 +1078,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -938,6 +1102,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -952,6 +1120,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1005,6 +1177,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Bug",
   "itemUser": [
    "Silvally-Bug"
@@ -1027,6 +1203,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 70,
+   "effect": false
+  },
   "onDrive": "Fire",
   "itemUser": [
    "Genesect-Burn"
@@ -1049,6 +1229,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1070,6 +1254,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Camerupt": "Camerupt-Mega"
   },
@@ -1093,6 +1281,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1113,6 +1305,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Chandelure": "Chandelure-Mega"
   },
@@ -1136,6 +1332,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1154,6 +1354,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Charizard": "Charizard-Mega-X"
   },
@@ -1177,6 +1381,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Charizard": "Charizard-Mega-Y"
   },
@@ -1200,6 +1408,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1218,6 +1430,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1250,6 +1466,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Chesnaught": "Chesnaught-Mega"
   },
@@ -1273,6 +1493,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1291,6 +1515,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1309,6 +1537,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 70,
+   "effect": false
+  },
   "onDrive": "Ice",
   "itemUser": [
    "Genesect-Chill"
@@ -1331,6 +1563,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Chimecho": "Chimecho-Mega"
   },
@@ -1354,6 +1590,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1368,6 +1608,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1389,6 +1633,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1409,6 +1657,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1430,6 +1682,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1448,6 +1704,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1462,6 +1722,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1480,6 +1744,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Clefable": "Clefable-Mega"
   },
@@ -1503,6 +1771,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1517,6 +1789,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1535,6 +1811,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1553,6 +1833,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 60,
+   "effect": false
+  },
   "itemUser": [
    "Ogerpon-Cornerstone"
   ],
@@ -1576,6 +1860,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1591,6 +1879,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1605,6 +1897,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1622,6 +1918,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Crabominable": "Crabominable-Mega"
   },
@@ -1645,6 +1945,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1659,6 +1963,10 @@
   "isNonstandard": "CAP",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Crucibelle": "Crucibelle-Mega"
   },
@@ -1682,6 +1990,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1701,6 +2013,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 60,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1750,6 +2066,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Dark",
   "itemUser": [
    "Silvally-Dark"
@@ -1772,6 +2092,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Darkrai": "Darkrai-Mega"
   },
@@ -1795,6 +2119,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1828,6 +2156,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "itemUser": [
    "Clamperl"
   ],
@@ -1849,6 +2181,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "itemUser": [
    "Clamperl"
   ],
@@ -1870,6 +2206,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Delphox": "Delphox-Mega"
   },
@@ -1893,6 +2233,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1911,6 +2255,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Diancie": "Diancie-Mega"
   },
@@ -1948,6 +2296,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -1962,6 +2314,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 70,
+   "effect": false
+  },
   "onDrive": "Water",
   "itemUser": [
    "Genesect-Douse"
@@ -1984,6 +2340,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Dragon",
@@ -2005,6 +2365,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Dragalge": "Dragalge-Mega"
   },
@@ -2028,6 +2392,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 70,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2063,6 +2431,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Dragonite": "Dragonite-Mega"
   },
@@ -2104,6 +2476,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Dragon",
   "itemUser": [
    "Silvally-Dragon"
@@ -2126,6 +2502,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2140,6 +2520,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Drampa": "Drampa-Mega"
   },
@@ -2163,6 +2547,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Dark",
@@ -2198,6 +2586,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2212,6 +2604,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2241,6 +2637,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2255,6 +2655,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Ground",
@@ -2276,6 +2680,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Eelektross": "Eelektross-Mega"
   },
@@ -2318,6 +2726,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2336,6 +2748,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2362,6 +2778,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2393,6 +2813,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Electric",
   "itemUser": [
    "Silvally-Electric"
@@ -2415,6 +2839,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2455,6 +2883,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Emboar": "Emboar-Mega"
   },
@@ -2478,6 +2910,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2497,6 +2933,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 40,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2517,6 +2957,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Excadrill": "Excadrill-Mega"
   },
@@ -2540,6 +2984,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2575,6 +3023,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2610,6 +3062,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Fairy",
   "itemUser": [
    "Silvally-Fairy"
@@ -2632,6 +3088,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Falinks": "Falinks-Mega"
   },
@@ -2669,6 +3129,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Feraligatr": "Feraligatr-Mega"
   },
@@ -2709,6 +3173,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Fighting",
   "itemUser": [
    "Silvally-Fighting"
@@ -2749,6 +3217,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2785,6 +3257,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Fire",
   "itemUser": [
    "Silvally-Fire"
@@ -2807,6 +3283,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2839,6 +3319,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Fighting",
@@ -2860,6 +3344,11 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "status": "brn",
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2879,6 +3368,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Fire",
@@ -2900,6 +3393,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2917,6 +3414,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Floette-Eternal": "Floette-Mega"
   },
@@ -2940,6 +3441,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 0,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -2971,6 +3476,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Flying",
   "itemUser": [
    "Silvally-Flying"
@@ -3011,6 +3520,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3029,6 +3542,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3047,6 +3564,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3061,6 +3582,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3075,6 +3600,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3089,6 +3618,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3117,6 +3650,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Froslass": "Froslass-Mega"
   },
@@ -3140,6 +3677,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3155,6 +3696,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3169,6 +3714,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3183,6 +3732,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Gallade": "Gallade-Mega"
   },
@@ -3206,6 +3759,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3224,6 +3781,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Garchomp": "Garchomp-Mega"
   },
@@ -3247,6 +3808,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Garchomp": "Garchomp-Mega-Z"
   },
@@ -3270,6 +3835,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Gardevoir": "Gardevoir-Mega"
   },
@@ -3293,6 +3862,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Gengar": "Gengar-Mega"
   },
@@ -3351,6 +3924,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Ghost",
   "itemUser": [
    "Silvally-Ghost"
@@ -3373,6 +3950,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Glalie": "Glalie-Mega"
   },
@@ -3396,6 +3977,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Glimmora": "Glimmora-Mega"
   },
@@ -3419,6 +4004,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3442,6 +4031,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3456,6 +4049,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Golisopod": "Golisopod-Mega"
   },
@@ -3479,6 +4076,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Golurk": "Golurk-Mega"
   },
@@ -3537,6 +4138,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Grass",
   "itemUser": [
    "Silvally-Grass"
@@ -3559,6 +4164,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3595,6 +4204,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Greninja": "Greninja-Mega"
   },
@@ -3618,6 +4231,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3633,6 +4250,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3670,6 +4291,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 60,
+   "effect": false
+  },
   "itemUser": [
    "Giratina"
   ],
@@ -3726,6 +4351,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Ground",
   "itemUser": [
    "Silvally-Ground"
@@ -3748,6 +4377,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Gyarados": "Gyarados-Mega"
   },
@@ -3771,6 +4404,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3789,6 +4426,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3807,6 +4448,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Hawlucha": "Hawlucha-Mega"
   },
@@ -3844,6 +4489,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 60,
+   "effect": false
+  },
   "itemUser": [
    "Ogerpon-Hearthflame"
   ],
@@ -3867,6 +4516,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Heatran": "Heatran-Mega"
   },
@@ -3890,6 +4543,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 60,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3918,6 +4575,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3932,6 +4593,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3946,6 +4611,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Heracross": "Heracross-Mega"
   },
@@ -3969,6 +4638,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -3984,6 +4657,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Houndoom": "Houndoom-Mega"
   },
@@ -4007,6 +4684,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4026,6 +4707,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4064,6 +4749,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Ice",
   "itemUser": [
    "Silvally-Ice"
@@ -4086,6 +4775,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4100,6 +4793,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Ice",
@@ -4139,6 +4836,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 40,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4172,6 +4873,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Bug",
@@ -4193,6 +4898,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 130,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4211,6 +4920,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Steel",
@@ -4232,6 +4945,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4250,6 +4967,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4264,6 +4985,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Kangaskhan": "Kangaskhan-Mega"
   },
@@ -4287,6 +5012,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4305,6 +5034,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4323,6 +5056,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4341,6 +5078,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4356,6 +5097,11 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "volatileStatus": "flinch",
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4394,6 +5140,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4409,6 +5159,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4427,6 +5181,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Latias": "Latias-Mega"
   },
@@ -4450,6 +5208,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Latios": "Latios-Mega"
   },
@@ -4473,6 +5235,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4491,6 +5257,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4505,6 +5275,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 60,
+   "effect": false
+  },
   "itemUser": [
    "Farfetch’d",
    "Farfetch’d-Galar",
@@ -4527,6 +5301,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4560,6 +5338,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4592,6 +5374,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4610,6 +5396,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4628,6 +5418,11 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "status": "par",
+   "effect": false
+  },
   "itemUser": [
    "Pikachu",
    "Pikachu-Cosplay",
@@ -4666,6 +5461,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4680,6 +5479,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4697,6 +5500,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Lopunny": "Lopunny-Mega"
   },
@@ -4734,6 +5541,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4748,6 +5559,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Lucario": "Lucario-Mega"
   },
@@ -4771,6 +5586,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Lucario": "Lucario-Mega-Z"
   },
@@ -4794,6 +5613,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 40,
+   "effect": false
+  },
   "itemUser": [
    "Chansey"
   ],
@@ -4814,6 +5637,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4834,6 +5661,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -4911,6 +5742,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 60,
+   "effect": false
+  },
   "itemUser": [
    "Palkia"
   ],
@@ -4967,6 +5802,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 60,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": true,
   "isGem": false,
@@ -4984,6 +5823,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Magearna": "Magearna-Mega",
    "Magearna-Original": "Magearna-Original-Mega"
@@ -5009,6 +5852,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5023,6 +5870,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5041,6 +5892,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5060,6 +5915,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5092,6 +5951,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Malamar": "Malamar-Mega"
   },
@@ -5115,6 +5978,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5129,6 +5996,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Manectric": "Manectric-Mega"
   },
@@ -5152,6 +6023,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5203,6 +6078,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5217,6 +6096,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Mawile": "Mawile-Mega"
   },
@@ -5240,6 +6123,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Grass",
@@ -5261,6 +6148,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Medicham": "Medicham-Mega"
   },
@@ -5284,6 +6175,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Meganium": "Meganium-Mega"
   },
@@ -5307,6 +6202,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": true
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5324,6 +6223,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Meowstic": "Meowstic-M-Mega",
    "Meowstic-F": "Meowstic-F-Mega"
@@ -5349,6 +6252,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Metagross": "Metagross-Mega"
   },
@@ -5386,6 +6293,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5404,6 +6315,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "itemUser": [
    "Ditto"
   ],
@@ -5425,6 +6340,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5467,6 +6386,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Mewtwo": "Mewtwo-Mega-X"
   },
@@ -5490,6 +6413,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Mewtwo": "Mewtwo-Mega-Y"
   },
@@ -5513,6 +6440,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5557,6 +6488,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Psychic",
@@ -5578,6 +6513,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5599,6 +6538,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5620,6 +6563,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5638,6 +6585,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5664,6 +6615,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5700,6 +6655,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5714,6 +6673,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5732,6 +6695,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5753,6 +6720,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5771,6 +6742,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5814,6 +6789,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5832,6 +6811,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5880,6 +6863,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5898,6 +6885,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5916,6 +6907,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5930,6 +6925,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5949,6 +6948,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5963,6 +6966,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -5992,6 +6999,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6010,6 +7021,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6042,6 +7057,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6060,6 +7079,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6078,6 +7101,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6096,6 +7123,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Pidgeot": "Pidgeot-Mega"
   },
@@ -6163,6 +7194,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6198,6 +7233,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Pinsir": "Pinsir-Mega"
   },
@@ -6221,6 +7260,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Fairy",
@@ -6242,6 +7285,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6256,6 +7303,11 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 70,
+   "status": "psn",
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6309,6 +7361,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Poison",
   "itemUser": [
    "Silvally-Poison"
@@ -6365,6 +7421,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6380,6 +7440,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 70,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": true,
   "isGem": false,
@@ -6397,6 +7461,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 70,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": true,
   "isGem": false,
@@ -6414,6 +7482,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 70,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": true,
   "isGem": false,
@@ -6431,6 +7503,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 70,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": true,
   "isGem": false,
@@ -6448,6 +7524,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6465,6 +7545,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 70,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": true,
   "isGem": false,
@@ -6482,6 +7566,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 70,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": true,
   "isGem": false,
@@ -6513,6 +7601,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 20,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6546,6 +7638,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6560,6 +7656,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6574,6 +7674,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6588,6 +7692,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6609,6 +7717,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6647,6 +7759,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Psychic",
   "itemUser": [
    "Silvally-Psychic"
@@ -6669,6 +7785,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6709,6 +7829,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6729,6 +7853,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Pyroar": "Pyroar-Mega"
   },
@@ -6752,6 +7880,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6781,6 +7913,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6799,6 +7935,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "itemUser": [
    "Ditto"
   ],
@@ -6819,6 +7959,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6834,6 +7978,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Raichu": "Raichu-Mega-X"
   },
@@ -6857,6 +8005,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Raichu": "Raichu-Mega-Y"
   },
@@ -6880,6 +8032,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6894,6 +8050,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6912,6 +8072,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6929,6 +8093,11 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "volatileStatus": "flinch",
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6947,6 +8116,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6962,6 +8135,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -6976,6 +8153,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7029,6 +8210,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7043,6 +8228,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7061,6 +8250,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7093,6 +8286,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7129,6 +8326,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Rock",
   "itemUser": [
    "Silvally-Rock"
@@ -7151,6 +8352,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 60,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7169,6 +8374,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7191,6 +8400,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7205,6 +8418,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7223,6 +8440,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7241,6 +8462,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7299,6 +8524,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Sableye": "Sableye-Mega"
   },
@@ -7322,6 +8551,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7350,6 +8583,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7368,6 +8605,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7382,6 +8623,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7400,6 +8645,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Salamence": "Salamence-Mega"
   },
@@ -7423,6 +8672,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Sceptile": "Sceptile-Mega"
   },
@@ -7446,6 +8699,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Scizor": "Scizor-Mega"
   },
@@ -7469,6 +8726,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Scolipede": "Scolipede-Mega"
   },
@@ -7492,6 +8753,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7509,6 +8774,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Scovillain": "Scovillain-Mega"
   },
@@ -7532,6 +8801,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Scrafty": "Scrafty-Mega"
   },
@@ -7555,6 +8828,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7573,6 +8850,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7591,6 +8872,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Sharpedo": "Sharpedo-Mega"
   },
@@ -7614,6 +8899,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7634,6 +8923,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7652,6 +8945,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7666,6 +8963,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 70,
+   "effect": false
+  },
   "onDrive": "Electric",
   "itemUser": [
    "Genesect-Shock"
@@ -7688,6 +8989,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7706,6 +9011,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7724,6 +9033,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7742,6 +9055,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7761,6 +9078,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Skarmory": "Skarmory-Mega"
   },
@@ -7784,6 +9105,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7798,6 +9123,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Flying",
@@ -7819,6 +9148,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Slowbro": "Slowbro-Mega"
   },
@@ -7842,6 +9175,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7875,6 +9212,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7895,6 +9236,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7933,6 +9278,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "itemUser": [
    "Latios",
    "Latias"
@@ -7955,6 +9304,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7973,6 +9326,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -7988,6 +9345,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Water",
@@ -8009,6 +9370,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Ghost",
@@ -8044,6 +9409,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Staraptor": "Staraptor-Mega"
   },
@@ -8067,6 +9436,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8085,6 +9458,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Starmie": "Starmie-Mega"
   },
@@ -8108,6 +9485,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8157,6 +9538,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Steelix": "Steelix-Mega"
   },
@@ -8180,6 +9565,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Steel",
   "itemUser": [
    "Silvally-Steel"
@@ -8202,6 +9591,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 60,
+   "effect": false
+  },
   "itemUser": [
    "Farfetch’d"
   ],
@@ -8222,6 +9615,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8242,6 +9639,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Rock",
@@ -8277,6 +9678,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8291,6 +9696,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8305,6 +9714,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Swampert": "Swampert-Mega"
   },
@@ -8328,6 +9741,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8342,6 +9759,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8356,6 +9777,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8371,6 +9796,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8411,6 +9840,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8425,6 +9858,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Tatsugiri": "Tatsugiri-Curly-Mega",
    "Tatsugiri-Droopy": "Tatsugiri-Droopy-Mega",
@@ -8452,6 +9889,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 60,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8466,6 +9907,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "itemUser": [
    "Marowak",
    "Marowak-Alola",
@@ -8490,6 +9935,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8510,6 +9959,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8538,6 +9991,11 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "status": "tox",
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8557,6 +10015,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Poison",
@@ -8578,6 +10040,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8592,6 +10058,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 85,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8606,6 +10076,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8620,6 +10094,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 110,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8634,6 +10112,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8648,6 +10130,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8662,6 +10148,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 110,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8676,6 +10166,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8690,6 +10184,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8704,6 +10202,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 110,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8718,6 +10220,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8732,6 +10238,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8746,6 +10256,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8760,6 +10274,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8774,6 +10292,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8788,6 +10310,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 110,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8802,6 +10328,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8816,6 +10346,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8830,6 +10364,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8844,6 +10382,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8858,6 +10400,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8872,6 +10418,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8886,6 +10436,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8900,6 +10454,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8914,6 +10472,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 120,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8928,6 +10490,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8942,6 +10508,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8956,6 +10526,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8970,6 +10544,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 120,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8984,6 +10562,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -8998,6 +10580,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9012,6 +10598,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9026,6 +10616,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9040,6 +10634,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9054,6 +10652,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 120,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9068,6 +10670,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9082,6 +10688,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 95,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9096,6 +10706,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9110,6 +10724,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9124,6 +10742,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 120,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9138,6 +10760,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9152,6 +10778,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 85,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9166,6 +10796,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9180,6 +10814,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 130,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9194,6 +10832,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9208,6 +10850,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9222,6 +10868,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9236,6 +10886,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9250,6 +10904,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9264,6 +10922,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9278,6 +10940,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9292,6 +10958,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9306,6 +10976,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9320,6 +10994,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 120,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9334,6 +11012,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9348,6 +11030,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 120,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9362,6 +11048,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9376,6 +11066,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9390,6 +11084,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9404,6 +11102,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9418,6 +11120,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9432,6 +11138,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9446,6 +11156,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 85,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9460,6 +11174,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9474,6 +11192,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 120,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9488,6 +11210,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9502,6 +11228,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 120,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9516,6 +11246,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9530,6 +11264,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9544,6 +11282,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9558,6 +11300,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9572,6 +11318,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 130,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9586,6 +11336,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 120,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9600,6 +11354,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 120,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9614,6 +11372,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9628,6 +11390,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 100,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9642,6 +11408,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9656,6 +11426,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9670,6 +11444,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 95,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9684,6 +11462,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9698,6 +11480,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9712,6 +11498,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 95,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9726,6 +11516,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 20,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9740,6 +11534,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9754,6 +11552,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9768,6 +11570,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9782,6 +11588,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9796,6 +11606,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9810,6 +11624,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9824,6 +11642,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 110,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9838,6 +11660,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9852,6 +11678,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9866,6 +11696,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9880,6 +11714,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 85,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9894,6 +11732,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 95,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9908,6 +11750,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9922,6 +11768,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9936,6 +11786,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 85,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9950,6 +11804,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 85,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9964,6 +11822,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9978,6 +11840,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -9996,6 +11862,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Tyranitar": "Tyranitar-Mega"
   },
@@ -10052,6 +11922,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -10066,6 +11940,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -10080,6 +11958,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 60,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -10099,6 +11981,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Venusaur": "Venusaur-Mega"
   },
@@ -10122,6 +12008,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Victreebel": "Victreebel-Mega"
   },
@@ -10145,6 +12035,10 @@
   "isNonstandard": "CAP",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 60,
+   "effect": false
+  },
   "itemUser": [
    "Venomicon-Epilogue"
   ],
@@ -10168,6 +12062,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -10221,6 +12119,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 50,
+   "effect": false
+  },
   "onMemory": "Water",
   "itemUser": [
    "Silvally-Water"
@@ -10243,6 +12145,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 30,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -10257,6 +12163,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -10272,6 +12182,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -10290,6 +12204,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -10311,6 +12229,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 60,
+   "effect": false
+  },
   "itemUser": [
    "Ogerpon-Wellspring"
   ],
@@ -10334,6 +12256,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -10349,6 +12275,10 @@
   "isNonstandard": "Past",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -10363,6 +12293,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": true
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -10387,6 +12321,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -10405,6 +12343,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -10424,6 +12366,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -10442,6 +12388,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": true,
   "ignoreKlutz": false,
   "isGem": false,
@@ -10460,6 +12410,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 90,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "onPlate": "Electric",
@@ -10481,6 +12435,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Zeraora": "Zeraora-Mega"
   },
@@ -10504,6 +12462,10 @@
   "isNonstandard": null,
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 10,
+   "effect": false
+  },
   "isBerry": false,
   "ignoreKlutz": false,
   "isGem": false,
@@ -10522,6 +12484,10 @@
   "isNonstandard": "Future",
   "noCopy": false,
   "affectsFainted": false,
+  "fling": {
+   "basePower": 80,
+   "effect": false
+  },
   "megaStone": {
    "Zygarde-Complete": "Zygarde-Mega"
   },

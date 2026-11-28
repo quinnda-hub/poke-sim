@@ -25,7 +25,7 @@ correct, fast simulator first, and no bot work until it exists.
 
   | Machine | CPU | Traces | Parity threads | Fast | Long |
   | --- | --- | --- | --- | --- | --- |
-  | `banana` (workstation) | Core Ultra 7 265K, pinned to P-cores 0-7 under `nice` | 23,800 packed | 8 | 10 to 18 s (the coverage checks stop when decided) | about 50 s |
+  | `banana` (workstation) | Core Ultra 7 265K, pinned to P-cores 0-7 under `nice` | 37,200 packed | 8 | about 9 s (the parity test alone; the coverage checks stop when decided) | about 83 s |
   | `blueberry` (laptop) | i7-10710U, 12 threads | 9,000 JSON (before trace format v2) | 6 | about 10 s | about 190 s |
 - Parity test only: `cabal test parity --test-show-details=direct`. It honours
   `POKESIM_TIER`.
@@ -62,6 +62,14 @@ correct, fast simulator first, and no bot work until it exists.
   to 8f were each recorded from the pool of their own phase branch, built in
   parallel. 8g was recorded from the stacked engine and covers their
   interactions.
+  Then for slice 9 (the rest of the whitelist), the same way:
+  `cabal run -v0 engine-pool > local/traces/slice9X-pool.json` and
+  `node tools/oracle/gen-slice9X.js local/record/slice9X N local/traces/slice9X-pool.json`
+  for X = a, b, d, f, g, h, i with N = 1200, c with 1500, e with 1000 and j
+  with 2500. Sets 9a to 9i were each recorded from the pool of their own
+  phase branch, built in parallel. 9j was recorded from the stacked engine and
+  covers their interactions; its generator repairs a scripted choice that
+  Showdown rejects instead of cutting the script.
   The parity test can read a JSON set directly
   (`POKESIM_TRACES=local/record`) while it is being debugged. Once it passes,
   pack it: `cabal run -v0 trace-pack -- pack local/record/<set> local/traces/<set>`

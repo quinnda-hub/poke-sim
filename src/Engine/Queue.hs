@@ -77,7 +77,7 @@ actionSpeedOf dx ac = do
       pure withPriority {acSpeed = s * speedScale}
 
 -- | The move in a slot; Struggle is slot -1. Slot -2 is the lock @recharge@ ('Engine.Turn.choiceActions'): Showdown has no move of that id, so none
--- here (LATENT(9d)).
+-- here (the `recharge` action runs as a placeholder move, 'Engine.Turn.choiceActions').
 -- slice 9h: Showdown's getActionSpeed adds the action's fractionalPriority (battle.ts 2701), which 'resolveAction' sets from the FractionalPriority event.
 moveInSlot :: Dex -> Mon -> Int -> Maybe MoveData
 moveInSlot dx m slot

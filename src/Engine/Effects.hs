@@ -232,6 +232,8 @@ abilityBodies ty wx name = case name of
   "bulletproof" -> Just [(POwn, EvTryHit, BNative NBulletproofTryHit)]
   -- sweetveil (4788): onAllySetStatus (slp), onAllyTryAddVolatile (yawn)
   "sweetveil" -> Just [(PAlly, EvSetStatus, BNative NSweetVeilSetStatus), (PAlly, EvTryAddVolatile, BNative NSweetVeilTryAddVolatile)]
+  -- slice 9j. insomnia (data/abilities.ts 2169-2192): onUpdate cures sleep, onSetStatus refuses it, onTryAddVolatile refuses yawn. Worry Seed and Skill Swap hand it out.
+  "insomnia" -> Just [(POwn, EvUpdate, BNative NInsomniaUpdate), (POwn, EvSetStatus, BNative NInsomniaSetStatus), (POwn, EvTryAddVolatile, BNative NInsomniaTryAddVolatile)]
   -- shellarmor (4223): `onCriticalHit: false`, a constant handler
   "shellarmor" -> Just [(POwn, EvCriticalHit, BConst (RBool False))]
   -- slice 8d (data/abilities.ts)

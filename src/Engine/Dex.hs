@@ -10,6 +10,7 @@ module Engine.Dex
   , MoveData (..)
   , NatureData (..)
   , Condition (..)
+  , FlingData (..)
   , conditionOf
   , condSpec
   -- slice 9e
@@ -149,6 +150,10 @@ data MoveData = MoveData
   , mvFlungItem :: !Int
   -- ^ The item Fling threw in this use ('Engine.Dispatch' @NFlingPrepareHit@), or -1: a berry's @move.onHit@ (data/moves.ts 5758-5766) eats it on the target,
   -- whatever the user holds by then. Set only on the copy in use.
+  -- slice 9j
+  , mvHitTypeMod :: !Int
+  -- ^ @target.getMoveHitData(move).typeMod@ of the hit in progress (battle-actions.ts 1854-1857): 'Engine.Turn.getDamage' stores it, so a later reader of the
+  -- same hit (Weakness Policy at @DamagingHit@, after Disguise broke) sees the value the damage used. 0 in the dex. Set only on the copy in use.
   --
   -- A 'MoveData' is also the move in use (Showdown's @ActiveMove@, a copy made when the move is used): the handlers
   -- that Showdown lets change the move return a changed copy, and every later step of the use reads the copy. It is never
@@ -193,8 +198,22 @@ data Condition = Condition
   -- slice 9c
   , cnFailSkillSwap :: !Bool
   -- ^ An ability's @flags.failskillswap@ (Neutralizing Gas, Disguise, the Paradox abilities, ...): @battle.skillSwap@ fails when either Pokemon has one (battle.ts 1330).
+  -- slice 9j
+  , cnFling :: !(Maybe FlingData)
+  -- ^ An item's @fling@ object (data/items.ts), as @tools/oracle/export-dex.js@ writes it; 'Nothing' for an item that cannot be flung (`if (!item.fling) return false`).
+  , cnIsBerry :: !Bool
+  -- ^ @item.isBerry@.
   }
   deriving (Show)
+
+-- | An item's @fling@ data (sim/dex-items.ts 146-150): the base power, the status or volatile its secondary adds, and whether it has an @effect@ function (Mental Herb).
+data FlingData = FlingData
+  { flPower :: !Int
+  , flStatus :: !(Maybe T.Text)
+  , flVolatile :: !(Maybe T.Text)
+  , flEffect :: !Bool
+  }
+  deriving (Eq, Show)
 
 -- | A set of events, as two words: bit @i@ of the set is bit @i@ of the first word below 64, else bit @i - 64@ of the
 -- second. It holds 'fromEnum' of an 'EventId' up to 127 (a property checks the bound).
@@ -694,7 +713,18 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
       failSkillSwap = case v of
         Object o | Just (Object fl) <- KM.lookup "flags" o -> maybe False truthy (KM.lookup "failskillswap" fl)
         _ -> False
-  pure (Condition duration handlers (reject == Nothing) reject breakable ident boosts (eventBits handlers) (prefixBits handlers) cantSuppress failSkillSwap)
+  fling <- case v of
+    Object o | Just (Object fo) <- KM.lookup "fling" o -> do
+      bp <- maybe (Left "fling has no basePower") asInt (KM.lookup "basePower" fo)
+      let txt k = case KM.lookup k fo of
+            Just (String t) -> Just t
+            _ -> Nothing
+      pure (Just (FlingData bp (txt "status") (txt "volatileStatus") (maybe False truthy (KM.lookup "effect" fo))))
+    _ -> Right Nothing
+  let isBerry = case v of
+        Object o -> maybe False truthy (KM.lookup "isBerry" o)
+        _ -> False
+  pure (Condition duration handlers (reject == Nothing) reject breakable ident boosts (eventBits handlers) (prefixBits handlers) cantSuppress failSkillSwap fling isBerry)
 
 speciesOf :: (T.Text -> Bool) -> M.Map T.Text Int -> Value -> Either String SpeciesData
 speciesOf itemOk tix v = do
@@ -732,7 +762,9 @@ speciesOf itemOk tix v = do
           || (num > 0 && not (truthyField "isNonstandard" v) && not (truthyField "battleOnly" v) && itemsOk
                -- Shaymin-Sky: its freeze (conditions.ts 92-94, @frz@ @onStart@) is a permanent forme change to Shaymin that recomputes
                -- the stats from the set's EVs, IVs and nature (pokemon.ts 1409-1445, @setSpecies@), which the state does not hold
-               -- (a Mon keeps its computed stats only). LATENT(9a): accepted when 'Engine.Team' keeps the spread.
+               -- (a Mon keeps its computed stats only). LATENT, kept: accepted when 'Engine.Team' keeps the spread (Shaymin-Sky is in no pool: its freeze is a permanent forme change).
+               -- LATENT, kept: the @arceus@ species condition's @onType@ (conditions.ts 856-870, a Plate holder's type) is not modelled. Only Multitype reads it, and
+               -- Multitype is rejected (a property checks), so no accepted Pokemon can feel it.
                && ident /= "shayminsky")
   baseSp <- case v of
     Object o | Just (String b) <- KM.lookup "baseSpecies" o -> Right b
@@ -802,9 +834,7 @@ moveOf tix condLookup conds v = do
         -- slice 9f: counter and mirrorcoat add their own volatile in the beforeTurnMove action
         Nothing | ident == "counter", not (cnSupported (conds V.! fromEnum CCounter)) -> Just ("condition counter is not supported: " <> fromMaybe "" (cnReject (conds V.! fromEnum CCounter)))
         Nothing | ident == "mirrorcoat", not (cnSupported (conds V.! fromEnum CMirrorCoat)) -> Just ("condition mirrorcoat is not supported: " <> fromMaybe "" (cnReject (conds V.! fromEnum CMirrorCoat)))
-        -- slice 9g, stacked on 9b. Axe Kick has its onMoveFail body (9g) and its confusion secondary (9b), so both phases together would accept it, but no trace set
-        -- has it: it stays rejected until 9j records one (LATENT(9j): delete this line with that set)
-        Nothing | ident == "axekick" -> Just "axekick: no trace set covers the move yet (LATENT(9j))"
+        -- slice 9j: Axe Kick (9g's onMoveFail body and 9b's confusion secondary together) is accepted; the combined set holds it
         -- slice 9h: Fling adds its volatile in onPrepareHit
         Nothing | ident == "fling", not (cnSupported (conds V.! fromEnum CFling)) -> Just ("condition fling is not supported: " <> fromMaybe "" (cnReject (conds V.! fromEnum CFling)))
         -- slice 7a: a move that adds its own volatile (the protect family) also adds stall, so both conditions must be supported
@@ -823,7 +853,9 @@ moveOf tix condLookup conds v = do
     -- slice 9f
     1 []
     -- slice 9h
-    (-1))
+    (-1)
+    -- slice 9j
+    0)
 
 natureOf :: Value -> Either String NatureData
 natureOf v = do
