@@ -1409,7 +1409,9 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     slotName i = maybe "" cnId (dxFieldConds dx V.!? i)
     slotIds bb p = [slotName i | CondEntry i _ <- SV.toList (sSlotConds (sideOf p bb))]
     occupant bb p = if sHasActive (sideOf p bb) then Just (activeActor p bb) else Nothing
-    mayDragBack = forcing || any (itemIs "redcard") inPlay
+    -- (slice 10e, found by the long tier: a Red Card that went off in the step, whose holder came in during it, as a pivot's or a switch's replacement, is no Pokemon active at
+    -- the start. Its drag of a Future Sight's user, which is also a switch-in, can put the Pokemon that was there before back into the slot. The item is gone at the end)
+    mayDragBack = forcing || any (itemIs "redcard") inPlay || or [itemIs "redcard" m0 && monItem m1 == noItem | p <- [P1, P2], (m0, m1) <- pairs p]
     slotStep = mconcat <$> mapM slotSide [P1, P2]
     slotSide p = do
       let before = slotIds b p
