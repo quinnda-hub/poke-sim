@@ -1821,8 +1821,8 @@ checkBattle dx b = do
       if monStatus m == StatusSlp && not (sleepState && sleepTimeOk) then bad ("asleep with the state " ++ show (monStatusState m)) else Right ()
       if sleepState && monStatus m `notElem` [StatusSlp, StatusFainted, StatusNone] then bad ("a sleep state with the status " ++ show (monStatus m)) else Right ()
       -- (the one exception is Rest on a Pokemon holding a Lum Berry: setStatus runs `AfterSetStatus`, the berry eats and cures the sleep (items.ts 3563-3566, pokemon.ts
-      -- 1768), and only then does rest.onHit set `statusState.time = 3; startTime = 3` (moves.ts 14988-14994), on the fresh state of a Pokemon with no status)
-      let restThenLum = monStatus m == StatusNone && esA (monStatusState m) == 3 && esB (monStatusState m) == 3 && itemId dx (monLastItem m) == "lumberry"
+      -- 1768; Recycle can have put the Lum back in hand, which clears `lastItem`), and only then does rest.onHit set `statusState.time = 3; startTime = 3` (moves.ts 14988-14994), on the fresh state of a Pokemon with no status)
+      let restThenLum = monStatus m == StatusNone && esA (monStatusState m) == 3 && esB (monStatusState m) == 3 && (itemId dx (monLastItem m) == "lumberry" || itemId dx (monItem m) == "lumberry")
       if sleepState && monStatus m /= StatusSlp && not (monFainted m) && not restThenLum then bad "a sleep state on a Pokemon that is neither asleep nor fainted" else Right ()
       if sleepState && monStatus m /= StatusSlp && not sleepTimeOk then bad ("a stale sleep state " ++ show (monStatusState m)) else Right ()
       -- Only while the battle goes on. Once it has ended, `resolveFaints` returns at once (`if (this.ended) return;`,
