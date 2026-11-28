@@ -1472,7 +1472,8 @@ isolatedUse dex kit b = case request b of
                                                  , Just ms <- [monMoves m SV.!? (j - 1)], not (msDisabled ms), msPP ms > 0, let mid' = mvId (dxMoves dex V.! msMove ms), mid' `elem` kit
                                                  , not (hardLocked m), monStatus m == StatusNone
                                                  , not (itemId dex (monItem m) `elem` ["leftovers", "blacksludge", "flameorb", "toxicorb", "stickybarb", "sitrusberry", "salacberry", "lansatberry"])
-                                                 , not (any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped]) (SV.toList (monVolatiles m)))
+                                                 -- (confusion and infatuation may stop the move at its BeforeMove: 33% self-hit, 50% immobilised: conditions.ts 163-196, moves.ts 706-750)
+                                                 , not (any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped, CConfusion, CAttract]) (SV.toList (monVolatiles m)))
                                                  , SV.null (sSlotConds (sideOf q b)), abilityId dex (monAbility m) /= "speedboost"
                                                  , not (any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "neutralizinggas"]) (SV.toList (sMons (sideOf foe b))))
                                                  , fWeather (bField b) == noCond, fTerrain (bField b) == noCond

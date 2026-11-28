@@ -1551,6 +1551,10 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
       , monHp m0 > 0, monHp m1 > 0, monActive m1 = do
           let holds m c = any (\(Volatile i _) -> i == fromEnum c) (SV.toList (monVolatiles m))
               ppOf m = [msPP ms | ms <- SV.toList (monMoves m)]
+              -- (slice 10j: a foe's Eerie Spell takes 3 PP from the slot of the Pokemon's last move, data/moves.ts 4481, whatever the Pokemon is doing)
+              eerieOn = or [ mvId (dxMoves dx V.! msMove ms) == "eeriespell" && msPP ms' < msPP ms
+                           | (x0, x1) <- zip (SV.toList (sMons (sideOf (other p) b))) (SV.toList (sMons (sideOf (other p) b')))
+                           , (ms, ms') <- zip (SV.toList (monMoves x0)) (SV.toList (monMoves x1)) ]
               who = show p ++ ": "
               moveRequest = case request b' of Awaiting MoveRequest _ _ -> True; _ -> False
               -- (a step that starts at a switch request is the rest of a turn: the lock was made in it, and its turn comes at the next move request)
@@ -1558,14 +1562,14 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
               ran c = startsTurn && holds m0 c
           if ran CMustRecharge
             then do
-              if ppOf m0 == ppOf m1 && monLastMove m0 == monLastMove m1 then Right () else Left (who ++ "a recharging Pokemon spent PP or changed its last move")
+              if (ppOf m0 == ppOf m1 || eerieOn) && monLastMove m0 == monLastMove m1 then Right () else Left (who ++ "a recharging Pokemon spent PP or changed its last move")
               if holds m1 CMustRecharge && moveRequest then Left (who ++ "a recharging Pokemon still holds mustrecharge at a move request") else Right ()
               -- (a Magic Bounce holder's bounce of a foe's move is its own `useMove`, which rewrites its `moveThisTurnResult` after the recharge
               -- wrote null: battle-actions.ts 434-438, the base's Magic Bounce property)
               let bouncer = any (\m -> abilityId dx (monAbility m) == "magicbounce") [m0, m1]
               if moveRequest && not bouncer && monMoveLastTurnResult m1 /= MoveNull then Left (who ++ "the recharge turn's result is not null") else Right ()
             else Right ()
-          if (ran CLockedMove || ran CTwoTurnMove) && ppOf m0 /= ppOf m1 then Left (who ++ "a locked move cost PP") else Right ()
+          if (ran CLockedMove || ran CTwoTurnMove) && ppOf m0 /= ppOf m1 && not eerieOn then Left (who ++ "a locked move cost PP") else Right ()
           if ran CTwoTurnMove && moveRequest && (holds m1 CTwoTurnMove || any (holds m1) ([CMeteorBeam, CSolarBeam, CSolarBlade, CPhantomForce] ++ [CFly, CBounce, CDig, CDive, CFreezeShock, CIceBurn, CElectroShot] {- slice 10f -}))
             then Left (who ++ "a charging Pokemon still holds twoturnmove or its move's volatile at a move request after its second turn") else Right ()
           pure mempty
@@ -1739,7 +1743,8 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
           then do
             if esA (monStatusState m1) > esA (monStatusState m0) || esA (monStatusState m1) < esA (monStatusState m0) - 2 || esB (monStatusState m1) /= esB (monStatusState m0)
               then Left (who ++ "the sleep counter went up or down by more than a turn's step (Early Bird's two), or its start time changed, while it stayed asleep: " ++ show (monStatusState m0, monStatusState m1, chose p, itemId dx (monItem m0), itemId dx (monLastItem m1), abilityId dx (monAbility m0), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m0)])) else Right ()
-            if all (`elem` sleepTalkSlots) lost then Right () else Left (who ++ "a sleeper lost PP in a slot that is not Sleep Talk's: " ++ show lost)
+            -- (slice 10j: a foe's Eerie Spell takes 3 PP from the slot of the sleeper's last move, moves.ts 4481)
+            if all (`elem` sleepTalkSlots) lost || eerieHit p then Right () else Left (who ++ "a sleeper lost PP in a slot that is not Sleep Talk's: " ++ show lost)
           else Right ()
         let conf m = [esA st | Volatile k st <- SV.toList (monVolatiles m), k == fromEnum CConfusion]
         -- (a confusion that ends at its holder's BeforeMove can be added again by a later hit in the same step, with a new counter, so only the
