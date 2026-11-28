@@ -4140,6 +4140,10 @@ checks of each ability move (flags from the export). Exemptions added to existin
 - the Stellar bit of `stellarBoostedTypes` is allowed for a Pokemon that knows Tera Blast, Tera Starstorm, Mimic or Sketch (battle-actions.ts 1841);
 - a Supreme Overlord holder's count is checked for a holder in play only (pokemon.ts 1543);
 - the `revertFormeUndoes` property compares the cached speed with the reverted stats, not with the stats the Pokemon had.
+- Natural Cure and Regenerator do not act at the switch-out under Gastro Acid (battle.ts 624-627);
+- the Skill Swap property skips the end state when Trace is swapped in (Trace's Start copies the foe's ability at once, abilities.ts 5122-5153);
+- the immunity property leaves out Ivy Cudgel and Raging Bull for an Ogerpon or Paldean Tauros user (their `onModifyType`: data/moves.ts 9763, 14638), and the Trick property a mask going
+  to an Ogerpon (items.ts wellspringmask). Both failed about once in five long runs, before and independently of 10h's moves; the long props passed five runs in a row after.
 
 **LATENT comments left:** `LATENT(10a)` Simple's handlers (Simple Beam); `LATENT(10b)` Ability Shield's null from `setAbility` (Doodle, Entrainment); `LATENT(10x)` `transformed` (Mimic,
 Sketch); `LATENT(10i)` Terapagos-Stellar (Tera Starstorm); `LATENT(10z)` the `onCopy` of Power Trick and Gastro Acid (Baton Pass). Also LATENT in place: Conversion 2's move type.
