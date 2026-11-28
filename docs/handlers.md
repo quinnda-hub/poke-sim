@@ -3775,3 +3775,12 @@ playouts over `genEatTeams` keep every invariant. The decision-point invariant n
 for. `slotAllowed` knows Belch's and Stuff Cheeks' own disabling. The stale-Pokemon invariant allows Leppa's external staleness (moves.ts 1929, 5762, 13459). The PP invariant allows a gain of 1 to 20 when
 the Pokemon, or its foe in play, held a Leppa Berry at the start of the step. `substituteCost` and `selfCostMoves` skip a user whose Update berry's trigger holds after the cost (the
 berry eats in the step). `recycleAndBugBite` leaves the other berries out (their eats draw).
+
+**The set.** `tools/oracle/gen-slice10c.js` records `slice10c`: 1200 traces (1034 scripted, 166 random over teams sprinkled with the entries), 106,218 turns, 222,952 draws. The scripted kinds
+are pinch, status, oran, leppa, resist, enigma, recoil (Jaboca and Rowap), maranga, evberry, unnerve, cudchew, cheekpouch, harvest, ripen, gluttony, angershell, belch, stuff, teatime and
+incinerate. The tally is read from Showdown's own events: every one of the 41 berries was eaten (13 times at the fewest, Charti Berry; 135 Jaboca); Gluttony ate above a quarter 46 times and
+had its flag reset by Neutralizing Gas's end 40 times; Ripen doubled a heal 22 times, a boost 20, Leppa's PP 7, a resist berry's weakening 33 and a Jaboca or Rowap Berry's damage 23; Micle's
+volatile was added 58 times and used 20; Cud Chew remembered 44 berries and ate 44 again (11 Bug Bite or Pluck eats were not recorded, 5 Fling throws were); Harvest brought back 146 (19 in sun);
+Unnerve refused 711 eats; Anger Shell boosted 86 times; Stuff Cheeks failed its boost 14 times; Teatime had no target 569 times and fed 259; Incinerate burned 143 berries; Pluck ate 157; Bug Bite
+or Pluck fed 61 and Fling 24 Eat-less berries. Two counters stay at 0 by construction: Belch's `onTry` never fails (its slot is disabled at every request until a berry is eaten), and Incinerate
+never meets a gem (the gems are 10e's). The doubles-only abilities ran at every move action they were in play for.
