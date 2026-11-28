@@ -1864,7 +1864,9 @@ checkBattle dx b = do
             -- substitute (slice 7b): only an active Pokemon with HP has one, it has no duration, and its HP is in 1..floor(maxhp / 4): it
             -- starts at the quarter (onStart) and the cost of making it leaves the holder with more than that, and a hit takes it down
             -- to 0, where it goes
-            | i == fromEnum CSubstitute = monActive m && not (monFainted m) && monHp m > 0 && esDuration st == 0 && esA st >= 1 && esA st <= monMaxHp m `quot` 4
+            -- (a holder that fainted as the battle ended, its own Life Orb recoil or a residual that ended it, is queued to faint but not resolved: `resolveFaints` returns at once
+            -- once the battle has ended, battle.ts 2563, so it is at 0 HP, unfainted, with its volatiles)
+            | i == fromEnum CSubstitute = ((monActive m && not (monFainted m) && monHp m > 0) || (finished && monFaintQueued m && monHp m <= 0)) && esDuration st == 0 && esA st >= 1 && esA st <= monMaxHp m `quot` 4
             -- slice 8b: flashfire has no duration and lives only on a holder of the ability (the ability's End removes it on a switch-out and a faint)
             | i == fromEnum CFlashFire = ability "flashfire" && esDuration st == 0
             -- slice 9b. confusion: no duration, only an active Pokemon with HP has it (a switch-out and a faint clear it), and its counter is 1..5 (random(2, 6)

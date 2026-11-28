@@ -662,6 +662,9 @@ selfCostMoves dex = property $ do
           residualItem = itemId dex (monItem m) `elem` ["leftovers", "blacksludge", "flameorb", "toxicorb", "stickybarb"]
           -- a berry the cost can trigger eats in the same step (items.ts 5768 sitrusberry onUpdate, hp <= maxhp / 2; 5510 salacberry and 3265 lansatberry, hp <= maxhp / 4)
           triggerBerry = itemId dex (monItem m) `elem` ["sitrusberry", "salacberry", "lansatberry"]
+          -- a confused or infatuated holder may not move at all: confusion's onBeforeMove hurts it 1 time in 3 instead (conditions.ts 179-196), attract's stops it half the time
+          -- (moves.ts 706); its HP is then not the move's cost
+          mayBeStopped = any (\(Volatile i _) -> i `elem` map fromEnum [CConfusion, CAttract]) (SV.toList (monVolatiles m))
           -- the volatiles with a Residual that takes HP from the holder: the step compares the HP after the whole turn, like the items above
           -- (moves.ts 10209 leechseed, 3269 curse, 15636 saltcure; conditions.ts 233-234 partiallytrapped)
           -- a slot condition of the holder's side acts in the same step: Wish heals, Healing Wish and Lunar Dance heal and cure, Future Sight hits (moves.ts 20922, 8354, 10570,
@@ -672,7 +675,7 @@ selfCostMoves dex = property $ do
           foeDisturbs = any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "neutralizinggas"]) foeBench
           quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
       case (costChoices, switches) of
-        ((c, mid) : _, sw : _) | monStatus m == StatusNone, not (hardLocked m), not residualItem, not residualVolatile, not triggerBerry, not slotPending, abilityId dex (monAbility m) /= "speedboost", not foeDisturbs -> do
+        ((c, mid) : _, sw : _) | monStatus m == StatusNone, not (hardLocked m), not residualItem, not residualVolatile, not triggerBerry, not slotPending, not mayBeStopped, abilityId dex (monAbility m) /= "speedboost", not foeDisturbs -> do
           let cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
           b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
           let m' = monOf b' (activeActor p b')
@@ -768,8 +771,10 @@ substituteCost dex = property $ do
           -- Lunar Dance, Future Sight); a hard lock offers `move 1` for the move it forces, which is not the Substitute
           triggerBerry = itemId dex (monItem m) `elem` ["sitrusberry", "salacberry", "lansatberry"]
           slotPending = not (SV.null (sSlotConds (sideOf p b)))
+          -- a confused or infatuated holder may be stopped before the move (conditions.ts 179-196; moves.ts 706)
+          mayBeStopped = any (\(Volatile i _) -> i `elem` map fromEnum [CConfusion, CAttract]) (SV.toList (monVolatiles m))
       case (subChoices, switches) of
-        (c : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, not triggerBerry, not slotPending, not (hardLocked m) -> do
+        (c : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, not triggerBerry, not slotPending, not (hardLocked m), not mayBeStopped -> do
           let cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
           b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
           let m' = monOf b' (activeActor p b')
@@ -1421,8 +1426,12 @@ itemMoves dex = property $ do
       baseSp bb a = spBaseSpecies (dxSpecies dex V.! monSpecies (monOf bb a))
       isPlate bb a = itemOf bb a /= noItem && "plate" `T.isSuffixOf` itemId dex (itemOf bb a)
       isMask bb a = itemOf bb a /= noItem && "mask" `T.isSuffixOf` itemId dex (itemOf bb a)
-      guarded bb holder taker = (isPlate bb holder && (baseSp bb holder == "Arceus" || baseSp bb taker == "Arceus")) || (isMask bb holder && baseSp bb holder == "Ogerpon")
-      anyGuarded bb = guarded bb user target || guarded bb target user || guarded bb user user || guarded bb target target
+      -- `singleEvent('TakeItem', item, ..., pokemon, source)`: the handler's `pokemon` is the event's target, its `source` the event's source. Knock Off and Thief take the holder's
+      -- item with the holder as the event's target; Trick and Switcheroo check each item with the *other* Pokemon as the event's target (moves.ts trick `onHit`: `TakeItem, myItem,
+      -- target.itemState, source, target` and `yourItem, source.itemState, target, source`), so an Ogerpon cannot receive a mask by Trick either
+      refusesTake bb owner evTarget evSource = (isPlate bb owner && (baseSp bb evTarget == "Arceus" || baseSp bb evSource == "Arceus")) || (isMask bb owner && baseSp bb evTarget == "Ogerpon")
+      guarded bb holder taker = refusesTake bb holder holder taker
+      trickGuard bb = refusesTake bb target user target || refusesTake bb user target user
       -- (slice 9 base: an item taken or set also sets `pendingStaleness`)
       sameButItem a bb = (monOf bb a) {monItem = 0, monItemState = noEffectState, monVolatiles = SV.empty, monTurn = (monTurn (monOf bb a)) {mtPendingStaleness = StaleNone}}
       hasUnburden bb a = abilityId dex (monAbility (monOf bb a)) == "unburden"
@@ -1476,10 +1485,10 @@ itemMoves dex = property $ do
           let ((res, b'), draws) = runCounter (runStateT (fst <$> moveOwnHit dex user target mv) b)
               noneToSwap = itemOf b user == noItem && itemOf b target == noItem
               refused = holdsBoosterParadox b user || holdsBoosterParadox b target
-                || (booster b user && isParadox b target) || (booster b target && isParadox b user)
+                || (booster b user && isParadox b target) || (booster b target && isParadox b user) || trickGuard b
           draws === 0
           assert ((present b' \\ present b) == [])
-          if anyGuarded b then pure () else assert ((res == HitFail) == (noneToSwap || refused))
+          assert ((res == HitFail) == (noneToSwap || refused))
           if res == HitFail
             then (itemOf b' user, itemOf b' target) === (itemOf b user, itemOf b target)
             else do
