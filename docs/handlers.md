@@ -3980,7 +3980,7 @@ holder that Gravity, Ingrain or Smack Down grounds takes a Ground move (`immunit
 Two long-run failures were not about 10f and are settled in the properties: the damage-ability property let a raising ability end below the damage without it when the
 product passes 16 bits (`tr(baseDamage, 16)`, battle-actions.ts 1899, 1917: a level-1 target at -6 Defense hit by a boosted Power Whip), and the Knock Off property took
 Thief's receiver for Knock Off's (`target.takeItem()`, data/moves.ts 9983, has no source: the holder is its own, pokemon.ts `takeItem`), which mattered for a plate held by a
-non-Arceus facing an Arceus.
+non-Arceus facing an Arceus. Four more, also not 10f's own: the Substitute property skips a hard-locked user (a charge's second turn runs, not `move 1`), and it and the Belly Drum property skip a confused one (conditions.ts confusion `onBeforeMove`, 33% self-hit); the item-move property sets `monBaseSpecies` with the species (plates and masks read `baseSpecies`); and the new volatiles' invariant accepts a Pokemon at 0 HP in a battle that ended mid-turn (battle.ts 2563).
 
 **LATENT notes left.** LATENT(10e): Echoed Voice's `addPseudoWeather` has a null source in Showdown, which Room Service's `onAnyPseudoWeatherChange` would not hear; the engine
 passes the user. LATENT(10e): Electro Shot's `hasSheerForceBoost` is an inert key until Sheer Force is accepted. LATENT(10i): Dive's Cramorant forme change (Gulp Missile),
