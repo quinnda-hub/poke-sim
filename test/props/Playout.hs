@@ -1506,6 +1506,15 @@ playChecked dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
     -- the Pokemon of both sides, as (species, HP, item, active, switch flag): what a failed step started from and left
     glance bb = show [ (spId (speciesData dx (monSpecies m)), monHp m, itemId dx (monItem m), monActive m, monSwitchFlag m) | p <- [P1, P2], m <- SV.toList (sMons (sideOf p bb)) ]
 
+-- | slice 10j. A foe of @p@ used Eerie Spell in the step (data/moves.ts 4464-4485: its secondary takes 3 PP from the slot of the target's last move): its own slot lost PP, or it
+-- knows Sleep Talk, whose slot lost PP when it was asleep (Sleep Talk calls Eerie Spell, and the called move spends no PP of its own, battle-actions.ts 436).
+eerieSpellRan :: Dex -> Battle -> Battle -> Player -> Bool
+eerieSpellRan dx b b' p = or
+  [ any (\(ms, ms') -> mvId (dxMoves dx V.! msMove ms) == "eeriespell" && msPP ms' < msPP ms) slots
+    || (any (\(ms, _) -> mvId (dxMoves dx V.! msMove ms) == "eeriespell") slots && any (\(ms, ms') -> mvId (dxMoves dx V.! msMove ms) == "sleeptalk" && msPP ms' < msPP ms) slots)
+  | (m0, m1) <- zip (SV.toList (sMons (sideOf (other p) b))) (SV.toList (sMons (sideOf (other p) b')))
+  , let slots = zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)) ]
+
 -- | What one decision step may do to a Stellar Pokemon's @stellarBoostedTypes@ (pokemon.ts 504 sets it in the constructor
 -- and nothing ever clears or removes from it, so a switch or a faint keeps it): it never loses a type, and a Pokemon that
 -- is on the bench before and after the step does not change it.
@@ -1552,9 +1561,7 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
           let holds m c = any (\(Volatile i _) -> i == fromEnum c) (SV.toList (monVolatiles m))
               ppOf m = [msPP ms | ms <- SV.toList (monMoves m)]
               -- (slice 10j: a foe's Eerie Spell takes 3 PP from the slot of the Pokemon's last move, data/moves.ts 4481, whatever the Pokemon is doing)
-              eerieOn = or [ mvId (dxMoves dx V.! msMove ms) == "eeriespell" && msPP ms' < msPP ms
-                           | (x0, x1) <- zip (SV.toList (sMons (sideOf (other p) b))) (SV.toList (sMons (sideOf (other p) b')))
-                           , (ms, ms') <- zip (SV.toList (monMoves x0)) (SV.toList (monMoves x1)) ]
+              eerieOn = eerieSpellRan dx b b' p
               who = show p ++ ": "
               moveRequest = case request b' of Awaiting MoveRequest _ _ -> True; _ -> False
               -- (a step that starts at a switch request is the rest of a turn: the lock was made in it, and its turn comes at the next move request)
@@ -1861,9 +1868,7 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     -- slice 10j. Eerie Spell (data/moves.ts 4473-4485): the secondary's `target.deductPP(move.id, 3)` takes 3 more PP from the slot of the target's last move, on top of the
     -- target's own use of a move (1) and a Pressure (1): up to 5 in one slot, and from two slots when the target had not moved yet (its last move is an earlier turn's, the move
     -- it then uses another slot). The exemption is the side whose foe's Eerie Spell lost PP in the step.
-    eerieHit p = or [ mvId (dxMoves dx V.! msMove ms) == "eeriespell" && msPP ms' < msPP ms
-                    | (m0, m1) <- zip (SV.toList (sMons (sideOf (otherP p) b))) (SV.toList (sMons (sideOf (otherP p) b')))
-                    , (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)) ]
+    eerieHit p = eerieSpellRan dx b b' p
     pressureOk = case [(p, d) | (p, d) <- ppDrops, (d < 0 && not (lunarWaiting p)) || (d > 2 && not (eerieHit p && d <= 5)) || (d == 2 && not (foeHasPressure p) && not (eerieHit p))] of
       [] -> case [p | (p, ds, wasActive) <- ppDropsOfMon, not (null ds), not (lunarWaiting p && (not wasActive || all (< 0) ds)), not wasActive || (length ds > 1 && not (eerieHit p && length ds == 2))] of
         [] -> Right ()
@@ -2535,10 +2540,10 @@ checkBattle dx b = do
       if sleepState && monStatus m `notElem` [StatusSlp, StatusFainted, StatusNone] then bad ("a sleep state with the status " ++ show (monStatus m)) else Right ()
       -- (the one exception is Rest on a Pokemon holding a Lum Berry: setStatus runs `AfterSetStatus`, the berry eats and cures the sleep (items.ts 3563-3566, pokemon.ts
       -- 1768; Recycle can have put the Lum back in hand, which clears `lastItem`), and only then does rest.onHit set `statusState.time = 3; startTime = 3` (moves.ts 14988-14994), on the fresh state of a Pokemon with no status)
-      -- (slice 10d: a foe's Pickup (abilities.ts 3263-3279: `randomTarget.lastItem = ''`) takes the berry out of `lastItem` at the Residual; the foe may then hold it or have
-      -- used it already, so only the ability is tested)
-      let lumTaken = monLastItem m == noItem && or [ abilityId dx (monAbility x) == "pickup" | p' <- [P1, P2], p' /= p, x <- SV.toList (sMons (sideOf p' b)), monActive x ]
-          restThenLum = monStatus m == StatusNone && esA (monStatusState m) == 3 && esB (monStatusState m) == 3 && (itemId dx (monLastItem m) == "lumberry" || itemId dx (monItem m) == "lumberry" || lumTaken)
+      -- (slice 10j: the state outlives the Lum Berry as `lastItem`: a later Recycle gives the berry back and clears `lastItem` (slice 9j), a foe's Pickup takes it out of `lastItem`
+      -- (slice 10d, abilities.ts 3263-3279), or another berry is eaten, so the Pokemon only needs to know Rest, the one move that writes the state 3 / 3)
+      let restThenLum = monStatus m == StatusNone && esA (monStatusState m) == 3 && esB (monStatusState m) == 3
+            && (itemId dx (monLastItem m) == "lumberry" || any (\ms -> mvId (dxMoves dx V.! msMove ms) == "rest") (SV.toList (monMoves m)))
       if sleepState && monStatus m /= StatusSlp && not (monFainted m) && not restThenLum then bad ("a sleep state on a Pokemon that is neither asleep nor fainted: " ++ show (monStatus m, monStatusState m, itemId dx (monItem m), itemId dx (monLastItem m), abilityId dx (monAbility m))) else Right ()
       if sleepState && monStatus m /= StatusSlp && not sleepTimeOk then bad ("a stale sleep state " ++ show (monStatusState m)) else Right ()
       -- Only while the battle goes on. Once it has ended, `resolveFaints` returns at once (`if (this.ended) return;`,
@@ -2684,7 +2689,9 @@ checkBattle dx b = do
           finished = case request b of Finished _ -> True; _ -> False
           midTurnRequest = or [monSwitchFlag x /= NoSwitch && monHp x > 0 | p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' b))]
           sp = speciesData dx (monSpecies m)
-          live = monActive m && not (monFainted m) && monHp m > 0 -- slice 9b
+          -- (slice 9b; a holder that fainted as the battle ended is at 0 HP, queued to faint and unresolved, with its volatiles: `resolveFaints` returns at once once the battle
+          -- has ended, battle.ts 2563, as for the Substitute above: the slice 10j set's tie between a Life Orb recoil and a hit)
+          live = (monActive m && not (monFainted m) && monHp m > 0) || (finished && monFaintQueued m && monHp m <= 0)
           attractSourceOk code =
             let (sidePlayer, orig) = (if code >= 8 then P2 else P1, code `rem` 8)
                 srcs = sMons (sideOf sidePlayer b)
