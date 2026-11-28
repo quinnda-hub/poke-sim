@@ -117,6 +117,7 @@ volatileKeys dex name vs = case name of
   "substitute" -> [("hp", SInt (esA vs))]
   "encore" -> [("move", moveKey)]
   "choicelock" -> [("move", moveKey)]
+  "confusion" -> [("time", SInt (esA vs))] -- slice 9b
   _ -> []
   where
     moveKey = SText (if esA vs < 0 then "struggle" else mvId (moveData dex (esA vs)))
@@ -131,7 +132,11 @@ diffMon dex path orig m ev =
     ++ cmpI (path ++ ".maxhp") (mMaxHp ev) (monMaxHp m)
     ++ cmp (path ++ ".status") (T.unpack (mStatus ev)) (statusName (monStatus m))
     -- statusState.stage (toxic's counter): present with the value, or absent
-    ++ cmp (path ++ ".statusState.stage") (stageOf (mStatusState ev)) (if esA (monStatusState m) < 0 then Nothing else Just (esA (monStatusState m)))
+    ++ cmp (path ++ ".statusState.stage") (stageOf (mStatusState ev)) (if asleepState || esA (monStatusState m) < 0 then Nothing else Just (esA (monStatusState m)))
+    -- slice 9b: sleep's `time` and `startTime` (esA and esB of its status state), present with the value, or absent. Only sleep sets esB, and a Pokemon
+    -- that faints asleep (or is replaced after it) keeps its status state as a plain assignment leaves it, as it keeps toxic's stage.
+    ++ cmp (path ++ ".statusState.time") (intKey "time" (mStatusState ev)) (if asleepState then Just (esA (monStatusState m)) else Nothing)
+    ++ cmp (path ++ ".statusState.startTime") (intKey "startTime" (mStatusState ev)) (if asleepState then Just (esB (monStatusState m)) else Nothing)
     -- volatiles: every volatile the engine holds, by name, with its duration as record.js writes it (only when
     -- Showdown's state has one: the engine's 0 is "no duration", since a duration that counts down to 0 removes the
     -- volatile) and its other recorded keys ('volatileKeys'); every other volatile must be absent
@@ -168,9 +173,11 @@ diffMon dex path orig m ev =
   where
     st = monStats m
     bs = monBoosts m
+    asleepState = esB (monStatusState m) >= 0
     StatsSnap ea ed esa esd ese = mStats ev
     BoostsSnap ba bd bsa bsd bse bac bev = mBoosts ev
-    stageOf ss = case M.lookup "stage" ss of
+    stageOf = intKey "stage"
+    intKey k ss = case M.lookup k ss of
       Just (SInt i) -> Just i
       _ -> Nothing
     volatiles = M.fromList
@@ -203,7 +210,7 @@ unmodelled st =
   concat
     [ [ (sp ++ ".pokemon[" ++ show j ++ "].statusState (keys other than stage)", "{}", show (entriesToV1 rest))
       | (j, pk) <- zip [0 :: Int ..] (ssMons sd)
-      , let rest = M.delete "stage" (mStatusState pk)
+      , let rest = M.delete "startTime" (M.delete "time" (M.delete "stage" (mStatusState pk))) -- slice 9b: sleep's keys are compared by 'diffMon'
       , not (M.null rest)
       ]
     | (i, sd) <- [(0 :: Int, snP1 st), (1, snP2 st)]
