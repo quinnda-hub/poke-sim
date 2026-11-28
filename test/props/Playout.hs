@@ -1325,7 +1325,9 @@ playChecked dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
             r <- step dx b cs
             case r of
               Left e -> pure (Left ("step rejected legal choices " ++ show cs ++ ": " ++ show e))
-              Right b' -> either (pure . Left) (\d -> go (n + 1) (seen <> d) b') (checkStep dx b b' cs)
+              Right b' -> either (\e -> pure (Left (e ++ "\n  step " ++ show cs ++ "\n  before " ++ glance b ++ "\n  after  " ++ glance b'))) (\d -> go (n + 1) (seen <> d) b') (checkStep dx b b' cs)
+    -- the Pokemon of both sides, as (species, HP, item, active, switch flag): what a failed step started from and left
+    glance bb = show [ (spId (speciesData dx (monSpecies m)), monHp m, itemId dx (monItem m), monActive m, monSwitchFlag m) | p <- [P1, P2], m <- SV.toList (sMons (sideOf p bb)) ]
 
 -- | What one decision step may do to a Stellar Pokemon's @stellarBoostedTypes@ (pokemon.ts 504 sets it in the constructor
 -- and nothing ever clears or removes from it, so a switch or a faint keeps it): it never loses a type, and a Pokemon that
