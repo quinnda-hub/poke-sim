@@ -2955,7 +2955,8 @@ shedShellTrap dex = property $ do
           ghost = hasTypeNamed dex "Ghost" (monOf b1 target)
           -- Fairy Lock in the field traps too (`onTrapPokemon` of the pseudo-weather, conditions.ts 'fairylock'), whoever holds the item
           fairyUp = any (\(CondEntry i _) -> Just i == M.lookup "fairylock" (dxFieldIx dex)) (SV.toList (fPseudo (bField b0)))
-          expected = (bound || fairyUp) && not shell && not ghost
+          -- (slice 10g: a foe's Shadow Tag, Arena Trap or Magnet Pull traps it too, `TrapPokemon` (battle.ts 1743-1744), and Shed Shell frees it of those as well, last)
+          expected = (bound || fairyUp || foeTrapsByAbility dex b1 who) && not shell && not ghost
       footnote ("shell " ++ show shell ++ ", bound " ++ show bound ++ ", fairy lock " ++ show fairyUp ++ ", ghost " ++ show ghost)
       monTrapped (monOf b2 target) === expected
       cover 10 "a Shed Shell holder was bound and was freed" (shell && bound && not ghost)
@@ -3030,7 +3031,9 @@ updateTriggers dex = property $ do
       ok0 = awaiting b0 && monActive m && not (monFainted m) && monHp m > 0 && monActive (monOf b f) && not (monFainted (monOf b f)) && monHp (monOf b f) > 0
       gluttonous = ab == "gluttony" && flag == 1
       healing = berry `elem` ["sitrusberry", "oranberry", "aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry"]
-      refused = foeAb == "unnerve" || (healing && (blocked || (ab `elem` ["berserk", "angershell"] && flag == 0)))
+      -- (slice 10g: an ignored item (Klutz, Magic Room, Embargo) is not eaten: battle.ts 881 skips the handlers of an item that `ignoringItem()`, pokemon.ts 900-907; a played battle can
+      -- hold a Magic Room)
+      refused = foeAb == "unnerve" || ignoringItem dex b m || (healing && (blocked || (ab `elem` ["berserk", "angershell"] && flag == 0)))
       triggered = updateTrigger berry m gluttonous confused
       ((_, b'), _) = runCounter (runStateT (runEvent dex EvUpdate a Nothing Nothing RNone) b)
       eaten = monItem (monOf b' a) == noItem

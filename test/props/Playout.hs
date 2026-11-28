@@ -62,6 +62,7 @@ module Playout
   , plateTypes10b
   , boundItems10b
   -- slice 10g
+  , foeTrapsByAbility
   , genTrapTeams
   , playTraps
   , TrapSeen (..)
@@ -2305,12 +2306,8 @@ checkBattle dx b = do
           -- (slice 10g: the other sources, which `TrapPokemon` (battle.ts 1743-1744) gathers: the @trapped@ volatile (Mean Look, Spirit Shackle, No Retreat: conditions.ts 208), and a
           -- foe's Shadow Tag on a Pokemon without it, Arena Trap on a grounded one, Magnet Pull on a Steel type (abilities.ts 4157, 196, 2517), each only while both are in play
           -- (`isAdjacent`, pokemon.ts 2050-2054: neither has fainted). A Ghost type cannot be trapped at all (`tryTrap`, pokemon.ts 1629, 2291).)
-          va = activeActor p b
-          foeA = activeActor (other p) b
-          foeUp = sHasActive (sideOf (other p) b) && not (monFainted (monOf b foeA)) && not (monFainted m)
           trapVolatile = any (\(Volatile i _) -> i == fromEnum CTrapped) (SV.toList (monVolatiles m))
-          abilityTrap = foeUp && ((hasAbility dx b foeA "shadowtag" && not (hasAbility dx b va "shadowtag")) || (hasAbility dx b foeA "arenatrap" && isGrounded dx b va)
-                                    || (hasAbility dx b foeA "magnetpull" && hasTypeNamed dx "Steel" m))
+          abilityTrap = foeTrapsByAbility dx b p
       if moveRequest && inPlay && monTrapped m /= trappedExpected then bad ("trapped " ++ show (monTrapped m) ++ " at a move request, but the lock and the traps in play give " ++ show trappedExpected) else Right ()
       -- (slice 9c: Skill Swap makes its foe-side target externally stale (`volatileStaleness`), until it leaves the field)
       -- (slice 9h: the eat path promotes a pending internal staleness for a restorative berry (Sitrus Berry), so an internally stale Pokemon has eaten one;
@@ -3233,3 +3230,15 @@ trapStep dx b b' = (<> faintSeen) <$> (if fullTurn then mconcat <$> mapM one [(p
         y <- check CYawn "yawn"
         pure (a <> y)
       _ -> Right mempty
+
+-- | slice 10g (stacking: one definition for 'checkBattle' and the Shed Shell property). Whether the foe's trapping ability traps the active Pokemon of @p@: a Shadow Tag holder
+-- on a Pokemon without it, an Arena Trap holder on a grounded one, a Magnet Pull holder on a Steel type (abilities.ts 4157, 196, 2517), each only while both are in play
+-- (`isAdjacent`, pokemon.ts 2050-2054: neither has fainted).
+foeTrapsByAbility :: Dex -> Battle -> Player -> Bool
+foeTrapsByAbility dx b p =
+  sHasActive (sideOf (other p) b) && not (monFainted (monOf b foeA)) && not (monFainted (monOf b va))
+    && ((hasAbility dx b foeA "shadowtag" && not (hasAbility dx b va "shadowtag")) || (hasAbility dx b foeA "arenatrap" && isGrounded dx b va)
+        || (hasAbility dx b foeA "magnetpull" && hasTypeNamed dx "Steel" (monOf b va)))
+  where
+    va = activeActor p b
+    foeA = activeActor (other p) b
