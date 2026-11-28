@@ -655,6 +655,7 @@ selfCostMoves dex = property $ do
           m = monOf b a
           costChoices = costOf p
           switches = [c | c@(Switch _) <- legalChoices b foe]
+          -- (a hard lock (Outrage, Raging Fury, a charge) is offered `move 1` for the move it forces, so `move 1` is not the move that runs)
           residualItem = itemId dex (monItem m) `elem` ["leftovers", "blacksludge", "flameorb", "toxicorb", "stickybarb"]
           -- a berry the cost can trigger eats in the same step (items.ts 5768 sitrusberry onUpdate, hp <= maxhp / 2; 5510 salacberry and 3265 lansatberry, hp <= maxhp / 4)
           triggerBerry = itemId dex (monItem m) `elem` ["sitrusberry", "salacberry", "lansatberry"]
@@ -668,7 +669,7 @@ selfCostMoves dex = property $ do
           foeDisturbs = any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "neutralizinggas"]) foeBench
           quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
       case (costChoices, switches) of
-        ((c, mid) : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, not triggerBerry, not slotPending, abilityId dex (monAbility m) /= "speedboost", not foeDisturbs -> do
+        ((c, mid) : _, sw : _) | monStatus m == StatusNone, not (hardLocked m), not residualItem, not residualVolatile, not triggerBerry, not slotPending, abilityId dex (monAbility m) /= "speedboost", not foeDisturbs -> do
           let cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
           b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
           let m' = monOf b' (activeActor p b')
