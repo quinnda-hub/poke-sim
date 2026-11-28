@@ -84,7 +84,9 @@ main = do
             -- slice 9a
             , ("random playouts over the forme teams", formePlayouts dex), ("Disguise", disguiseDamage dex)
             -- slice 9b
-            , ("random playouts over the sleep teams", sleepPlayouts dex) ] ]
+            , ("random playouts over the sleep teams", sleepPlayouts dex)
+            -- slice 9d
+            , ("random playouts over the lock teams", lockPlayouts dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $
@@ -97,6 +99,9 @@ main = do
         -- slice 7b
         , ("Substitute: a successful use costs exactly a quarter of the maximum HP and leaves a substitute of that size; a failed one changes nothing",
             stat (substituteCost dex))
+        -- slice 9d
+        , ("random playouts over teams heavy in the locked and charging moves (Outrage and kin, Hyper Beam and kin, Solar Beam, Solar Blade, Meteor Beam, Phantom Force), Power Herb, the Choice items and the moves that meet them keep the invariants: a recharging Pokemon spends nothing, a locked move costs no PP, and a charge ends with its second turn",
+            stat (lockPlayouts dex))
         , ("bad input is rejected without draws", withTests (fromIntegral n) (badInput dex))
         , ("no effect the dex accepts listens to LockMove except the volatiles of lockVolatiles, so the event is only run for a Pokemon that holds one",
             withTests 1 (lockListeners dex))
@@ -465,6 +470,28 @@ skillSwapHolds dex = property $ do
           monAbility (monOf b2 target) === ab2
       cover 10 "a swap happened" expectOk
       cover 3 "a swap failed" (not expectOk)
+
+
+-- | slice 9d. 'playouts' over 'genLockTeams': 'checkBattle' holds each lock volatile to its state (durations, the move it names, a charge's pairing of
+-- @twoturnmove@ with its move's volatile, a hard lock that traps) and 'checkStep' ('lockStepOk') the turns of a locked Pokemon (a recharging one spends
+-- no PP and has a @null@ move result; a locked move and a charge's second turn cost no PP; a charge is gone at the next move request). The covers keep
+-- the generator reaching them.
+lockPlayouts :: Dex -> Property
+lockPlayouts dex = property $ do
+  (t1, t2) <- forAll (genLockTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playChecked dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      cover 5 "a move request came with an active Pokemon locked by lockedmove" (seenLockedMove seen > 0)
+      cover 8 "a move request came with an active Pokemon that must recharge" (seenRecharge seen > 0)
+      cover 4 "a move request came with an active Pokemon charging a two-turn move" (seenCharge seen > 0)
+      cover 5 "a Pokemon spent a turn locked into its move" (seenLockedRan seen > 0)
+      cover 8 "a Pokemon spent a turn recharging" (seenRechargeRan seen > 0)
+      cover 4 "a Pokemon spent the second turn of a two-turn move" (seenChargeRan seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
 
 -- | ESCAPE HATCH: substitute (slice 7b). A Pokemon that uses Substitute with the foe switching (so that nothing else hits it) loses
 -- exactly @floor(maxhp / 4)@ and has a substitute with that HP, or, when the move fails (it has one already, its HP is at most a quarter
@@ -1264,9 +1291,9 @@ trapAndLock dex = property $ do
       isSwitch c = case c of Switch _ -> True; _ -> False
       trapped = modifyMon a (\m -> m {monTrapped = True}) b0
       locked = modifyMon a (\m -> m {monVolatiles = SV.snoc (monVolatiles m) (Volatile (fromEnum CLockedMove) noEffectState)}) b0
-  -- (slice 9c: a Pokemon can be trapped for real now (partiallytrapped, Fairy Lock: pokemon.trapped), and `trapped` set again changes nothing, so only
-  -- the lock is asserted absent: the lock volatiles are 9d's)
-  assert (not (hardLocked (monOf b0 a)))
+  -- slice 9d: a Pokemon that is already trapped or hard-locked (it used Outrage, Hyper Beam or a charge move: the base had none) is left out; its
+  -- request is the one the property compares the others with, and the base's premise of a request with neither does not hold for it
+  if monTrapped (monOf b0 a) || hardLocked (monOf b0 a) then discard else pure ()
   case request b0 of
     Awaiting MoveRequest True True -> do
       legalChoices trapped who === filter (not . isSwitch) (legalChoices b0 who)

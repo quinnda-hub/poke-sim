@@ -244,7 +244,20 @@ data EventId
   -- ^ @runEvent('Faint', pokemon, faintData.source, faintData.effect)@ in @resolveFaints@ (battle.ts 2599, gen >= 5), after the faint is counted and before the
   -- ability and item @End@ events and @clearVolatile@: Destiny Bond's @onFaint@. The event's source and effect are those of the faint queue's entry.
   | EvMoveAborted
-  -- ^ @runEvent('MoveAborted', pokemon, target, move)@ in @runMove@ (battle-actions.ts 307), when @BeforeMove@ stopped the move: Destiny Bond's @onMoveAborted@.
+  -- ^ @runEvent('MoveAborted', pokemon, target, move)@ in @runMove@ (battle-actions.ts 307), when @BeforeMove@ stopped the move: Destiny Bond's @onMoveAborted@ (9c) and @twoturnmove@'s, which ends the charge (9d).
+  -- slice 9d
+  | EvTryMove
+  -- ^ @singleEvent('TryMove', move, null, pokemon, target, move)@ then @runEvent('TryMove', pokemon, target, move)@ in @useMoveInner@ (battle-actions.ts
+  -- 539-546), after the Pressure PP and before the hit steps: the move's own @onTryMove@ (the charge moves). A falsy result ends the use with
+  -- that value (@null@ for the charge turn: 'RNull'). No supported effect listens to the @runEvent@ (the abilities' @onFoeTryMove@ and
+  -- @onAnyTryMove@ have no body).
+  | EvInvulnerability
+  -- ^ @runEvent('Invulnerability', target, source, move)@ in @hitStepInvulnerabilityEvent@ (battle-actions.ts 687-706), step 0 of @trySpreadMoveHit@:
+  -- a @false@ result makes the move miss. It sorts left to right ('eventSort'); the volatile @phantomforce@ returns @false@
+  -- (data/moves.ts 13335-13338).
+  | EvChargeMove
+  -- ^ @runEvent('ChargeMove', attacker, defender, move)@ in a charge move's @onTryMove@ (data/moves.ts 11760 and the like): Power Herb's
+  -- @onChargeMove@ returns @false@ (it skips the charge turn).
   deriving (Eq, Show, Enum, Bounded)
 
 -- | How @runEvent@ orders the handlers of an event (battle.ts 797-803).
@@ -266,6 +279,8 @@ eventSort e = case e of
   EvTryHit -> LeftToRight
   EvWeatherModifyDamage -> RedirectSort
   EvLockMove -> RedirectSort -- slice 9 base: priorityEvent (pokemon.ts 966)
+  -- slice 9d: battle.ts 796: `['Invulnerability', 'TryHit', 'DamagingHit', 'EntryHazard'].includes(eventid)` sorts left to right
+  EvInvulnerability -> LeftToRight
   _ -> SpeedSort
 
 -- | @priorityEvent@ is @runEvent(..., fastExit = true)@: the event ends at the first handler that returns a value (not
@@ -375,6 +390,10 @@ eventName e = case e of
   -- slice 9c
   EvSetAbility -> "SetAbility"
   EvFaint -> "Faint"
+  -- slice 9d
+  EvTryMove -> "TryMove"
+  EvInvulnerability -> "Invulnerability"
+  EvChargeMove -> "ChargeMove"
   EvMoveAborted -> "MoveAborted"
 
 -- | Which Pokemon a handler reacts to: the holder (@onX@), its allies (@onAllyX@), its foes (@onFoeX@), the
@@ -508,11 +527,9 @@ lockVolatiles = [CLockedMove, CTwoTurnMove, CMustRecharge]
 -- @solarblade@ volatiles: @dex.conditions.get@ gives @{exists: false}@) is supported at once and stays here only until its phase says so.
 pendingCondIds :: [CondId]
 pendingCondIds =
-  -- 9b and 9c: none (every 9b and 9c condition has its body)
-  -- 9d
-  [ CLockedMove, CMustRecharge, CTwoTurnMove, CMeteorBeam, CSolarBeam, CSolarBlade, CPhantomForce
+  -- 9b, 9c and 9d: none (every condition of these phases has its body)
   -- 9f
-  , CCounter, CMirrorCoat
+  [ CCounter, CMirrorCoat
   ]
 
 -- | The condition with a key of @conditions.json@ (or a move's own volatile).
@@ -623,6 +640,9 @@ data Body
 -- event run without one: it is not passed to the handlers and it is relayTruthy.
 data Relay = RNone | RBool !Bool | RInt !Int | RText !T.Text | RBoosts ![(BoostStat, Int)] | RMoveEdits ![MoveEdit] | RSecondaries ![Secondary]
   -- ^ slice 8d: 'RSecondaries' is @move.secondaries@ as 'EvModifySecondaries' passes it (an array, so truthy even when empty).
+  | RNull
+  -- ^ slice 9d: a handler's @return null@ where it differs from @return false@: 'BeforeMove' (mustrecharge) and 'EvTryMove' (the charge turn).
+  -- Falsy, like @false@; the callers that write @moveThisTurnResult@ tell the two apart (battle-actions.ts 319, 434-438).
   | RBounce
   -- ^ slice 8f, ESCAPE HATCH: magicbounce. A @TryHit@ or @TryHitSide@ result that is falsy (Showdown's @null@) because Magic Bounce asked for
   -- the move to be used again on its user: the caller ('Engine.Turn') runs that nested @useMove@, which the dispatcher cannot (it sits below
@@ -654,6 +674,7 @@ relayTruthy :: Relay -> Bool
 relayTruthy r = case r of
   RBool False -> False
   RBounce -> False
+  RNull -> False
   RInt 0 -> False
   RText t | T.null t -> False
   _ -> True
@@ -1212,6 +1233,39 @@ data NativeId
   -- ^ worryseed @onTryImmunity@: Truant and Insomnia holders are immune.
   | NWorrySeedHit
   -- ^ worryseed @onHit@: the target's ability becomes Insomnia.
+  -- slice 9d
+  | NLockedMoveStart
+  -- ^ lockedmove @onStart@ (data/conditions.ts 264-267): @trueDuration = random(2, 4)@ (the state's 'esA') and @move = effect.id@ ('esB').
+  | NLockedMoveRestart
+  -- ^ lockedmove @onRestart@ (268-272): with @trueDuration >= 2@ the duration is 2 again.
+  | NLockedMoveResidual
+  -- ^ lockedmove @onResidual@ (257-263): a sleeping holder loses the volatile with no @End@, else @trueDuration--@.
+  | NLockedMoveAfterMove
+  -- ^ lockedmove @onAfterMove@ (273-277): with @duration === 1@ the volatile is removed.
+  | NLockedMoveEnd
+  -- ^ lockedmove @onEnd@ (278-281): @trueDuration <= 1@ adds @confusion@ (LATENT(9b)).
+  | NLockedMoveLockMove
+  -- ^ lockedmove @onLockMove@ (282-285): the move's id.
+  | NMustRechargeBeforeMove
+  -- ^ mustrecharge @onBeforeMove@ (priority 11, data/conditions.ts 367-373): the volatile goes and the move is cancelled with @null@.
+  | NTwoTurnMoveStart
+  -- ^ twoturnmove @onStart@ (291-313): @move = effect.id@, the move's own volatile, then @PrepareHit@.
+  | NTwoTurnMoveEnd
+  -- ^ twoturnmove @onEnd@ (314-316): the move's volatile goes.
+  | NTwoTurnMoveLockMove
+  -- ^ twoturnmove @onLockMove@ (317-319): the move's id.
+  | NTwoTurnMoveMoveAborted
+  -- ^ twoturnmove @onMoveAborted@ (320-322): the volatile goes.
+  | NSolarTryMove
+  -- ^ solarbeam, solarblade @onTryMove@ (data/moves.ts 17236-17252, 17274-17290).
+  | NMeteorBeamTryMove
+  -- ^ meteorbeam @onTryMove@ (11758-11769): as above with a Special Attack boost on the charge turn and no sun.
+  | NPhantomForceTryMove
+  -- ^ phantomforce @onTryMove@ (13324-13334): as meteorbeam without the boost.
+  | NSolarBasePower
+  -- ^ solarbeam, solarblade @onBasePower@ (17253-17259): halved in rain, sand, hail and snow.
+  | NPowerHerbChargeMove
+  -- ^ powerherb @onChargeMove@ (data/items.ts 4800-4806): the item is used and the charge turn skipped.
   deriving (Eq, Show)
 
 -- | The body of each handler the engine implements (written by hand: Showdown's handlers are code). A condition
@@ -1220,6 +1274,11 @@ data NativeId
 -- (138-163) and @flinch@ (198-206); and the @condition@ blocks of the abilities protosynthesis, quarkdrive and
 -- unburden (data/abilities.ts); and the @condition@ block of the move roost (data/moves.ts 15442-15463).
 nativeBody :: CondId -> Prefix -> EventId -> Maybe Body
+-- slice 9d. The two constant callbacks: mustrecharge's @onLockMove: 'recharge'@ (data/conditions.ts 376) and phantomforce's @condition.onInvulnerability:
+-- false@ (data/moves.ts 13337). Showdown runs a callback that is no function as the event's value ('runEvent', battle.ts 903-905), as Shell
+-- Armor's @onCriticalHit: false@. They come before the general clause, which would answer 'Nothing' for the pair.
+nativeBody CMustRecharge POwn EvLockMove = Just (BConst (RText "recharge"))
+nativeBody CPhantomForce POwn EvInvulnerability = Just (BConst (RBool False))
 nativeBody c POwn e = BNative <$> case (c, e) of
   (CBrn, EvStart) -> Just NLogOnly
   (CBrn, EvResidual) -> Just NBrnResidual
@@ -1280,6 +1339,20 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CSubstitute, EvStart) -> Just NSubstituteStart
   (CSubstitute, EvTryPrimaryHit) -> Just NSubstituteTryPrimaryHit
   (CSubstitute, EvEnd) -> Just NLogOnly
+  -- slice 9d. lockedmove, mustrecharge and twoturnmove (data/conditions.ts 253-377). mustrecharge's onStart only logs `-mustrecharge`; the
+  -- volatiles of the charge moves (meteorbeam, solarbeam, solarblade and phantomforce's duration) have no other handler
+  (CLockedMove, EvStart) -> Just NLockedMoveStart
+  (CLockedMove, EvRestart) -> Just NLockedMoveRestart
+  (CLockedMove, EvResidual) -> Just NLockedMoveResidual
+  (CLockedMove, EvAfterMove) -> Just NLockedMoveAfterMove
+  (CLockedMove, EvEnd) -> Just NLockedMoveEnd
+  (CLockedMove, EvLockMove) -> Just NLockedMoveLockMove
+  (CMustRecharge, EvBeforeMove) -> Just NMustRechargeBeforeMove
+  (CMustRecharge, EvStart) -> Just NLogOnly
+  (CTwoTurnMove, EvStart) -> Just NTwoTurnMoveStart
+  (CTwoTurnMove, EvEnd) -> Just NTwoTurnMoveEnd
+  (CTwoTurnMove, EvLockMove) -> Just NTwoTurnMoveLockMove
+  (CTwoTurnMove, EvMoveAborted) -> Just NTwoTurnMoveMoveAborted
   -- slice 8b. flashfire (data/abilities.ts 1342-1385), the @condition@ block: onStart and onEnd only log
   (CFlashFire, EvStart) -> Just NLogOnly
   (CFlashFire, EvEnd) -> Just NLogOnly

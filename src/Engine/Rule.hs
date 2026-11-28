@@ -103,6 +103,11 @@ data Effect
   | ESecondaryHit
   -- ^ The @secondary@'s own @onHit@ handler (Alluring Voice; Burning Jealousy and Throat Chop will use it): @singleEvent('Hit', moveData, {}, target,
   -- source, move)@ where @moveData@ is the secondary (battle-actions.ts 1338). Only ever a secondary effect, and the secondary's only one.
+  | ELockedMove
+  -- ^ @self.volatileStatus: 'lockedmove'@ (Outrage; slice 9d): a self effect of the move, @selfDrops@ -> @moveHit(..., moveData.self, isSelf)@ ->
+  -- @source.addVolatile('lockedmove', source, move)@ (battle-actions.ts 1383-1393, 1294).
+  | EMustRecharge
+  -- ^ @self.volatileStatus: 'mustrecharge'@ (Hyper Beam; slice 9d): the same, with the volatile @mustrecharge@.
   deriving (Eq, Show)
 
 -- | @move.damage@ (battle-actions.ts 1666-1670): the damage is fixed, and @getDamage@ returns it before the crit roll, the
@@ -291,7 +296,7 @@ executable r =
     && all (\s -> all targetEffect (secTarget s) && all boostOnly (secSelf s)) (mrSecondaries r)
     && if mrDamaging r
       -- (Clear Smog: its onHit runs after the damage, in the same hit)
-      then all boostOnly (mrSelf r) && (null (mrOnHit r) || mrOnHit r == [EOwnHit] || mrOnHit r == [EOwnVolatile] {- slice 9c: Smack Down, the binding moves -}) && not (mrIgnoreImmunity r) && mrTarget r == TargetFoe && mrSideCondition r == Nothing
+      then all selfOk (mrSelf r) && (null (mrOnHit r) || mrOnHit r == [EOwnHit] || mrOnHit r == [EOwnVolatile] {- slice 9c: Smack Down, the binding moves -}) && not (mrIgnoreImmunity r) && mrTarget r == TargetFoe && mrSideCondition r == Nothing
         && mrPseudoWeather r == Nothing && mrWeather r == Nothing && mrTerrain r == Nothing
       else mrHits r == OneHit && mrDrain r == Nothing && mrRecoil r == Nothing
         && null (mrSecondaries r) && mrDamage r == Nothing && not (damageStats r) && null (mrSelfBoost r)
@@ -327,6 +332,8 @@ executable r =
   where
     boostOnly (EBoost _) = True
     boostOnly _ = False
+    -- slice 9d: a damaging move's self effects are boosts, or the lock of Outrage or the recharge of Hyper Beam (alone)
+    selfOk e = boostOnly e || e == ELockedMove || e == EMustRecharge
     targetEffect e = case e of
       EBoost _ -> True
       EStatus _ -> True
@@ -339,6 +346,8 @@ executable r =
       -- slice 9b: a secondary's confusion, and its own onHit
       EConfuse -> True
       ESecondaryHit -> True
+      ELockedMove -> False
+      EMustRecharge -> False
     -- the damage-formula fields only a damaging move can use
     damageStats m = mrOverrideOffensiveStat m /= Nothing || mrOverrideDefensiveStat m /= Nothing
       || mrOverrideOffensivePokemon m || mrIgnoreDefensive m || mrIgnoreEvasion m
@@ -404,6 +413,9 @@ inertFlags =
   , ("heal", "only blocked by Heal Block, which is rejected")
   , ("minimize", "only matters against a Pokemon that used Minimize, which is rejected")
   , ("gravity", "only matters under Gravity, which is rejected")
+  -- slice 9d
+  , ("charge", "read by Sleep Talk (9b: LATENT(9b)), Instruct (rejected) and Parental Bond (rejected) only")
+  , ("recharge", "read by Instruct (rejected) only")
   ]
 
 -- | The field of a move (@sideCondition@, @terrain@ or @pseudoWeather@) whose value is the move's own id: then the
@@ -443,7 +455,8 @@ moveRule condOf ownRejected (Object o) = do
         Just (Object s) | Just (String v) <- KM.lookup "volatileStatus" s -> v == moveId && moveId == "roost"
         -- chillyreception: its priorityChargeCallback adds the volatile named for the move, so the move's @condition@ block is
         -- that volatile's ('Engine.Dex' checks it is supported)
-        _ -> moveId == "chillyreception" || moveId `elem` ownVolatileMoves -- slice 7a: the move's top-level volatileStatus is its own id
+        -- slice 9d: phantomforce's @condition@ block is the volatile its @onTryMove@ adds (`attacker.addVolatile(effect.id)`, conditions.ts twoturnmove @onStart@)
+        _ -> moveId == "chillyreception" || moveId == "phantomforce" || moveId `elem` ownVolatileMoves -- slice 7a: the move's top-level volatileStatus is its own id
       hasCondField = conditionField moveId o /= Nothing || ownVolatile
   when (not (null conditionNames) && not hasCondField) $
     Left ("has handler code " <> showHandlers (Array (V.fromList (map String conditionNames))))
@@ -713,6 +726,9 @@ selfEffects what s = do
   -- `self.volatileStatus: 'roost'` is the only volatile translated; its condition is checked by 'Engine.Dex'
   volatile <- case KM.lookup "volatileStatus" s of
     Just (String "roost") -> Right [ERoost]
+    -- slice 9d: Outrage's lock and Hyper Beam's recharge (their conditions are checked by 'Engine.Dex')
+    Just (String "lockedmove") | what == "self" -> Right [ELockedMove]
+    Just (String "mustrecharge") | what == "self" -> Right [EMustRecharge]
     Just v | truthy v -> Left ("self.volatileStatus " <> showV v)
     _ -> Right []
   pure (boosts ++ volatile)

@@ -120,6 +120,9 @@ volatileKeys dex name vs = case name of
   "confusion" -> [("time", SInt (esA vs))] -- slice 9b
   -- slice 9c: stockpile's `layers` (record.js keeps it; the engine's 'esA')
   "stockpile" -> [("layers", SInt (esA vs))]
+  -- slice 9d: lockedmove keeps `trueDuration` (not recorded) in 'esA' and the move in 'esB'; twoturnmove keeps the move in 'esA'
+  "lockedmove" -> [("move", SText (mvId (moveData dex (esB vs))))]
+  "twoturnmove" -> [("move", SText (mvId (moveData dex (esA vs))))]
   _ -> []
   where
     moveKey = SText (if esA vs < 0 then "struggle" else mvId (moveData dex (esA vs)))

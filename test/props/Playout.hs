@@ -10,6 +10,7 @@ module Playout
   , genAbilityTeams
   -- slice 8f
   , genBounceTeams
+  , genLockTeams -- slice 9d
   , bounceMoves
   -- slice 9b
   , genSleepTeams
@@ -36,6 +37,7 @@ import qualified Data.Aeson.Key as K
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import Data.List (nub, sort)
+import Data.Maybe (isJust)
 import qualified Data.Vector as V
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
@@ -45,11 +47,11 @@ import qualified Hedgehog.Range as Range
 
 import Engine
 import Engine.Chance (Sample)
-import Engine.Dex (Condition (..), Dex (..), MoveData (..), SpeciesData (..), abilityId, itemId, noType, speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
+import Engine.Dex (Condition (..), Dex (..), MoveData (..), SpeciesData (..), abilityId, itemId, moveSpec, noType, speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
 import Engine.Rule (Effect (..), MoveRule (..))
 import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, monTypes)
 import Engine.Choice (hardLocked)
-import Engine.Event (CondId (..))
+import Engine.Event (CondId (..), EventId (..), Prefix (..))
 import Engine.State
 
 -- | Decision steps after which a playout counts as not having ended.
@@ -220,6 +222,42 @@ genTeamsK dx pivotHeavy statHeavy guardHeavy abilityHeavy = (,) <$> genTeam <*> 
       ab <- if guardHeavy then ability8c else pickAbility
       it <- if guardHeavy then item8c else pickItem
       tera <- Gen.frequency [(3, Gen.element teraTypes), (1, pure "Stellar")]
+      pure (object
+        [ "species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it
+        , "evs" .= object [K.fromText k .= v | (k, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] evs]
+        ])
+
+-- | slice 9d: teams of one to three Pokemon, mostly level 100, weighted toward the moves that lock or delay their user (the moves with a
+-- @lockedmove@ or @mustrecharge@ self effect, a charge turn, or @breaksProtect@, read off the dex), Power Herb and the Choice items, and the moves
+-- that meet them (the protect family, Substitute, Encore, Taunt, Sucker Punch, Thunder Wave, the weathers): a uniform draw over every move
+-- seldom puts a locked Pokemon in front of a foe that acts on the lock.
+genLockTeams :: Dex -> Gen (Team, Team)
+genLockTeams dx = (,) <$> genTeam <*> genTeam
+  where
+    moves = supportedMoves dx
+    items = supportedItems dx
+    abilities = supportedAbilities dx
+    natures = M.keys (dxNatureIx dx)
+    teraTypes = [t | t <- V.toList (dxTypeNames dx), t `notElem` ["Stellar", "???"]]
+    lockKit = [ mvId mv | mv <- V.toList (dxMoves dx), mvSupported mv
+              , any (`elem` [ELockedMove, EMustRecharge]) (mrSelf (mvRule mv)) || mrBreaksProtect (mvRule mv) || isJust (moveSpec mv POwn EvTryMove) ]
+    meets = [m | m <- ["protect", "spikyshield", "banefulbunker", "substitute", "encore", "taunt", "suckerpunch", "thunderwave", "sunnyday", "raindance", "sandstorm", "snowscape", "recover", "swordsdance"], m `elem` moves]
+    keptItems = [i | i <- ["powerherb", "choiceband", "choicespecs", "choicescarf", "leftovers", "rockyhelmet", ""], i `elem` items]
+    pickMove = Gen.frequency ([(5, Gen.element lockKit) | not (null lockKit)] ++ [(3, Gen.element meets) | not (null meets)] ++ [(2, Gen.element moves)])
+    pickItem = Gen.frequency ([(4, Gen.element keptItems) | not (null keptItems)] ++ [(2, Gen.element items)])
+    genTeam = do
+      n <- Gen.int (Range.linear 1 3)
+      sets <- Gen.list (Range.singleton n) genSet
+      either (\e -> error ("genLockTeams: parseTeam rejected a generated team: " ++ e)) pure (parseTeam dx (Array (V.fromList sets)))
+    genSet = do
+      sp <- Gen.element (supportedSpecies dx)
+      ms <- nub <$> Gen.list (Range.linear 1 4) pickMove
+      nat <- Gen.element natures
+      lvl <- Gen.frequency [(3, pure 100), (1, Gen.int (Range.linear 1 100))]
+      evs <- Gen.list (Range.singleton 6) (Gen.int (Range.linear 0 252))
+      ab <- Gen.element abilities
+      it <- pickItem
+      tera <- Gen.element teraTypes
       pure (object
         [ "species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it
         , "evs" .= object [K.fromText k .= v | (k, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] evs]
@@ -505,6 +543,19 @@ data Seen = Seen
   -- ^ a step that ends at a move request with an active Pokemon trapped and not hard-locked: a binding move or Fairy Lock
   , seenDestinyFaint :: !Int
   -- ^ a Pokemon with Destiny Bond that was in play with HP before the step and fainted in it, with the foe's Pokemon in play before the step fainted too
+  -- slice 9d
+  , seenLockedMove :: !Int
+  -- ^ a step that ends at a move request with an active Pokemon holding @lockedmove@
+  , seenRecharge :: !Int
+  -- ^ the same with @mustrecharge@
+  , seenCharge :: !Int
+  -- ^ the same with @twoturnmove@
+  , seenRechargeRan :: !Int
+  -- ^ a Pokemon that held @mustrecharge@ before the step and is the same Pokemon in play with HP after it (its turn was the recharge)
+  , seenChargeRan :: !Int
+  -- ^ the same with @twoturnmove@ (its second turn, or an abort)
+  , seenLockedRan :: !Int
+  -- ^ the same with @lockedmove@
   }
   deriving (Eq, Show)
 
@@ -568,6 +619,13 @@ instance Semigroup Seen where
       , seenSmacked = f seenSmacked
       , seenTrappedAtRequest = f seenTrappedAtRequest
       , seenDestinyFaint = f seenDestinyFaint
+      -- slice 9d
+      , seenLockedMove = f seenLockedMove
+      , seenRecharge = f seenRecharge
+      , seenCharge = f seenCharge
+      , seenRechargeRan = f seenRechargeRan
+      , seenChargeRan = f seenChargeRan
+      , seenLockedRan = f seenLockedRan
       }
     where
       f g = g x + g y
@@ -631,6 +689,13 @@ instance Monoid Seen where
       , seenSmacked = 0
       , seenTrappedAtRequest = 0
       , seenDestinyFaint = 0
+      -- slice 9d
+      , seenLockedMove = 0
+      , seenRecharge = 0
+      , seenCharge = 0
+      , seenRechargeRan = 0
+      , seenChargeRan = 0
+      , seenLockedRan = 0
       }
 
 -- | Play with random legal choices, checking every state on the way, until the battle ends (or the cap).
@@ -676,7 +741,54 @@ playChecked dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
 -- could bring it back.
 -- Returns what the step went through.
 checkStep :: Dex -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
-checkStep dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c) <$>) $ pressureOk >> sleepOk9b >> mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b'} <> suppressionSeen))
+checkStep dx b b' cs = lockStepOk dx b b' >>= \lk -> mappend lk <$> checkStep9 dx b b' cs
+
+-- | slice 9d. What a step does to the locks (docs/handlers.md, 9d findings), for each Pokemon that is in play with HP both before the step and after it
+-- (the same Pokemon: a faint or a switch ends its volatiles through 'clearVolatile', which is no concern here):
+--
+-- * a Pokemon that held @mustrecharge@ spent the turn recharging: no move slot lost PP, its last move is the one it had, the volatile is gone, and
+--   its move result of the turn was @null@ (the move rotated into 'monMoveLastTurnResult' at the step's end), whatever the step's end is;
+-- * a Pokemon that held @lockedmove@ or @twoturnmove@ at the start used its locked move without paying PP (no slot lost any, not even to a Pressure
+--   foe: `sourceEffect` is the lock, which has no `pp`, battle-actions.ts 540-541);
+-- * a Pokemon that held @twoturnmove@ at the start has neither it nor its move's volatile at a move request after the step: the second turn (or an
+--   abort) removed it at the Residual.
+--
+-- The covers read what each of them saw.
+lockStepOk :: Dex -> Battle -> Battle -> Either String Seen
+lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
+  where
+    one p
+      | sHasActive (sideOf p b) && sHasActive (sideOf p b') && activeOrig (sideOf p b) == activeOrig (sideOf p b'), m0 <- activeMon p b, m1 <- activeMon p b'
+      , monHp m0 > 0, monHp m1 > 0, monActive m1 = do
+          let holds m c = any (\(Volatile i _) -> i == fromEnum c) (SV.toList (monVolatiles m))
+              ppOf m = [msPP ms | ms <- SV.toList (monMoves m)]
+              who = show p ++ ": "
+              moveRequest = case request b' of Awaiting MoveRequest _ _ -> True; _ -> False
+              -- (a step that starts at a switch request is the rest of a turn: the lock was made in it, and its turn comes at the next move request)
+              startsTurn = case request b of Awaiting MoveRequest _ _ -> True; _ -> False
+              ran c = startsTurn && holds m0 c
+          if ran CMustRecharge
+            then do
+              if ppOf m0 == ppOf m1 && monLastMove m0 == monLastMove m1 then Right () else Left (who ++ "a recharging Pokemon spent PP or changed its last move")
+              if holds m1 CMustRecharge && moveRequest then Left (who ++ "a recharging Pokemon still holds mustrecharge at a move request") else Right ()
+              -- (a Magic Bounce holder's bounce of a foe's move is its own `useMove`, which rewrites its `moveThisTurnResult` after the recharge
+              -- wrote null: battle-actions.ts 434-438, the base's Magic Bounce property)
+              let bouncer = any (\m -> abilityId dx (monAbility m) == "magicbounce") [m0, m1]
+              if moveRequest && not bouncer && monMoveLastTurnResult m1 /= MoveNull then Left (who ++ "the recharge turn's result is not null") else Right ()
+            else Right ()
+          if (ran CLockedMove || ran CTwoTurnMove) && ppOf m0 /= ppOf m1 then Left (who ++ "a locked move cost PP") else Right ()
+          if ran CTwoTurnMove && moveRequest && (holds m1 CTwoTurnMove || any (holds m1) [CMeteorBeam, CSolarBeam, CSolarBlade, CPhantomForce])
+            then Left (who ++ "a charging Pokemon still holds twoturnmove or its move's volatile at a move request after its second turn") else Right ()
+          pure mempty
+            { seenRechargeRan = fromEnum (ran CMustRecharge)
+            , seenChargeRan = fromEnum (ran CTwoTurnMove)
+            , seenLockedRan = fromEnum (ran CLockedMove)
+            }
+      | otherwise = Right mempty
+
+-- | The rest of 'checkStep'.
+checkStep9 :: Dex -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
+checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c) <$>) $ pressureOk >> sleepOk9b >> mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
   where
     -- slice 8f: what the step went through in suppression and reflection
     suppressionSeen =
@@ -1010,7 +1122,9 @@ checkBattle dx b = do
       let m = activeMon p b
           slots = zip [1 :: Int ..] (SV.toList (monMoves m))
           allowed = [n | (n, ms) <- slots, slotAllowed dx m ms]
-          expected = if null allowed then [1] else allowed
+          -- slice 9d: a hard-locked Pokemon (lockedmove, twoturnmove, mustrecharge) is offered `move 1` alone, whatever disables its slots
+          -- (`getMoveRequestData`: `getMoves(lockedMove)`, pokemon.ts 1110-1112)
+          expected = if hardLocked m then [1] else if null allowed then [1] else allowed
           offered = nub [n | c <- legalChoices b p, n <- case c of Move k -> [k]; MoveTera k -> [k]; _ -> []]
       if sort offered == sort expected then Right ()
         else Left (show p ++ ": offered move slots " ++ show (sort offered) ++ " where the disabling effects allow " ++ show expected)
@@ -1018,7 +1132,8 @@ checkBattle dx b = do
     -- (1) is on a Pokemon holding a Choice item, with the locked move among its slots; and (2) leaves it no other move in 'legalChoices':
     -- the Move and MoveTera choices name the locked slot only, or the single Struggle choice when that slot has no PP left. (Switches stay.)
     choiceLocks = case request b of
-      Awaiting MoveRequest _ _ -> mapM_ lockOk [p | p <- [P1, P2], sHasActive (sideOf p b), choiceLocked dx (activeMon p b)]
+      -- (slice 9d: a hard-locked Pokemon is offered move 1 alone, not the locked slot of its Choice lock: 'disableRules' checks it)
+      Awaiting MoveRequest _ _ -> mapM_ lockOk [p | p <- [P1, P2], sHasActive (sideOf p b), choiceLocked dx (activeMon p b), not (hardLocked (activeMon p b))]
       _ -> Right ()
     lockOk p = do
       let m = activeMon p b
@@ -1244,6 +1359,18 @@ checkBattle dx b = do
             | i == fromEnum CMagnetRise = inPlay' && esDuration st >= 1 && esDuration st <= 5
             | i == fromEnum CStockpile = inPlay' && esDuration st == 0 && esA st >= 1 && esA st <= 3 && esB st `quot` 4 <= esA st && esB st `rem` 4 <= esA st
             | i == fromEnum CPartiallyTrapped = inPlay' && esDuration st >= 1 && esDuration st <= 6 && (esA st `quot` 8) `elem` [0, 1] && esA st `rem` 8 < 6
+            -- slice 9d. lockedmove: duration 2, and 1 after a residual (2 only before it, in a mid-turn request or a finished battle; a
+            -- restart sets it to 2 again); `trueDuration` (esA) is 2 or 3 at the start and counts down, never past 0; the move (esB) is one the
+            -- Pokemon knows. mustrecharge and twoturnmove: duration 2, or 1 after a residual. The charge moves' volatiles: no duration, except
+            -- phantomforce's 2 (1 after a residual); each lives with the twoturnmove of its move, which ends it (`onEnd`), and the twoturnmove
+            -- needs it (it ends only through its own End, which removes it)
+            | i == fromEnum CLockedMove = lockDurationOk st && esA st >= 0 && esA st <= 3 && knows m (esB st)
+            | i == fromEnum CMustRecharge = lockDurationOk st
+            -- (a mid-turn request can come after the second turn's move took its own volatile, which `onTryMove` removes, and before the
+            -- Residual that ends the twoturnmove: the pairing is only required at a move request)
+            | i == fromEnum CTwoTurnMove = lockDurationOk st && knows m (esA st) && (not moveRequest || fromEnum (charged (esA st)) `elem` ids)
+            | i `elem` map fromEnum [CMeteorBeam, CSolarBeam, CSolarBlade] = esDuration st == 0 && fromEnum CTwoTurnMove `elem` ids
+            | i == fromEnum CPhantomForce = lockDurationOk st && fromEnum CTwoTurnMove `elem` ids
             | otherwise = False
           inPlay' = monActive m && not (monFainted m) && monHp m > 0
           -- a live Pokemon flagged to switch out (a pivot's or an Eject Button's switch request) means the turn is not over
@@ -1260,6 +1387,13 @@ checkBattle dx b = do
           ability name = abilityId dx (monAbility m) == name
           boosterOk st = esB st == 0 || (esB st == 1 && (not (spParadox sp) || itemId dx (monItem m) /= "boosterenergy"))
           ids = [i | Volatile i _ <- SV.toList (monVolatiles m)]
+          -- slice 9d: duration 1 after a residual; 2 while the turn is not over
+          lockDurationOk st = esDuration st == 1 || (esDuration st == 2 && (midTurnRequest || finished))
+          knows mm ix = any ((== ix) . msMove) (SV.toList (monMoves mm))
+          -- the volatile that a charge move adds under its own id
+          charged ix = maybe CPhantomForce id (lookup (mvId (dxMoves dx V.! ix)) [("meteorbeam", CMeteorBeam), ("solarbeam", CSolarBeam), ("solarblade", CSolarBlade), ("phantomforce", CPhantomForce)])
+      -- slice 9d: a hard lock traps, at the move request that offers it (`getMoveRequestData`: `if (lockedMove) this.trapped = true`)
+      if moveRequest && inPlay && hardLocked m && not (monTrapped m) then bad "hard-locked but not trapped at a move request" else Right ()
       if all volatileOk (SV.toList (monVolatiles m)) then Right () else bad ("a volatile that breaks its invariant (id, esA, esB, duration): " ++ show [(i, esA st, esB st, esDuration st) | Volatile i st <- SV.toList (monVolatiles m)])
       if length ids == length (nub ids) then Right () else bad "a volatile twice"
       -- a Pokemon with no item has a default item state (useItem clears the state with the item)
@@ -1335,7 +1469,9 @@ checkBattle dx b = do
       if monLastMove m < -1 || monLastMove m >= V.length (dxMoves dx) then bad ("last move " ++ show (monLastMove m) ++ " is no move") else Right ()
       if monActiveTurns m < 0 || monActiveTurns m > bTurn b then bad ("active turns " ++ show (monActiveTurns m)) else Right ()
       case request b of
-        Awaiting MoveRequest _ _ | monActive m, not (monFainted m) -> do
+        -- (slice 9d: a hard-locked Pokemon is offered `move 1` alone, whichever its first slot, so neither effect applies: its locked move was
+        -- used, or it recharges; pokemon.ts 1110-1112)
+        Awaiting MoveRequest _ _ | monActive m, not (monFainted m), not (hardLocked m) -> do
           -- (1) an encored Pokemon whose encored move can be used is offered no other move (a Tera variant of it aside, and switches
           -- are not moves)
           case encored of
