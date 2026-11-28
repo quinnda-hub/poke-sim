@@ -56,6 +56,9 @@ module Engine.Dispatch
   , setAbility
   , skillSwap
   , useItem
+  , eatItem -- slice 9h
+  , flingPrepare
+  , flingTableIds
   , effectiveTerrain
   , addSideCondition
   , removeSideCondition
@@ -109,7 +112,7 @@ import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
 import Engine.Chance
-import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeNamed, hitTypeMod, ignoringAbility, isGrounded, isSemiInvulnerable, monTypes, suppressingAbility, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod)
+import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeNamed, hitTypeMod, ignoringAbility, isGrounded, isSemiInvulnerable, monTypes, moveTypeMod, suppressingAbility, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod)
 import Engine.Dex
 import Engine.Event
 import Engine.Format (Format (fmtTrunc), TruncRule (..))
@@ -381,18 +384,58 @@ bestStatIx m = fst (foldl pick (0, 0) (zip [0 ..] values))
 effectiveTerrain :: Battle -> Maybe Int
 effectiveTerrain b = if fTerrain (bField b) == noCond then Nothing else Just (fTerrain (bField b))
 
--- LATENT(9h): the eat path (@eatItem@, pokemon.ts 1790-1831) does not exist yet. It belongs next to 'useItem', and after @runEvent('EatItem')@ it
--- promotes a pending staleness for a restorative berry (1810-1820): `internal` sets @staleness@ to internal unless it is already external,
--- `external` sets it external, and either way @pendingStaleness@ is cleared. It also sets @usedItemThisTurn@, @lastItem@ and @ateBerry@.
+-- | @pokemon.eatItem(force, source, sourceEffect)@ (pokemon.ts 1790-1831), slice 9h. Callers pass the @source@ and @sourceEffect@ that Showdown would
+-- have found (`source ||= this.battle.event.target`, `sourceEffect ||= this.battle.effect`): the Pokemon the running event is on and the running
+-- effect (the berry's own handler, or the move). A Pokemon with no item, no HP (Jaboca and Rowap Berry, which eat at 0 HP, are not
+-- supported) or not in play cannot eat, nor one whose item is told to eat by a different item (`sourceEffect.effectType === 'Item' && this.item !==
+-- sourceEffect.id && source === this`). Then `runEvent('UseItem')` and, unless forced, `runEvent('TryEatItem')` (Sitrus Berry's TryHeal, Berserk's
+-- check) must pass. The berry's @Eat@ runs on the item alone, then @runEvent('EatItem')@ (no whitelisted listener), then a restorative berry
+-- promotes the pending staleness (pokemon.ts 1810-1820: the Endless Battle Clause), the item goes into @lastItem@, the item and its state are
+-- cleared, @usedItemThisTurn@ and @ateBerry@ are set and @runEvent('AfterUseItem')@ runs (Unburden). It draws nothing itself.
+-- Returns whether the berry was eaten.
+-- LATENT: no log line (@-enditem [eat]@), as nowhere in the engine.
+eatItem :: MonadChance m => Dex -> Actor -> Bool -> Maybe Actor -> Maybe EffectKey -> Eng m Bool
+eatItem dx a force msource msourceEffect = do
+  b <- get
+  let m = monOf b a
+      ix = monItem m
+      itemKey = EffectKey EffItem ix
+      relay = RText (itemId dx ix)
+  if ix == noItem || monHp m <= 0 || not (monActive m)
+    then pure False
+    else case msourceEffect of
+      Just (EffectKey EffItem i) | i /= ix, msource == Just a -> pure False
+      _ -> do
+        used <- relayTruthy <$> runEvent dx EvUseItem a Nothing Nothing relay
+        tried <- if used && not force then relayTruthy <$> runEvent dx EvTryEatItem a Nothing Nothing relay else pure used
+        if not tried
+          then pure False
+          else do
+            void (singleEventFx dx EvEat itemKey (OwnMon a) msource Nothing msourceEffect RNone)
+            void (runEventEff dx msourceEffect EvEatItem a msource Nothing relay)
+            -- pokemon.ts 1810-1820: `RESTORATIVE_BERRIES.has(item.id)`, then the pending staleness is promoted and cleared.
+            -- LATENT(9c): an external staleness (Skill Swap, Worry Seed: 'mtVolatileStaleness'; Trick with a source, which no caller passes) is what lets the Endless
+            -- Battle Clause end a battle, so the promoted internal staleness of a Sitrus Berry cannot show in a parity trace until 9c; 9j records it
+            let restorative = itemId dx ix `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry"]
+                promote t
+                  | not restorative = t
+                  | otherwise = (case mtPendingStaleness t of
+                      StaleInternal -> if mtStaleness t /= StaleExternal then t {mtStaleness = StaleInternal} else t
+                      StaleExternal -> t {mtStaleness = StaleExternal}
+                      StaleNone -> t) {mtPendingStaleness = StaleNone}
+            -- pokemon.ts 1822-1826: `lastItem = item; item = ''; clearEffectState(itemState); usedItemThisTurn = true; ateBerry = true`
+            modify' (modifyMon a (modTurn (\t -> (promote t) {mtUsedItemThisTurn = True, mtLastItem = ix, mtAteBerry = True}) . \x -> x {monItem = noItem, monItemState = noEffectState}))
+            void (runEvent dx EvAfterUseItem a Nothing Nothing relay)
+            pure True
+
 -- | @pokemon.useItem(source, sourceEffect)@ (pokemon.ts 1833-1871) as far as the supported items reach. A fainted or
 -- inactive Pokemon, or one with no item, cannot; nor one an item tells to eat a different item than it holds.
 -- @runEvent('UseItem')@ (Eject Pack's @onUseItem@) can refuse it. Then the item's @boosts@ go through @battle.boost@ (source the
 -- Pokemon, effect the item), @singleEvent('Use')@ runs (Eject Pack), the item and its state are cleared, and
 -- @runEvent('AfterUseItem')@ runs (Unburden). Returns whether the item was used.
 -- It sets @usedItemThisTurn@ (pokemon.ts 1866; slice 9 base: 'monUsedItemThisTurn') when the item goes.
--- LATENT: gems (an item that works at 0 HP), @lastItem@ (Recycle: 9h) and @usedItemThisBattle@ are not
--- in the state: nothing supported reads them and the snapshot does not record them. @red card@'s log differs, and no
--- berry is supported.
+-- LATENT: gems (an item that works at 0 HP) and @usedItemThisBattle@ are not in the state: nothing supported reads them and the snapshot
+-- does not record them. @red card@'s log differs. @lastItem@ is set here (slice 9h: Recycle reads it).
 useItem :: MonadChance m => Dex -> Actor -> Maybe EffectKey -> Eng m Bool
 useItem dx a sourceEffect = do
   b <- get
@@ -418,7 +461,8 @@ useItem dx a sourceEffect = do
             -- state go. Its result is not read
             void (singleEventFx dx EvUse itemKey (OwnMon a) Nothing Nothing sourceEffect RNone)
             -- pokemon.ts 1864-1866: `this.item = ''; clearEffectState(this.itemState); this.usedItemThisTurn = true`, before AfterUseItem
-            modify' (modifyMon a (modTurn (\t -> t {mtUsedItemThisTurn = True}) . \x -> x {monItem = noItem, monItemState = noEffectState}))
+            -- (slice 9h: `this.lastItem = this.item` first, pokemon.ts 1863)
+            modify' (modifyMon a (modTurn (\t -> t {mtUsedItemThisTurn = True, mtLastItem = monItem m}) . \x -> x {monItem = noItem, monItemState = noEffectState}))
             void (runEvent dx EvAfterUseItem a Nothing Nothing (RText (itemId dx (monItem m))))
             pure True
 
@@ -2273,6 +2317,10 @@ runNative dx n c relay = do
     NTrickHit -> keep
     NThiefAfterHit -> keep
     NPoltergeistTry -> keep
+    -- slice 9h: bugbite, recycle (moveOwnHit) and fling (Engine.Turn.useMoveWith, 'flingPrepare')
+    NBugBiteHit -> keep
+    NRecycleHit -> keep
+    NFlingPrepareHit -> keep
     -- slice 7c
     -- encore.onStart(target) (data/moves.ts 4741-4757): `let move = target.lastMove; if (!move || target.volatiles['dynamax']) return false`;
     -- `moveSlot = target.getMoveData(move.id)`; it fails for a `failencore` move, no slot for the move, or a slot with no PP (Struggle has
@@ -3082,6 +3130,102 @@ runNative dx n c relay = do
       Just st | (bTurn b0 - 1) `mod` 256 >= esA st -> returning (Replace RFutureMoveDue)
       _ -> keep
     NFutureMoveEnd -> keep
+    -- slice 9h. berserk.onTryEatItem(item) (data/abilities.ts 421-429): a healing item (Sitrus Berry is the one on the whitelist) returns
+    -- `this.effectState.checkedBerserk`, which is false after a single-hit move's damage and until its AfterMoveSecondary ('esA' 0), true after
+    -- (1), and `undefined` (so the event goes on) before either ever ran (-1); any other item returns true.
+    NBerserkTryEatItem -> case relay of
+      RText t | t `elem` ["aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry", "berryjuice"]
+              , esA (monAbilityState m) == 0 -> returning stop
+      _ -> keep
+    -- sitrusberry.onUpdate(pokemon): `pokemon.hp <= pokemon.maxhp / 2` -> `pokemon.eatItem()` (the event's target is the Pokemon, and the running
+    -- effect the berry)
+    NSitrusUpdate -> do
+      when (monHp m * 2 <= monMaxHp m) (void (eatItem dx holder False (Just holder) (Just (cKey c))))
+      keep
+    -- sitrusberry.onTryEatItem(item, pokemon): `if (!this.runEvent('TryHeal', pokemon, null, this.effect, pokemon.baseMaxhp / 4)) return false`
+    -- (Heal Block, 9c: -- LATENT(9c): its onTryHeal refuses here and again in the heal). The amount only matters to a handler that changes it; `baseMaxhp / 4` is a
+    -- fraction, truthy even below 1.
+    NSitrusTryEatItem -> do
+      r <- runEventEff dx (Just (cKey c)) EvTryHeal holder Nothing Nothing (RInt (max 1 (monMaxHp m `quot` 4)))
+      returning (if relayTruthy r then Keep else stop)
+    -- sitrusberry.onEat(pokemon): `this.heal(pokemon.baseMaxhp / 4)`: the event's target and source, the berry as the effect; heal truncates the
+    -- amount (a fraction at most 1 is 1)
+    NSitrusEat -> void (battleHeal dx holder (cSource c) Nothing (Just (cKey c)) (max 1 (monMaxHp m `quot` 4))) >> keep
+    -- lansatberry, salacberry .onUpdate(pokemon): `pokemon.hp <= pokemon.maxhp / 4 || (pokemon.hp <= pokemon.maxhp / 2 && pokemon.hasAbility('gluttony')
+    -- && pokemon.abilityState.gluttony)` (Gluttony is not on the whitelist)
+    NPinchBerryUpdate -> do
+      when (monHp m * 4 <= monMaxHp m) (void (eatItem dx holder False (Just holder) (Just (cKey c))))
+      keep
+    -- lansatberry.onEat(pokemon): `pokemon.addVolatile('focusenergy')` (the effect is the berry, the source the Pokemon). LATENT(9c): Focus Energy's
+    -- body is 9c's; the two handlers it needs are in 'Engine.Event.nativeBody'.
+    NLansatEat -> void (addVolatileFx dx holder CFocusEnergy (Just (cKey c))) >> keep
+    -- salacberry.onEat: `this.boost({ spe: 1 })`: the event's target, its source, the berry as the effect
+    NSalacEat -> void (boostMon dx (cSource c) Nothing (Just (cKey c)) holder [(BSpe, 1)]) >> keep
+    -- keeberry.onAfterMoveSecondary(target, source, move): `move.category === 'Physical'` (`present` with a `heal` returns first: Present is not
+    -- on the whitelist) -> `target.eatItem()`. The event's target is an array in Showdown, so the eat's source is never the Pokemon itself.
+    NKeeAfterMoveSecondary -> do
+      when (maybe False mvPhysical (cMove c)) (void (eatItem dx holder False Nothing (Just (cKey c))))
+      keep
+    -- keeberry.onEat: `this.boost({ def: 1 })`
+    NKeeEat -> void (boostMon dx (cSource c) Nothing (Just (cKey c)) holder [(BDef, 1)]) >> keep
+    -- lumberry.onAfterSetStatus(status, pokemon) (priority -1): `pokemon.eatItem()`
+    NLumAfterSetStatus -> void (eatItem dx holder False (Just holder) (Just (cKey c))) >> keep
+    -- lumberry.onUpdate(pokemon): `pokemon.status || pokemon.volatiles['confusion']` -> `pokemon.eatItem()`.
+    -- LATENT(9b): the confusion volatile is 9b's.
+    NLumUpdate -> do
+      when (monStatus m /= StatusNone || SV.any (\(Volatile i _) -> i == fromEnum CConfusion) (monVolatiles m))
+        (void (eatItem dx holder False (Just holder) (Just (cKey c))))
+      keep
+    -- lumberry.onEat(pokemon): `pokemon.cureStatus(); pokemon.removeVolatile('confusion')`. LATENT(9b): the removal runs confusion's End (a log
+    -- line) and nothing else once 9b writes the condition.
+    NLumEat -> do
+      modify' (cureStatus holder)
+      modify' (modifyMon holder (removeVolatile (fromEnum CConfusion)))
+      keep
+    -- chestoberry.onUpdate(pokemon): `pokemon.status === 'slp'` -> `pokemon.eatItem()`; onEat cures it. LATENT(9b): no move or effect can put
+    -- a Pokemon to sleep until 9b.
+    NChestoUpdate -> do
+      when (monStatus m == StatusSlp) (void (eatItem dx holder False (Just holder) (Just (cKey c))))
+      keep
+    NChestoEat -> do
+      when (monStatus m == StatusSlp) (modify' (cureStatus holder))
+      keep
+    -- shucaberry, colburberry, tangaberry, chopleberry, roseliberry .onSourceModifyDamage(damage, source, target, move): the holder is the target
+    -- (the event's source) and `source` the attacker (the event's target). `move.type === T && target.getMoveHitData(move).typeMod > 0`; a hit that lands
+    -- on a Substitute (`target.volatiles['substitute'] && !move.flags['bypasssub'] && !(move.infiltrates && this.gen >= 6)`) returns; then
+    -- `target.eatItem()` (the source of the eat is the event's target, the attacker) and, if it was eaten, `chainModify(0.5)`.
+    NResistBerry -> case (cMove c, resistBerryType (itemId dx (itemIx (cKey c)))) of
+      (Just mv, Just ty)
+        | typeIsNamed dx (mvType mv) ty, moveTypeMod dx mv m > 0
+        , not (isJust (monSubstituteHp m) && not (mrBypassSub (mvRule mv)) && not (mvInfiltrates mv)) -> do
+            ate <- eatItem dx holder False (Just (cTarget c)) (Just (cKey c))
+            if ate then chained (1, 2) else keep
+      _ -> keep
+    -- custapberry.onFractionalPriority(priority, pokemon, target, move) (priority -2): `move.category === 'Status' && pokemon.hasAbility('myceliummight')`
+    -- returns first (Mycelium Might is not on the whitelist); `priority <= 0 && (pokemon.hp <= pokemon.maxhp / 4 || (... Gluttony))`, then
+    -- `pokemon.eatItem()` and, if it was eaten, 0.1 (scaled: 1)
+    NCustapFractionalPriority -> case relay of
+      RInt p | p <= 0, monHp m * 4 <= monMaxHp m -> do
+        ate <- eatItem dx holder False (Just holder) (Just (cKey c))
+        if ate then returning (Replace (RInt 1)) else keep
+      _ -> keep
+    -- quickclaw.onFractionalPriority (priority -2): `priority <= 0 && this.randomChance(1, 5)` -> 0.1 (scaled: 1). The draw is made only when the
+    -- priority so far is 0 or less
+    NQuickClawFractionalPriority -> case relay of
+      RInt p | p <= 0 -> do
+        hit <- randomChance 1 5
+        if hit then returning (Replace (RInt 1)) else keep
+      _ -> keep
+    -- the fling volatile's onUpdate(pokemon) (data/moves.ts 5775-5782): `const item = pokemon.getItem(); pokemon.setItem(''); pokemon.lastItem = item.id;
+    -- pokemon.usedItemThisTurn = true; runEvent('AfterUseItem', pokemon, null, null, item); pokemon.removeVolatile('fling')`. setItem('') sets the
+    -- pending staleness and runs the item's End; it does nothing for a Pokemon with no HP or not in play.
+    NFlingUpdate -> do
+      let ix = monItem m
+      void (setItem dx holder noItem)
+      modify' (modifyMon holder (modTurn (\t -> t {mtLastItem = ix, mtUsedItemThisTurn = True})))
+      void (runEvent dx EvAfterUseItem holder Nothing Nothing (RText (itemId dx ix)))
+      modify' (modifyMon holder (removeVolatile (fromEnum CFling)))
+      keep
     -- slice 9c: the volatile moves' bodies, in 'runNative9c'
     _ -> runNative9c dx n c relay
   where
@@ -3104,6 +3248,8 @@ runNative dx n c relay = do
           OwnSlot sp | EffectKey _ ci <- cKey c -> void (removeSlotCondition dx sp ci)
           _ -> pure ()
       pure (Res Keep (cMod c))
+    -- the item of an item effect key
+    itemIx k = case k of EffectKey _ i -> i
     -- the edits the earlier handlers of this event made to the move ('RMoveEdits')
     edits = case relay of RMoveEdits es -> es; _ -> []
     -- slice 8a: `source && target === source` of the TryBoost handlers: a boost the holder causes itself (Guard Dog's, Weak Armor's)
@@ -3653,7 +3799,21 @@ battleHeal dx target source mv cause amount = do
 -- It also returns the move in use, which a body may change (Showdown's handlers mutate the ActiveMove): Parting Shot deletes its
 -- @selfSwitch@ (see 'NPartingShotHit').
 moveOwnHit :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m (HitResult, MoveData)
-moveOwnHit dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
+moveOwnHit dx user target mv
+  -- slice 9h. A flung berry's `move.onHit = function (foe) { if (this.singleEvent('Eat', item, source.itemState, foe, source, move)) {
+  -- this.runEvent('EatItem', foe, source, move, item); ...} if (item.onEat) foe.ateBerry = true; }` (data/moves.ts 5758-5766): the target eats the
+  -- berry the user threw (no UseItem, no TryEatItem, no staleness for a berry on the whitelist), whatever the user holds by now. It returns nothing.
+  | mvFlungItem mv >= 0 = do
+      let ix = mvFlungItem mv
+      ate <- relayTruthy <$> eatEvent dx (EffectKey EffItem ix) user target (Just user) mv
+      when ate (void (runEventEff dx moveCause EvEatItem target (Just user) (Just mv) (RText (itemId dx ix))))
+      modify' (modifyMon target (modTurn (\tn -> tn {mtAteBerry = True})))
+      pure (HitOk, mv)
+  | otherwise = moveOwnHitOwn dx user target mv
+
+-- | 'moveOwnHit' for a move whose own @onHit@ is a handler of the move.
+moveOwnHitOwn :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m (HitResult, MoveData)
+moveOwnHitOwn dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
   -- partingshot.onHit(target, source, move): `const success = this.boost({atk: -1, spa: -1}, target, source)`; `if (!success &&
   -- !target.hasAbility('mirrorarmor')) delete move.selfSwitch` (data/moves.ts 13179-13184). It returns nothing, so the hit did
   -- whatever the rest of runMoveEffects says ('HitOk').
@@ -3853,6 +4013,29 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
           when changed (modify' (\bb -> if monStatus (monOf bb target) == StatusSlp then cureStatus target bb else bb))
           pure (if changed then HitOk else HitFail)
         Nothing -> pure HitFail
+      -- slice 9h. bugbite.onHit(target, source, move) (data/moves.ts 1923-1934): `const item = target.getItem(); if (source.hp && item.isBerry &&
+      -- target.takeItem(source))`: `singleEvent('Eat', item, target.itemState, source, source, move)` (the user eats it: no UseItem or TryEatItem, so
+      -- Berserk's check and Heal Block's do not apply), `runEvent('EatItem', source, source, move, item)` (the leppaberry staleness is for a berry
+      -- that is not on the whitelist), then `if (item.onEat) source.ateBerry = true`. The Pokemon that ate the berry gets no lastItem. It returns nothing.
+      NBugBiteHit -> do
+        let ix = monItem t
+        when (monHp (monOf b user) > 0 && isBerryItem dx ix) $ do
+          taken <- takeItem dx target (Just user)
+          case taken of
+            Took _ -> do
+              void (eatEvent dx (EffectKey EffItem ix) target user (Just user) mv)
+              void (runEventEff dx moveCause EvEatItem user (Just user) (Just mv) (RText (itemId dx ix)))
+              modify' (modifyMon user (modTurn (\tn -> tn {mtAteBerry = True})))
+            _ -> pure ()
+        pure HitOk
+      -- recycle.onHit(pokemon, source, move) (data/moves.ts 14831-14842): `if (pokemon.item || !pokemon.lastItem) return false`; then `pokemon.lastItem
+      -- = ''` and `pokemon.setItem(item, source, move)` (which sets the pending staleness and runs the item's Start). It returns nothing.
+      NRecycleHit
+        | monItem t /= noItem || monLastItem t == noItem -> pure HitFail
+        | otherwise -> do
+            modify' (modifyMon target (modTurn (\tn -> tn {mtLastItem = noItem})))
+            void (setItem dx target (monLastItem t))
+            pure HitOk
       _ -> pure HitOk
   _ -> pure HitOk
   where
@@ -3877,6 +4060,84 @@ moveSecondaryHit dx user target mv = case moveSpec mv POwn EvSecondaryHit >>= hs
     raised <- gets (monStatsRaisedThisTurn . (`monOf` target))
     when raised (void (trySetStatusFx dx target Brn (Just user) moveCause))
   _ -> pure ()
+-- | @battle.singleEvent('Eat', item, state, target, source, move)@ of a berry that Bug Bite or Fling feeds to a Pokemon: the berry's own @onEat@, with the
+-- state of its former holder (@owner@) and the Pokemon that eats it (@eater@) as the event's target. The move is the source effect. True when the berry
+-- has no @onEat@ body (Showdown's @singleEvent@ gives the relay value back).
+eatEvent :: MonadChance m => Dex -> EffectKey -> Actor -> Actor -> Maybe Actor -> MoveData -> Eng m Relay
+eatEvent dx key owner eater source mv = case effectOf dx key >>= \cn -> condSpec cn POwn EvEat >>= hsBody of
+  Nothing -> pure RNone
+  Just body -> singleBodyFx dx EvEat body key (OwnMon owner) eater source (Just mv) moveCause RNone
+
+-- | @item.isBerry@ of the whitelist's items (data/items.ts): the berries that the engine supports. Bug Bite eats only these, and Fling feeds only these
+-- to its target.
+isBerryItem :: Dex -> Int -> Bool
+isBerryItem dx ix = ix /= noItem && any (\(n, k, _) -> n == itemId dx ix && k == FlingBerry) flingTable
+
+-- | The type each resist berry halves (data/items.ts: the type of its @onSourceModifyDamage@).
+resistBerryType :: T.Text -> Maybe T.Text
+resistBerryType n = lookup n
+  [ ("shucaberry", "Ground"), ("colburberry", "Dark"), ("tangaberry", "Bug"), ("chopleberry", "Fighting"), ("roseliberry", "Fairy") ]
+
+-- | What Fling does with an item (@item.fling@, data/items.ts and sim/dex-items.ts 146-150): a berry is eaten by the target, an item with a @status@ adds it as a
+-- secondary of the move, any other only has its power. The export (@data/gen9/items.json@) does not carry @fling@, so the table is written from the
+-- pinned Showdown for every item of the whitelist and every other item the engine accepts (the type items, Icy Rock); an item that is not in it
+-- cannot be flung (a property checks that every item the dex supports is in it).
+-- LATENT(9i): Mental Herb's @fling.effect@ (cures attract, taunt, encore, torment, disable and heal block, then ends) is not written; neither
+-- Mental Herb nor those volatiles exist yet. 9a's Light Ball (paralysis) and 9i's items are in the table already.
+data FlingKind = FlingBerry | FlingPlain | FlingStatus !StatusId
+  deriving (Eq, Show)
+
+flingTable :: [(T.Text, FlingKind, Int)]
+flingTable =
+  [ ("airballoon", FlingPlain, 10), ("assaultvest", FlingPlain, 80), ("blackbelt", FlingPlain, 30), ("blackglasses", FlingPlain, 30)
+  , ("blacksludge", FlingPlain, 30), ("boosterenergy", FlingPlain, 30), ("charcoal", FlingPlain, 30), ("chestoberry", FlingBerry, 10)
+  , ("choiceband", FlingPlain, 10), ("choicescarf", FlingPlain, 10), ("choicespecs", FlingPlain, 10), ("chopleberry", FlingBerry, 10)
+  , ("clearamulet", FlingPlain, 30), ("colburberry", FlingBerry, 10), ("cornerstonemask", FlingPlain, 60), ("covertcloak", FlingPlain, 30)
+  , ("custapberry", FlingBerry, 10), ("damprock", FlingPlain, 60), ("dragonfang", FlingPlain, 70), ("earthplate", FlingPlain, 90)
+  , ("ejectbutton", FlingPlain, 30), ("ejectpack", FlingPlain, 50), ("electricseed", FlingPlain, 10), ("expertbelt", FlingPlain, 10)
+  , ("fairyfeather", FlingPlain, 10), ("flameorb", FlingStatus Brn, 30), ("focussash", FlingPlain, 10), ("grassyseed", FlingPlain, 10)
+  , ("hardstone", FlingPlain, 100), ("heatrock", FlingPlain, 60), ("heavydutyboots", FlingPlain, 80), ("icyrock", FlingPlain, 40)
+  , ("keeberry", FlingBerry, 10), ("lansatberry", FlingBerry, 10), ("leftovers", FlingPlain, 10), ("lifeorb", FlingPlain, 30)
+  , ("lightball", FlingStatus Par, 30), ("lightclay", FlingPlain, 30), ("loadeddice", FlingPlain, 30), ("lumberry", FlingBerry, 10)
+  , ("magnet", FlingPlain, 30), ("mentalherb", FlingPlain, 10), ("metalcoat", FlingPlain, 30), ("metronome", FlingPlain, 30)
+  , ("miracleseed", FlingPlain, 30), ("mirrorherb", FlingPlain, 30), ("mistyseed", FlingPlain, 10), ("mysticwater", FlingPlain, 30)
+  , ("nevermeltice", FlingPlain, 30), ("poisonbarb", FlingStatus Psn, 70), ("powerherb", FlingPlain, 10), ("psychicseed", FlingPlain, 10)
+  , ("punchingglove", FlingPlain, 30), ("quickclaw", FlingPlain, 80), ("redcard", FlingPlain, 10), ("rockyhelmet", FlingPlain, 60)
+  , ("roseliberry", FlingBerry, 10), ("salacberry", FlingBerry, 10), ("scopelens", FlingPlain, 30), ("sharpbeak", FlingPlain, 50)
+  , ("shucaberry", FlingBerry, 10), ("silkscarf", FlingPlain, 10), ("silverpowder", FlingPlain, 10), ("sitrusberry", FlingBerry, 10)
+  , ("smoothrock", FlingPlain, 10), ("softsand", FlingPlain, 10), ("souldew", FlingPlain, 30), ("spelltag", FlingPlain, 30), ("splashplate", FlingPlain, 90)
+  , ("stickybarb", FlingPlain, 80), ("tangaberry", FlingBerry, 10), ("terrainextender", FlingPlain, 60), ("throatspray", FlingPlain, 30)
+  , ("toxicorb", FlingStatus Tox, 30), ("twistedspoon", FlingPlain, 30), ("weaknesspolicy", FlingPlain, 80), ("wellspringmask", FlingPlain, 60)
+  , ("widelens", FlingPlain, 10), ("wiseglasses", FlingPlain, 10)
+  ]
+
+-- | The ids of the items 'flingTable' knows.
+flingTableIds :: [T.Text]
+flingTableIds = [n | (n, _, _) <- flingTable]
+
+-- | @fling.onPrepareHit(target, source, move)@ (data/moves.ts 5738-5773), the part of @trySpreadMoveHit@ that follows the move's @onTry@ and is run by
+-- 'Engine.Turn.useMoveWith' before the hit steps. @source.ignoringItem(true)@ needs Klutz, Embargo or Magic Room (none is supported). The item's own
+-- @TakeItem@ (`singleEvent('TakeItem', item, source.itemState, source, source, move, item)`, which a Paradox holder's Booster Energy or a mask refuses)
+-- and its @fling@ data must exist, else the move fails (@false@: 'Nothing'). Then `move.basePower = item.fling.basePower`; a berry sets
+-- `move.onHit` (a per-use 'mvFlungItem' and an own-hit effect: 'moveOwnHit'), an item with a @status@ pushes a secondary with that status (no chance:
+-- it still draws @random(100)@ and always applies); and `source.addVolatile('fling')`, whose @onUpdate@ takes the item at the next @Update@ (the
+-- hit loop's), after the hit.
+-- The move in use is returned changed.
+flingPrepare :: MonadChance m => Dex -> Actor -> MoveData -> Eng m (Maybe MoveData)
+flingPrepare dx user mv = do
+  b <- get
+  let ix = monItem (monOf b user)
+  okTake <- if ix == noItem then pure True else itemTakeEvent dx user user user ix (Just mv)
+  case [(k, bp) | okTake, (n, k, bp) <- flingTable, ix /= noItem, n == itemId dx ix] of
+    ((kind, bp) : _) -> do
+      void (addVolatile dx user CFling)
+      let rule = mvRule mv
+          rule' = case kind of
+            FlingBerry -> rule {mrOnHit = [EOwnHit]}
+            FlingStatus st -> rule {mrSecondaries = mrSecondaries rule ++ [Secondary 100 [EStatus st] []]}
+            FlingPlain -> rule
+      pure (Just mv {mvPower = bp, mvRule = rule', mvFlungItem = if kind == FlingBerry then ix else -1})
+    [] -> pure Nothing
 
 -- | The entry hazards that Defog, Tidy Up and Rapid Spin remove (`removeAll`, in Showdown's order). G-Max Steelsurge, their
 -- last, is not a condition here.

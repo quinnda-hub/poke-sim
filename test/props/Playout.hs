@@ -24,6 +24,10 @@ module Playout
   , genOneOffTeams
   , genOneOffTeamsWith
   , oneOffMoves
+  -- slice 9h
+  , genBerryTeams
+  , berryItems
+  , resistBerryItems
   , playChecked
   , Seen (..)
   , advanceWhile
@@ -439,6 +443,49 @@ genSlotTeams dx = (,) <$> genTeam <*> genTeam
       tera <- Gen.element teraTypes
       pure (object ["species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it])
 
+-- | slice 9h: the berries and Quick Claw of the phase, as the engine accepts them.
+berryItems :: Dex -> [T.Text]
+berryItems dx = [i | i <- ["sitrusberry", "lumberry", "chestoberry", "custapberry", "keeberry", "lansatberry", "salacberry", "quickclaw"] ++ resistBerryItems dx, i `elem` supportedItems dx]
+
+-- | slice 9h: the resist berries.
+resistBerryItems :: Dex -> [T.Text]
+resistBerryItems dx = [i | i <- ["shucaberry", "colburberry", "tangaberry", "chopleberry", "roseliberry"], i `elem` supportedItems dx]
+
+-- | slice 9h: teams of one to three Pokemon, mostly level 100, with a berry or Quick Claw on most sets and the moves that meet them (Bug Bite, Fling,
+-- Recycle, the item moves, Substitute, status moves, strong hits of the types the resist berries halve and multi-hit moves) and the abilities that
+-- act on an eaten or removed item (Unburden, Berserk, Magician, Pickpocket, Synchronize, Sturdy). The events of berries (a pinch at a quarter of the HP,
+-- a super effective hit, a status) are rare in uniform random play.
+genBerryTeams :: Dex -> Gen (Team, Team)
+genBerryTeams dx = (,) <$> genTeam <*> genTeam
+  where
+    moves = supportedMoves dx
+    items = supportedItems dx
+    abilities = supportedAbilities dx
+    kit = [ m | m <- [ "bugbite", "bugbite", "fling", "fling", "recycle", "recycle", "knockoff", "thief", "trick", "switcheroo", "substitute", "toxic", "willowisp", "thunderwave"
+                     , "toxicspikes", "earthquake", "closecombat", "darkpulse", "bugbuzz", "moonblast", "drainpunch", "bulletseed", "doublehit", "poltergeist", "recover", "uturn"
+                     , "swordsdance", "stealthrock", "tackle", "bodyslam", "flamethrower" ], m `elem` moves ]
+    abilityKit = [a | a <- ["unburden", "berserk", "magician", "pickpocket", "synchronize", "sturdy", "moldbreaker"], a `elem` abilities]
+    flingItems = [i | i <- ["flameorb", "toxicorb", "rockyhelmet", "leftovers", "lifeorb", "choiceband", "redcard", "ejectbutton"], i `elem` items]
+    natures = M.keys (dxNatureIx dx)
+    teraTypes = [t | t <- V.toList (dxTypeNames dx), t `notElem` ["Stellar", "???"]]
+    genTeam = do
+      n <- Gen.int (Range.linear 1 3)
+      sets <- Gen.list (Range.singleton n) genSet
+      either (\e -> error ("genBerryTeams: parseTeam rejected a generated team: " ++ e)) pure (parseTeam dx (Array (V.fromList sets)))
+    genSet = do
+      sp <- Gen.element (supportedSpecies dx)
+      ms <- nub <$> Gen.list (Range.linear 1 4) (Gen.frequency [(5, Gen.element kit), (2, Gen.element moves)])
+      nat <- Gen.element natures
+      lvl <- Gen.frequency [(3, pure 100), (1, Gen.int (Range.linear 1 100))]
+      evs <- Gen.list (Range.singleton 6) (Gen.int (Range.linear 0 252))
+      ab <- Gen.frequency ([(2, Gen.element abilityKit) | not (null abilityKit)] ++ [(3, Gen.element abilities)])
+      it <- Gen.frequency ([(8, Gen.element (berryItems dx)) | not (null (berryItems dx))] ++ [(2, Gen.element flingItems) | not (null flingItems)] ++ [(1, Gen.element items)])
+      tera <- Gen.frequency [(3, Gen.element teraTypes), (1, pure "Stellar")]
+      pure (object
+        [ "species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it
+        , "evs" .= object [K.fromText k .= v | (k, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] evs]
+        ])
+
 -- | slice 7e: a Pokemon with a choicelock volatile and a Choice item (Showdown: the lock is live; a lock with no Choice item is stale and is
 -- dropped by the next BeforeMove or DisableMove event).
 choiceLocked :: Dex -> Mon -> Bool
@@ -685,6 +732,19 @@ data Seen = Seen
   -- ^ a Pokemon of the active slot that used Belly Drum or Clangorous Soul in the step
   , seenCrashMove :: !Int
   -- ^ a Pokemon of the active slot that used High Jump Kick, Supercell Slam or Steel Beam in the step
+  -- slice 9h
+  , seenEaten :: !Int
+  -- ^ a Pokemon that held a berry before the step and none after, with that berry as its @lastItem@ and @ateBerry@ set
+  , seenResistEaten :: !Int
+  -- ^ the same for a resist berry
+  , seenCustapEaten :: !Int
+  -- ^ the same for Custap Berry
+  , seenRecycled :: !Int
+  -- ^ a Pokemon with no item and a @lastItem@ before the step that holds that item after it, with no @lastItem@
+  , seenFedBerry :: !Int
+  -- ^ a Pokemon with no berry before the step whose @ateBerry@ rose (Bug Bite's user, or a target that a flung berry was thrown at)
+  , seenFlung :: !Int
+  -- ^ a Pokemon that knows Fling and held an item before the step, with none after it and that item as its @lastItem@
   }
   deriving (Eq, Show)
 
@@ -773,6 +833,13 @@ instance Semigroup Seen where
       , seenHammerOff = f seenHammerOff
       , seenSelfCost = f seenSelfCost
       , seenCrashMove = f seenCrashMove
+      -- slice 9h
+      , seenEaten = f seenEaten
+      , seenResistEaten = f seenResistEaten
+      , seenCustapEaten = f seenCustapEaten
+      , seenRecycled = f seenRecycled
+      , seenFedBerry = f seenFedBerry
+      , seenFlung = f seenFlung
       }
     where
       f g = g x + g y
@@ -861,6 +928,13 @@ instance Monoid Seen where
       , seenHammerOff = 0
       , seenSelfCost = 0
       , seenCrashMove = 0
+      -- slice 9h
+      , seenEaten = 0
+      , seenResistEaten = 0
+      , seenCustapEaten = 0
+      , seenRecycled = 0
+      , seenFedBerry = 0
+      , seenFlung = 0
       }
 
 -- | Play with random legal choices, checking every state on the way, until the battle ends (or the cap).
@@ -953,7 +1027,7 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
 
 -- | The rest of 'checkStep'.
 checkStep9 :: Dex -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
-checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c <> seen9f <> seen9g) <$>) $ pressureOk >> boomOk >> sleepOk9b >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
+checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c <> seen9f <> seen9g <> seen9h) <$>) $ pressureOk >> boomOk >> sleepOk9b >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
   where
     -- slice 9e. Slot conditions across a step (side.slotConditions[0], collected through the Pokemon in the slot, battle.ts 1152-1168). A Healing Wish or
     -- Lunar Dance goes only where a Pokemon switches in (its onSwitchIn runs its onSwap), so the Pokemon in the slot is another one after the step, unless a
@@ -1109,6 +1183,20 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
       }
     heldAfter c = length [() | p <- [P1, P2], sHasActive (sideOf p b'), hasVolatile c (activeMon p b')]
     hasVolatile c m = any (\(Volatile i _) -> i == fromEnum c) (SV.toList (monVolatiles m))
+    -- slice 9h: what the step did with berries, from the Pokemon of both sides before and after it ('Seen')
+    allPairs = [(m0, m1) | p <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b')))]
+    itemId' m = if monItem m == noItem then "" else itemId dx (monItem m)
+    isResist m = itemId' m `elem` resistBerryItems dx
+    isBerry m = itemId' m `elem` filter (/= "quickclaw") (berryItems dx)
+    ateIt m0 m1 = monItem m0 /= noItem && monItem m1 == noItem && monLastItem m1 == monItem m0 && monAteBerry m1
+    seen9h = mempty
+      { seenEaten = length [() | (m0, m1) <- allPairs, isBerry m0, ateIt m0 m1]
+      , seenResistEaten = length [() | (m0, m1) <- allPairs, isResist m0, ateIt m0 m1]
+      , seenCustapEaten = length [() | (m0, m1) <- allPairs, itemId' m0 == "custapberry", ateIt m0 m1]
+      , seenRecycled = length [() | (m0, m1) <- allPairs, monItem m0 == noItem, monLastItem m0 /= noItem, monItem m1 == monLastItem m0, monLastItem m1 == noItem]
+      , seenFedBerry = length [() | (m0, m1) <- allPairs, not (isBerry m0), not (monAteBerry m0), monAteBerry m1]
+      , seenFlung = length [() | (m0, m1) <- allPairs, "fling" `elem` knownMoves m0, monItem m0 /= noItem, monItem m1 == noItem, monLastItem m1 == monItem m0]
+      }
     -- slice 7c: the step ended at a move request with an active Pokemon that has the volatile
     volatileAtRequest c = case request b' of
       Awaiting MoveRequest _ _ | or [fromEnum c `elem` [i | Volatile i _ <- SV.toList (monVolatiles (monOf b' (activeActor p b')))] | p <- [P1, P2], sHasActive (sideOf p b')] -> 1
@@ -1147,7 +1235,8 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     itemIs name m = monItem m /= noItem && itemId dx (monItem m) == name
     knownMoves m = [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m)]
     inPlay = [monOf b (activeActor p b) | p <- [P1, P2], sHasActive (sideOf p b)]
-    removers = ["knockoff", "thief", "trick", "switcheroo"]
+    -- (slice 9h: Fling takes the user's own item: its volatile removes it at the Update after the hit, data/moves.ts 5774-5782)
+    removers = ["knockoff", "thief", "trick", "switcheroo", "fling"]
     -- (slice 8d: Magician and Pickpocket take an item too, but only a holder that was in play during the step: active at its start or at its
     -- end, which includes one that came in during it (a pivot's replacement or a drag). A Pokemon that came in and left again inside one step
     -- cannot be told from the two states, but a switch-in during a step ends it at the next request, and a drag leaves the dragged one in play.)
@@ -1220,7 +1309,10 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     itemsNeverCreated = mapM_ itemOk [(p, i) | p <- [P1, P2], i <- [0 .. SV.length (sMons (side' p)) - 1]]
     itemOk (p, i) = case (sMons (side0 p) SV.!? i, sMons (side' p) SV.!? i) of
       (Just m0, Just m1)
-        | monItem m1 /= noItem && monItem m1 /= monItem m0 && monItem m1 `notElem` [monItem x | x <- SV.toList (sMons (side0 (otherP p)))] ->
+        -- (slice 9h: Recycle puts back the item the Pokemon last used, data/moves.ts 14831-14842: 'monLastItem' of the state before the step)
+        | monItem m1 /= noItem && monItem m1 /= monItem m0 && monItem m1 /= monLastItem m0 && monItem m1 `notElem` [monItem x | x <- SV.toList (sMons (side0 (otherP p)))]
+          -- (and Recycle on the other side first, then a Thief, Magician, Pickpocket or Trick takes the restored item in the same step)
+          && monItem m1 `notElem` [monLastItem x | x <- SV.toList (sMons (side0 (otherP p)))] ->
             Left (show p ++ " member " ++ show i ++ " holds " ++ show (itemId dx (monItem m1)) ++ " after a step in which neither it nor the other side had it")
       _ -> Right ()
     -- slice 8f: Neutralizing Gas suppresses Regenerator and Natural Cure (their SwitchOut handlers are skipped for an ignored ability), so
@@ -1561,7 +1653,9 @@ checkBattle dx b = do
           trappedExpected = hardLocked m || (not ghostM && (fairyUp || partialUp))
       if moveRequest && inPlay && monTrapped m /= trappedExpected then bad ("trapped " ++ show (monTrapped m) ++ " at a move request, but the lock and the traps in play give " ++ show trappedExpected) else Right ()
       -- (slice 9c: Skill Swap makes its foe-side target externally stale (`volatileStaleness`), until it leaves the field)
-      if monStaleness m /= StaleNone || (monVolatileStaleness m && not (monActive m && not (monFainted m))) || monPendingStaleness m == StaleExternal then bad "a stale Pokemon" else Right ()
+      -- (slice 9h: the eat path promotes a pending internal staleness for a restorative berry (Sitrus Berry), so an internally stale Pokemon has eaten one;
+      -- nothing makes a Pokemon externally stale before Skill Swap and Worry Seed (9c), or a Leppa Berry that is not on the whitelist)
+      if monStaleness m == StaleExternal || (monStaleness m /= StaleNone && not (monAteBerry m)) || (monVolatileStaleness m && not (monActive m && not (monFainted m))) || monPendingStaleness m == StaleExternal then bad "a stale Pokemon" else Right ()
       if monActiveMoveActions m < 0 then bad "a negative activeMoveActions" else Right ()
       -- slice 9b: sleep. Its status state holds the counter (esA, `time`) and the start time (esB, `startTime`): a sleeper has 1 <= time <= startTime
       -- <= 4 (the start is random(2, 5) or Rest's fixed time, and a counter that reaches 0 wakes the Pokemon before it moves); a Pokemon with a
@@ -1688,6 +1782,20 @@ checkBattle dx b = do
       -- slice 8d: Berserk's checkedBerserk (the ability state's esA) is a flag: -1 before its first Damage or AfterMoveSecondary event, then 0 or 1
       if abilityId dx (monAbility m) == "berserk" && esA (monAbilityState m) `notElem` [-1, 0, 1]
         then bad ("Berserk's checkedBerserk is " ++ show (esA (monAbilityState m))) else Right ()
+      -- slice 9h. A berry whose trigger holds is eaten by the Update that follows every change, so an active Pokemon with HP that holds one at a decision point
+      -- is not at its trigger: Sitrus Berry at half HP or less (but for a Berserk holder, whose onTryEatItem refuses it after a single-hit move until the
+      -- next Update, abilities.ts 421-429, and one under Neutralizing Gas, which the test does not tell apart), Lansat and Salac Berry at a quarter, Lum
+      -- Berry with a status, Chesto Berry asleep. (A Custap Berry and a resist berry have no Update trigger.)
+      -- Only at a move request: a switch request that ends an action (a faint, a pivot) leaves the Update that would eat for the action after the switch-in
+      -- (battle.ts 2913-2975: `return true` after makeRequest('switch') comes before it), as the engine's afterAction does.
+      let held n = monItem m /= noItem && itemId dx (monItem m) == n
+          inPlayReq = moveRequest && monActive m && monHp m > 0 && not (monFainted m)
+          berserker = abilityId dx (monAbility m) == "berserk"
+      if inPlayReq && ((held "sitrusberry" && monHp m * 2 <= monMaxHp m && not berserker)
+                      || ((held "lansatberry" || held "salacberry") && monHp m * 4 <= monMaxHp m)
+                      || (held "lumberry" && monStatus m /= StatusNone)
+                      || (held "chestoberry" && monStatus m == StatusSlp))
+        then bad ("holds " ++ show (itemId dx (monItem m)) ++ " at a decision point at " ++ show (monHp m) ++ "/" ++ show (monMaxHp m) ++ " HP with status " ++ show (monStatus m)) else Right ()
       if monStatus m == StatusTox && (stage < 0 || stage > 15) then bad ("badly poisoned with stage " ++ show stage) else Right ()
       if monStatus m /= StatusTox && stage /= -1 && not sleepState && not (monFainted m && stage >= 0 && stage <= 15)
         then bad ("stage " ++ show stage ++ " with status " ++ show (monStatus m) ++ " on a live Pokemon") else Right ()

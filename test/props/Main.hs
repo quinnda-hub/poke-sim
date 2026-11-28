@@ -38,11 +38,12 @@ import System.Random.SplitMix (mkSMGen)
 import Engine
 import Engine.Chance (runSample, speedSortWith)
 import Engine.Dex (Condition (..), Dex (..), EvMask (..), MoveData (..), SpeciesData (..), abilityId, evBit, evMaskHas, moveSpec, prefixMask, dexCondLookup, itemId, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
-import Engine.Dispatch (HitResult (..), addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry)
+import Engine.Dispatch (HitResult (..), addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry, eatItem, flingTableIds)
+import Engine.Queue (resolveAction)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
 import Engine.Damage (hasAbility, hasTypeNamed, ignoringAbility, isGrounded, isImmune, moveTypeMod, typeIsNamed)
-import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condName, parseHandlerName, pendingCondIds, lockVolatiles)
+import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condName, parseHandlerName, pendingCondIds, lockVolatiles, priorityScale)
 import Engine.Format (trunc, truncBits)
 import Engine.Rule (BoostStat (..), DamageKind (..), MoveRule (..), RuleTarget (..), executable, moveRule)
 import Engine.State
@@ -92,7 +93,9 @@ main = do
             , ("random playouts over the callback teams", callbackPlayouts dex) {- slice 9f -}
             , ("Endeavor, Counter and Mirror Coat", callbackMoves dex) {- slice 9f -}
             -- slice 9g
-            , ("random playouts over the one-off teams", oneOffPlayouts dex), ("Belly Drum and Clangorous Soul", selfCostMoves dex) ] ]
+            , ("random playouts over the one-off teams", oneOffPlayouts dex), ("Belly Drum and Clangorous Soul", selfCostMoves dex)
+            -- slice 9h
+            , ("random playouts over the berry teams", berryPlayouts dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $
@@ -212,6 +215,17 @@ main = do
             stat (oneOffPlayouts dex))
         , ("Belly Drum and Clangorous Soul: a use costs floor(maxhp / 2) or floor(maxhp * 33 / 100) and raises the stages, or, where Showdown's checks fail, changes nothing",
             stat (selfCostMoves dex))
+        -- slice 9h
+        , ("random playouts over small teams heavy in berries, Quick Claw, Bug Bite, Fling and Recycle keep the invariants (no berry's trigger holds at a decision point, no fling volatile survives one), and reach what the berries do",
+            stat (berryPlayouts dex))
+        , ("eatItem: a berry that is eaten leaves no item and its state, becomes lastItem, sets usedItemThisTurn and ateBerry, does what its onEat does and draws nothing; one that is refused changes nothing",
+            withTests (fromIntegral n) (eatPath dex))
+        , ("Recycle restores exactly lastItem to a Pokemon with no item, and fails otherwise; Bug Bite takes a berry from its target and gives it to the user to eat, and does nothing to another item",
+            withTests (fromIntegral n) (recycleAndBugBite dex))
+        , ("FractionalPriority: Quick Claw draws once for a queued move and adds 0.1, Custap Berry is eaten at a quarter of the HP or less for 0.1 and draws nothing, every other holder gets 0",
+            withTests (fromIntegral n) (fractionalPriority dex))
+        , ("every item the dex accepts is in Fling's table",
+            withTests 1 (flingCovers dex))
         ] ++ allCases
     , checkSequential $ Group "arithmetic (against JavaScript semantics)"
         [ ("roundDiv is Math.round(n / d)", withTests (fromIntegral n) propRoundDiv)
@@ -1541,7 +1555,7 @@ punchMoves dex = property $ do
       target = activeActor (other who) b0
       ix = fromMaybe (-1) (M.lookup name (dxMoveIx dex))
       mv = dxMoves dex V.! ix
-      act k a arg = Action {acKind = k, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just a, acArg = arg, acPranksterBoosted = False}
+      act k a arg = Action {acKind = k, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just a, acArg = arg, acPranksterBoosted = False, acFractional = 0}
       nMoves = SV.length (monMoves (monOf b0 target))
   case request b0 of
     Finished _ -> success
@@ -1871,6 +1885,194 @@ shellArmor dex = property $ do
       if aliveShell && alivePlain then drawsShell === drawsPlain else success
       assert (lossShell <= lossPlain)
       cover 15 "the critical hit would have changed the damage" (lossShell < lossPlain)
+
+-- ---------------------------------------------------------------------------
+-- slice 9h: berries and eating
+
+-- | The battle is at a decision point (not over).
+awaiting :: Battle -> Bool
+awaiting b = case request b of Awaiting {} -> True; _ -> False
+
+-- | 'playouts' over 'genBerryTeams': the invariants of 'checkBattle' (a berry's trigger never holds at a decision point; no fling volatile survives one;
+-- a Pokemon with no item has no item state) and 'checkStep' (no step creates an item but Recycle; an item-removing move exempts the Eject Button checks) at
+-- every state and step. The covers keep the generator reaching the events: a berry eaten, a resist berry or Custap Berry eaten, Recycle putting an item
+-- back, a berry fed to a Pokemon by Bug Bite or Fling, an item flung.
+berryPlayouts :: Dex -> Property
+berryPlayouts dex = property $ do
+  (t1, t2) <- forAll (genBerryTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playChecked dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      cover 12 "a berry was eaten" (seenEaten seen > 0)
+      cover 0.5 "a resist berry was eaten" (seenResistEaten seen > 0)
+      cover 1 "a Custap Berry was eaten" (seenCustapEaten seen > 0)
+      cover 0.6 "Recycle put an item back" (seenRecycled seen > 0)
+      cover 3 "a berry was fed to a Pokemon (Bug Bite or Fling)" (seenFedBerry seen > 0)
+      cover 6 "a Pokemon flung its item" (seenFlung seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | @pokemon.eatItem@ (pokemon.ts 1790-1831) on an active Pokemon holding a berry of the phase, with a random HP, status, ability, pending staleness and
+-- Berserk state. A refused eat (Berserk's @onTryEatItem@ after a single-hit move, for Sitrus Berry only) changes nothing. An eat leaves the Pokemon
+-- with no item and no item state, the berry as @lastItem@, @usedItemThisTurn@ and @ateBerry@ set, a pending staleness promoted for a restorative berry
+-- and left alone for any other, and draws nothing. Its effect: Sitrus Berry heals a quarter (at least 1) up to the maximum, Lum Berry cures the status,
+-- Lansat Berry adds focusenergy, Kee and Salac Berry raise Defense and Speed (for a holder with no stage-changing ability), Unburden holds its volatile.
+eatPath :: Dex -> Property
+eatPath dex = property $ do
+  b0 <- someBattle dex
+  who <- forAll Gen.enumBounded
+  berry <- forAll (Gen.frequency [(3, pure "sitrusberry"), (5, Gen.element (filter (/= "quickclaw") (berryItems dex)))])
+  ab <- forAll (Gen.frequency [(3, pure "berserk"), (2, pure "unburden"), (1, pure "noability"), (1, pure "levitate"), (1, pure "sturdy")])
+  hpPct <- forAll (Gen.frequency [(1, Gen.int (Range.linear 1 25)), (1, Gen.int (Range.linear 26 100))])
+  status <- forAll (Gen.element [StatusNone, StatusBrn, StatusPar, StatusPsn])
+  pending <- forAll (Gen.element [StaleNone, StaleInternal, StaleExternal])
+  stale <- forAll (Gen.element [StaleNone, StaleInternal, StaleExternal])
+  berserkFlag <- forAll (Gen.element [-1, 0, 0, 1])
+  force <- forAll (Gen.frequency [(1, pure True), (4, pure False)])
+  let a = activeActor who b0
+      itemIx = fromMaybe (-1) (M.lookup berry (dxItemIx dex))
+      prepare x = (withAbility dex ab x)
+        { monHp = max 1 (monMaxHp x * hpPct `quot` 100), monItem = itemIx, monItemState = noEffectState, monStatus = status, monStatusState = noEffectState
+        , monAbilityState = noEffectState {esA = berserkFlag}, monBoosts = noBoosts }
+      b = modifyMon a (modTurn (\t -> t {mtPendingStaleness = pending, mtStaleness = stale}) . prepare) b0
+      m = monOf b a
+      ok0 = awaiting b0 && monActive m && not (monFainted m) && monHp m > 0
+      refused = not force && berry == "sitrusberry" && ab == "berserk" && berserkFlag == 0 && hasAbility dex b a "berserk"
+      ((ate, b'), draws) = runCounter (runStateT (eatItem dex a force (Just a) Nothing) b)
+      m' = monOf b' a
+      restorative = berry == "sitrusberry"
+      stages = ab `elem` ["unburden", "berserk", "noability", "levitate", "sturdy"]
+  if not ok0 then success else do
+    draws === 0
+    ate === not refused
+    if not ate then b' === b else do
+      monItem m' === noItem
+      monItemState m' === noEffectState
+      monLastItem m' === itemIx
+      assert (monUsedItemThisTurn m')
+      assert (monAteBerry m')
+      -- (pokemon.ts 1810-1820)
+      if restorative
+        then do
+          monPendingStaleness m' === StaleNone
+          monStaleness m' === (case pending of
+            StaleInternal -> if stale == StaleExternal then StaleExternal else StaleInternal
+            StaleExternal -> StaleExternal
+            StaleNone -> stale)
+        else do
+          monPendingStaleness m' === pending
+          monStaleness m' === stale
+      if berry == "sitrusberry"
+        then monHp m' === min (monMaxHp m) (monHp m + max 1 (monMaxHp m `quot` 4))
+        else monHp m' === monHp m
+      if berry == "lumberry" then monStatus m' === StatusNone else if berry == "chestoberry" then monStatus m' === status else success
+      if berry == "keeberry" && stages then bsDef (monBoosts m') === 1 else success
+      if berry == "salacberry" && stages then bsSpe (monBoosts m') === 1 else success
+      if berry == "lansatberry" then assert (any (\(Volatile i _) -> i == fromEnum CFocusEnergy) (SV.toList (monVolatiles m'))) else success
+      if ab == "unburden" && hasAbility dex b a "unburden"
+        then assert (any (\(Volatile i _) -> i == fromEnum CUnburden) (SV.toList (monVolatiles m')))
+        else success
+    cover 10 "a berry was eaten" ate
+    cover 1.5 "an eat was refused" (not ate)
+    cover 3 "a restorative berry promoted a pending staleness" (ate && restorative && pending /= StaleNone)
+
+-- | Recycle's and Bug Bite's @onHit@ (data/moves.ts 14831-14842, 1923-1934). Recycle on a Pokemon with no item and a @lastItem@ sets the item to it
+-- and clears @lastItem@ (items whose own @Start@ uses them up are left out: the seeds and Booster Energy); with an item or no @lastItem@ it fails and
+-- changes nothing. Bug Bite against a berry takes it from the target (no @lastItem@ for either), leaves the user's item alone, sets its @ateBerry@
+-- and runs the berry's @onEat@ on the user; against anything else it changes nothing. Neither draws.
+recycleAndBugBite :: Dex -> Property
+recycleAndBugBite dex = property $ do
+  b0 <- someBattle dex
+  who <- forAll Gen.enumBounded
+  let user = activeActor who b0
+      target = activeActor (other who) b0
+      startItems = ["boosterenergy", "electricseed", "grassyseed", "mistyseed", "psychicseed"]
+      plainItems = [i | i <- supportedItems dex, i `notElem` startItems]
+      ixOf name = fromMaybe (-1) (M.lookup name (dxItemIx dex))
+      moveNamed name = dxMoves dex V.! fromMaybe 0 (M.lookup name (dxMoveIx dex))
+      pickItem = Gen.frequency [(1, pure ""), (4, Gen.element plainItems), (4, Gen.element (filter (/= "quickclaw") (berryItems dex)))]
+      pickHeld = Gen.frequency [(3, pure ""), (3, Gen.element plainItems), (3, Gen.element (filter (/= "quickclaw") (berryItems dex)))]
+  (uItem, uLast, tItem) <- forAll ((,,) <$> pickHeld <*> Gen.filter (not . T.null) pickItem <*> pickItem)
+  let setup a it lastIt = modifyMon a (\m -> m {monItem = if T.null it then noItem else ixOf it, monItemState = noEffectState, monHp = max 1 (monHp m)} )
+        . modifyMon a (modTurn (\t -> t {mtLastItem = if T.null lastIt then noItem else ixOf lastIt}))
+      b = setup target tItem "" (setup user uItem uLast b0)
+      um = monOf b user
+      ready = awaiting b0 && monActive um && monActive (monOf b target) && monHp um > 0 && monHp (monOf b target) > 0
+  if not ready then success else do
+    -- Recycle, on the user
+    let recycle = moveNamed "recycle"
+        (((res, bR), dR)) = runCounter (runStateT (moveOwnHit dex user user recycle) b)
+        canRecycle = monItem um == noItem && monLastItem um /= noItem
+    dR === 0
+    if canRecycle
+      then do
+        fst res === HitOk
+        monItem (monOf bR user) === monLastItem um
+        monLastItem (monOf bR user) === noItem
+      else do
+        fst res === HitFail
+        bR === b
+    -- Bug Bite, from the user at the target
+    let bite = moveNamed "bugbite"
+        (((_, bB), dB)) = runCounter (runStateT (moveOwnHit dex user target bite) b)
+        tm = monOf b target
+        berries = [ixOf i | i <- filter (/= "quickclaw") (berryItems dex)]
+        takes = monItem tm `elem` berries
+    dB === 0
+    if takes
+      then do
+        monItem (monOf bB target) === noItem
+        monLastItem (monOf bB target) === monLastItem tm
+        assert (monAteBerry (monOf bB user))
+      else bB === b
+    cover 6 "Recycle restored an item" canRecycle
+    cover 10 "Recycle failed" (not canRecycle)
+    cover 10 "Bug Bite ate a berry" takes
+    cover 10 "Bug Bite found no berry" (not takes)
+
+-- | @queue.resolveAction@'s @FractionalPriority@ (battle-queue.ts 249) for a @move@ action of an active Pokemon: Quick Claw draws once (@randomChance(1, 5)@)
+-- and its fraction is 0 or 0.1 ('acFractional' 0 or 1); Custap Berry at a quarter of the HP or less is eaten, with no draw, for 0.1, and above it
+-- changes nothing; any other item (or none) draws nothing and adds nothing. The action's priority is its move's integer priority times 10 plus the
+-- fraction, so it is a multiple of 10 only without one.
+fractionalPriority :: Dex -> Property
+fractionalPriority dex = property $ do
+  b0 <- someBattle dex
+  who <- forAll Gen.enumBounded
+  item <- forAll (Gen.frequency [(3, pure "quickclaw"), (3, pure "custapberry"), (2, Gen.element (supportedItems dex)), (1, pure "")])
+  hpPct <- forAll (Gen.frequency [(1, Gen.int (Range.linear 1 25)), (1, Gen.int (Range.linear 26 100))])
+  let a = activeActor who b0
+      nMoves = SV.length (monMoves (monOf b0 a))
+  slot <- forAll (Gen.int (Range.linear (-2) (nMoves - 1)))
+  let itemIx = if T.null item then noItem else fromMaybe (-1) (M.lookup item (dxItemIx dex))
+      b = modifyMon a (\x -> x {monItem = itemIx, monItemState = noEffectState, monHp = max 1 (monMaxHp x * hpPct `quot` 100), monAbility = abilityIx dex "noability", monBaseAbility = abilityIx dex "noability"}) b0
+      m = monOf b a
+      ac = Action {acKind = KMove, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just a, acArg = slot, acPranksterBoosted = False, acFractional = 0}
+      (((ac', b'), draws)) = runCounter (runStateT (resolveAction dex ac) b)
+      custapEats = item == "custapberry" && monHp m * 4 <= monMaxHp m
+      ready = awaiting b0 && monActive m && not (monFainted m) && monHp m > 0
+  if not ready then success else do
+    assert (acFractional ac' `elem` [0, 1])
+    (acPriority ac' - acFractional ac') `mod` priorityScale === 0
+    case item of
+      "quickclaw" -> draws === 1 >> b' === b
+      "custapberry" -> do
+        draws === 0
+        acFractional ac' === fromEnum custapEats
+        if custapEats then monItem (monOf b' a) === noItem >> monLastItem (monOf b' a) === itemIx else b' === b
+      _ -> draws === 0 >> acFractional ac' === 0 >> b' === b
+    -- (the counting monad draws 0 for every roll, so Quick Claw's chance always passes here: the draw count is what is checked)
+    cover 4 "Quick Claw held" (item == "quickclaw")
+    cover 4 "Custap Berry was eaten" custapEats
+    cover 1.5 "Custap Berry was held above a quarter" (item == "custapberry" && not custapEats)
+
+-- | Fling can only throw an item whose data it knows ('Engine.Dispatch.flingTable'): the table covers every item the dex accepts.
+flingCovers :: Dex -> Property
+flingCovers dex = property $ do
+  let missing = [i | i <- supportedItems dex, i /= "", i `notElem` flingTableIds]
+  footnote ("items with no Fling data: " ++ show missing)
+  missing === []
 
 -- ---------------------------------------------------------------------------
 -- slice 9a

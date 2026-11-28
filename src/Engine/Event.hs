@@ -270,6 +270,20 @@ data EventId
   | EvMoveFail
   -- ^ @singleEvent('MoveFail', move, null, target, pokemon, move)@ in @useMoveInner@ (battle-actions.ts 595), when the move did not succeed: the
   -- move's own @onMoveFail@ (the crash of High Jump Kick, Axe Kick, Supercell Slam and Steel Beam). Not run when the move had no target.
+  -- slice 9h
+  | EvTryEatItem
+  -- ^ @runEvent('TryEatItem', pokemon, null, null, item)@ in @eatItem@ (pokemon.ts 1803-1804), after @UseItem@ and unless the eat is forced: the relay
+  -- value is the item's id ('RText'). A falsy result stops the eat (Sitrus Berry's own @onTryEatItem@, and Berserk's).
+  | EvEat
+  -- ^ @singleEvent('Eat', item, itemState, pokemon, source, sourceEffect)@ in @eatItem@ (pokemon.ts 1809), and in Bug Bite's and Fling's @onHit@: the
+  -- berry's @onEat@. Run on the item alone.
+  | EvEatItem
+  -- ^ @runEvent('EatItem', pokemon, source, sourceEffect, item)@ in @eatItem@ (pokemon.ts 1810) and in Bug Bite's and Fling's @onHit@. No whitelisted
+  -- ability or item listens (Cheek Pouch, Ripen and Cud Chew are not on the whitelist), but the event point keeps its place.
+  | EvFractionalPriority
+  -- ^ @runEvent('FractionalPriority', pokemon, null, move, 0)@ in @queue.resolveAction@ (battle-queue.ts 249), once for each queued @move@ action, before
+  -- @getActionSpeed@. The relay value is the priority so far, scaled by 'priorityScale' ('RInt'); a handler returns the fraction (Quick Claw and Custap
+  -- Berry: 0.1, that is 1). Quick Claw draws @randomChance(1, 5)@ here.
   deriving (Eq, Show, Enum, Bounded)
 
 -- | How @runEvent@ orders the handlers of an event (battle.ts 797-803).
@@ -413,6 +427,11 @@ eventName e = case e of
   EvBeforeTurnCallback -> "BeforeTurnCallback"
   -- slice 9g
   EvMoveFail -> "MoveFail"
+  -- slice 9h
+  EvTryEatItem -> "TryEatItem"
+  EvEat -> "Eat"
+  EvEatItem -> "EatItem"
+  EvFractionalPriority -> "FractionalPriority"
 
 -- | Which Pokemon a handler reacts to: the holder (@onX@), its allies (@onAllyX@), its foes (@onFoeX@), the
 -- source of the event (@onSourceX@) or anyone (@onAnyX@).
@@ -478,6 +497,8 @@ data CondId = CBrn | CPar | CPsn | CTox | CFrz | CFlinch | CProtosynthesis | CQu
   | CCounter | CMirrorCoat
   -- slice 9g
   | CSparklingAria
+  -- slice 9h: Fling's volatile (data/moves.ts 5774-5792), which the design's list of pre-added ids left out
+  | CFling
   deriving (Eq, Show, Enum, Bounded)
 
 -- | The key of the condition in @conditions.json@ (data/conditions.ts).
@@ -536,6 +557,8 @@ condName c = case c of
   CMirrorCoat -> "mirrorcoat"
   -- slice 9g
   CSparklingAria -> "sparklingaria"
+  -- slice 9h
+  CFling -> "fling"
 
 -- | The volatiles with a @LockMove@ handler (conditions.ts: @lockedmove@, @twoturnmove@, @mustrecharge@): the only effects that lock a Pokemon into a
 -- move. A property checks the dex for a @LockMove@ handler anywhere else. 'Engine.Choice.hardLocked' and 'Engine.Dispatch.getLockedMove' read it, so
@@ -1386,6 +1409,50 @@ data NativeId
   -- ^ growth @onModifyMove@: in sun the boosts are Attack and Special Attack +2.
   | NSparklingAriaAfterMove
   -- ^ sparklingaria @onAfterMove@: cures the burn of the targets that took the move's secondary.
+  -- slice 9h
+  | NBerserkTryEatItem
+  -- ^ berserk @onTryEatItem@ (data/abilities.ts 421-429): a healing berry (Sitrus is the one on the whitelist) is refused while @checkedBerserk@ is false.
+  | NSitrusUpdate
+  -- ^ sitrusberry @onUpdate@ (items.ts): @hp <= maxhp / 2@ eats it.
+  | NSitrusTryEatItem
+  -- ^ sitrusberry @onTryEatItem@: `runEvent('TryHeal', pokemon, null, this.effect, baseMaxhp / 4)` must pass.
+  | NSitrusEat
+  -- ^ sitrusberry @onEat@: `this.heal(pokemon.baseMaxhp / 4)`.
+  | NPinchBerryUpdate
+  -- ^ lansatberry and salacberry @onUpdate@: @hp <= maxhp / 4@ (or half with Gluttony, which is not on the whitelist) eats it.
+  | NLansatEat
+  -- ^ lansatberry @onEat@: `pokemon.addVolatile('focusenergy')`.
+  | NSalacEat
+  -- ^ salacberry @onEat@: `this.boost({ spe: 1 })`.
+  | NKeeAfterMoveSecondary
+  -- ^ keeberry @onAfterMoveSecondary@: a Physical move eats it.
+  | NKeeEat
+  -- ^ keeberry @onEat@: `this.boost({ def: 1 })`.
+  | NLumAfterSetStatus
+  -- ^ lumberry @onAfterSetStatus@ (priority -1): eats it.
+  | NLumUpdate
+  -- ^ lumberry @onUpdate@: a status or confusion eats it.
+  | NLumEat
+  -- ^ lumberry @onEat@: `pokemon.cureStatus(); pokemon.removeVolatile('confusion')`.
+  | NChestoUpdate
+  -- ^ chestoberry @onUpdate@: sleep eats it.
+  | NChestoEat
+  -- ^ chestoberry @onEat@: sleep is cured.
+  | NResistBerry
+  -- ^ shucaberry, colburberry, tangaberry, chopleberry and roseliberry @onSourceModifyDamage@: a super effective hit of the berry's type, not on a
+  -- Substitute, eats the berry and halves the damage. The type is the berry's (a table in 'Engine.Dispatch').
+  | NCustapFractionalPriority
+  -- ^ custapberry @onFractionalPriority@ (priority -2): at a quarter of the HP or less, with no priority yet, eats the berry for +0.1.
+  | NQuickClawFractionalPriority
+  -- ^ quickclaw @onFractionalPriority@ (priority -2): a 1 in 5 draw for +0.1.
+  | NFlingPrepareHit
+  -- ^ fling @onPrepareHit@ (data/moves.ts 5738-5773): takes the item's power and effect, and adds the @fling@ volatile.
+  | NFlingUpdate
+  -- ^ the @fling@ volatile's @onUpdate@ (5774-5792): the item goes, with the lines of a used item.
+  | NBugBiteHit
+  -- ^ bugbite @onHit@ (data/moves.ts 1923-1934): eats the target's berry.
+  | NRecycleHit
+  -- ^ recycle @onHit@ (14831-14842): restores @lastItem@.
   deriving (Eq, Show)
 
 -- | The body of each handler the engine implements (written by hand: Showdown's handlers are code). A condition
@@ -1494,6 +1561,8 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CCounter, EvDamagingHit) -> Just NCounterDamagingHit
   (CMirrorCoat, EvStart) -> Just NCounterStart
   (CMirrorCoat, EvDamagingHit) -> Just NCounterDamagingHit
+  -- slice 9h. fling's volatile (data/moves.ts 5774-5792). Lansat Berry's onEat adds 9c's focusenergy volatile (its handlers are 9c's, above)
+  (CFling, EvUpdate) -> Just NFlingUpdate
   (_, EvModifyAtk) | paradox c -> Just NParadoxAtk
   (_, EvModifyDef) | paradox c -> Just NParadoxDef
   (_, EvModifySpA) | paradox c -> Just NParadoxSpA
