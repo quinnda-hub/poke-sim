@@ -2823,7 +2823,77 @@ the ordinary hit.
 
 ### 9f findings
 
-(9f writes this.)
+Twelve moves are in: Counter, Mirror Coat, Endeavor, Triple Axel, Population Bomb, Payback, Temper Flare, Stomping Tantrum, Avalanche, Eruption,
+Electro Ball and Beat Up. The set `slice9f` has 1,200 battles, and all of them pass.
+
+**The `beforeTurnMove` action.** Counter and Mirror Coat have a `beforeTurnCallback`. `choiceActions` queues a `KBeforeTurnMove` action ahead of
+the move, as battle-queue.ts 207-211 does: the order is [priorityChargeMove, terastallize, beforeTurnMove, move], and the action's queue order is 5
+(`orderOf`, battle-queue.ts 179), its priority 0 and its speed the Pokemon's action speed. It has no `FractionalPriority` event: only the move action
+has one. `runAction` follows battle.ts 2784-2791: it returns at once (no tail) for a Pokemon that is not active or has fainted, finds the target, and
+calls `moveBeforeTurn`, which does `pokemon.addVolatile('counter')` (or `'mirrorcoat'`). The tail runs after it. The locked-move and Struggle choices
+skip the action, as no lock move or Struggle has a `beforeTurnCallback` (a comment says so).
+
+**`onRedirectTarget` cannot matter in singles.** `priorityEvent('RedirectTarget')` runs only when `activePerHalf > 1` (pokemon.ts 850), so there is no
+`RedirectTarget` event in the engine. The volatile's `onRedirectTarget` is filtered out of its handler list in `Engine.Dex.effectFor`, as
+`naturalcure.onCheckShow` is, with a comment. The target `scripted` translates to `TargetFoe`: `getTarget` finds nobody at `targetLoc` 0 and
+`getRandomTarget` returns the foe (battle.ts 2453-2503). No draw.
+
+**The volatiles.** Duration 1, so they end at the turn's Residual. Their state is `esA` = damage (0 at start) and `esB` = slot (-1 for `null`, else the
+attacker's side). `onDamagingHit` needed the hit's damage: `runEvent('DamagingHit')` now carries it as the relay value (`RInt`), as Showdown's
+`damagedDamage[i]`; no other handler reads the relay value. It keeps the last hit's damage, so a multi-hit move counts its last hit. `onTry` fails
+when there is no volatile or its slot is still null. A hit on a Substitute runs no `DamagingHit`, so the slot stays null and Counter fails.
+`damageCallback` gives `damage || 1` and 0 with no volatile. A property reads these (below).
+
+**Callbacks that changed shape.** `damageCallback` and `moveTryImmunity` take the user as well (Counter and Endeavor read it).
+`basePowerCallback` returns the power and the move in use, and runs in a chance monad: Electro Ball's `getStat('spe')` runs `ModifyBoost` and
+`ModifySpe` (`getStatSpe`: no Trick Room and no 13-bit truncation, only the 10000 cap), and their handler sorts can draw. Beat Up's callback shifts
+`move.allies`, so the move in use changes. `getDamage` reads the changed copy.
+
+**Per-hit state on the move.** `MoveData` gains `mvHit` (`move.hit`, set by the hit loop before each hit, 1 in the dex) and `mvAllies` (`move.allies`
+as species ids). Triple Axel's power is `20 * move.hit`. Beat Up's `onModifyMove` lists the allies in slot order (the user always, the others when
+neither fainted nor statused) and sets the hit count to the list's length, through a changed `mrHits` on the copy in use. `teraFloor` and Berserk
+read the copy's `mrHits`, as Showdown reads the active move's `multihit`; Beat Up is excluded from the Tera floor by its callback anyway.
+
+**`multiaccuracy`.** `Rule.hs` translates it to `mrMultiAccuracy`. `Engine.Turn.multiAccuracy` is battle-actions.ts 977-994 for each hit after the
+first, run after `move.hit = hit`: the user's accuracy stage (through `ModifyBoost`), then the target's evasion stage unless the move ignores it, each
+applied by multiplication or division in a `Double` with the table `[1, 4/3, 5/3, 2, 7/3, 8/3, 3]`, then `random(100) < accuracy` (the float is
+not truncated, unlike `hitStepAccuracy`). Haskell's `Double` is IEEE like JavaScript's number, and the operations are in the same order, so the
+result is the same float. A miss ends the loop with the hits made so far. `ModifyAccuracy` and `Accuracy` have no listener on the whitelist (also
+not for the first hit).
+
+**Base-power callbacks.** Payback reads `monNewlySwitched` and `willMove` (the running action is off the queue already). Temper Flare and Stomping
+Tantrum read `monMoveLastTurnResult == MoveFalse`. Avalanche reads `monAttackedBy` (numeric damage above 0, this turn, from the target). Eruption is
+`floor(150 * hp / maxhp)`: `getDamage`'s `clampIntRange` floors the fraction, and the integer quotient is exact. Electro Ball gives the table
+`[40, 60, 80, 120, 150]` at `min(ratio, 4)`, with a target Speed of 0 counted as ratio 0 (`!isFinite`). Endeavor's `onTryImmunity` is
+`user.hp < target.hp`, so its damage is positive.
+
+**New names.** Event `EvBeforeTurnCallback` (not an event: the handler name `beforeTurnCallback`, as `priorityChargeCallback`); action kind
+`KBeforeTurnMove`; `mrMultiAccuracy`; the `NativeId`s of the bodies. `CCounter` and `CMirrorCoat` are out of `pendingCondIds`.
+Counter and Mirror Coat are accepted only when their volatile is (`Engine.Dex`).
+
+**Properties.**
+- `callbackMoves`: Endeavor leaves a target it can hit with exactly the user's HP when the user has less and does nothing otherwise; Counter and
+  Mirror Coat take the damage a recorded hit set, at most all of the target's HP, and do nothing when none was recorded. None changes the user's HP.
+  (A state from a random playout; the Pokemon in play are stripped of status, volatiles, abilities, items and stages.)
+- `callbackPlayouts`: random playouts over `genCallbackTeams` (the pivot teams with the 12 moves added to the move mix) keep every invariant, and
+  `checkBattle` holds the Counter and Mirror Coat volatiles to their shape (duration 1, none at a move request, a blank state or a recorded hit's even
+  damage and the attacker's side, only on a Pokemon that knows the move). Four covers keep the generator reaching a successful use of each group.
+- `callbacksRaise` now also lists Payback, Temper Flare, Stomping Tantrum, Avalanche, Eruption and Triple Axel: at team preview each gives the
+  move's own power.
+
+**Surprises.** None in the traces: the first recording of 1,200 passed. The tally says the cases are reached (counts from Showdown's own events):
+Counter 157 and Mirror Coat 157 uses with damage (22 and 4 right after a multi-hit move, and 1,274 and 1,401 tries failing `onTry`), Endeavor 618
+hits and 561 immune, 841 Triple Axel or Population Bomb runs stopped by an accuracy roll (272 against an evasion stage, 112 with an accuracy stage),
+Payback boosted 400 and not 1,022 times, Temper Flare and Stomping Tantrum 269 and 1,671, Avalanche 410 and 959, Eruption at full HP 250 and less
+757, Electro Ball in each band (571, 315, 65, 26, 65), Beat Up 4,281 hits (611 with no ally left).
+
+**LATENT.**
+- LATENT(9a): Beat Up reads the species a Pokemon has when `onModifyMove` runs, where Showdown reads `set.species`; the two differ once a forme
+  change (Disguise, Tera) exists.
+- LATENT(9b): Sleep Talk can call Counter and Mirror Coat (they have no `nosleeptalk` flag). There is no volatile then, and `onTry` fails.
+- LATENT(9i): Wide Lens's `onSourceModifyAccuracy` belongs at `multiAccuracy` and at the first hit's accuracy step; Focus Sash against a
+  multi-hit move, and Loaded Dice against Population Bomb (`targetHits === 10`) and Triple Axel, meet 9f's moves in the hit loop.
+- The slice's generator avoids Focus Sash (9i's) until the pool lists it.
 
 ### 9g findings
 

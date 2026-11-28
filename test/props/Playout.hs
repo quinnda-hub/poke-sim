@@ -18,6 +18,8 @@ module Playout
   , genVolatileTeams
   -- slice 9e
   , genSlotTeams
+  -- slice 9f
+  , genCallbackTeams
   , playChecked
   , Seen (..)
   , advanceWhile
@@ -86,22 +88,28 @@ genStatTeams dx = genTeamsWith dx True True
 -- moves that target a foe, hazards, a sandstorm and a move that crits often), so that the playouts reach the damage events and the blocked hits
 -- that a uniform draw over every ability and item seldom does. The other generators draw as they did before.
 genGuardTeams :: Dex -> Gen (Team, Team)
-genGuardTeams dx = genTeamsK dx True False True False
+genGuardTeams dx = genTeamsK dx True False True False False
 
 genTeamsWith :: Dex -> Bool -> Bool -> Gen (Team, Team)
-genTeamsWith dx pivotHeavy statHeavy = genTeamsK dx pivotHeavy statHeavy False False
+genTeamsWith dx pivotHeavy statHeavy = genTeamsK dx pivotHeavy statHeavy False False False
 
 -- | slice 8d: teams of one to three Pokemon, mostly level 100, weighted toward the on-hit and after-move abilities (Flame Body, Static, Rough
 -- Skin, Toxic Chain, Synchronize, Magician, Pickpocket, Berserk, Moxie, Shield Dust, Bad Dreams) and the moves and items they meet (contact and
 -- multi-hit moves, burns, paralyses and poisons, the item moves, Rocky Helmet, Life Orb, the Choice items, an empty hand): their events are
 -- rare in uniform random play.
 genAbilityTeams :: Dex -> Gen (Team, Team)
-genAbilityTeams dx = genTeamsK dx False False False True
+genAbilityTeams dx = genTeamsK dx False False False True False
+
+-- | slice 9f: 'genPivotTeams' with the twelve moves of 9f (Counter, Mirror Coat, Endeavor, Triple Axel, Population Bomb, Payback, Temper Flare, Stomping
+-- Tantrum, Avalanche, Eruption, Electro Ball, Beat Up) on a share of the move slots, so that their callbacks meet the hits, the switches and the failures
+-- they read. A separate generator, so that the other generators' shares are unchanged.
+genCallbackTeams :: Dex -> Gen (Team, Team)
+genCallbackTeams dx = genTeamsK dx True False False False True
 
 -- | 'genTeamsWith', with the slice 8c share of guard abilities, items and moves when 'guardHeavy' is set and the slice 8d share of on-hit
 -- abilities when 'abilityHeavy' is.
-genTeamsK :: Dex -> Bool -> Bool -> Bool -> Bool -> Gen (Team, Team)
-genTeamsK dx pivotHeavy statHeavy guardHeavy abilityHeavy = (,) <$> genTeam <*> genTeam
+genTeamsK :: Dex -> Bool -> Bool -> Bool -> Bool -> Bool -> Gen (Team, Team)
+genTeamsK dx pivotHeavy statHeavy guardHeavy abilityHeavy callbackHeavy = (,) <$> genTeam <*> genTeam
   where
     -- slice 8c (used only when guardHeavy)
     guardAbilities = [a | a <- ["goodasgold", "waterabsorb", "levitate", "sturdy", "magicguard", "poisonheal", "sapsipper", "soundproof", "bulletproof", "sweetveil", "shellarmor"], a `elem` abilities]
@@ -142,6 +150,8 @@ genTeamsK dx pivotHeavy statHeavy guardHeavy abilityHeavy = (,) <$> genTeam <*> 
       ++ [(4, Gen.element pipelineKit) | not (null pipelineKit)]
       -- slice 8f: the reflectable status moves, which Magic Bounce sends back
       ++ [(2, Gen.element reflectKit) | not (null reflectKit)]
+      -- slice 9f: the power and damage callback moves, with weight 8 when 'callbackHeavy' (the plain pivot-heavy mixes have none of it)
+      ++ [(8, Gen.element kit9f) | callbackHeavy, not (null kit9f)]
     -- slice 8a
     statKit = [m | m <- ["closecombat", "superpower", "dracometeor", "swordsdance", "dragondance", "bulkup", "calmmind", "nastyplot", "snarl", "icywind", "growl", "tailwhip"
                         , "stickyweb", "partingshot", "knockoff", "suckerpunch", "crunch", "bite", "darkpulse", "tackle", "doubleironbash", "bulletseed", "uturn", "roar", "dragontail"
@@ -150,6 +160,9 @@ genTeamsK dx pivotHeavy statHeavy guardHeavy abilityHeavy = (,) <$> genTeam <*> 
     pipelineKit = [m | m <- ["thunderwave", "willowisp", "toxic", "taunt", "hypervoice", "boomburst", "defog", "reflect", "lightscreen", "auroraveil", "substitute"
                             , "tailwind", "haze", "stealthrock", "spikes", "toxicspikes", "swordsdance", "psychicterrain", "trickroom", "earthquake", "surf"], m `elem` moves]
     pipelineAbilities = [a | a <- ["pressure", "prankster", "libero", "protean", "liquidvoice", "infiltrator"], a `elem` abilities]
+    -- slice 9f
+    -- (Counter, Mirror Coat and Endeavor twice: a use that deals damage needs a hit of the right category first, or a foe with more HP)
+    kit9f = [m | m <- ["counter", "counter", "mirrorcoat", "mirrorcoat", "endeavor", "endeavor", "counter", "mirrorcoat", "tripleaxel", "populationbomb", "payback", "temperflare", "stompingtantrum", "avalanche", "eruption", "electroball", "beatup"], m `elem` moves]
     -- slice 8f: Taunt, Encore, the hazards, Roar and Whirlwind, the statuses and the stat drops that Magic Bounce reflects
     reflectKit = [m | m <- ["taunt", "encore", "stealthrock", "spikes", "toxicspikes", "stickyweb", "toxic", "willowisp", "thunderwave", "roar", "whirlwind", "partingshot", "defog", "growl", "charm", "screech"], m `elem` moves]
     pickMove
@@ -605,6 +618,15 @@ data Seen = Seen
   -- ^ the same where the user that set the future move had fainted before the step
   , seenFutureEmptySlot :: !Int
   -- ^ a futuremove in a slot whose Pokemon has fainted at the end of a step
+  -- slice 9f
+  , seenCounterOk :: !Int
+  -- ^ a step that ended at a move request with an active Pokemon whose last move was Counter or Mirror Coat and whose result this turn was true
+  , seenEndeavorOk :: !Int
+  -- ^ the same for Endeavor
+  , seenMultiAccOk :: !Int
+  -- ^ the same for Triple Axel and Population Bomb
+  , seenPowerOk :: !Int
+  -- ^ the same for Payback, Temper Flare, Stomping Tantrum, Avalanche, Eruption, Electro Ball and Beat Up
   }
   deriving (Eq, Show)
 
@@ -683,6 +705,11 @@ instance Semigroup Seen where
       , seenFutureHit = f seenFutureHit
       , seenFutureFromFainted = f seenFutureFromFainted
       , seenFutureEmptySlot = f seenFutureEmptySlot
+      -- slice 9f
+      , seenCounterOk = f seenCounterOk
+      , seenEndeavorOk = f seenEndeavorOk
+      , seenMultiAccOk = f seenMultiAccOk
+      , seenPowerOk = f seenPowerOk
       }
     where
       f g = g x + g y
@@ -761,6 +788,11 @@ instance Monoid Seen where
       , seenFutureHit = 0
       , seenFutureFromFainted = 0
       , seenFutureEmptySlot = 0
+      -- slice 9f
+      , seenCounterOk = 0
+      , seenEndeavorOk = 0
+      , seenMultiAccOk = 0
+      , seenPowerOk = 0
       }
 
 -- | Play with random legal choices, checking every state on the way, until the battle ends (or the cap).
@@ -853,7 +885,7 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
 
 -- | The rest of 'checkStep'.
 checkStep9 :: Dex -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
-checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c) <$>) $ pressureOk >> sleepOk9b >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
+checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c <> seen9f) <$>) $ pressureOk >> sleepOk9b >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
   where
     -- slice 9e. Slot conditions across a step (side.slotConditions[0], collected through the Pokemon in the slot, battle.ts 1152-1168). A Healing Wish or
     -- Lunar Dance goes only where a Pokemon switches in (its onSwitchIn runs its onSwap), so the Pokemon in the slot is another one after the step, unless a
@@ -893,6 +925,20 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         , seenFutureFromFainted = fromEnum ("futuremove" `elem` gone && maybe False (monFainted . monOf b) (futureSource b))
         , seenFutureEmptySlot = fromEnum ("futuremove" `elem` after && maybe False monFainted occ1)
         }
+    -- slice 9f: the step ended at a move request (the turn is over) with a Pokemon in play whose last move was one of the names and whose result this turn
+    -- was true: `moveLastTurnResult` is the turn's `moveThisTurnResult` after the turn's `endTurn`, undefined for a Pokemon that did not move
+    seen9f =
+      let usedOk names = case request b' of
+            Awaiting MoveRequest _ _ ->
+              length [ () | p <- [P1, P2], sHasActive (sideOf p b'), let m = activeMon p b'
+                          , monLastMove m >= 0, mvId (dxMoves dx V.! monLastMove m) `elem` names, monMoveLastTurnResult m == MoveTrue ]
+            _ -> 0
+       in mempty
+            { seenCounterOk = usedOk ["counter", "mirrorcoat"]
+            , seenEndeavorOk = usedOk ["endeavor"]
+            , seenMultiAccOk = usedOk ["tripleaxel", "populationbomb"]
+            , seenPowerOk = usedOk ["payback", "temperflare", "stompingtantrum", "avalanche", "eruption", "electroball", "beatup"]
+            }
     -- slice 8f: what the step went through in suppression and reflection
     suppressionSeen =
       let gasHolders bb = [Actor p (activeOrig (sideOf p bb)) | p <- [P1, P2], sHasActive (sideOf p bb), let m = activeMon p bb, not (monFainted m), abilityId dx (monAbility m) == "neutralizinggas"]
@@ -1514,6 +1560,12 @@ checkBattle dx b = do
             | i == fromEnum CTwoTurnMove = lockDurationOk st && knows m (esA st) && (not moveRequest || fromEnum (charged (esA st)) `elem` ids)
             | i `elem` map fromEnum [CMeteorBeam, CSolarBeam, CSolarBlade] = esDuration st == 0 && fromEnum CTwoTurnMove `elem` ids
             | i == fromEnum CPhantomForce = lockDurationOk st && fromEnum CTwoTurnMove `elem` ids
+            -- slice 9f. counter and mirrorcoat: added by the beforeTurnMove action of a holder that knows the move, they last the turn (duration 1) and
+            -- end at its Residual, so no move request sees one. Until a hit is recorded the state is (damage 0, slot null = -1); after it the damage is
+            -- twice a hit's damage and the slot is the attacker's side.
+            | i == fromEnum CCounter || i == fromEnum CMirrorCoat =
+                esDuration st == 1 && not moveRequest && knowsNamed (if i == fromEnum CCounter then "counter" else "mirrorcoat")
+                  && ((esA st == 0 && esB st == -1) || (esA st >= 0 && even (esA st) && esB st `elem` [0, 1]))
             | otherwise = False
           inPlay' = monActive m && not (monFainted m) && monHp m > 0
           -- a live Pokemon flagged to switch out (a pivot's or an Eject Button's switch request) means the turn is not over
@@ -1528,6 +1580,7 @@ checkBattle dx b = do
              in sidePlayer /= p && orig < SV.length srcs
                   && (let g = monGender (srcs SV.! orig) in (monGender m == GenderM && g == GenderF) || (monGender m == GenderF && g == GenderM))
           ability name = abilityId dx (monAbility m) == name
+          knowsNamed name = any (\ms -> mvId (dxMoves dx V.! msMove ms) == name) (SV.toList (monMoves m)) -- slice 9f
           boosterOk st = esB st == 0 || (esB st == 1 && (not (spParadox sp) || itemId dx (monItem m) /= "boosterenergy"))
           ids = [i | Volatile i _ <- SV.toList (monVolatiles m)]
           -- slice 9d: duration 1 after a residual; 2 while the turn is not over

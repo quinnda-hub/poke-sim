@@ -33,6 +33,8 @@ orderOf k = case k of
   KStart -> 2
   KInstaSwitch -> 3
   KBeforeTurn -> 4
+  -- slice 9f. battle-queue.ts 179: beforeTurnMove: 5
+  KBeforeTurnMove -> 5
   KRunSwitch -> 101
   KSwitch -> 103
   KTerastallize -> 106

@@ -23,6 +23,7 @@ module Engine.Dispatch
   , moveTry
   , movePrepareHit
   , movePriorityCharge
+  , moveBeforeTurn -- slice 9f
   , canSwitch
   , switchCandidates
   , moveTryImmunity
@@ -106,6 +107,7 @@ import Engine.Chance
 import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeNamed, hitTypeMod, ignoringAbility, isGrounded, isSemiInvulnerable, monTypes, suppressingAbility, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod)
 import Engine.Dex
 import Engine.Event
+import Engine.Format (Format (fmtTrunc), TruncRule (..))
 import Engine.Modifier (baseMod, chainModify, modify)
 import Engine.Rule (BoostStat (..), Effect (..), Hits (..), MoveRule (..), RuleTarget (..), Secondary (..), StatusId (..))
 import Engine.State
@@ -1796,6 +1798,34 @@ runNative dx n c relay = do
     NSuckerPunchTry -> keep
     NPartingShotHit -> keep
     NChillyReceptionCharge -> keep
+    -- slice 9f: the moves' callbacks are called directly ('moveBeforeTurn', 'damageCallback', 'moveTry', 'moveTryImmunity', 'basePowerCallback',
+    -- 'singleMoveEvent')
+    NCounterBeforeTurn -> keep
+    NCounterDamage -> keep
+    NCounterTry -> keep
+    NEndeavorDamage -> keep
+    NEndeavorTryImmunity -> keep
+    NPaybackPower -> keep
+    NFailedMovePower -> keep
+    NAvalanchePower -> keep
+    NEruptionPower -> keep
+    NElectroBallPower -> keep
+    NBeatUpPower -> keep
+    NBeatUpModifyMove -> keep
+    NTripleAxelPower -> keep
+    -- counter.condition.onStart, mirrorcoat.condition.onStart (2998, 12001): `this.effectState.slot = null; this.effectState.damage = 0`
+    -- (the state's 'esB' = -1 for null and 'esA' = 0)
+    NCounterStart -> setState c (\st -> st {esA = 0, esB = -1}) >> keep
+    -- counter.condition.onDamagingHit(damage, target, source, move) (3010-3015), mirrorcoat's (12013-12018): `if (!source.isAlly(target) &&
+    -- this.getCategory(move) === 'Physical')` (Counter; 'Special' for Mirror Coat): `slot = source.getSlot(); damage = 2 * damage`. In singles the
+    -- source is never an ally. The event's relay value is the hit's damage; the last hit of a multi-hit move wins. The slot is the source's
+    -- side (the state's 'esB', never -1 once set)
+    NCounterDamagingHit -> case (cMove c, cSource c, relay) of
+      (Just mv, Just src, RInt dmg)
+        | not (mvStatus mv)
+        , mvPhysical mv == (cKey c == EffectKey EffVolatile (fromEnum CCounter)) ->
+            setState c (\st -> st {esA = 2 * dmg, esB = playerIx (playerOf src)}) >> keep
+      _ -> keep
     -- regenerator.onSwitchOut(pokemon): `pokemon.heal(pokemon.baseMaxhp / 3)`. Pokemon.heal (pokemon.ts 1662-1672), not battle.heal: no
     -- TryHeal or Heal event. It needs HP, truncates the amount and does nothing at full HP ('healMon'). It stays direct (slice 9 base).
     NRegeneratorSwitchOut -> modify' (healMon holder (monMaxHp m `quot` 3)) >> keep
@@ -3383,11 +3413,25 @@ monWeight dx m = max 1 (spWeight (speciesData dx (monSpecies m)))
 
 -- | A move's @basePowerCallback@ (@move.basePowerCallback.call(this.battle, source, target, move)@, battle-actions.ts
 -- 1675-1677), called directly by @getDamage@ for the user and the target, or the move's own base power when it has none.
--- The callbacks read the move in use (@move.basePower@).
-basePowerCallback :: Monad m => Dex -> Actor -> Actor -> MoveData -> Eng m Int
+-- The callbacks read the move in use (@move.basePower@). The result is the power and the move in use afterwards: Beat Up's callback
+-- shifts @move.allies@ (slice 9f).
+basePowerCallback :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m (Int, MoveData)
 basePowerCallback dx user target mv = case moveSpec mv POwn EvBasePowerCallback >>= hsBody of
-  Just (BNative n) -> gets (\b -> calc (monOf b user) (monOf b target) b n)
-  _ -> pure (mvPower mv)
+  -- slice 9f. electroball (data/moves.ts 4594): `Math.floor(pokemon.getStat('spe') / target.getStat('spe'))`, the user's first. Each @getStat@ runs
+  -- ModifyBoost and ModifySpe ('getStatSpe'), whose handler sort can draw. `!isFinite(ratio)` (a target Speed of 0) is 0.
+  Just (BNative NElectroBallPower) -> do
+    su <- getStatSpe dx user
+    st <- getStatSpe dx target
+    let ratio = if st == 0 then 0 else su `quot` st
+    pure ([40, 60, 80, 120, 150] !! min ratio 4, mv)
+  -- beatup (1150): `this.dex.species.get(move.allies!.shift()!.set.species)`, `5 + Math.floor(setSpecies.baseStats.atk / 10)`
+  -- LATENT(9a): @set.species@ is the set's species, which a forme change (Disguise, Tera) does not alter; 'mvAllies' holds the species the Pokemon had
+  -- when @onModifyMove@ listed them.
+  Just (BNative NBeatUpPower) -> case mvAllies mv of
+    (sp : rest) -> pure (5 + (spBase (speciesData dx sp) U.! 1) `quot` 10, mv {mvAllies = rest})
+    [] -> pure (mvPower mv, mv)
+  Just (BNative n) -> gets (\b -> (calc (monOf b user) (monOf b target) b n, mv))
+  _ -> pure (mvPower mv, mv)
   where
     positive bs = sum [max 0 (boostOf s bs) | s <- [BAtk, BDef, BSpa, BSpd, BSpe, BAccuracy, BEvasion]]
     calc u t b n = case n of
@@ -3405,17 +3449,57 @@ basePowerCallback dx user target mv = case moveSpec mv POwn EvBasePowerCallback 
       NAcrobaticsPower -> if monItem u == noItem then mvPower mv * 2 else mvPower mv
       -- risingvoltage: `this.field.isTerrain('electricterrain') && target.isGrounded()` -> move.basePower * 2
       NRisingVoltagePower -> if terrainIs dx b ["electricterrain"] && isGrounded dx b target then mvPower mv * 2 else mvPower mv
+      -- slice 9f. payback (data/moves.ts 13191): `if (target.newlySwitched || this.queue.willMove(target))` the base power, else doubled. The queue is
+      -- the one now: the running action is already off it, so a target still to move has a move action (a fainted target has none)
+      NPaybackPower -> if monNewlySwitched t || isJust (willMove b target) then mvPower mv else mvPower mv * 2
+      -- temperflare (19192), stompingtantrum (18056): `pokemon.moveLastTurnResult === false` doubles it (not null, not undefined)
+      NFailedMovePower -> if monMoveLastTurnResult u == MoveFalse then mvPower mv * 2 else mvPower mv
+      -- avalanche (908): `pokemon.attackedBy.some(p => p.source === target && p.damage > 0 && p.thisTurn)` doubles it
+      NAvalanchePower
+        | any (\at -> atSource at == target && atNumeric at && atDamage at > 0 && atThisTurn at) (monAttackedBy u) -> mvPower mv * 2
+        | otherwise -> mvPower mv
+      -- eruption (4894): `move.basePower * pokemon.hp / pokemon.maxhp`, a fraction that getDamage's clampIntRange floors (Math.floor in utils.ts):
+      -- exact in integers, as the quotient of two integers below 2^53 is never rounded across an integer
+      NEruptionPower -> mvPower mv * monHp u `quot` monMaxHp u
+      -- tripleaxel (20012): `20 * move.hit`
+      NTripleAxelPower -> 20 * mvHit mv
       _ -> mvPower mv
+
+-- | @pokemon.getStat('spe')@ (pokemon.ts 639-657): the Speed stat with its stage after @ModifyBoost@ and through the @ModifySpe@ event, capped at 10000. Not
+-- 'getActionSpeed': no Trick Room, no 13-bit truncation. Electro Ball's callback reads it.
+getStatSpe :: MonadChance m => Dex -> Actor -> Eng m Int
+getStatSpe dx a = do
+  b <- get
+  let m = monOf b a
+  speStage <- modifyBoost dx a BSpe (bsSpe (monBoosts m))
+  let boosted = boostedStat (stSpe (monStats m)) speStage
+  r <- runEvent dx EvModifySpe a Nothing Nothing (RInt boosted)
+  let v = case r of RInt x -> x; _ -> boosted
+  pure (case fmtTrunc (bFormat b) of
+    TruncUnsigned32 -> min 10000 v
+    TruncPlain -> v)
 
 -- | A move's @damageCallback@ (battle-actions.ts 1665, called directly by @getDamage@ before the crit roll: the damage it
 -- returns skips the crit, @BasePower@, the random factor and every damage modifier), or 'Nothing' when it has none.
-damageCallback :: Monad m => MoveData -> Actor -> Eng m (Maybe Int)
-damageCallback mv target = case moveSpec mv POwn EvDamageCallback >>= hsBody of
+-- (slice 9f: it also gets the user, which Counter, Mirror Coat and Endeavor read: `damageCallback.call(this.battle, source, target)`.)
+damageCallback :: Monad m => MoveData -> Actor -> Actor -> Eng m (Maybe Int)
+damageCallback mv user target = case moveSpec mv POwn EvDamageCallback >>= hsBody of
   Just (BNative NHalfHpDamage) ->
     -- ruination, superfang: `this.clampIntRange(Math.floor(target.getUndynamaxedHP() / 2), 1)`
     -- (getUndynamaxedHP is the HP: nothing is Dynamaxed)
     gets (\b -> Just (max 1 (monHp (monOf b target) `quot` 2)))
+  -- slice 9f. counter (2990), mirrorcoat (11993): `if (!pokemon.volatiles['counter']) return 0; return pokemon.volatiles['counter'].damage || 1`
+  Just (BNative NCounterDamage) ->
+    gets (\b -> Just (case effectState (monOf b user) (counterKey mv) of
+      Nothing -> 0
+      Just st -> if esA st == 0 then 1 else esA st))
+  -- endeavor (4790): `target.getUndynamaxedHP() - pokemon.hp` (the HP: nothing is Dynamaxed). onTryImmunity has made it positive
+  Just (BNative NEndeavorDamage) -> gets (\b -> Just (monHp (monOf b target) - monHp (monOf b user)))
   _ -> pure Nothing
+
+-- | The volatile of Counter or Mirror Coat (slice 9f): the key of the move's own condition, @pokemon.volatiles['counter']@ or @['mirrorcoat']@.
+counterKey :: MoveData -> EffectKey
+counterKey mv = EffectKey EffVolatile (fromEnum (if mvId mv == "mirrorcoat" then CMirrorCoat else CCounter))
 
 -- | @battle.singleEvent(event, move, ...)@ on the move in use, for the events whose handler of a move changes the move or
 -- only logs: @ModifyType@ and @ModifyMove@ (battle-actions.ts 494-495), @PrepareHit@ (657) and @TryHit@ (1102). No sort, and
@@ -3437,6 +3521,16 @@ singleMoveEvent dx ev user target mv = case moveSpec mv POwn ev >>= hsBody of
       NBlizzardModifyMove | maybe False (`elem` fieldIds dx ["hail", "snowscape"]) (effectiveWeather b) -> mv {mvAccuracy = neverMisses}
       -- bleakwindstorm: `target && ['raindance', 'primordialsea'].includes(target.effectiveWeather())` -> accuracy true
       NBleakwindModifyMove | Just t <- target, weatherIs dx b t ["raindance", "primordialsea"] -> mv {mvAccuracy = neverMisses}
+      -- slice 9f. beatup onModifyMove(move, pokemon) (1150): `move.allies = pokemon.side.pokemon.filter(ally => ally === pokemon || !ally.fainted &&
+      -- !ally.status); move.multihit = move.allies.length`. `side.pokemon` is the slot order ('sSlots'); the list is kept as species ids (the hit
+      -- count is the list's length, one hit for the user alone)
+      NBeatUpModifyMove ->
+        let side = sideOf (playerOf user) b
+            allies = [ monSpecies am
+                     | o <- U.toList (sSlots side)
+                     , let am = monOf b (Actor (playerOf user) o)
+                     , Actor (playerOf user) o == user || (not (monFainted am) && monStatus am == StatusNone) ]
+        in mv {mvAllies = allies, mvRule = (mvRule mv) {mrHits = FixedHits (length allies)}}
       -- weatherball onModifyType: `switch (pokemon.effectiveWeather())`
       NWeatherBallType -> case [ty | (names, tyName) <- weatherTypes, weatherIs dx b user names, Just ty <- [typeIdNamed dx tyName]] of
         (ty : _) -> mv {mvType = ty}
@@ -3787,6 +3881,11 @@ moveTry dx user target mv = case moveSpec mv POwn EvTry >>= hsBody of
   Just (BNative NMagnetRiseTry) -> gets (\b -> not (hasVolatileId CSmackDown (monOf b target)))
   -- stockpile.onTry(source) (17968-17970): `if (source.volatiles['stockpile'] && source.volatiles['stockpile'].layers >= 3) return false`
   Just (BNative NStockpileTry) -> gets (\b -> maybe True ((< 3) . esA) (effectState (monOf b user) (EffectKey EffVolatile (fromEnum CStockpile))))
+  -- slice 9f. counter.onTry, mirrorcoat.onTry (2990, 11993): `if (!source.volatiles['counter']) return false; if (source.volatiles['counter'].slot === null)
+  -- return false`: the user needs the volatile and a hit it recorded (its slot, 'esB', is -1 while null)
+  Just (BNative NCounterTry) -> gets (\b -> case effectState (monOf b user) (counterKey mv) of
+    Just st -> esB st /= -1
+    Nothing -> False)
   _ -> pure True
 
 -- | @singleEvent('TryMove', move, null, pokemon, target, move)@ then @runEvent('TryMove', pokemon, target, move)@ (battle-actions.ts 539-546, in
@@ -3845,6 +3944,15 @@ movePriorityCharge dx user mv = case moveSpec mv POwn EvPriorityChargeCallback >
   Just (BNative NChillyReceptionCharge) -> void (addVolatile dx user CChillyReception)
   _ -> pure ()
 
+-- | slice 9f. The @beforeTurnMove@ action (battle.ts 2784-2791): `action.move.beforeTurnCallback.call(this, action.pokemon, target)`, a direct call.
+-- Counter, Mirror Coat: `pokemon.addVolatile('counter')` (or 'mirrorcoat'): the volatile (duration 1) records the next hit.
+-- `onRedirectTarget` of the volatile is never run: `priorityEvent('RedirectTarget')` needs `activePerHalf > 1` (pokemon.ts 850).
+-- LATENT(9b): Sleep Talk can call Counter or Mirror Coat (no `nosleeptalk` flag); this action does not run then, so the volatile is missing and `onTry` fails.
+moveBeforeTurn :: MonadChance m => Dex -> Actor -> MoveData -> Eng m ()
+moveBeforeTurn dx user mv = case moveSpec mv POwn EvBeforeTurnCallback >>= hsBody of
+  Just (BNative NCounterBeforeTurn) -> void (addVolatile dx user (if mvId mv == "mirrorcoat" then CMirrorCoat else CCounter))
+  _ -> pure ()
+
 -- | @battle.canSwitch(side)@ (battle.ts 1580): the number of 'switchCandidates'.
 canSwitch :: Battle -> Player -> Int
 canSwitch b p = length (switchCandidates b p)
@@ -3893,6 +4001,8 @@ moveTryImmunity dx user target mv = case moveSpec mv POwn EvTryImmunity >>= hsBo
   -- worryseed.onTryImmunity(target) (21064-21069): `target.ability === 'truant' || target.ability === 'insomnia'` returns false. It reads the raw ability (not
   -- `hasAbility`: a gas or an inactive Pokemon changes nothing), so it compares ids here
   Just (BNative NWorrySeedTryImmunity) -> gets (\b -> abilityId dx (monAbility (monOf b target)) `notElem` ["truant", "insomnia"])
+  -- slice 9f. endeavor.onTryImmunity(target, pokemon) (4790): `return pokemon.hp < target.hp`
+  Just (BNative NEndeavorTryImmunity) -> gets (\b -> monHp (monOf b user) < monHp (monOf b target))
   _ -> pure True
 
 -- | @singleEvent('TryHit', moveData, {}, target, pokemon, move)@ (battle-actions.ts 1102), the move's own @onTryHit@, at the start of

@@ -12,7 +12,7 @@ import Data.Bits (shiftR)
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import Control.Monad (foldM)
-import Control.Monad.Trans.State.Strict (State, evalStateT, modify', runState, runStateT, state)
+import Control.Monad.Trans.State.Strict (State, evalStateT, execStateT, modify', runState, runStateT, state)
 import Data.Functor.Identity (runIdentity)
 import Data.Either (isLeft)
 import Data.List (group, sort, sortOn, (\\))
@@ -41,7 +41,7 @@ import Engine.Dex (Condition (..), Dex (..), EvMask (..), MoveData (..), Species
 import Engine.Dispatch (HitResult (..), addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
-import Engine.Damage (hasAbility, hasTypeNamed, ignoringAbility, isGrounded, moveTypeMod, typeIsNamed)
+import Engine.Damage (hasAbility, hasTypeNamed, ignoringAbility, isGrounded, isImmune, moveTypeMod, typeIsNamed)
 import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condName, parseHandlerName, pendingCondIds, lockVolatiles)
 import Engine.Format (trunc, truncBits)
 import Engine.Rule (BoostStat (..), DamageKind (..), MoveRule (..), RuleTarget (..), executable, moveRule)
@@ -88,7 +88,9 @@ main = do
             -- slice 9d
             , ("random playouts over the lock teams", lockPlayouts dex)
             -- slice 9e
-            , ("random playouts over the slot teams", slotPlayouts dex) ] ]
+            , ("random playouts over the slot teams", slotPlayouts dex)
+            , ("random playouts over the callback teams", callbackPlayouts dex) {- slice 9f -}
+            , ("Endeavor, Counter and Mirror Coat", callbackMoves dex) {- slice 9f -} ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $
@@ -162,6 +164,9 @@ main = do
         -- slice 9b
         , ("random playouts over teams heavy in Rest, Sleep Talk, the moves that confuse, Attract, Cute Charm, Poison Puppeteer, Bad Dreams and Sweet Veil keep the invariants, the sleep counter, the confusion counter and the attraction's source included",
             stat (sleepPlayouts dex))
+        -- slice 9f
+        , ("Endeavor, Counter and Mirror Coat: Endeavor leaves the target with the user's HP, or does nothing when the user has as much or more; Counter and Mirror Coat give back the damage a recorded hit set, or fail when none was recorded",
+            stat (callbackMoves dex))
         -- slice 7d
         , ("Sucker Punch and Thunderclap: other queued actions never change whether onTry passes, and a failed move makes no accuracy, crit or damage draw and changes no HP",
             stat (punchMoves dex))
@@ -181,6 +186,9 @@ main = do
             stat (immunityAbilities dex))
         , ("Shell Armor: a move deals no more to its holder than to a Pokemon with no ability, whatever the crit roll, and draws the same",
             stat (shellArmor dex))
+        -- slice 9f
+        , ("random playouts over teams with the power and damage callback moves (Counter, Mirror Coat, Endeavor, Triple Axel, Population Bomb, Payback, Temper Flare, Stomping Tantrum, Avalanche, Eruption, Electro Ball, Beat Up) keep the invariants, the Counter and Mirror Coat volatiles included, and reach each kind of move",
+            stat (callbackPlayouts dex))
         -- slice 8d
         , ("random playouts over small teams heavy in Flame Body, Static, Rough Skin, Toxic Chain, Synchronize, Magician, Pickpocket, Berserk, Moxie, Shield Dust and Bad Dreams keep the invariants, and no item is ever created",
             stat (abilityPlayouts dex))
@@ -325,6 +333,71 @@ statPlayouts dex = property $ do
       cover 5 "a Dauntless Shield holder spent its boost" (seenShieldBoost seen > 0)
       cover 5 "an Intimidate holder switched in" (seenIntimidateIn seen > 0)
       cover 10 "a holder of Clear Body, Guard Dog, Inner Focus, Big Pecks, Mirror Armor, Defiant or Contrary ended a step with a stage change" (seenDropAbility seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | slice 9f. Endeavor, Counter and Mirror Coat through 'runMove' on a state from a random playout: the two Pokemon in play lose their statuses,
+-- volatiles, abilities, items and stages, so that nothing but the move changes an HP. The user knows only the move, and for Counter and Mirror
+-- Coat holds the volatile with a recorded hit (twice some damage, and the attacker's side) or one with none (or no volatile at all).
+--
+-- * Endeavor leaves a target that it can hit (not a Ghost) with exactly the user's HP when the user has less, and does nothing otherwise;
+-- * Counter and Mirror Coat take the recorded damage from a target that can be hit (not a Ghost for Counter, a Dark type for Mirror Coat), at most
+--   all its HP, and do nothing when no hit was recorded;
+-- * none of them changes the user's HP.
+callbackMoves :: Dex -> Property
+callbackMoves dex = property $ do
+  (t1, t2) <- forAll (genCallbackTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  steps <- forAll (Gen.int (Range.linear 0 40))
+  who <- forAll Gen.enumBounded
+  name <- forAll (Gen.element ["endeavor", "counter", "mirrorcoat" :: T.Text])
+  recorded <- forAll (Gen.maybe ((,) <$> Gen.int (Range.linear 1 300) <*> Gen.element [0, 1 :: Int]))
+  hasVolatile <- forAll Gen.bool
+  b0 <- evalEither (fst (runSample (mkSMGen seed) (startBattle dex t1 t2 >>= advanceWhile dex steps (const True))))
+  let user = activeActor who b0
+      target = activeActor (other who) b0
+      ix = fromMaybe (-1) (M.lookup name (dxMoveIx dex))
+      mv = dxMoves dex V.! ix
+      condId = if name == "counter" then CCounter else CMirrorCoat
+      stripped m = m {monStatus = StatusNone, monVolatiles = SV.empty, monAbility = fromMaybe 0 (M.lookup "noability" (dxAbilityIx dex)), monItem = noItem, monBoosts = noBoosts}
+      state0 = case (name, recorded, hasVolatile) of
+        ("endeavor", _, _) -> []
+        (_, Just (d, s), True) -> [Volatile (fromEnum condId) (EffectState 0 1 (2 * d) s False)]
+        (_, Nothing, True) -> [Volatile (fromEnum condId) (EffectState 0 1 0 (-1) False)]
+        _ -> []
+      bA = modifyMon user (\m -> (stripped m) {monMoves = SV.singleton (MoveSlot ix 5 5 False), monVolatiles = SV.fromList state0}) (modifyMon target stripped b0)
+      u = monHp (monOf bA user)
+      t = monHp (monOf bA target)
+      immune = isImmune dex bA target (mvType mv)
+      gap = case (name, recorded, hasVolatile) of
+        ("endeavor", _, _) -> if u < t && not immune then t - u else 0
+        (_, Just (d, _), True) -> if immune then 0 else min (2 * d) t
+        _ -> 0
+  case request b0 of
+    Finished _ -> success
+    Awaiting {} | not (monActive (monOf b0 user) && monActive (monOf b0 target) && u > 0 && t > 0) -> success
+    Awaiting {} -> do
+      let b' = fst (runSample (mkSMGen seed) (execStateT (runMove (bFormat bA) dex user 0) bA))
+      cover 10 "the move took HP from the target" (gap > 0)
+      cover 15 "the move did nothing" (gap == 0)
+      monHp (monOf b' user) === u
+      monHp (monOf b' target) === t - gap
+
+-- | slice 9f: 'playouts' over 'genCallbackTeams'. 'checkBattle' holds the Counter and Mirror Coat volatiles to their shape (duration 1, gone at every move
+-- request, a state that is either blank or a recorded hit's even damage and attacker side) at every state; the covers keep the generator reaching a
+-- successful use of each group of moves (a step that ends at a move request with the move as a Pokemon's last move and its result true).
+callbackPlayouts :: Dex -> Property
+callbackPlayouts dex = property $ do
+  (t1, t2) <- forAll (genCallbackTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playChecked dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      cover 2 "Counter or Mirror Coat dealt its damage" (seenCounterOk seen > 0)
+      cover 2 "Endeavor dealt its damage" (seenEndeavorOk seen > 0)
+      cover 4 "Triple Axel or Population Bomb was used" (seenMultiAccOk seen > 0)
+      cover 14 "Payback, Temper Flare, Stomping Tantrum, Avalanche, Eruption, Electro Ball or Beat Up was used" (seenPowerOk seen > 0)
       case request b of
         Finished _ -> success
         Awaiting {} -> footnote "playout ended without a result" >> failure
@@ -1024,7 +1097,8 @@ oneVsOne dex a b = do
 -- | The base power a callback gives a move used by the first species against the second (team preview state).
 callbackPower :: Dex -> T.Text -> Battle -> Int
 callbackPower dex move b = case V.find ((== move) . mvId) (dxMoves dex) of
-  Just mv -> runIdentity (evalStateT (basePowerCallback dex (Actor P1 0) (Actor P2 0) mv) b)
+  -- (slice 9f: the callback runs in a chance monad, as Electro Ball's reads the Speed events, and returns the move in use too)
+  Just mv -> fst (fst (runSample (mkSMGen 1) (evalStateT (basePowerCallback dex (Actor P1 0) (Actor P2 0) mv) b)))
   Nothing -> 0
 
 -- | Low Kick, Grass Knot and Heavy Slam compare weights (@weighthg@, tenths of a kilogram): the base power never decreases as
@@ -1070,7 +1144,9 @@ callbacksRaise dex = property $ do
         let got = callbackPower dex name battle
         assert (got >= mvPower mv)
         assert (name == "acrobatics" || got == mvPower mv)
-      Nothing -> footnote (T.unpack name ++ " is not in the dex") >> failure) ["hex", "storedpower", "powertrip", "risingvoltage", "acrobatics"]
+      Nothing -> footnote (T.unpack name ++ " is not in the dex") >> failure)
+      -- (slice 9f: at team preview nobody was hit or failed, the user is at full HP, and the first hit is hit 1: each gives the move's own power)
+      ["hex", "storedpower", "powertrip", "risingvoltage", "acrobatics", "payback", "temperflare", "stompingtantrum", "avalanche", "eruption", "tripleaxel"]
 
 -- | Court Change (data/moves.ts 3035-3101) and Haze (8162-8181) on states reached by random playouts, with side conditions
 -- added through 'addSideCondition' and random stages.

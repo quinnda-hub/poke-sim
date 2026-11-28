@@ -139,6 +139,12 @@ data MoveData = MoveData
   -- ^ @move.hasBounced@ (Magic Bounce).
   , mvRuinedSpA :: !Int
   -- ^ @move.ruinedSpA@: the slot of the Pokemon whose Vessel of Ruin lowers the special attack of this use, or -1.
+  -- slice 9f
+  , mvHit :: !Int
+  -- ^ @move.hit@ (battle-actions.ts 969): the number of the hit in progress, set by the hit loop before each hit (1 in the dex). Triple Axel's
+  -- @basePowerCallback@ reads it.
+  , mvAllies :: ![Int]
+  -- ^ @move.allies@ (Beat Up's @onModifyMove@): the species ids of the allies still to hit, in order; the @basePowerCallback@ takes one for each hit.
   --
   -- A 'MoveData' is also the move in use (Showdown's @ActiveMove@, a copy made when the move is used): the handlers
   -- that Showdown lets change the move return a changed copy, and every later step of the use reads the copy. It is never
@@ -630,7 +636,10 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
         _ -> names5
       -- slice 9b: the export lists a move's secondary @onHit@ twice, as @secondary.onHit@ and @secondaries.0.onHit@: one handler,
       -- 'EvSecondaryHit' ('parseHandlerName'). Another @secondaries.N.onHit@ stays a handler with no body, so such a move is rejected.
-      names = filter (/= "secondaries.0.onHit") names6
+      -- slice 9f. counter and mirrorcoat @condition.onRedirectTarget@ (data/moves.ts 3000, 12004) runs from `priorityEvent('RedirectTarget')` in
+      -- @getMoveTargets@ (pokemon.ts 850), only when `activePerHalf > 1`: never in singles. No event point and no body.
+      names7 = if ident `elem` ["counter", "mirrorcoat"] then filter (/= "onRedirectTarget") names6 else names6
+      names = filter (/= "secondaries.0.onHit") names7
   boosts <- case v of
     Object o | startAsSwitchIn, Just (Object bo) <- KM.lookup "boosts" o ->
       traverse (\(k, x) -> (,) <$> boostStatOf (K.toText k) <*> asInt x) (KM.toList bo)
@@ -781,6 +790,9 @@ moveOf tix condLookup conds v = do
                   Just ("condition twoturnmove or " <> ident <> " is not supported: " <> fromMaybe "" (cnReject cn))
         -- slice 9e: Future Sight's onTry adds the futuremove slot condition, so the move is supported when the condition is
         Nothing | ident == "futuresight", Left why <- condLookup "futuremove" -> Just why
+        -- slice 9f: counter and mirrorcoat add their own volatile in the beforeTurnMove action
+        Nothing | ident == "counter", not (cnSupported (conds V.! fromEnum CCounter)) -> Just ("condition counter is not supported: " <> fromMaybe "" (cnReject (conds V.! fromEnum CCounter)))
+        Nothing | ident == "mirrorcoat", not (cnSupported (conds V.! fromEnum CMirrorCoat)) -> Just ("condition mirrorcoat is not supported: " <> fromMaybe "" (cnReject (conds V.! fromEnum CMirrorCoat)))
         -- slice 7a: a move that adds its own volatile (the protect family) also adds stall, so both conditions must be supported
         Nothing | EOwnVolatile `elem` mrOnHit rule, (c : _) <- [c | c <- [minBound .. maxBound], condName c == ident]
                 , (cn : _) <- [cn | cn <- [conds V.! fromEnum c, conds V.! fromEnum CStall], not (cnSupported cn)] ->
@@ -793,7 +805,9 @@ moveOf tix condLookup conds v = do
                   Just ("condition " <> condName c <> " is not supported: " <> fromMaybe "" (cnReject cn))
         _ -> rejected0
       supported = isNothing rejected && executable rule
-  pure (MoveData ident ty (cat == "Physical") (cat == "Status") bp acc prio crit pp noBoost (truthyField "struggleRecoil" v) rule rejected supported effect (mrSelfSwitch rule) False False False False False False (-1))
+  pure (MoveData ident ty (cat == "Physical") (cat == "Status") bp acc prio crit pp noBoost (truthyField "struggleRecoil" v) rule rejected supported effect (mrSelfSwitch rule) False False False False False False (-1)
+    -- slice 9f
+    1 [])
 
 natureOf :: Value -> Either String NatureData
 natureOf v = do

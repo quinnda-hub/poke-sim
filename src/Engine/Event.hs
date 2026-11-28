@@ -262,6 +262,10 @@ data EventId
   | EvSwap
   -- ^ @singleEvent('Swap', this.effect, this.effectState, target)@ from the @onSwitchIn@ of Healing Wish and Lunar Dance (data/moves.ts 8365, 10581):
   -- the slot condition's own @onSwap@. (@runEvent('Swap')@ of @swapPosition@, battle.ts 1620-1621, is for doubles: no Ally Switch in singles.)
+  -- slice 9f
+  | EvBeforeTurnCallback
+  -- ^ Not an event: a move's @beforeTurnCallback@, called directly by the @beforeTurnMove@ action (battle.ts 2784-2791). The export lists it as
+  -- the handler @beforeTurnCallback@ and the engine keeps it as @(POwn, EvBeforeTurnCallback)@, as it does @priorityChargeCallback@.
   deriving (Eq, Show, Enum, Bounded)
 
 -- | How @runEvent@ orders the handlers of an event (battle.ts 797-803).
@@ -401,6 +405,8 @@ eventName e = case e of
   EvMoveAborted -> "MoveAborted"
   -- slice 9e
   EvSwap -> "Swap"
+  -- slice 9f
+  EvBeforeTurnCallback -> "BeforeTurnCallback"
 
 -- | Which Pokemon a handler reacts to: the holder (@onX@), its allies (@onAllyX@), its foes (@onFoeX@), the
 -- source of the event (@onSourceX@) or anyone (@onAnyX@).
@@ -431,6 +437,7 @@ parseHandlerName "basePowerCallback" = Just (POwn, EvBasePowerCallback)
 parseHandlerName "damageCallback" = Just (POwn, EvDamageCallback)
 parseHandlerName "priorityChargeCallback" = Just (POwn, EvPriorityChargeCallback)
 parseHandlerName "secondary.onHit" = Just (POwn, EvSecondaryHit) -- slice 9b
+parseHandlerName "beforeTurnCallback" = Just (POwn, EvBeforeTurnCallback) -- slice 9f
 parseHandlerName n = case T.stripPrefix "on" n of
   Nothing -> Nothing
   Just rest -> case [(p, e) | p <- [minBound .. maxBound], e <- [minBound .. maxBound], prefixName p <> eventName e == rest] of
@@ -533,10 +540,8 @@ lockVolatiles = [CLockedMove, CTwoTurnMove, CMustRecharge]
 -- @solarblade@ volatiles: @dex.conditions.get@ gives @{exists: false}@) is supported at once and stays here only until its phase says so.
 pendingCondIds :: [CondId]
 pendingCondIds =
-  -- 9b, 9c and 9d: none (every condition of these phases has its body)
-  -- 9f
-  [ CCounter, CMirrorCoat
-  ]
+  -- 9b, 9c, 9d and 9f: none (every condition of these phases has its body)
+  []
 
 -- | The condition with a key of @conditions.json@ (or a move's own volatile).
 condByName :: T.Text -> Maybe CondId
@@ -1307,6 +1312,38 @@ data NativeId
   | NFutureMoveEnd
   -- ^ futuremove @onEnd@: no body of its own. ESCAPE HATCH: futuremove. The delayed hit runs in 'Engine.Dispatch.removeSlotConditionWith', which has the
   -- hit that 'Engine.Turn' supplies.
+  -- slice 9f
+  | NCounterBeforeTurn
+  -- ^ counter, mirrorcoat @beforeTurnCallback(pokemon)@: `pokemon.addVolatile('counter')` (or 'mirrorcoat'). Run by the @beforeTurnMove@ action.
+  | NCounterDamage
+  -- ^ counter, mirrorcoat @damageCallback(pokemon)@: the volatile's damage, or 1 when it is 0; 0 with no volatile.
+  | NCounterTry
+  -- ^ counter, mirrorcoat @onTry(source)@: fails with no volatile or with its slot still null.
+  | NCounterStart
+  -- ^ counter, mirrorcoat @condition.onStart@: `slot = null; damage = 0` (the state's 'esB' = -1 and 'esA' = 0).
+  | NCounterDamagingHit
+  -- ^ counter, mirrorcoat @condition.onDamagingHit(damage, target, source, move)@: a Physical (Counter) or Special (Mirror Coat) hit records the
+  -- attacker's slot and twice the damage.
+  | NEndeavorDamage
+  -- ^ endeavor @damageCallback(pokemon, target)@: `target.getUndynamaxedHP() - pokemon.hp`.
+  | NEndeavorTryImmunity
+  -- ^ endeavor @onTryImmunity(target, pokemon)@: `pokemon.hp < target.hp`.
+  | NPaybackPower
+  -- ^ payback @basePowerCallback@: doubled unless the target switched in this turn or is still to move.
+  | NFailedMovePower
+  -- ^ temperflare, stompingtantrum @basePowerCallback@: doubled after the user's move last turn failed.
+  | NAvalanchePower
+  -- ^ avalanche @basePowerCallback@: doubled when the target damaged the user this turn.
+  | NEruptionPower
+  -- ^ eruption @basePowerCallback@: @move.basePower * pokemon.hp / pokemon.maxhp@.
+  | NElectroBallPower
+  -- ^ electroball @basePowerCallback@: by the ratio of the two Speed stats.
+  | NBeatUpPower
+  -- ^ beatup @basePowerCallback@: from the Attack of the next ally in @move.allies@.
+  | NBeatUpModifyMove
+  -- ^ beatup @onModifyMove(move, pokemon)@: @move.allies@ and @move.multihit@.
+  | NTripleAxelPower
+  -- ^ tripleaxel @basePowerCallback@: `20 * move.hit`.
   deriving (Eq, Show)
 
 -- | The body of each handler the engine implements (written by hand: Showdown's handlers are code). A condition
@@ -1409,6 +1446,12 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CAttract, EvUpdate) -> Just NAttractUpdate
   (CAttract, EvBeforeMove) -> Just NAttractBeforeMove
   (CAttract, EvEnd) -> Just NLogOnly
+  -- slice 9f: the volatiles of counter and mirrorcoat (data/moves.ts 2990 and 11993, their @condition@ blocks). onRedirectTarget is never run in singles
+  -- (pokemon.ts 850: `activePerHalf > 1`) and has no entry ('Engine.Dex.effectFor').
+  (CCounter, EvStart) -> Just NCounterStart
+  (CCounter, EvDamagingHit) -> Just NCounterDamagingHit
+  (CMirrorCoat, EvStart) -> Just NCounterStart
+  (CMirrorCoat, EvDamagingHit) -> Just NCounterDamagingHit
   (_, EvModifyAtk) | paradox c -> Just NParadoxAtk
   (_, EvModifyDef) | paradox c -> Just NParadoxDef
   (_, EvModifySpA) | paradox c -> Just NParadoxSpA

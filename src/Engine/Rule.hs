@@ -233,6 +233,10 @@ data MoveRule = MoveRule
   -- not they did anything. The @'always'@ moves (Explosion, Memento) are 9g's and stay rejected.
   , mrFutureMove :: !Bool
   -- ^ @flags.futuremove@ (Future Sight): Libero, Protean and Eject Button skip it, and @useMoveInner@ runs no @AfterMoveSecondarySelf@ for it (battle-actions.ts 604).
+  -- slice 9f
+  , mrMultiAccuracy :: !Bool
+  -- ^ @move.multiaccuracy@ (Triple Axel, Population Bomb): every hit after the first rolls its own accuracy (battle-actions.ts 977-994, @hitStepMoveHitLoop@),
+  -- and a miss ends the loop.
   }
   deriving (Eq, Show)
 
@@ -291,6 +295,8 @@ plainRule = MoveRule
   , mrSlotCondition = Nothing
   , mrSelfdestructIfHit = False
   , mrFutureMove = False
+  -- slice 9f
+  , mrMultiAccuracy = False
   }
 
 -- | The part of the vocabulary the engine can run in the current phase (phases 1 to 3: HP effects, stat stages
@@ -391,6 +397,7 @@ ruleKeys =
   [ "target", "flags", "multihit", "drain", "recoil", "heal", "boosts", "self", "secondary"
   , "secondaries", "status", "thawsTarget", "ignoreImmunity"
   , "sideCondition", "weather", "terrain", "pseudoWeather"
+  , "multiaccuracy" -- slice 9f
   , "damage", "overrideOffensiveStat", "overrideDefensiveStat", "overrideOffensivePokemon", "ignoreDefensive", "ignoreEvasion"
   , "selfBoost", "selfSwitch", "forceSwitch"
   -- slice 7a
@@ -481,7 +488,8 @@ moveRule condOf ownRejected (Object o) = do
         -- chillyreception: its priorityChargeCallback adds the volatile named for the move, so the move's @condition@ block is
         -- that volatile's ('Engine.Dex' checks it is supported)
         -- slice 9d: phantomforce's @condition@ block is the volatile its @onTryMove@ adds (`attacker.addVolatile(effect.id)`, conditions.ts twoturnmove @onStart@)
-        _ -> moveId == "chillyreception" || moveId == "phantomforce" || moveId `elem` ownVolatileMoves -- slice 7a: the move's top-level volatileStatus is its own id
+        -- slice 9f: counter and mirrorcoat: their `beforeTurnCallback` adds the volatile named for the move, so the move's @condition@ block is that volatile's
+        _ -> moveId == "chillyreception" || moveId == "phantomforce" || moveId `elem` ownVolatileMoves || moveId `elem` ["counter", "mirrorcoat"] -- slice 7a: the move's top-level volatileStatus is its own id
       hasCondField = conditionField moveId o /= Nothing || ownVolatile
   when (not (null conditionNames) && not hasCondField) $
     Left ("has handler code " <> showHandlers (Array (V.fromList (map String conditionNames))))
@@ -490,11 +498,10 @@ moveRule condOf ownRejected (Object o) = do
     Just (Object fl) -> Right [K.toText k | (k, v) <- KM.toList fl, truthy v]
     _ -> Right []
   mapM_ checkFlag flags
-  -- LATENT: @multiaccuracy@ (Triple Axel, Population Bomb) is rejected as "not modelled" by 'checkKey'. If it
-  -- is ever accepted: per-hit accuracy in @hitStepMoveHitLoop@ (battle-actions.ts ~977-994) uses a
-  -- floating-point table [1, 4/3, 5/3, 2, 7/3, 8/3, 3], which disagrees with exact integer division
-  -- (accuracy 35 at stage -4 is 14 in JavaScript, 15 exact; 70 at -4 is 29, 30 exact). Unlike
-  -- @hitStepAccuracy@ (~790), the result must reproduce those float semantics.
+  -- slice 9f: @multiaccuracy@ (Triple Axel, Population Bomb) is translated ('mrMultiAccuracy'). Its per-hit accuracy in @hitStepMoveHitLoop@
+  -- (battle-actions.ts 977-994) uses a floating-point table [1, 4/3, 5/3, 2, 7/3, 8/3, 3], which disagrees with exact integer division
+  -- (accuracy 35 at stage -4 is 14 in JavaScript, 15 exact; 70 at -4 is 29, 30 exact). Unlike @hitStepAccuracy@ (~790), the result
+  -- reproduces those float semantics: 'Engine.Turn' computes it in 'Double', with the same operations in the same order.
   hits <- case look "multihit" of
     Nothing -> Right OneHit
     Just (Number n) | Just k <- toBoundedInteger n, k >= 2 -> Right (FixedHits k)
@@ -503,6 +510,9 @@ moveRule condOf ownRejected (Object o) = do
   target <- case look "target" of
     Just (String t)
       | t `elem` ["normal", "any", "randomNormal", "allAdjacentFoes", "allAdjacent"] -> Right TargetFoe
+      -- slice 9f: `scripted` (Counter, Mirror Coat): targetLoc is 0 in singles, `getAtLoc(0)` finds no Pokemon and `getRandomTarget` returns the foe (battle.ts 2453-2503,
+      -- pokemon.ts 848); `onRedirectTarget` (pokemon.ts 850) runs only when `activePerHalf > 1`
+      | t == "scripted" -> Right TargetFoe
       | t == "self" -> Right TargetSelf
       -- `allies`: useMoveInner sets `target = pokemon` (battle-actions.ts 478) and getMoveTargets gives alliesAndSelf(), which is
       -- the user alone in singles; the move is a self-targeted one. (The `BeforeMove` event gets the foe as its target
@@ -642,6 +652,8 @@ moveRule condOf ownRejected (Object o) = do
     , mrSlotCondition = slot
     , mrSelfdestructIfHit = selfdestruct
     , mrFutureMove = "futuremove" `elem` flags
+    -- slice 9f
+    , mrMultiAccuracy = maybe False truthy (look "multiaccuracy")
     }
   where
     -- a flag that is true or absent
