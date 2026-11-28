@@ -3839,3 +3839,73 @@ rule at one step (no hand-written results: the moves and statuses come from the 
 a `hasCrashDamage` move is outside `absorbs10d` (its `onMoveFail` hurts the user when it is blocked, data/moves.ts 940, 8913, 9855); a Damp holder in play excuses a user of
 Explosion that did not faint (abilities.ts 811-818), unless the user has Mold Breaker; a sleeper that woke and was put to sleep again by an Effect Spore holder in the same step
 (abilities.ts 1161-1175) keeps a new counter; a Rest user whose Lum Berry was taken by a Pickup foe (abilities.ts 3263-3279) has no `lastItem` for 9b's Rest-then-Lum case.
+
+
+### 10e findings
+
+**What it adds.** Ten abilities (Sheer Force, Serene Grace, Stench, Skill Link, Scrappy, Mind's Eye, Unseen Fist, Strong Jaw, Galvanize, Pixilate) and seventeen
+items (King's Rock, Razor Fang, Absorb Bulb, Cell Battery, Luminous Moss, Snowball, Adrenaline Orb, Blunder Policy, Room Service, White Herb, Normal Gem, Focus Band,
+Big Root, Shell Bell, Destiny Knot, Binding Band, Grip Claw). All are handlers through the dispatcher; no event point, rule kind or state was added. The one change outside
+the design's lists is a `mvTotalDamage` field on `MoveData` (the copy in use), which Shell Bell reads. It is `move.totalDamage`, set from `hitLoop`'s total.
+
+**Move edits** (all `MoveEdit`s of base-b, returned from `ModifyMove` and `ModifyType` handlers and applied in the order the handlers run, priority first):
+- Serene Grace (priority -2) doubles every secondary's chance. Stench, King's Rock and Razor Fang share one native (priority -1): a damaging move with no flinch
+  secondary gets one at 10%. Sheer Force (priority 0) runs before both: it deletes the secondaries and `self`, then the flinch is added after the deletion and is rolled.
+  Serene Grace then doubles it. `hasSheerForce` is already true, so `AfterMoveSecondary` stays suppressed. The set has 186 of these.
+- Sheer Force deletes `self` only when the move has secondaries (abilities.ts 4205): Close Combat keeps its drop. Its `onBasePower` (priority 21) reads `hasSheerForce`.
+  `hasSheerForceBoost` (Electro Shot, Order Up) is LATENT(10f) and LATENT(10k).
+- Skill Link fixes `[2, 5]` to 5 (no sample draw, no Loaded Dice draw: both are in the array branch, battle-actions.ts 928-936) and deletes `multiaccuracy`.
+- Unseen Fist deletes `protect` from a contact move. Punching Glove (priority 1) runs first and has taken `contact` away, so a glove holder's punch keeps `protect`.
+- Scrappy and Mind's Eye (priority -5) ignore the Fighting and Normal immunities (`MEIgnoreImmunityType`). Scrappy's `onTryBoost` is Inner Focus's body and Mind's
+  Eye's is Keen Eye's. `disguiseGuards` also reads the edit now (`runImmunity(move)`, pokemon.ts 2262): a Scrappy hit on Mimikyu's Disguise.
+- Strong Jaw reads `FlBite` (priority 19). Galvanize and Pixilate are one native each for `onModifyType` (priority -1) and `onBasePower` (priority 23, 4915/4096),
+  parametrized by the ability. The exclusion list is by move id (judgment, multiattack, naturalgift, revelationdance, technoblast, terrainpulse, weatherball) plus Tera Blast
+  of a Terastallized user. A Normal Gem holder with one of them gets no gem: the type has changed by `TryPrimaryHit` (186 in the set).
+
+**Items.**
+- Absorb Bulb, Luminous Moss, Cell Battery and Snowball are one native, `NTypeHitUseItem`, with the type read from the item. I did not extend `RUseItem`: its
+  `CMoveType` clause is a lead decision (a rule's body reading the move).
+- Adrenaline Orb tests `boost.atk === 0` on the capped table: an Intimidate on a holder at -6 leaves 0 and no use; a deleted `atk` (Clear Body, Scrappy) does not stop it.
+  **Surprise:** Inner Focus's body (and so Scrappy's) deleted `atk` whenever the key was there, but Showdown tests `boost.atk` as truthy (abilities.ts 2159, as Guard Dog);
+  at -6 the 0 stays. It now tests the value (`NInnerFocusTryBoost`).
+- Blunder Policy is no handler: the miss branch of the first-hit accuracy step (battle-actions.ts 814-816) in `Engine.Turn.useMoveHit`, not the multi-accuracy miss.
+  It uses the item, then `boost({spe: 2})` with no source and no effect.
+- Big Root is `onTryHeal` (priority 1) for a drain, Leech Seed, Ingrain, Aqua Ring and Strength Sap (the last three LATENT(10f) as to the volatiles).
+- Binding Band stores its divisor (6 or 8) in the `partiallytrapped` state at Start (`esB`). Grip Claw makes the duration 8 without the `random(5, 7)` draw.
+- Destiny Knot: the attracter falls for the holder (the item as effect, the holder as source), unless it already has `attract`.
+- Focus Band draws `randomChance(1, 10)` first on every Damage event its holder gets, then tests the damage and the Move effect (1167 residual rolls in the set).
+- Normal Gem: `TryPrimaryHit` as the source's item, then the `gem` volatile (duration 1). `useItem` and `addVolatileSrc` let a gem work at 0 HP (`isGem`, `affectsFainted`):
+  an Explosion user has none left by the hit (4 in the set). Thief's gem test is there too: LATENT(10e), nothing accepted meets it (Thief is Dark, Covet is not accepted).
+  LATENT(10c): Incinerate burns a gem.
+- Room Service is one native for `onStart` (the SwitchIn at priority -1 and `setItem`'s Start, with its own `ignoringItem` test) and `onAnyPseudoWeatherChange`.
+- Shell Bell heals `max 1 (total / 8)` unless `forceSwitchFlag`. **Surprise:** Red Card's `AfterMoveSecondary` runs inside the hit loop, before `AfterMoveSecondarySelf` (battle-actions.ts
+  1068 and 604), and sets the user's flag, so a Shell Bell user that hits a Red Card holder is not healed (17 in the set).
+- White Herb is one native for `onStart`, `onAnySwitchIn`, `onAnyAfterMove` and `onResidual`, and one for `onUse`. **Surprise:** its `onStart` is not its switch-in handler, because the
+  item has `onAnySwitchIn` (battle.ts 1025-1036); the handler-set property knows. Its Fling effect clears negative stages (`flingEffect`). Its `onResidual` has no trigger a trace can
+  reach (every drop in singles is followed by an `AfterMove` or `SwitchIn` first), so `whiteherb.Residual` is 0 in the tally.
+
+**Properties.**
+- `moveEdits`: Sheer Force removes exactly the draws of the secondaries and the self boosts, never lowers the damage, and leaves a move with none alone. Serene Grace changes
+  no draw and no damage. Skill Link makes a `[2, 5]` move hit five times. The flinch edits add one draw to a damaging move with no flinch secondary. The moves and holders
+  run through `runMove`, against a holder of nothing, on the same draws.
+- `focusBand`: one draw per Damage event whatever the cause, saved exactly when the draw passes and a Move's damage would have fainted. `bigRoot`: the listed heals are
+  multiplied by 5324/4096 and no other. `bindingItems`: Grip Claw's 8 turns and no draw, Binding Band's divisor.
+- `editPlayouts` over `genEditTeams`: the invariants of every state and step. New decision-point invariants: no active Room Service holder with Trick Room up and no White Herb
+  holder with a negative stage at a move request (no exemption: no Klutz, Embargo or Magic Room is accepted). The `gem` volatile (duration 1, never at a move request) and the
+  `partiallytrapped` divisor (6 or 8, duration up to 8) joined the volatile invariant.
+- Edited: the handler-set property knows an effect with `onAnySwitchIn` has no switch-in `onStart` (battle.ts 1025-1036); the Fling property allows the flinch volatile and
+  White Herb's effect.
+
+**Set.** `slice10e`, 1500 battles (`gen-slice10e.js`, from the pool of this phase): 116,558 decision points, 282,039 draws, all matched. 19 scripted kinds and 10% plain play
+with the entries sprinkled. Tally from Showdown's log (every trigger the generator names is non-zero but one): Sheer Force negated 2540 moves (Life Orb 539, Throat Spray 65,
+Eject Button 82, Red Card 50, Kee Berry 151, Berserk 59, Pickpocket 41, Magician 54, the five moves 117 to 170 each, a flinch added after it 186); Serene Grace doubled 1252 (the
+flinch 324, with King's Rock or Razor Fang 364); Skill Link 365 (Triple Axel 68, Population Bomb 83, Loaded Dice 86); Stench 1806 added and 290 existing, King's Rock 1016, Razor Fang
+1141, their Fling 43; Scrappy 177 and Mind's Eye 235 on a Ghost (Disguise 98), Intimidate blocked 41, evasion ignored 161, accuracy drop blocked 52; Unseen Fist against Protect 32,
+Spiky Shield 25, Baneful Bunker 40, with Punching Glove 12; Strong Jaw 210; Galvanize 580, Pixilate 815, status moves 767, Weather Ball excluded 82; item uses: Absorb Bulb 70,
+Luminous Moss 72, Cell Battery 108, Snowball 83, Adrenaline Orb 89 (at -6: 19 skipped, deleted `atk`: 32, at +6 Speed: 10), Blunder Policy 95, Room Service 186 (switch-in 70,
+pseudo-weather 102, Start 14), White Herb 206 (switch-in 60, after a move 131, Start 15, Fling 12, Trick 14), Normal Gem 104 (Explosion 4, multi-hit 24); Focus Band 2418 rolls,
+231 lethal, 24 saved; Big Root drain 408, Leech Seed 387, Strength Sap 223; Shell Bell 2718 heals (blocked by a flag 17); Destiny Knot 43; Binding Band 64, Grip Claw 62.
+
+**Left for others.** LATENT(10f): Electro Shot's `hasSheerForceBoost`, Ingrain and Aqua Ring for Big Root. LATENT(10k): Order Up's. LATENT(10c): Incinerate and a gem. LATENT(10i): Shaymin-Sky
+needs Serene Grace, now accepted (its rejection is 10i's to remove). LATENT(10z): Mold Breaker against Mind's Eye (its `breakable` flag is read; no trace pairs them) and Neutralizing Gas
+against each new ability.

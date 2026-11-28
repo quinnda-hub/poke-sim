@@ -39,6 +39,8 @@ module Playout
   , genItemTeams
   -- slice 10a
   , genModifierTeams
+  -- slice 10e
+  , genEditTeams
   , playChecked
   , Seen (..)
   , advanceWhile
@@ -78,7 +80,7 @@ import Engine
 import Engine.Chance (Sample)
 import Engine.Dex (Condition (..), Dex (..), MoveData (..), SpeciesData (..), abilityId, itemId, moveSpec, noType, speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
 import Engine.Rule (Effect (..), MoveRule (..), SelfDestruct (..))
-import Engine.Damage (hasAbility, hasTypeNamed, ignoringAbility, ignoringItem, isGrounded, monTypes)
+import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, ignoringItem, isGrounded, monTypes)
 import Engine.Choice (hardLocked)
 import Engine.Dispatch (mirrorBoostsOf, mirrorPack)
 import Engine.Event (CondId (..), EventId (..), Prefix (..))
@@ -717,6 +719,53 @@ genModifierTeams dx = (,) <$> genTeam <*> genTeam
          ] ++ ["gender" .= gender | not (T.null gender)]))
     orbs = [i | i <- ["flameorb", "toxicorb"], i `elem` items]
 
+-- | slice 10e: teams of one or two Pokemon, mostly level 100, with the abilities and items of the phase (Sheer Force, Serene Grace, Stench, Skill Link, Scrappy, Mind's Eye,
+-- Unseen Fist, Strong Jaw, Galvanize, Pixilate; King's Rock, Razor Fang, Absorb Bulb, Cell Battery, Luminous Moss, Snowball, Adrenaline Orb, Blunder Policy, Room Service,
+-- White Herb, Normal Gem, Focus Band, Big Root, Shell Bell, Destiny Knot, Binding Band, Grip Claw) on most sets, and the moves that meet them: moves with secondaries, multi-hit
+-- moves, Normal, Fighting, Water, Electric and Ice moves, biting, contact and punching moves, the protect family, Trick Room, Intimidate, drains and the binding moves.
+genEditTeams :: Dex -> Gen (Team, Team)
+genEditTeams dx = (,) <$> genTeam <*> genTeam
+  where
+    moves = supportedMoves dx
+    items = supportedItems dx
+    abilities = supportedAbilities dx
+    editItems = [i | i <- ["kingsrock", "razorfang", "absorbbulb", "cellbattery", "luminousmoss", "snowball", "adrenalineorb", "blunderpolicy", "roomservice", "whiteherb", "normalgem"
+                         , "focusband", "bigroot", "shellbell", "destinyknot", "bindingband", "gripclaw", "lifeorb", "redcard", "ejectbutton", "keeberry", "throatspray"], i `elem` items]
+    editAbilities = [a | a <- ["sheerforce", "serenegrace", "stench", "skilllink", "scrappy", "mindseye", "unseenfist", "strongjaw", "galvanize", "pixilate"], a `elem` abilities]
+    sideAbilities = [a | a <- ["intimidate", "clearbody", "innerfocus", "contrary", "berserk", "pickpocket", "magician", "cutecharm", "disguise"], a `elem` abilities]
+    kit = [ m | m <- [ "ceaselessedge", "stoneaxe", "rapidspin", "mortalspin", "sparklingaria", "flamethrower", "icebeam", "thunderbolt", "surf", "hydropump", "icepunch", "firepunch"
+                     , "ironhead", "airslash", "psychic", "closecombat", "superpower", "overheat", "dracometeor", "bodyslam", "extremespeed", "crunch", "firefang", "icefang"
+                     , "tripleaxel", "populationbomb", "doublekick", "iciclespear", "bulletseed", "tailslap", "drainpunch", "gigadrain", "leechseed", "strengthsap"
+                     , "whirlpool", "firespin", "infestation", "magmastorm", "protect", "spikyshield", "banefulbunker", "trickroom", "charm", "screech", "doubleteam", "sandattack"
+                     , "attract", "trick", "fling", "recycle", "explosion", "uturn", "weatherball", "raindance", "toxic", "substitute", "thief", "focusblast", "thunder", "hurricane"
+                     , "shellsmash", "swordsdance", "growl", "tackle", "hypervoice", "weatherball", "terrainpulse", "electricterrain" ]
+          , m `elem` moves ]
+    species = supportedSpecies dx
+    natures = M.keys (dxNatureIx dx)
+    teraTypes = [t | t <- V.toList (dxTypeNames dx), t `notElem` ["Stellar", "???"]]
+    pickMove = Gen.frequency ([(12, Gen.element kit) | not (null kit)] ++ [(4, Gen.element moves)])
+    -- the items whose events a cover looks for are drawn twice as often as the rest of the phase's (a Shell Bell needs a hit, a Normal Gem a Normal move, a stat item its type)
+    focusItems = [i | i <- ["normalgem", "shellbell", "whiteherb", "absorbbulb", "cellbattery", "luminousmoss", "snowball", "adrenalineorb", "blunderpolicy", "roomservice"], i `elem` items]
+    pickItem = Gen.frequency ([(10, Gen.element focusItems) | not (null focusItems)] ++ [(6, Gen.element editItems) | not (null editItems)] ++ [(2, pure ""), (1, Gen.element items)])
+    pickAbility = Gen.frequency ([(8, Gen.element editAbilities) | not (null editAbilities)] ++ [(3, Gen.element sideAbilities) | not (null sideAbilities)] ++ [(2, Gen.element abilities)])
+    genTeam = do
+      n <- Gen.int (Range.linear 1 2)
+      sets <- Gen.list (Range.singleton n) genSet
+      either (\e -> error ("genEditTeams: parseTeam rejected a generated team: " ++ e)) pure (parseTeam dx (Array (V.fromList sets)))
+    genSet = do
+      sp <- Gen.element species
+      ms <- nub <$> Gen.list (Range.linear 2 4) pickMove
+      nat <- Gen.element natures
+      lvl <- Gen.frequency [(8, pure 100), (1, Gen.int (Range.linear 1 100))]
+      evs <- Gen.list (Range.singleton 6) (Gen.int (Range.linear 0 252))
+      ab <- pickAbility
+      it <- pickItem
+      tera <- Gen.element teraTypes
+      pure (object
+        [ "species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it
+        , "evs" .= object [K.fromText k .= v | (k, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] evs]
+        ])
+
 -- | slice 7e: a Pokemon with a choicelock volatile and a Choice item (Showdown: the lock is live; a lock with no Choice item is stale and is
 -- dropped by the next BeforeMove or DisableMove event).
 choiceLocked :: Dex -> Mon -> Bool
@@ -1012,6 +1061,15 @@ data Seen = Seen
   -- ^ a step that ended with a Quick Feet holder in play with a status
   , seenPriorityBlock :: !Int
   -- ^ a step that ended with an Armor Tail or Dazzling holder in play with HP, beside a Pokemon of the other side in play with HP
+  -- slice 10e
+  , seenGem :: !Int
+  -- ^ a Normal Gem that was gone after the step, its holder in play before and after it (no item move in play)
+  , seenReactive :: !Int
+  -- ^ an Absorb Bulb, Cell Battery, Luminous Moss, Snowball, Adrenaline Orb, Blunder Policy or Room Service that was gone after the step with its holder in play before and after
+  , seenWhite :: !Int
+  -- ^ a White Herb that was gone after the step, its holder in play before and after it, with no negative stage at the end
+  , seenBell :: !Int
+  -- ^ a Shell Bell holder that was in play before and after the step and has more HP after it
   }
   deriving (Eq, Show)
 
@@ -1125,6 +1183,11 @@ instance Semigroup Seen where
       , seenRuin = f seenRuin
       , seenQuickFeet = f seenQuickFeet
       , seenPriorityBlock = f seenPriorityBlock
+      -- slice 10e
+      , seenGem = f seenGem
+      , seenReactive = f seenReactive
+      , seenWhite = f seenWhite
+      , seenBell = f seenBell
       }
     where
       f g = g x + g y
@@ -1238,6 +1301,11 @@ instance Monoid Seen where
       , seenRuin = 0
       , seenQuickFeet = 0
       , seenPriorityBlock = 0
+      -- slice 10e
+      , seenGem = 0
+      , seenReactive = 0
+      , seenWhite = 0
+      , seenBell = 0
       }
 
 -- | Play with random legal choices, checking every state on the way, until the battle ends (or the cap).
@@ -1330,7 +1398,7 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
 
 -- | The rest of 'checkStep'.
 checkStep9 :: Dex -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
-checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c <> seen9f <> seen9g <> seen9h <> seen9i <> seen10a) <$>) $ pressureOk >> boomOk >> sleepOk9b >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
+checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c <> seen9f <> seen9g <> seen9h <> seen9i <> seen10a <> seen10e) <$>) $ pressureOk >> boomOk >> sleepOk9b >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
   where
     -- slice 9e. Slot conditions across a step (side.slotConditions[0], collected through the Pokemon in the slot, battle.ts 1152-1168). A Healing Wish or
     -- Lunar Dance goes only where a Pokemon switches in (its onSwitchIn runs its onSwap), so the Pokemon in the slot is another one after the step, unless a
@@ -1704,6 +1772,17 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
             { seenRuin = facing ["beadsofruin", "swordofruin", "tabletsofruin"]
             , seenQuickFeet = length [() | p <- [P1, P2], m <- holders ["quickfeet"] p, monStatus m /= StatusNone]
             , seenPriorityBlock = facing ["armortail", "dazzling"]
+            }
+    -- slice 10e: what the step did with the items of the phase (as 'seen9i': a Pokemon in play before and after it that held the item and holds nothing after used it up)
+    seen10e =
+      let inBoth m0 m1 = monActive m0 && monActive m1 && monHp m0 > 0 && monHp m1 > 0
+          gone name m0 m1 = not stealing && inBoth m0 m1 && itemIs name m0 && monItem m1 == noItem
+          count f = length [() | p <- [P1, P2], (m0, m1) <- pairs p, f m0 m1]
+       in mempty
+            { seenGem = count (gone "normalgem")
+            , seenReactive = count (\m0 m1 -> any (\n -> gone n m0 m1) ["absorbbulb", "cellbattery", "luminousmoss", "snowball", "adrenalineorb", "blunderpolicy", "roomservice"])
+            , seenWhite = count (\m0 m1 -> gone "whiteherb" m0 m1 && not (any (< 0) (boostList (monBoosts m1))))
+            , seenBell = count (\m0 m1 -> inBoth m0 m1 && itemIs "shellbell" m0 && monHp m1 > monHp m0)
             }
     boostList bs = [bsAtk bs, bsDef bs, bsSpa bs, bsSpd bs, bsSpe bs, bsAccuracy bs, bsEvasion bs]
     zipDiff xs ys = zipWith (-) xs ys
@@ -2158,7 +2237,8 @@ checkBattle dx b = do
             | i == fromEnum CThroatChop = inPlay' && esDuration st >= 1 && esDuration st <= 2
             | i == fromEnum CMagnetRise = inPlay' && esDuration st >= 1 && esDuration st <= 5
             | i == fromEnum CStockpile = inPlay' && esDuration st == 0 && esA st >= 1 && esA st <= 3 && esB st `quot` 4 <= esA st && esB st `rem` 4 <= esA st
-            | i == fromEnum CPartiallyTrapped = inPlay' && esDuration st >= 1 && esDuration st <= 6 && (esA st `quot` 8) `elem` [0, 1] && esA st `rem` 8 < 6
+            -- (slice 10e: 'esB' is its @boundDivisor@, 6 with the source's Binding Band at the start, else 8; the duration is 8 with a Grip Claw)
+            | i == fromEnum CPartiallyTrapped = inPlay' && esDuration st >= 1 && esDuration st <= 8 && (esA st `quot` 8) `elem` [0, 1] && esA st `rem` 8 < 6 && esB st `elem` [6, 8]
             -- slice 9d. lockedmove: duration 2, and 1 after a residual (2 only before it, in a mid-turn request or a finished battle; a
             -- restart sets it to 2 again); `trueDuration` (esA) is 2 or 3 at the start and counts down, never past 0; the move (esB) is one the
             -- Pokemon knows. mustrecharge and twoturnmove: duration 2, or 1 after a residual. The charge moves' volatiles: no duration, except
@@ -2187,6 +2267,9 @@ checkBattle dx b = do
             -- states carry only the condition's duration; a volatile of either kind needs a holder of the ability that adds it somewhere in the battle (the moves are not accepted).
             | i == fromEnum CDisable = esDuration st >= 1 && esDuration st <= 5 && anyHolder "cursedbody"
             | i == fromEnum CCharge = esDuration st == 0 && anyHolder "electromorphosis"
+            -- slice 10e: the gem volatile (conditions.ts 467-475, `duration: 1`, no state): added by a Normal Gem holder's attack, it ends at that turn's Residual, so no
+            -- move request sees one
+            | i == fromEnum CGem = esDuration st == 1 && not moveRequest
             | otherwise = False
           inPlay' = monActive m && not (monFainted m) && monHp m > 0
           -- a live Pokemon flagged to switch out (a pivot's or an Eject Button's switch request) means the turn is not over
@@ -2265,6 +2348,15 @@ checkBattle dx b = do
       if ability "cudchew" && not ((esA (monAbilityState m) == -1 && esB (monAbilityState m) == -1)
                                    || (esA (monAbilityState m) >= 0 && esB (monAbilityState m) `elem` [1, 2] && itemId dx (esA (monAbilityState m)) /= "" && isBerryItem' (esA (monAbilityState m))))
         then bad ("Cud Chew's memory is (" ++ show (esA (monAbilityState m)) ++ ", " ++ show (esB (monAbilityState m)) ++ ")") else Right ()
+      -- slice 10e. Room Service (items.ts 5334-5346) is used by its holder's switch-in, by the Start of an item it is given, and by every change of the pseudo-weathers, while
+      -- Trick Room is up; White Herb (items.ts 7682-7740) at its holder's switch-in, after every move and at the Residual, whenever a stage is negative. So an active holder with HP of
+      -- either at a move request is not at its trigger (a holder whose item is ignored is, 'hasItemNamed': no Klutz, Embargo or Magic Room is accepted yet).
+      let trickRoomOn = case M.lookup "trickroom" (dxFieldIx dx) of
+            Just ci -> any (\(CondEntry j _) -> j == ci) (fPseudo (bField b))
+            Nothing -> False
+      if inPlayReq && hasItemNamed dx b "roomservice" m && trickRoomOn then bad "holds Room Service with Trick Room up at a decision point" else Right ()
+      if inPlayReq && hasItemNamed dx b "whiteherb" m && any (< 0) [bsAtk (monBoosts m), bsDef (monBoosts m), bsSpa (monBoosts m), bsSpd (monBoosts m), bsSpe (monBoosts m), bsAccuracy (monBoosts m), bsEvasion (monBoosts m)]
+        then bad "holds White Herb with a negative stage at a decision point" else Right ()
       if monStatus m == StatusTox && (stage < 0 || stage > 15) then bad ("badly poisoned with stage " ++ show stage) else Right ()
       if monStatus m /= StatusTox && stage /= -1 && not sleepState && not (monFainted m && stage >= 0 && stage <= 15)
         then bad ("stage " ++ show stage ++ " with status " ++ show (monStatus m) ++ " on a live Pokemon") else Right ()

@@ -3797,8 +3797,9 @@ runNative dx n c relay = do
     -- (LATENT(10e): a self effect's chance is not in the rule; no accepted move has one). The move's own entries only: the secondaries Stench, King's Rock and Razor Fang
     -- add (priority -1) are in the list by now and are doubled too, as Showdown's loop does. The draw count is unchanged: the threshold is.
     NSereneGraceModifyMove -> returning (Replace (RMoveEdits (edits ++ [MEMultiplySecondaryChance 2])))
-    -- sheerforce.onModifyMove(move) (abilities.ts 4204-4213): `if (move.secondaries && !move.hasSheerForceBoost)` (no accepted move has `hasSheerForceBoost`: Electro Shot and
-    -- Order Up are 10f's and 10k's, LATENT) deletes the secondaries and `move.self` and sets `hasSheerForce`. A move with no secondary is untouched, `self` included
+    -- sheerforce.onModifyMove(move) (abilities.ts 4204-4213): `if (move.secondaries && !move.hasSheerForceBoost)` deletes the secondaries and `move.self` and sets
+    -- `hasSheerForce`. No accepted move has `hasSheerForceBoost` (moves.ts 4662, 13070): LATENT(10f): Electro Shot, LATENT(10k): Order Up, whose own boost is also read by
+    -- `onBasePower` below (`move.hasSheerForce || move.hasSheerForceBoost`). A move with no secondary is untouched, `self` included
     -- (Close Combat keeps its drop). The secondaries' draws go with them.
     NSheerForceModifyMove -> case cMove c of
       Just mv | not (null (mrSecondaries (mvRule mv))) -> returning (Replace (RMoveEdits (edits ++ [MESheerForce])))
@@ -3883,6 +3884,7 @@ runNative dx n c relay = do
       case (saved, cEffect c, relay) of
         (True, Just (EffectKey EffMove _), RInt d) | d >= monHp m -> returning (Replace (RInt (monHp m - 1)))
         _ -> keep
+    -- LATENT(10c): Incinerate burns a gem too (moves.ts 9540: `item.isBerry || item.isGem`); Normal Gem is the one gem accepted.
     -- normalgem.onSourceTryPrimaryHit(target, source, move) (items.ts 4342-4349): `target === source || move.category === 'Status' || move.flags['pledgecombo']` returns;
     -- `move.type === 'Normal' && source.useItem()` -> `source.addVolatile('gem')` (source and effect: the event's and the item). The holder is the attacker. 'useItem' and
     -- 'addVolatileSrc' let a gem work at 0 HP (`affectsFainted`, `isGem`): the user of an Explosion has none by now.
@@ -5762,13 +5764,15 @@ moveAfterHit dx user target mv = case moveSpec mv POwn EvAfterHit >>= hsBody of
     NStoneAxeAfterHit -> unless (mvHasSheerForce mv) (foeHazard "stealthrock")
     -- knockoff.onAfterHit(target, source): `const item = target.takeItem()` (no source: the target is its own source)
     NKnockOffAfterHit -> void (takeItem dx target Nothing)
-    -- thief.onAfterHit(target, source, move): a user holding an item (or a gem volatile: LATENT, gems are unsupported) returns;
+    -- thief.onAfterHit(target, source, move): a user holding an item (or a gem volatile: slice 10e, Normal Gem's; Thief is Dark, so only a Normal-typed Thief, which no
+    -- accepted ability makes, meets it: LATENT(10e), Covet's `source.volatiles['gem']` (moves.ts 3112) is the same test and Covet is not accepted) returns;
     -- `yourItem = target.takeItem(source)`; none, or refused, returns; then the item's own TakeItem is asked again with the
     -- user as the receiver, and `source.setItem(yourItem)`; if either fails the item goes back by plain assignment
     -- (`target.item = yourItem.id`, "so we don't break choicelock or anything")
     NThiefAfterHit -> do
       uItem <- gets (\b -> monItem (monOf b user))
-      when (uItem == noItem) $ do
+      uGem <- gets (\b -> SV.any (\(Volatile i _) -> i == fromEnum CGem) (monVolatiles (monOf b user)))
+      when (uItem == noItem && not uGem) $ do
         r <- takeItem dx target (Just user)
         case r of
           Took ix -> do

@@ -45,7 +45,7 @@ import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
 import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, isGrounded, isImmune, monTypes, moveTypeMod, typeIsNamed)
 import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), Relay (..), condByName, condName, parseHandlerName, pendingCondIds, lockVolatiles, priorityScale)
 import Engine.Format (trunc, truncBits)
-import Engine.Rule (BoostStat (..), DamageKind (..), Effect (..), MoveRule (..), Ohko (..), MoveFlag (..), RuleTarget (..), Secondary (..), StatusId (..), VolRow (..), VolSite (..), executable, moveFlagName, moveHasFlag, moveRule, volatileRows)
+import Engine.Rule (BoostStat (..), DamageKind (..), Effect (..), Hits (..), MoveRule (..), Ohko (..), MoveFlag (..), RuleTarget (..), SelfDestruct (..), Secondary (..), StatusId (..), VolRow (..), VolSite (..), executable, moveFlagName, moveHasFlag, moveRule, volatileRows)
 import Engine.State
 import Engine.Modifier (baseMod, chain, chainModify, finalModify, modify, modifyBy)
 import Engine.Stats (actionSpeed, boostedStat, finalSpeed, parSpe)
@@ -110,7 +110,11 @@ main = do
             -- slice 10a
             , ("random playouts over the modifier teams", modifierPlayouts dex), ("modifier abilities", modifierAbilities dex)
             -- slice 10b
-            , ("random playouts over the slice 10b item teams", items10bPlayouts dex) ] ]
+            , ("random playouts over the slice 10b item teams", items10bPlayouts dex)
+            , ("random playouts over the item teams", itemPlayouts dex)
+            -- slice 10e
+            , ("random playouts over the edit teams", editPlayouts dex), ("Sheer Force, Serene Grace, Skill Link and the flinch edits", moveEdits dex), ("Focus Band", focusBand dex), ("Big Root", bigRoot dex)
+            , ("Grip Claw and Binding Band", bindingItems dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $ sel $
@@ -216,6 +220,15 @@ main = do
             stat (immunityAbilities dex))
         , ("Shell Armor: a move deals no more to its holder than to a Pokemon with no ability, whatever the crit roll, and draws the same",
             stat (shellArmor dex))
+        -- slice 10e
+        , ("random playouts over small teams heavy in the abilities and items of slice 10e (Sheer Force, Serene Grace, Stench, Skill Link, Scrappy, Mind's Eye, Unseen Fist, Strong Jaw, Galvanize, Pixilate, King's Rock, Razor Fang, the stat items, Room Service, White Herb, Normal Gem, Focus Band, Big Root, Shell Bell, Destiny Knot, Binding Band, Grip Claw) keep the invariants, and no item is ever created",
+            stat (editPlayouts dex))
+        , ("Focus Band draws once for every damage its holder takes, and leaves 1 HP exactly when the draw succeeds for a Move's damage that would have fainted it",
+            stat (focusBand dex))
+        , ("Big Root multiplies a drain, Leech Seed, Ingrain, Aqua Ring or Strength Sap heal by 5324/4096 and no other", stat (bigRoot dex))
+        , ("Grip Claw makes a binding last 8 turns with no draw, Binding Band makes its divisor 6", stat (bindingItems dex))
+        , ("Sheer Force, Serene Grace, Skill Link, Stench, King's Rock and Razor Fang against a holder of none: Sheer Force takes away exactly the draws of the secondaries and the self boost and never lowers the damage, Serene Grace changes no draw, Skill Link makes a 2-5 move hit five times, and the flinch edits add one draw to a damaging move with no flinch secondary",
+            stat (moveEdits dex))
         -- slice 9f
         , ("random playouts over teams with the power and damage callback moves (Counter, Mirror Coat, Endeavor, Triple Axel, Population Bomb, Payback, Temper Flare, Stomping Tantrum, Avalanche, Eruption, Electro Ball, Beat Up) keep the invariants, the Counter and Mirror Coat volatiles included, and reach each kind of move",
             stat (callbackPlayouts dex))
@@ -965,6 +978,24 @@ metalWeights dex = property $ do
       cover 5 "Heavy Metal raised a weight-based base power" (power "lowkick" heavy > power "lowkick" plain)
       cover 5 "Light Metal lowered a weight-based base power" (power "lowkick" light < power "lowkick" plain)
 
+-- | slice 10e. 'playouts' over 'genEditTeams': the invariants of 'checkBattle' (a Room Service holder with Trick Room up, or a White Herb holder with a negative stage, is
+-- never at a decision point; the gem and binding volatiles' state) and 'checkStep' (no item is created: the one-use items only go) at every state and step. The covers keep
+-- the generator reaching what the items do: a Normal Gem boost, a stat item that a hit or a drop used, a White Herb that reset stages, a Shell Bell heal.
+editPlayouts :: Dex -> Property
+editPlayouts dex = property $ do
+  (t1, t2) <- forAll (genEditTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playChecked dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      cover 0.7 "a Normal Gem was used up in a step" (seenGem seen > 0)
+      cover 2 "an Absorb Bulb, Cell Battery, Luminous Moss, Snowball, Adrenaline Orb, Blunder Policy or Room Service was used up in a step" (seenReactive seen > 0)
+      cover 0.6 "a White Herb reset the stages of its holder" (seenWhite seen > 0)
+      cover 2 "a Shell Bell holder gained HP in a step" (seenBell seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
 -- | slice 9i. A Mirror Herb's item state is a packed table of stat totals in the order the stats were added ('mirrorPack', 'mirrorBoostsOf'):
 -- reading back what was packed gives the table, for any distinct stats with totals that a battle can reach (1 to 63), and an empty table is the
 -- absent key (-1, -1).
@@ -1382,6 +1413,7 @@ effectsSupported dex = withTests 1 $ property $ do
               written = [(p, e) | (p, e, _) <- bs]
               -- (slice 10a: not for an ability with an `onAnySwitchIn`, Commander's: battle.ts 1031, `!effect.onAnySwitchIn`)
               expected = written ++ [(POwn, EvSwitchIn) | (POwn, EvStart) <- written, (POwn, EvSwitchIn) `notElem` written, (PAny, EvSwitchIn) `notElem` written]
+               -- (slice 10e: not for an effect with an @onAnySwitchIn@, White Herb's: `callback === undefined && !effect.onAnySwitchIn`, battle.ts 1025-1036)
           footnote (what ++ " " ++ T.unpack (cnId c) ++ ": bodies " ++ show written ++ ", run " ++ show run)
           assert (all (`elem` run) expected && all (`elem` expected) run && length run == length expected))
         (V.toList table)
@@ -2340,6 +2372,181 @@ shellArmor dex = property $ do
       cover 15 "the critical hit would have changed the damage" (lossShell < lossPlain)
 
 -- ---------------------------------------------------------------------------
+-- slice 10e: move edits
+
+-- | A secondary whose effects draw nothing when they apply (a boost, a status other than sleep, a flinch): the one kind whose draws the move edits change only by
+-- the secondary's own @random(100)@.
+drawFreeSecondary :: Secondary -> Bool
+drawFreeSecondary sec = all ok (secTarget sec ++ secSelf sec)
+  where
+    ok e = case e of
+      EBoost _ -> True
+      EStatus st -> st /= Slp
+      EFlinch -> True
+      _ -> False
+
+-- | slice 10e. The abilities and items that edit the move in use in @ModifyMove@ (data/abilities.ts 4129, 4203, 4298, 4603; data/items.ts 3221, 5125), run on a move
+-- through 'runMove' against the same move by a holder with no ability and no item, on the same battle and the same draws (all 0):
+--
+-- * Sheer Force deletes the secondaries and @self@ of a move that has secondaries (@abilities.ts@ 4205-4212), so each takes its @random(100)@ away, as does each self
+--   boost's (battle-actions.ts 1383-1395, 1403); the move's damage is the plain one's times 5325/4096 at most, no less; a move with none is the plain move exactly;
+-- * Serene Grace only raises the chances: the draws and the damage are the plain move's;
+-- * Skill Link makes a [2, 5] move hit five times (the target alive) and never fewer;
+-- * Stench, King's Rock and Razor Fang add a @random(100)@ for the flinch to a damaging move that has no flinch secondary yet, and nothing to any other.
+--
+-- (Showdown cites: abilities.ts 4205-4212 Sheer Force, 4129-4144 Serene Grace, 4298-4311 Skill Link, 4603-4622 Stench, items.ts 3221-3240 King's Rock.) Moves whose secondaries
+-- draw for their own effects (a confusion's duration), moves with handlers and moves that do not hit are left out, as the draw counts are only comparable otherwise.
+moveEdits :: Dex -> Property
+moveEdits dex = property $ do
+  r <- reachedBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      let user = activeActor (other who) b0
+          target = activeActor who b0
+          simple mv = mvSupported mv && mrDamaging (mvRule mv) && mrTarget (mvRule mv) == TargetFoe && mrDamage (mvRule mv) == Nothing
+                      && null (cnHandlers (mvEffect mv)) && not (mvSelfSwitch mv) && not (mrForceSwitch (mvRule mv)) && not (mrCharge (mvRule mv))
+                      && mrSelfDestruct (mvRule mv) == NoSelfDestruct && not (mrFutureMove (mvRule mv)) && not (mrCallsMove (mvRule mv))
+          eligible = [(i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), simple mv]
+      -- (a quarter of the cases are the [2, 5] moves, which Skill Link acts on: they are 2% of the eligible moves)
+      (ix, mv) <- forAll (Gen.frequency [(3, Gen.element eligible), (1, Gen.element [e | e@(_, m) <- eligible, mrHits (mvRule m) == TwoToFive])])
+      let rule = mvRule mv
+          secs = mrSecondaries rule
+          tm0 = monOf b0 target
+          prepared f = modifyMon target (\m -> (withAbility dex "noability" m) {monHp = monMaxHp m})
+            (modifyMon user (\m -> f ((withAbility dex "noability" m) {monStatus = StatusNone, monMoves = SV.singleton (MoveSlot ix 5 5 False False)})) b0) {bQueue = SV.empty}
+          run f = let b1 = prepared f
+                      (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b1) dex user 0) b1)
+                      hits = monTimesAttacked (monOf b' target) - monTimesAttacked (monOf b1 target)
+                   in (monMaxHp (monOf b1 target) - monHp (monOf b' target), length draws, hits, monHp (monOf b' target) > 0)
+          holding name m = m {monAbility = abilityIx dex name, monBaseAbility = abilityIx dex name}
+          holdingItem name m = m {monItem = fromMaybe noItem (M.lookup name (dxItemIx dex))}
+          (lossP, drawsP, hitsP, _) = run id
+          hit = hitsP > 0
+          flinches s = EFlinch `elem` secTarget s
+      footnote (T.unpack (mvId mv) ++ ": plain loss " ++ show lossP ++ ", draws " ++ show drawsP ++ ", hits " ++ show hitsP ++ " (target " ++ show (monMaxHp tm0) ++ ")")
+      cover 10 "a move that hits and has a secondary" (hit && not (null secs))
+      cover 10 "a move that hits and has none" (hit && null secs)
+      cover 3 "a move that hits that Skill Link makes hit five times (a [2, 5] move)" (hit && mrHits rule == TwoToFive)
+      cover 5 "a damaging move with no flinch secondary that Stench, King's Rock and Razor Fang add one to" (hit && not (any flinches secs) && all drawFreeSecondary secs && mrHits rule == OneHit)
+      -- Sheer Force
+      if hit && all drawFreeSecondary secs && mrHits rule == OneHit
+        then do
+          let (lossS, drawsS, _, _) = run (holding "sheerforce")
+              selfDraws = length [() | EBoost _ <- mrSelf rule]
+          if null secs
+            then (drawsS === drawsP) >> (lossS === lossP)
+            else do
+              drawsP - drawsS === length secs + selfDraws
+              assert (lossS >= lossP)
+        else success
+      -- Serene Grace
+      if hit && all drawFreeSecondary secs && mrHits rule == OneHit
+        then do
+          let (lossG, drawsG, _, _) = run (holding "serenegrace")
+          drawsG === drawsP
+          lossG === lossP
+        else success
+      -- Skill Link
+      if hit && mrHits rule == TwoToFive
+        then do
+          let (_, _, hitsL, aliveL) = run (holding "skilllink")
+          if aliveL then hitsL === 5 else assert (hitsL <= 5 && hitsL >= 1)
+          assert (hitsP >= 1 && hitsP <= 5)
+        else success
+      -- Stench, King's Rock, Razor Fang
+      if hit && all drawFreeSecondary secs && mrHits rule == OneHit
+        then mapM_ (\f -> do
+          let (_, drawsF, hitsF, _) = run f
+              added = if any flinches secs then 0 else 1
+          hitsF === hitsP
+          drawsF === drawsP + added) [holding "stench", holdingItem "kingsrock", holdingItem "razorfang"]
+        else success
+
+-- | slice 10e. Focus Band (items.ts 2265-2276, @onDamage@ at priority -40): `this.randomChance(1, 10) && damage >= target.hp && effect?.effectType === 'Move'`. The draw
+-- comes first, so a holder draws exactly once for every damage it takes, whatever the damage or its cause; the holder is left at 1 HP exactly when the draw succeeded, the
+-- damage was a Move's and it would have fainted the holder, and otherwise takes what a holder of nothing takes.
+focusBand :: Dex -> Property
+focusBand dex = property $ do
+  r <- reachedBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      let a = activeActor who b0
+          src = activeActor (other who) b0
+          m0 = monOf b0 a
+      hp <- forAll (Gen.int (Range.linear 1 (monMaxHp m0)))
+      amount <- forAll (Gen.int (Range.linear 1 (2 * monMaxHp m0)))
+      lucky <- forAll Gen.bool
+      -- the three kinds of cause: a move's damage, one that is no Move (a crash), and none
+      kind <- forAll (Gen.element [0, 1, 2 :: Int])
+      let band = fromMaybe noItem (M.lookup "focusband" (dxItemIx dex))
+          prepare item = modifyMon a (\m -> (withAbility dex "noability" m) {monHp = hp, monItem = item}) b0
+          cause = case kind of
+            0 -> moveCause
+            1 -> Just (EffectKey EffCrash 0)
+            _ -> Nothing
+          run item = let b1 = prepare item
+                         (((), b'), draws) = runTape [if lucky then 0 else 5] (runStateT (damageMon dex a (Just src) (Just (dxStruggle dex)) cause amount >>= \_ -> pure ()) b1)
+                      in (monHp (monOf b' a), length draws)
+          (hpBand, drawsBand) = run band
+          (hpPlain, drawsPlain) = run noItem
+      footnote ("hp " ++ show hp ++ ", damage " ++ show amount ++ ", kind " ++ show kind ++ ": band " ++ show hpBand ++ ", plain " ++ show hpPlain)
+      drawsBand === 1
+      drawsPlain === 0
+      if lucky && kind == 0 && amount >= hp then hpBand === 1 else hpBand === hpPlain
+      cover 5 "a Focus Band saved its holder" (lucky && kind == 0 && amount >= hp)
+
+-- | slice 10e. Big Root (items.ts 482-492, @onTryHeal@ at priority 1): a heal whose effect is a drain, Leech Seed, Ingrain, Aqua Ring or Strength Sap is
+-- `chainModify([5324, 4096])` of the amount, and any other heal is left as it is.
+bigRoot :: Dex -> Property
+bigRoot dex = property $ do
+  b00 <- someBattle dex
+  who <- forAll Gen.enumBounded
+  let a = activeActor who b00
+      m0 = monOf b00 a
+      root = fromMaybe noItem (M.lookup "bigroot" (dxItemIx dex))
+  hp <- forAll (Gen.int (Range.linear 1 (max 1 (monMaxHp m0 - 1))))
+  amount <- forAll (Gen.int (Range.linear 1 (2 * monMaxHp m0)))
+  listed <- forAll Gen.bool
+  let cause = if listed then drainCause else Just (EffectKey EffVolatile (fromEnum CFocusEnergy))
+      prepare item = modifyMon a (\m -> (withAbility dex "noability" m) {monHp = hp, monItem = item}) b00
+      run item = let b1 = prepare item
+                     (((), b'), draws) = runTape [] (runStateT (battleHeal dex a Nothing Nothing cause amount >>= \_ -> pure ()) b1)
+                  in (monHp (monOf b' a) - hp, length draws)
+      room = monMaxHp m0 - hp
+      boosted = modify (bFormat b00) amount (chainModify (bFormat b00) baseMod (5324, 4096)) :: Int
+  if monFainted m0 || not (monActive m0) || room <= 0 then success else do
+    (gainRoot, drawsRoot) <- pure (run root)
+    (gainPlain, _) <- pure (run noItem)
+    drawsRoot === 0
+    gainPlain === min room amount
+    gainRoot === (if listed then min room boosted else min room amount)
+    cover 20 "a listed heal went through a Big Root" listed
+
+-- | slice 10e. partiallytrapped (conditions.ts 224-231): a source holding Grip Claw makes it last 8 turns with no draw, any other source draws `random(5, 7)`; the divisor
+-- of its damage is 6 for a source holding Binding Band at the start and 8 otherwise.
+bindingItems :: Dex -> Property
+bindingItems dex = property $ do
+  r <- reachedBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      let victim = activeActor who b0
+          binder = activeActor (other who) b0
+      held <- forAll (Gen.element ["", "bindingband", "gripclaw"])
+      let item = if T.null held then noItem else fromMaybe noItem (M.lookup held (dxItemIx dex))
+          b1 = modifyMon victim (\m -> m {monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CPartiallyTrapped) (monVolatiles m)})
+                 (modifyMon binder (\m -> (withAbility dex "noability" m) {monItem = item}) b0)
+          ((ok, b'), draws) = runTape [] (runStateT (addVolatileSrc dex victim CPartiallyTrapped (Just binder) Nothing Nothing) b1)
+      if not ok then success else do
+        let st = case [x | Volatile i x <- SV.toList (monVolatiles (monOf b' victim)), i == fromEnum CPartiallyTrapped] of { (x : _) -> Just x; [] -> Nothing }
+        footnote ("held " ++ show held ++ ", state " ++ show (fmap (\x -> (esA x, esB x, esDuration x)) st) ++ ", draws " ++ show draws)
+        fmap esB st === Just (if held == "bindingband" then 6 else 8)
+        fmap esDuration st === Just (if held == "gripclaw" then 8 else 5)
+        length draws === (if held == "gripclaw" then 0 else 1)
+
+-- ---------------------------------------------------------------------------
 -- slice 9h: berries and eating
 
 -- | The battle is at a decision point (not over).
@@ -2838,7 +3045,8 @@ flingData dex = property $ do
         , fmap fst' (flingOf dex ix) /= fmap flPower (cnFling cn) ] ++
         [ (i, "a volatile or an effect Fling does not model")
         | (i, ix) <- items, Just cn <- [dxItems dex V.!? ix], Just fd <- [cnFling cn]
-        , flVolatile fd /= Nothing || (flEffect fd && i /= "mentalherb") ]
+        , maybe False (/= "flinch") (flVolatile fd) || (flEffect fd && i `notElem` ["mentalherb", "whiteherb"]) ]
+        -- (slice 10e: the flinch of King's Rock and Razor Fang and White Herb's effect are modelled too: 'FlingVolatile', 'flingEffect')
       fst' (_, p) = p
   footnote ("items whose Fling data is not the Dex's: " ++ show issues)
   issues === []
