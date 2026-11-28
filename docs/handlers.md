@@ -3204,8 +3204,11 @@ engines accept is the cost of nine phases of handlers on the same hit path, and 
 
 **Engine fixes**, with the phase each belongs to (the lead decides where each lands):
 
-- 9b (with 9g): Sleep Talk's called move now runs its own `onAfterMove` (battle-actions.ts 365-368: `move = this.battle.activeMove`, the last move used, after `useMove`).
-  Sparkling Aria called by Sleep Talk left its volatile on the target (the stacker's first failure). Found by the set (about 20 traces).
+- 9b (with 9g): `runMove`'s tail runs both `AfterMove` events with the last move set as active (battle-actions.ts 363-369: `if (this.battle.activeMove) move =
+  this.battle.activeMove`; gen 9 restores none after a nested `useMove`). So after Sleep Talk it is the move Sleep Talk called, and Sparkling Aria called that way
+  now loses its volatile (the stacker's first failure; about 20 traces found it). `MoveInUse` carries the dex index of the move set as active (`muMove`, set by
+  `setActiveMove`, emptied with `clearActiveMove`), and the tail reads it: exact, at the tail, with no ordering approximation. A Magic Bounce's nested use sets the
+  same move, so that path is unchanged.
 - 9c (with 9e): Destiny Bond ignores a Future Sight hit (moves.ts 3505, `!effect.flags['futuremove']`): the delayed hit's damage cause is `futureMoveCause` (the
   move kind, index 1), which Destiny Bond's test does not match. Found by the set (10 traces). Curse's own direct damage now carries the move as its effect
   (`directDamage` does `effect ||= this.effect`, battle.ts 2225-2228): a user it knocks out is queued with the move.
@@ -3258,8 +3261,11 @@ for `nosleeptalk`, `heal` and `charge`; the `pendingCondIds` guard of `NLockedMo
 
 **Not done** (reported, with the reason in each):
 
-- The reviewers' further items that the 9j set does not need: the unification of the two Pokemon codes (`ruinSlot`, `actorCode`), the `getStatSpe` and `futureSightMove`
-  aliases, the `OwnSlot` case of `endEffect`, and the narrowing of `liberoUsed` and the Dauntless Shield check; the Arceus `onType` note and a property that Multitype stays
-  rejected; `healBellHolds` with a sleeper; the three suspicions of the 9a-9c reviewer (the ModifyType target before the move's target, the hit loop's `slp` break at
-  battle-actions.ts 954, and Insomnia after Worry Seed beyond the cure the set already checks).
+- The `getStatSpe` and `futureSightMove` aliases and the `OwnSlot` case of `endEffect`.
+- Kept as `LATENT` with the reason in the code: the hit loop's `slp` break (battle-actions.ts 954: nothing accepted puts the user to sleep between two hits), and the
+  ModifyType/ModifyMove target re-pick (497-503: no handler reads the event's target, and only a non-Ghost Curse retargets). Worry Seed onto a sleeper is built (141 in the
+  set): its `onHit` cures the sleep, and Insomnia's `onUpdate` finds none.
+- Done after the first report: the exemptions of `liberoUsed`, the Dauntless Shield check, the Air Balloon invariant (a Smack Down volatile grounds first) and the Sitrus
+  invariant (Berserk only with `checkedBerserk` false) are narrowed to the cases Showdown allows, each with its comment; `healBellHolds` has sleepers with a sleep state;
+  a property keeps Multitype rejected (with the Arceus `onType` note at the species gate in `Engine.Dex`); `ruinSlot` is `actorCode`.
 - The 9j set's benchmark (below) shows the top 20% slower than main on identical teams; nothing was optimised.
