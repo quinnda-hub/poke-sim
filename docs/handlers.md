@@ -3098,6 +3098,59 @@ generator's tally (observation of Showdown's own methods) has no counter at zero
 decision point" (a Pokemon fainted by Stealth Rock on a switch-in that a pivot or a drag caused; one reproduction: Farigiraf and Crawdaunt against three
 Abomasnow with Teleport, Roar, U-turn, Eject Button and Red Card, seed 4848114412711053395). It fails the same on the base, so it is the base's.
 
+### Stacking
+
+The nine phases were replayed in order on `slice9-base` as `slice9a-stacked` to `slice9i-stacked`, one linear chain, one commit per phase (9a to 9c as
+cherry-picks of the phase's commits, 9d to 9i as one squashed commit that lists the phase's commits in its message). Every level builds with no warning and
+passes parity on every set it has (the fast tier at each level; the long tier at the top).
+
+**Unified** (one definition, the first phase's, every later phase ported to it):
+
+- `breaksProtect`: one `mrBreaksProtect`, one `breakProtect`, one call site (9a's; 9d's copy was identical and merged away).
+- `addVolatile`: one `addVolatileSrc` (target, condition, source, move, effect) with 9c's `durationCallback` step; `addVolatile` and `addVolatileFx` are its thin
+  callers. 9d's `addVolatileFull` and 9b's own copy are gone. The base's callers that pass no source keep `Nothing`.
+- `removeVolatile` with its `End`: one `removeVolatileEnd` (9d's name; 9c's `removeVolatileFx` was the same body). The plain `removeVolatile` stays Showdown's
+  `delete`, for the volatiles whose `End` only logs.
+- `EvTryMove`: one event, called once in `useMoveInner` after the Pressure PP (battle-actions.ts 553-556: the move's own `onTryMove`, then `runEvent`), in
+  `moveTryMove`, with both phases' listeners (9d's charge moves, 9i's Metronome volatile). 9i's second call and enum entry are dropped. The two phases cited
+  different line ranges (539-546 and 555-556) for the same two statements; the Showdown lines are 553 and 555.
+- `EvMoveAborted`: one event at battle-actions.ts 307-314, with 9c's and 9d's listeners and 9d's null/false result of the aborted move.
+- `moveTryImmunity (user, target)` and `moveStatusTryHit` (returning the move): one signature each; 9g's Clangorous Soul handler ported to the pair.
+- `selfdestruct`: one `mrSelfDestruct :: SelfDestruct`; 9e's `mrSelfdestructIfHit`, its rule key and its inline faint are gone. Healing Wish and Lunar Dance faint
+  through the shared `SelfDestructIfHit` step of `statusMoveHit` (battle-actions.ts 1346), which was the same operation (`faintMon` is `applyDamage` of the whole HP).
+- A secondary's own `onHit`: one mechanism, 9b's (`ESecondaryHit`, `EvSecondaryHit`, `moveSecondaryHit`). Throat Chop (`NThroatChopSecondaryHit`) and Burning
+  Jealousy (`NBurningJealousySecondaryHit`) are bodies on it; 9g's `EOwnHit`-as-secondary, its `moveSecondaryHit`, `secondaryOnHit`, the move-id filter in
+  `Engine.Dex` and the two exemptions in `movesSupported` are deleted. 9c's `EOwnVolatile` secondary stays for Salt Cure and Psychic Noise (a `volatileStatus`,
+  not an `onHit`), and 9g's Sparkling Aria uses it too, now with the source and the move, as `runMoveEffects` passes them.
+- Focus Energy: 9c's body only; 9h's copy (`NFocusEnergyCritRatio`, its two condition lines, its property case) is deleted. Lansat Berry adds 9c's volatile.
+- The faint-queue invariant: one line (`bResult /= Ongoing`).
+- `isGrounded`: one function in pokemon.ts 2170-2181's order (Smack Down, Flying, Levitate, Magnet Rise, Air Balloon).
+- `actorCode` and `codeActor`: 9b kept attract's source as side * 6 + position, 9c's helper uses side * 8 + position; one pair (9c's) now, and the attract property
+  reads it.
+- `pendingCondIds` is empty (every condition id of the design has a body).
+- `lastItem`: 9h's `useItem` sets it; 9i's note is resolved. `formeChange` calls 9c's `setAbility` in its forme-change form (checked against pokemon.ts 1509-1511
+  and 1930-1976: the Tera forme keeps a `cantsuppress` ability, the rest is the same End, fresh state and Start).
+- `fieldEventWith` (9e) carries 9d's `removeVolatileEnd`; the status-move `afterSecondarySelf` of 9i also wraps 9c's `allyTeam` branch.
+- `Compare.hs`: every phase's `volatileKeys` lines are kept.
+
+**Disagreements between phases, read against Showdown:** none changed behaviour. The `TryMove` line ranges (above) and 9b's and 9c's different state codes for a
+Pokemon (6 and 8 per side) were the only two.
+
+**Left for 9j (cross-phase interactions, not unified):**
+
+- Axe Kick: 9g's `onMoveFail` body and 9b's confusion secondary together would accept it, and no trace set has it, so the parity test's check of accepted moves
+  without a trace aborts. It stays rejected by one line in `Engine.Dex` (`LATENT(9j)`); delete it with the set that covers the move. `whitelist-report` shows it as
+  the one unsupported move.
+- Property failures that appear only on the stack, because a phase's generator or invariant did not know a later phase's mechanic (none is a parity failure):
+  Sparkling Aria's volatile outlives a step when Sleep Talk calls the move (the 9b teams; `checkBattle`'s volatile invariant has no case for it); a sleep state
+  left on a Pokemon that a berry or Healing Wish cured (9b with 9h and 9e); a Sitrus Berry held at half HP under Heal Block (9h with 9c); Red Card "used up but the
+  attacker was not forced out" when the attacker is an Explosion user at 0 HP (the pivot and slot teams with 9g); Belly Drum and Clangorous Soul with a Residual
+  volatile on the holder (9g with 9c: the property now skips those holders, like it skips Leftovers); `healBlockHolds` and `healPath` add a Heal Block volatile
+  that a played battle may already have, so the heal draws a speed tie; a Substitute whose quarter is above the holder's maximum HP. These make the fast and
+  long property runs fail intermittently (about one run in four at the top); the lead's 9j should narrow each generator or invariant, not the engine.
+- The LATENT(9x) notes between phases stay as they are (Disguise and the resist berries read `moveTypeMod` where `hitTypeMod` is the Showdown hit data, Outrage's
+  fatigue confusion now runs because 9b's volatile exists, and the others in the phase findings).
+
 ### 9j findings
 
 (9j writes this.)
