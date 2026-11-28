@@ -90,7 +90,9 @@ main = do
             -- slice 9e
             , ("random playouts over the slot teams", slotPlayouts dex)
             , ("random playouts over the callback teams", callbackPlayouts dex) {- slice 9f -}
-            , ("Endeavor, Counter and Mirror Coat", callbackMoves dex) {- slice 9f -} ] ]
+            , ("Endeavor, Counter and Mirror Coat", callbackMoves dex) {- slice 9f -}
+            -- slice 9g
+            , ("random playouts over the one-off teams", oneOffPlayouts dex), ("Belly Drum and Clangorous Soul", selfCostMoves dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $
@@ -205,6 +207,11 @@ main = do
             withTests (fromIntegral n) (healBellHolds dex))
         , ("Skill Swap exchanges the two abilities (leaving the base abilities) or changes neither, fails exactly for a fainted Pokemon or an unswappable ability, and a second swap puts them back",
             withTests (fromIntegral n) (skillSwapHolds dex))
+        -- slice 9g
+        , ("random playouts over small teams heavy in the one-off moves (the crash, exploding, once-only, self-boosting and burn-curing moves) keep the invariants, and a user of Explosion, Misty Explosion or Self-Destruct has fainted when the step ends",
+            stat (oneOffPlayouts dex))
+        , ("Belly Drum and Clangorous Soul: a use costs floor(maxhp / 2) or floor(maxhp * 33 / 100) and raises the stages, or, where Showdown's checks fail, changes nothing",
+            stat (selfCostMoves dex))
         ] ++ allCases
     , checkSequential $ Group "arithmetic (against JavaScript semantics)"
         [ ("roundDiv is Math.round(n / d)", withTests (fromIntegral n) propRoundDiv)
@@ -576,6 +583,83 @@ lockPlayouts dex = property $ do
       case request b of
         Finished _ -> success
         Awaiting {} -> footnote "playout ended without a result" >> failure
+-- | slice 9g. 'playouts' over 'genOneOffTeams': the invariants of 'checkBattle' (the per-turn state, the disabled slots among them: a `cantusetwice`
+-- move is offered no more than the disabling effects allow) and of 'checkStep' (a user of Explosion, Misty Explosion or Self-Destruct has
+-- fainted when the step ends: `selfdestruct: 'always'`). The covers keep the generator reaching the moves.
+oneOffPlayouts :: Dex -> Property
+oneOffPlayouts dex = property $ do
+  (t1, t2) <- forAll (genOneOffTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playChecked dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      cover 12 "a Pokemon used Explosion, Misty Explosion or Self-Destruct" (seenBoom seen > 0)
+      cover 7 "a Pokemon used Belly Drum or Clangorous Soul" (seenSelfCost seen > 0)
+      cover 10 "a Pokemon used High Jump Kick, Supercell Slam or Steel Beam" (seenCrashMove seen > 0)
+      cover 5 "a move request came with a cantusetwice move disabled after its use" (seenHammerOff seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | slice 9g. Belly Drum and Clangorous Soul used with the foe switching (so that nothing else hits the user), as 'substituteCost' does for
+-- Substitute. Showdown's rules, from data/moves.ts: Belly Drum (1216) fails at half HP or less (`hp <= maxhp / 2`), with Attack at +6 or more, or with a
+-- maximum of 1; else it costs `directDamage(maxhp / 2)` (floored, at least 1) and raises Attack by 12 (Contrary: lowers it by 12), capped at -6..6.
+-- Clangorous Soul (2501) fails at 33% or less (`hp <= maxhp * 33 / 100`) or with a maximum of 1; its onTryHit then raises all five stats by 1 (Contrary:
+-- lowers), and fails (null) with nothing changed when none moves; else it costs `directDamage(maxhp * 33 / 100)` (floored, at least 1).
+-- The checks hold only when nothing else changes the user's HP or stages in the step: no status, no residual item, no weather or terrain before or
+-- after, no Speed Boost, and no foe that could bring Intimidate or Neutralizing Gas in.
+selfCostMoves :: Dex -> Property
+selfCostMoves dex = property $ do
+  (t1, t2) <- forAll (genOneOffTeamsWith ["bellydrum", "clangoroussoul", "bellydrum", "clangoroussoul", "recover", "swordsdance", "tackle", "substitute"] dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  k <- forAll (Gen.int (Range.linear 0 12))
+  let reached = fst (runSample (mkSMGen seed) (startBattle dex t1 t2 >>= advanceWhile dex k (const True)))
+  b <- evalEither reached
+  let moveIdOf p j = [mvId (dxMoves dex V.! msMove ms) | Just ms <- [monMoves (monOf b (activeActor p b)) SV.!? (j - 1)]]
+      usableOf p j = maybe False (\ms -> not (msDisabled ms) && msPP ms > 0) (monMoves (monOf b (activeActor p b)) SV.!? (j - 1))
+      costOf p = [(c, mid) | c@(Move j) <- legalChoices b p, [mid] <- [moveIdOf p j], mid `elem` ["bellydrum", "clangoroussoul"], usableOf p j]
+  case request b of
+    Awaiting MoveRequest True True | sides@(_ : _) <- [q | q <- [P1, P2], not (null (costOf q))] -> do
+      p <- forAll (Gen.element sides)
+      let foe = if p == P1 then P2 else P1
+          a = activeActor p b
+          m = monOf b a
+          costChoices = costOf p
+          switches = [c | c@(Switch _) <- legalChoices b foe]
+          residualItem = itemId dex (monItem m) `elem` ["leftovers", "blacksludge", "flameorb", "toxicorb"]
+          -- (stacking 9c: the volatiles with a Residual that takes HP from the holder, like the items above)
+          residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped]) (SV.toList (monVolatiles m))
+          foeBench = SV.toList (sMons (sideOf foe b))
+          foeDisturbs = any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "neutralizinggas"]) foeBench
+          quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
+      case (costChoices, switches) of
+        ((c, mid) : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, abilityId dex (monAbility m) /= "speedboost", not foeDisturbs -> do
+          let cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
+          b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
+          let m' = monOf b' (activeActor p b')
+              contrary = hasAbility dex b a "contrary"
+              atk0 = boostOf BAtk (monBoosts m)
+              stepStage s = if contrary then max (-6) (s - 1) else min 6 (s + 1)
+              stats = [BAtk, BDef, BSpa, BSpd, BSpe]
+              stages x = [boostOf st (monBoosts x) | st <- stats]
+              hpHalf = monMaxHp m `quot` 2
+              hpSoul = max 1 (monMaxHp m * 33 `quot` 100)
+              (works, cost, expected)
+                | mid == "bellydrum" =
+                    ( 2 * monHp m > monMaxHp m && atk0 < 6 && monMaxHp m /= 1, max 1 hpHalf
+                    , [if contrary then max (-6) (atk0 - 12) else 6] ++ drop 1 (stages m) )
+                | otherwise =
+                    let next = map stepStage (stages m)
+                     in (100 * monHp m > 33 * monMaxHp m && monMaxHp m /= 1 && next /= stages m, hpSoul, next)
+          cover 5 "Belly Drum or Clangorous Soul was tried in isolation" True
+          if quiet b && quiet b' && monActive m' && monHp m' > 0 && monStatus m' == StatusNone
+            then
+              if works
+                then (monHp m' === monHp m - cost) >> (stages m' === expected)
+                else (monHp m' === monHp m) >> (stages m' === stages m)
+            else success
+        _ -> success
+    _ -> success
 
 -- | ESCAPE HATCH: substitute (slice 7b). A Pokemon that uses Substitute with the foe switching (so that nothing else hits it) loses
 -- exactly @floor(maxhp / 4)@ and has a substitute with that HP, or, when the move fails (it has one already, its HP is at most a quarter
@@ -600,9 +684,11 @@ substituteCost dex = property $ do
           subChoices = [c | c@(Move j) <- legalChoices b p, moveId j == ["substitute"], usable j]
           switches = [c | c@(Switch _) <- legalChoices b foe]
           residualItem = itemId dex (monItem m) `elem` ["leftovers", "blacksludge", "flameorb", "toxicorb"]
+          -- (stacking 9c: the volatiles with a Residual that takes HP from the holder, like the items above)
+          residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped]) (SV.toList (monVolatiles m))
           hasSub x = any (\(Volatile i _) -> i == fromEnum CSubstitute) (SV.toList (monVolatiles x))
       case (subChoices, switches) of
-        (c : _, sw : _) | monStatus m == StatusNone, not residualItem -> do
+        (c : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile -> do
           let cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
           b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
           let m' = monOf b' (activeActor p b')

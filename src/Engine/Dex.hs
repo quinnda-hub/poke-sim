@@ -291,6 +291,7 @@ effectOf dx (EffectKey kind i) = case kind of
   EffRecoil -> Nothing
   EffDrain -> Nothing -- slice 9 base
   EffSlotCond -> dxFieldConds dx V.!? i -- slice 9e: slot conditions share the field-condition table
+  EffCrash -> Nothing -- slice 9g
 {-# INLINE effectOf #-}
 
 -- | A move's own handler for a prefix and event, if the engine has one (docs/handlers.md, "A move's own handlers").
@@ -483,7 +484,8 @@ conditionFor :: Value -> Value -> Value -> CondId -> Either String Condition
 conditionFor conditionsV abilitiesV movesV c
   -- slice 9 base: the volatile a charge move adds under its own id (`attacker.addVolatile(effect.id)`, conditions.ts twoturnmove onStart) has no
   -- data: `dex.conditions.get` makes `{name: id, exists: false}` (dex-conditions.ts 706), a condition with no callbacks
-  | c `elem` [CMeteorBeam, CSolarBeam, CSolarBlade] = effectFor (condName c) 0 POwn False (Object KM.empty) (Just [])
+  -- slice 9g: Sparkling Aria's volatile is no condition either (the move has no `condition` block)
+  | c `elem` [CMeteorBeam, CSolarBeam, CSolarBlade, CSparklingAria] = effectFor (condName c) 0 POwn False (Object KM.empty) (Just [])
   | otherwise = do
   (v, typeOrder) <- case (abilityOf c, moveOf' c) of
     (Just ab, _) -> owned abilitiesV ab
@@ -793,6 +795,9 @@ moveOf tix condLookup conds v = do
         -- slice 9f: counter and mirrorcoat add their own volatile in the beforeTurnMove action
         Nothing | ident == "counter", not (cnSupported (conds V.! fromEnum CCounter)) -> Just ("condition counter is not supported: " <> fromMaybe "" (cnReject (conds V.! fromEnum CCounter)))
         Nothing | ident == "mirrorcoat", not (cnSupported (conds V.! fromEnum CMirrorCoat)) -> Just ("condition mirrorcoat is not supported: " <> fromMaybe "" (cnReject (conds V.! fromEnum CMirrorCoat)))
+        -- slice 9g, stacked on 9b. Axe Kick has its onMoveFail body (9g) and its confusion secondary (9b), so both phases together would accept it, but no trace set
+        -- has it: it stays rejected until 9j records one (LATENT(9j): delete this line with that set)
+        Nothing | ident == "axekick" -> Just "axekick: no trace set covers the move yet (LATENT(9j))"
         -- slice 7a: a move that adds its own volatile (the protect family) also adds stall, so both conditions must be supported
         Nothing | EOwnVolatile `elem` mrOnHit rule, (c : _) <- [c | c <- [minBound .. maxBound], condName c == ident]
                 , (cn : _) <- [cn | cn <- [conds V.! fromEnum c, conds V.! fromEnum CStall], not (cnSupported cn)] ->
