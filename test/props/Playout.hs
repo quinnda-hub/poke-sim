@@ -29,6 +29,7 @@ module Playout
   , rewriteMoves
   , rewriteAbilities
   , oneOffMoves
+  , tenKMoves -- slice 10k
   -- slice 9h
   , genBerryTeams
   , berryItems
@@ -96,7 +97,7 @@ import qualified Hedgehog.Range as Range
 import Engine
 import Engine.Chance (Sample)
 import Engine.Dex (Condition (..), Dex (..), MoveData (..), SpeciesData (..), abilityId, itemId, moveSpec, noType, speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
-import Engine.Rule (Effect (..), MoveFlag (..), MoveRule (..), Ohko (..), SelfDestruct (..), moveHasFlag)
+import Engine.Rule (Effect (..), MoveFlag (..), MoveRule (..), Ohko (..), SelfDestruct (..), moveHasFlag, StatusId (..))
 import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, ignoringItem, isGrounded, monTypes)
 import Engine.Choice (hardLocked)
 import Engine.Dispatch (mirrorBoostsOf, mirrorPack)
@@ -370,6 +371,15 @@ genRewriteTeams dx = (,) <$> genTeam <*> genTeam
       it <- Gen.element items
       tera <- Gen.element [t | t <- teraTypes, t /= "???"]
       pure (object ["species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it])
+
+-- | slice 10k: the moves of the phase (the ones the engine accepts; Splash is not among them), and three of phase 10j that the same translation lets in (Hypnosis,
+-- Confuse Ray, Flatter).
+tenKMoves :: [T.Text]
+tenKMoves =
+  [ "lastrespects", "metalburst", "moongeistbeam", "orderup", "photongeyser", "pollenpuff", "powerswap", "psychup", "quash", "ragepowder", "revelationdance", "reversal"
+  , "sandsearstorm", "sandtomb", "shadowforce", "shellsidearm", "sing", "skyattack", "sleeppowder", "snipeshot", "snore", "spite", "spitup", "spore", "steelroller"
+  , "sunsteelstrike", "supersonic", "swagger", "swallow", "sweetkiss", "teeterdance", "thundercage", "topsyturvy", "toxicthread", "triattack", "triplekick", "waterpledge"
+  , "watershuriken", "waterspout", "wildboltstorm", "wrap", "hypnosis", "confuseray", "flatter" ]
 
 -- | slice 9g: teams of one to three Pokemon, mostly level 100, weighted toward the one-off moves and what meets them (Protect, Substitute, a burn,
 -- a boost, Sunny Day, Misty Terrain, the screens, Encore and Taunt, priority moves) and the abilities that change their outcome (Magic Guard,
@@ -1211,6 +1221,17 @@ data Seen = Seen
   -- ^ a Pokemon in play whose stored stats differ from its base stored stats after the step
   , seenTraced :: !Int
   -- ^ a Pokemon whose base ability is Trace and whose ability is another after the step
+  -- slice 10k
+  , seenTenKSleep :: !Int
+  -- ^ a Pokemon of the active slot that used Spore, Sleep Powder, Sing or Hypnosis in the step
+  , seenTenKStage :: !Int
+  -- ^ the same for Power Swap, Psych Up and Topsy-Turvy
+  , seenTenKStock :: !Int
+  -- ^ the same for Spit Up and Swallow
+  , seenTenKCharge :: !Int
+  -- ^ the same for Shadow Force and Sky Attack
+  , seenTenKAny :: !Int
+  -- ^ the same for any move of the phase
   }
   deriving (Eq, Show)
 
@@ -1347,6 +1368,12 @@ instance Semigroup Seen where
       , seenMimicked = f seenMimicked
       , seenStatsRewritten = f seenStatsRewritten
       , seenTraced = f seenTraced
+      -- slice 10k
+      , seenTenKSleep = f seenTenKSleep
+      , seenTenKStage = f seenTenKStage
+      , seenTenKStock = f seenTenKStock
+      , seenTenKCharge = f seenTenKCharge
+      , seenTenKAny = f seenTenKAny
       }
     where
       f g = g x + g y
@@ -1483,6 +1510,12 @@ instance Monoid Seen where
       , seenMimicked = 0
       , seenStatsRewritten = 0
       , seenTraced = 0
+      -- slice 10k
+      , seenTenKSleep = 0
+      , seenTenKStage = 0
+      , seenTenKStock = 0
+      , seenTenKCharge = 0
+      , seenTenKAny = 0
       }
 
 -- | Play with random legal choices, checking every state on the way, until the battle ends (or the cap).
@@ -1588,7 +1621,7 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
 
 -- | The rest of 'checkStep'.
 checkStep9 :: Dex -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
-checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c <> seen9f <> seen9g <> seen9h <> seen9i <> seen10a <> seen10e <> seen10f <> seen10h) <$>) $ pressureOk >> boomOk >> metronomeOk >> sleepOk9b >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
+checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c <> seen9f <> seen9g <> seen9h <> seen9i <> seen10a <> seen10e <> seen10f <> seen10h <> seen10k) <$>) $ pressureOk >> boomOk >> metronomeOk >> sleepOk9b >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
   where
     -- slice 10g. The Metronome volatile (items.ts, the item's condition): a holder in play with HP has it from its switch-in (the item's onStart, which Klutz and Magic Room do not
     -- gate: `eventid !== 'Start'`) or from the moment it was given the item, and loses it only when its onTryMove finds `!pokemon.hasItem('metronome')`, which an ignored item
@@ -1691,6 +1724,14 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
           | Awaiting MoveRequest _ _ <- [request b'], p <- [P1, P2], sHasActive (sideOf p b'), let m = activeMon p b', not (monFainted m)
           , any (\ms -> mrCantUseTwice (mvRule (dxMoves dx V.! msMove ms)) && monLastMove m == msMove ms && msDisabled ms) (SV.toList (monMoves m)) ]
       }
+    -- slice 10k: the moves of the phase that a Pokemon of the active slot used in the step
+    seen10k = mempty
+      { seenTenKSleep = usedNamed ["spore", "sleeppowder", "sing", "hypnosis"]
+      , seenTenKStage = usedNamed ["powerswap", "psychup", "topsyturvy"]
+      , seenTenKStock = usedNamed ["spitup", "swallow"]
+      , seenTenKCharge = usedNamed ["shadowforce", "skyattack"]
+      , seenTenKAny = usedNamed tenKMoves
+      }
     -- slice 8f: what the step went through in suppression and reflection
     suppressionSeen =
       let gasHolders bb = [Actor p (activeOrig (sideOf p bb)) | p <- [P1, P2], sHasActive (sideOf p bb), let m = activeMon p bb, not (monFainted m), abilityId dx (monAbility m) == "neutralizinggas"]
@@ -1749,12 +1790,20 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
             bounceOn sd = any (\x -> any (\f -> abilityId dx (f x) == "magicbounce") [monAbility, monSetAbility, monBaseAbility]) (SV.toList (sMons sd))
             freshSleep = esA (monStatusState m1) == esB (monStatusState m1) && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
               && (knowsSleep ["hypnosis", "darkvoid", "direclaw", "relicsong"] (sideOf (otherP p) b) || (knowsSleep ["hypnosis", "darkvoid"] (sideOf p b) && bounceOn (sideOf (otherP p) b)))
-        if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest && not freshRest && not freshSpore && not freshSleep
+        -- (slice 10k: the sleeper wakes at its own BeforeMove (conditions.ts slp onBeforeMove, `pokemon.cureStatus()`) and a later sleep move of the foe, which knows one
+        -- (a rule with the status `slp`: Spore, Sleep Powder, Sing, Hypnosis, data/moves.ts 17755, 16855, 16509), puts it to sleep again in the same step: a new status state
+        -- (a new effect order) with its own `random(2, 5)` start time, conditions.ts slp onStart)
+        -- (the foe's Pokemon in play at either end of the step: a foe that switched in first uses it)
+        let knowsSleepMove bb = sHasActive (sideOf (otherP p) bb) && any (\ms -> EStatus Slp `elem` mrOnHit (mvRule (dxMoves dx V.! msMove ms))) (SV.toList (monMoves (activeMon (otherP p) bb)))
+            foeSleepMove = knowsSleepMove b || knowsSleepMove b'
+            reslept = foeSleepMove && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
+        if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest && not freshRest && not freshSpore && not freshSleep && not reslept
           then do
             if esA (monStatusState m1) > esA (monStatusState m0) || esA (monStatusState m1) < esA (monStatusState m0) - 2 || esB (monStatusState m1) /= esB (monStatusState m0)
               then Left (who ++ "the sleep counter went up or down by more than a turn's step (Early Bird's two), or its start time changed, while it stayed asleep: " ++ show (monStatusState m0, monStatusState m1, chose p, itemId dx (monItem m0), itemId dx (monLastItem m1), abilityId dx (monAbility m0), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m0)])) else Right ()
             -- (slice 10j: a foe's Eerie Spell takes 3 PP from the slot of the sleeper's last move, moves.ts 4481)
-            if all (`elem` sleepTalkSlots) lost || eerieHit p then Right () else Left (who ++ "a sleeper lost PP in a slot that is not Sleep Talk's: " ++ show lost)
+            if all (`elem` sleepTalkSlots) lost || eerieHit p || spiteBy p then Right () else Left (who ++ "a sleeper lost PP in a slot that is not Sleep Talk's: " ++ show lost)
+            -- (slice 10k: and the foe's Spite takes 4 PP from the slot of the sleeper's last move, data/moves.ts 17646-17660; 'spiteBy')
           else Right ()
         let conf m = [esA st | Volatile k st <- SV.toList (monVolatiles m), k == fromEnum CConfusion]
         -- (a confusion that ends at its holder's BeforeMove can be added again by a later hit in the same step, with a new counter, so only the
@@ -1869,8 +1918,14 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     -- target's own use of a move (1) and a Pressure (1): up to 5 in one slot, and from two slots when the target had not moved yet (its last move is an earlier turn's, the move
     -- it then uses another slot). The exemption is the side whose foe's Eerie Spell lost PP in the step.
     eerieHit p = eerieSpellRan dx b b' p
-    pressureOk = case [(p, d) | (p, d) <- ppDrops, (d < 0 && not (lunarWaiting p)) || (d > 2 && not (eerieHit p && d <= 5)) || (d == 2 && not (foeHasPressure p) && not (eerieHit p))] of
-      [] -> case [p | (p, ds, wasActive) <- ppDropsOfMon, not (null ds), not (lunarWaiting p && (not wasActive || all (< 0) ds)), not wasActive || (length ds > 1 && not (eerieHit p && length ds == 2))] of
+    -- slice 10k. Spite (data/moves.ts 17646-17660): `target.deductPP(move.id, 4)` takes up to 4 PP from the slot of its target's last move, on top of that Pokemon's own use
+    -- of a move in the step (1, or 2 under Pressure), and that slot need not be the one it uses in the step. So a side whose foe's active Pokemon knows Spite and lost PP in
+    -- the step (it used a move: Spite, or one that called it, Sleep Talk's) may lose up to 6 PP in a slot, and in two slots. It covers that case only.
+    spiteBy p = or [ True | (m0, m1) <- zip (SV.toList (sMons (sideOf (otherP p) b))) (SV.toList (sMons (sideOf (otherP p) b'))), monActive m0
+                         , any (\ms -> mvId (dxMoves dx V.! msMove ms) == "spite") (SV.toList (monMoves m0))
+                         , any (\(ms, ms') -> msPP ms' < msPP ms) (zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1))) ]
+    pressureOk = case [(p, d) | (p, d) <- ppDrops, (d < 0 && not (lunarWaiting p)) || (d > 2 && not ((eerieHit p && d <= 5) || (spiteBy p && d <= 6))) || (d == 2 && not (foeHasPressure p) && not (eerieHit p) && not (spiteBy p))] of
+      [] -> case [p | (p, ds, wasActive) <- ppDropsOfMon, not (null ds), not (lunarWaiting p && (not wasActive || all (< 0) ds)), not wasActive || (length ds > 1 && not (eerieHit p && length ds == 2) && not (spiteBy p))] of
         [] -> Right ()
         p : _ -> Left (show p ++ ": a Pokemon that was not in play at the start of the step, or that used one move, lost PP in more than one slot or at all: " ++ show [(q, ds, wasActive) | (q, ds, wasActive) <- ppDropsOfMon, not (null ds)])
       (p, d) : _ -> Left (show p ++ ": a move slot lost " ++ show d ++ " PP in one step (more than 2, a gain, or 2 with no Pressure holder on the other side)")
@@ -2680,6 +2735,10 @@ checkBattle dx b = do
             -- slice 10i: truant is the empty volatile of Truant's onStart and onBeforeMove (abilities.ts 5183-5203): no duration and no state, on an active Pokemon with HP, and only
             -- where some Pokemon in the battle has or had the ability (a holder that lost it to Skill Swap or Worry Seed keeps the volatile: it has no End)
             | i == fromEnum CTruant = inPlay' && esDuration st == 0 && esA st == -1 && truantAround
+            -- slice 10k: Sky Attack's volatile is bare, like Meteor Beam's (no duration; it lives with the twoturnmove), and Shadow Force's is Phantom Force's (duration 2, 1 after a
+            -- residual; data/moves.ts 16100-16103)
+            | i == fromEnum CSkyAttack = esDuration st == 0 && fromEnum CTwoTurnMove `elem` ids
+            | i == fromEnum CShadowForce = lockDurationOk st && fromEnum CTwoTurnMove `elem` ids
             | otherwise = False
           -- (slice 10i: and a Pokemon at 0 HP in play when the battle has ended, a double KO whose faints were not resolved)
           inPlay' = (monActive m && not (monFainted m) && monHp m > 0) || (finished && monActive m && monHp m == 0)
@@ -2710,7 +2769,7 @@ checkBattle dx b = do
           lockDurationOk st = esDuration st == 1 || (esDuration st == 2 && (midTurnRequest || finished))
           knows mm ix = any ((== ix) . msMove) (SV.toList (monMoves mm))
           -- the volatile that a charge move adds under its own id
-          charged ix = maybe CPhantomForce id (lookup (mvId (dxMoves dx V.! ix)) [("meteorbeam", CMeteorBeam), ("solarbeam", CSolarBeam), ("solarblade", CSolarBlade), ("phantomforce", CPhantomForce)
+          charged ix = maybe CPhantomForce id (lookup (mvId (dxMoves dx V.! ix)) [("meteorbeam", CMeteorBeam), ("solarbeam", CSolarBeam), ("solarblade", CSolarBlade), ("phantomforce", CPhantomForce), ("shadowforce", CShadowForce), ("skyattack", CSkyAttack) {- slice 10k -}
             -- slice 10f
             , ("fly", CFly), ("bounce", CBounce), ("dig", CDig), ("dive", CDive), ("freezeshock", CFreezeShock), ("iceburn", CIceBurn), ("electroshot", CElectroShot)])
       -- slice 10f. Gravity (data/moves.ts 7770-7850): once it is up no Pokemon in play is in Fly or Bounce or under Magnet Rise (the field start took those away and a move

@@ -38,7 +38,7 @@ import System.Random.SplitMix (mkSMGen)
 import Engine
 import Engine.Chance (runSample, speedSortWith)
 import Engine.Dex (Condition (..), Dex (..), FlingData (..), EvMask (..), MoveData (..), SpeciesData (..), noType, abilityId, evBit, evMaskHas, moveSpec, prefixMask, dexCondLookup, itemId, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
-import Engine.Dispatch (HitResult (..), getActionSpeed, runEvent, addVolatile, addVolatileSrc, drainCause, trySetStatusFx, addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry, eatItem, flingOf, futureMoveCause, mirrorBoostsOf, mirrorPack)
+import Engine.Dispatch (HitResult (..), getActionSpeed, damageCallback, runEvent, addVolatile, addVolatileSrc, drainCause, trySetStatusFx, addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry, eatItem, flingOf, futureMoveCause, mirrorBoostsOf, mirrorPack)
 import Engine.Queue (resolveAction)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
@@ -129,7 +129,9 @@ main = do
             , ("random playouts over the item teams", itemPlayouts dex)
             -- slice 10j
             , ("random playouts over the 10j teams", tenJPlayouts dex), ("Fillet Away", filletAwayCost dex), ("moves with no target in singles", noTargetMoves dex)
-            , ("False Swipe", falseSwipeLeaves dex) ] ]
+            , ("False Swipe", falseSwipeLeaves dex)
+            -- slice 10k
+            , ("random playouts over the slice 10k teams", tenKPlayouts dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $ sel $
@@ -356,6 +358,15 @@ main = do
         , ("Aromatic Mist, Coaching, Dragon Cheer and Helping Hand have no target in singles: the user spends one PP (no Pressure) and nothing else changes",
             stat (noTargetMoves dex))
         , ("False Swipe leaves its target at 1 HP or more", stat (falseSwipeLeaves dex))
+        -- slice 10k
+        , ("random playouts over small teams heavy in the moves of slice 10k (the sleep, confusion, binding, ignore-ability, stage-swapping, Stockpile and charge moves, Metal Burst, the power callbacks) keep the invariants and reach them",
+            stat (tenKPlayouts dex))
+        , ("Power Swap exchanges the Attack and Special Attack stages, Psych Up copies every stage and Focus Energy, Topsy-Turvy negates every stage and fails exactly when none is set",
+            withTests (fromIntegral n) (stageMoves dex))
+        , ("Reversal never gains power with HP and runs from 200 to 20, Last Respects adds 50 per fainted ally, Spit Up 100 per layer, Triple Kick 10 per hit; Metal Burst returns one and a half times the last damage (floored, at least 1) and 0 with none",
+            withTests (fromIntegral n) (powerCallbacks dex))
+        , ("Spite takes 4 PP from the slot of the target's last move (to 0 at most) and fails with no such slot or no PP, marking the slot used either way",
+            withTests (fromIntegral n) (spiteHolds dex))
         ] ++ allCases
     , checkSequential $ Group "arithmetic (against JavaScript semantics)" $ sel
         [ ("roundDiv is Math.round(n / d)", withTests (fromIntegral n) propRoundDiv)
@@ -1744,11 +1755,11 @@ sliceTenRules dex movesJson = withTests 1 $ property $ do
       mrIgnoreAbility r === truthyKey (KM.lookup "ignoreAbility" o)
       mvIgnoreAbility m === mrIgnoreAbility r
       footnote (name ++ ": a rule no phase runs is not accepted")
-      -- (slice 10f: the clause for `ohko: true` is gone: Fissure, Guillotine and Horn Drill are accepted, with their traces. Sheer Cold's `ohko: 'Ice'` too: the OHKO path is 10f's)
-      -- (slice 10i: a secondary's sleep is executable: Relic Song, the one legal move with it)
-      -- (slice 10j: a sleep status as the move's own and no target in singles are run now; 'Engine.Dex' keeps the other sleep moves, 10k's, out)
-      let gated = mrIgnoreAbility r || (mrTarget r == TargetNone && mrDamaging r)
+      -- (slice 10k deleted the ignoreAbility and sleep clauses of 'Engine.Rule.executable': those moves have traces)
+      let gated = mrTarget r == TargetNone && mrDamaging r
       assert (not (mvSupported m && gated))
+      footnote (name ++ ": hasSheerForceBoost") -- slice 10k
+      mrSheerForceBoost r === truthyKey (KM.lookup "hasSheerForceBoost" o)
     _ -> success) entries
 
 -- | slice 10 base. A constant handler (@onCriticalHit: false@, @onNegateImmunity: false@, @onFractionalPriority: -0.1@, @onEat: false@, ...) is no function, so the
@@ -2557,6 +2568,134 @@ someBattle dex = do
   seed <- forAll (Gen.word64 Range.linearBounded)
   steps <- forAll (Gen.int (Range.linear 1 60))
   evalEither (fst (runSample (mkSMGen seed) (startBattle dex t1 t2 >>= advanceWhile dex steps (const True))))
+
+-- | slice 10k. 'playouts' over teams heavy in the moves of the phase and the moves they meet (Stockpile, Swords Dance, Rain Dance, Electric Terrain, Substitute, Protect):
+-- the invariants of 'checkBattle', and the covers that keep the generator reaching the moves.
+tenKPlayouts :: Dex -> Property
+tenKPlayouts dex = property $ do
+  (t1, t2) <- forAll (genOneOffTeamsWith (tenKMoves ++ tenKMoves ++ ["shadowforce", "skyattack", "spitup", "swallow", "powerswap", "psychup", "topsyturvy", "stockpile", "stockpile", "stockpile", "swordsdance", "raindance", "electricterrain", "substitute", "protect", "willowisp", "tackle"]) dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playChecked dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      cover 40 "a Pokemon used a move of the phase" (seenTenKAny seen > 0)
+      cover 8 "a Pokemon used Spore, Sleep Powder, Sing or Hypnosis" (seenTenKSleep seen > 0)
+      cover 5 "a Pokemon used Power Swap, Psych Up or Topsy-Turvy" (seenTenKStage seen > 0)
+      cover 3 "a Pokemon used Spit Up or Swallow" (seenTenKStock seen > 0)
+      cover 6 "a Pokemon used Shadow Force or Sky Attack" (seenTenKCharge seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | slice 10k. Showdown's stage moves (data/moves.ts 13787 powerswap, 14216 psychup, 19662 topsyturvy) on a user and a target with any stages: Power Swap sets the user's
+-- Attack and Special Attack stages to the target's and the target's to the user's, nothing else; Psych Up gives the user every stage of the target and its Focus Energy
+-- (the user's own goes first); Topsy-Turvy negates every stage of the target and fails when all are 0. Each does something otherwise.
+stageMoves :: Dex -> Property
+stageMoves dex = property $ do
+  b0 <- someBattle dex
+  who <- forAll Gen.enumBounded
+  name <- forAll (Gen.element ["powerswap", "psychup", "topsyturvy"])
+  let stage = Gen.frequency [(2, pure 0), (3, Gen.int (Range.linear (-6) 6))]
+      genBoosts = Boosts <$> stage <*> stage <*> stage <*> stage <*> stage <*> stage <*> stage
+  ub <- forAll genBoosts
+  tb <- forAll genBoosts
+  userFocus <- forAll Gen.bool
+  targetFocus <- forAll Gen.bool
+  let user = activeActor who b0
+      target = activeActor (if who == P1 then P2 else P1) b0
+      mv = fromMaybe (error (T.unpack name ++ " is not in the dex")) (V.find ((== name) . mvId) (dxMoves dex))
+      setUp a bs focus bb =
+        let bb1 = modifyMon a (\x -> x {monBoosts = bs, monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CFocusEnergy) (monVolatiles x)}) bb
+         in if focus then snd (fst (runCounter (runStateT (addVolatile dex a CFocusEnergy) bb1))) else bb1
+      b1 = setUp target tb targetFocus (setUp user ub userFocus b0) {bQueue = SV.empty}
+      (((res, _), b')) = fst (runCounter (runStateT (moveOwnHit dex user target mv) b1))
+      before a = monOf b1 a
+      after a = monOf b' a
+      focused a bb = hasVolatileId' CFocusEnergy (monOf bb a)
+      hasVolatileId' c x = SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles x)
+  case name of
+    "powerswap" -> do
+      res === HitOk
+      monBoosts (after user) === (monBoosts (before user)) {bsAtk = bsAtk (monBoosts (before target)), bsSpa = bsSpa (monBoosts (before target))}
+      monBoosts (after target) === (monBoosts (before target)) {bsAtk = bsAtk (monBoosts (before user)), bsSpa = bsSpa (monBoosts (before user))}
+    "psychup" -> do
+      res === HitOk
+      monBoosts (after user) === monBoosts (before target)
+      monBoosts (after target) === monBoosts (before target)
+      focused user b' === (focused target b1 && monHp (before user) > 0) -- addVolatile needs HP (pokemon.ts 2002: `!this.hp && !status.affectsFainted`)
+      focused target b' === focused target b1
+    _ -> do
+      let bs = monBoosts (before target)
+          neg = Boosts (negate (bsAtk bs)) (negate (bsDef bs)) (negate (bsSpa bs)) (negate (bsSpd bs)) (negate (bsSpe bs)) (negate (bsAccuracy bs)) (negate (bsEvasion bs))
+      (res == HitFail) === (bs == noBoosts)
+      monBoosts (after target) === (if bs == noBoosts then bs else neg)
+      monBoosts (after user) === monBoosts (before user)
+
+-- | slice 10k. The power callbacks: Reversal (data/moves.ts 15082: `max(floor(hp * 48 / maxhp), 1)` picks 200, 150, 100, 80, 40 or 20 by falling brackets, so the power
+-- never rises with the HP, and is 20 at full HP and 200 at 1 HP of a Pokemon with 25 HP or more), Last Respects (10098: `50 + 50 * totalFainted`), Spit Up (17669: 100 per
+-- layer), Triple Kick (20044: `10 * move.hit`); and Metal Burst's damage (11665: `(lastDamagedBy.damage * 1.5) || 1`, floored by `clampIntRange`; 0 with no damage on record).
+powerCallbacks :: Dex -> Property
+powerCallbacks dex = property $ do
+  b0 <- someBattle dex
+  who <- forAll Gen.enumBounded
+  fainted <- forAll (Gen.int (Range.linear 0 100))
+  layers <- forAll (Gen.int (Range.linear 1 3))
+  hit <- forAll (Gen.int (Range.linear 1 3))
+  dealt <- forAll (Gen.int (Range.linear 0 700))
+  let user = activeActor who b0
+      target = activeActor (if who == P1 then P2 else P1) b0
+      Actor up _ = user
+      maxhp = monMaxHp (monOf b0 user)
+      mvOf name = fromMaybe (error (T.unpack name ++ " is not in the dex")) (V.find ((== name) . mvId) (dxMoves dex))
+      powerAt bb mvd = case fst (runCounter (runStateT (basePowerCallback dex user target mvd) bb)) of ((p, _), _) -> p
+      withHp h = modifyMon user (\x -> x {monHp = h})
+      reversalAt h = powerAt (withHp h b0) (mvOf "reversal")
+  h1 <- forAll (Gen.int (Range.linear 1 maxhp))
+  h2 <- forAll (Gen.int (Range.linear 1 maxhp))
+  assert (reversalAt h1 `elem` [200, 150, 100, 80, 40, 20 :: Int])
+  assert (if h1 <= h2 then reversalAt h1 >= reversalAt h2 else reversalAt h2 >= reversalAt h1)
+  reversalAt maxhp === 20
+  if maxhp >= 25 then reversalAt 1 === 200 else success
+  let bs = modifySide up (\sd -> sd {sTotalFainted = fainted}) b0
+  powerAt bs (mvOf "lastrespects") === 50 + 50 * fainted
+  let stocked = modifyMon user (\x -> x {monVolatiles = SV.snoc (monVolatiles x) (Volatile (fromEnum CStockpile) (noEffectState {esA = layers}))}) b0
+  powerAt stocked (mvOf "spitup") === 100 * layers
+  powerAt b0 ((mvOf "triplekick") {mvHit = hit}) === 10 * hit
+  -- Metal Burst: with one damaging hit on record, then none
+  let attacker = Attacker {atSource = target, atDamage = dealt, atNumeric = True, atThisTurn = True, atMove = 0, atSlot = if up == P1 then P2 else P1}
+      withHit = modifyMon user (modTurn (\tn -> tn {mtAttackedBy = SV.singleton attacker})) b0
+      without = modifyMon user (modTurn (\tn -> tn {mtAttackedBy = SV.empty})) b0
+      damageOf bb = fst (runCounter (runStateT (damageCallback (mvOf "metalburst") user target) bb))
+      expected = if dealt == 0 then 1 else floor (fromIntegral dealt * (3 / 2 :: Rational) :: Rational) :: Int
+  fst (damageOf withHit) === Just expected
+  fst (damageOf without) === Just 0
+
+-- | slice 10k. Spite (data/moves.ts 17646): `target.deductPP(lastMove.id, 4)` takes 4 PP from the slot of the target's last move, down to 0 at most, and marks the slot used before
+-- it tests the PP (pokemon.ts 909-923); no last move, no slot or no PP fails the move. No other slot changes.
+spiteHolds :: Dex -> Property
+spiteHolds dex = property $ do
+  b0 <- someBattle dex
+  who <- forAll Gen.enumBounded
+  let user = activeActor who b0
+      target = activeActor (if who == P1 then P2 else P1) b0
+      slots = SV.toList (monMoves (monOf b0 target))
+  lastIx <- forAll (Gen.element (-1 : map msMove slots))
+  pps <- forAll (Gen.list (Range.singleton (length slots)) (Gen.int (Range.linear 0 40)))
+  let b1 = modifyMon target (\x -> x {monLastMove = lastIx, monMoves = SV.fromList [ms {msPP = pp, msUsed = False} | (ms, pp) <- zip slots pps]}) b0
+      mv = fromMaybe (error "spite is not in the dex") (V.find ((== "spite") . mvId) (dxMoves dex))
+      (((res, _), b')) = fst (runCounter (runStateT (moveOwnHit dex user target mv) b1))
+      slotsBefore = SV.toList (monMoves (monOf b1 target))
+      slotsAfter = SV.toList (monMoves (monOf b' target))
+      -- the first slot of the move: Showdown's getMoveData finds the first by id
+      hitIx = case [i | (i, ms) <- zip [0 :: Int ..] slotsBefore, msMove ms == lastIx] of (i : _) | lastIx >= 0 -> Just i; _ -> Nothing
+  case hitIx of
+    Nothing -> do
+      res === HitFail
+      slotsAfter === slotsBefore
+    Just i -> do
+      let ms = slotsBefore !! i
+      (res == HitOk) === (msPP ms > 0)
+      slotsAfter === [if j == i then x {msUsed = True, msPP = max 0 (msPP x - 4)} else x | (j, x) <- zip [0 ..] slotsBefore]
 
 -- | Trapping and hard locks in the request (slice 9 base; pokemon.ts 1104-1170 and record.js's @legalChoices@). The base has no state that is
 -- trapped or locked, so the test sets them: a trapped Pokemon at a move request keeps its moves and loses its switches, and only it; a Pokemon

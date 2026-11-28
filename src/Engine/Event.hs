@@ -749,8 +749,7 @@ pendingCondIds =
   -- slice 10g: none left (the bodies of its volatiles are in 'nativeBody')
   -- slice 10h: written (the bodies of both are 'nativeBody' entries; their @onCopy@ is filtered by name)
   -- slice 10i: none (Truant's volatile is bare and its bodies are written)
-  -- slice 10k
-  , CRagePowder, CShadowForce, CSkyAttack
+  -- slice 10k: none (CRagePowder, CShadowForce and CSkyAttack have their bodies)
   -- slice 10x
   , CImprison
   ]
@@ -2339,6 +2338,51 @@ data NativeId
   -- ^ direclaw secondary @onHit@: `this.sample(['psn', 'par', 'slp'])`, then `trySetStatus`.
   | NFalseSwipeDamage
   -- ^ falseswipe @onDamage@ (priority -20): the damage never reaches the target's last HP.
+  -- slice 10k (one-off moves, data/moves.ts)
+  | NLastRespectsPower
+  -- ^ lastrespects @basePowerCallback@: `50 + 50 * pokemon.side.totalFainted`.
+  | NMetalBurstDamage
+  -- ^ metalburst @damageCallback@: 1.5 times the last damage the user took from a foe.
+  | NMetalBurstTry
+  -- ^ metalburst @onTry@: the user was damaged this turn.
+  | NPhotonGeyserModifyMove
+  -- ^ photongeyser @onModifyMove@: Physical when the user's Attack is above its Special Attack.
+  | NPowerSwapHit
+  -- ^ powerswap @onHit@: the two Pokemon swap their Attack and Special Attack stages.
+  | NPsychUpHit
+  -- ^ psychup @onHit@: the user copies the target's stages and its critical-hit volatile.
+  | NQuashHit
+  -- ^ quash @onHit@: fails in singles (`activePerHalf === 1`).
+  | NRagePowderTry
+  -- ^ ragepowder @onTry@: `this.activePerHalf > 1`, false in singles.
+  | NRevelationDanceType
+  -- ^ revelationdance @onModifyType@: the user's first type.
+  | NReversalPower
+  -- ^ reversal, flail-like @basePowerCallback@ by the user's HP.
+  | NShellSideArmModifyMove
+  -- ^ shellsidearm @onModifyMove@: the category with the better damage.
+  | NSpiteHit
+  -- ^ spite @onHit@: the target's last move loses 4 PP.
+  | NSpitUpPower
+  -- ^ spitup @basePowerCallback@: 100 per stockpile layer.
+  | NSpitUpTry
+  -- ^ spitup @onTry@: needs the stockpile volatile.
+  | NSpitUpAfterMove
+  -- ^ spitup @onAfterMove@: the stockpile goes.
+  | NSplashTry
+  -- ^ splash @onTry@: fails under Gravity.
+  | NSteelRollerTry
+  -- ^ steelroller @onTry@: needs a terrain.
+  | NSteelRollerHit
+  -- ^ steelroller @onHit@ and @onAfterSubDamage@: the terrain goes.
+  | NSwallowHit
+  -- ^ swallow @onHit@: heals by the stockpile's layers, which go.
+  | NTopsyTurvyHit
+  -- ^ topsyturvy @onHit@: the target's stages are negated.
+  | NTriAttackSecondaryHit
+  -- ^ triattack @secondary.onHit@: a status sampled from brn, par and frz.
+  | NTripleKickPower
+  -- ^ triplekick @basePowerCallback@: `10 * move.hit`.
   deriving (Eq, Show)
 
 -- | slice 10a. The parameters of the shared natives above.
@@ -2388,6 +2432,8 @@ nativeBody CLockOn PSource EvAccuracy = Just (BNative NLockOnAccuracy)
 -- slice 10g. uproar's @condition.onAnySetStatus@ (data/moves.ts 20254): the one volatile handler on another prefix.
 nativeBody CUproar PAny EvSetStatus = Just (BNative NUproarSetStatus)
 nativeBody c POwn e = BNative <$> case (c, e) of
+  -- slice 10k. ragepowder.condition.onStart (data/moves.ts 14611): `-singleturn` (a log line). Its onFoeRedirectTarget is filtered ('Engine.Dex.effectFor')
+  (CRagePowder, EvStart) -> Just NLogOnly
   (CBrn, EvStart) -> Just NLogOnly
   (CBrn, EvResidual) -> Just NBrnResidual
   (CPar, EvStart) -> Just NLogOnly

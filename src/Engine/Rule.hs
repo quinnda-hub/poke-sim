@@ -442,11 +442,10 @@ plainRule = MoveRule
 executable :: MoveRule -> Bool
 executable r
   -- slice 10 base. The rule vocabulary of the phases is translated before the engine runs it; a rule that uses it is not executable until the phase that owns those moves
-  -- has traces, and deletes its clause here: a move with `ignoreAbility` (10k).
+  -- has traces, and deletes its clause here: nothing is gated by `ignoreAbility` now (slice 10k: Moongeist Beam, Sunsteel Strike and Photon Geyser have traces).
   -- (slice 10f deleted the `ohko` clause: the OHKO path is 10f's, Sheer Cold's included: it is in the 10f set. Slice 10i: a sleep status as a secondary's is executable: Relic
-  -- Song's. Slice 10j: a sleep status as the move's own (Hypnosis, Dark Void) and no target in singles (Aromatic Mist, Coaching, Dragon Cheer, Helping Hand) are executable; the
-  -- other sleep moves (Spore, Sleep Powder, Sing) are 10k's and 'Engine.Dex' keeps them out.)
-  | mrIgnoreAbility r = False
+  -- Song's. Slice 10j: a sleep status as the move's own (Hypnosis, Dark Void) and no target in singles (Aromatic Mist, Coaching, Dragon Cheer, Helping Hand) are executable.
+  -- Slice 10k: Spore, Sleep Powder and Sing have traces.)
   -- slice 10j: a status move with no target in singles fails in 'useMoveInner' (battle-actions.ts 529-532) before any effect: nothing of its rule is read
   | mrTarget r == TargetNone = not (mrDamaging r)
   -- slice 9e: a status move on the user whose only effect is a slot condition (Wish, Healing Wish, Lunar Dance); Healing Wish and Lunar Dance also faint
@@ -483,6 +482,11 @@ executable r
               ([], [EOwnHit], TargetAllyTeam, Nothing, Nothing, Nothing, Nothing) -> True
               -- the move's own onHit alone, on the user or the foe
               ([], [EOwnHit], t, Nothing, Nothing, Nothing, Nothing) -> t == TargetFoe || t == TargetSelf
+              -- slice 10k, from base-b's closed list of shapes (docs/handlers.md, 10-base-b findings): confusion alone on the foe (Supersonic, Sweet Kiss, Teeter Dance), the boost
+              -- then confusion (Swagger), the boost then a status (Toxic Thread)
+              ([], [EConfuse], TargetFoe, Nothing, Nothing, Nothing, Nothing) -> True
+              ([], [EBoost _, EConfuse], TargetFoe, Nothing, Nothing, Nothing, Nothing) -> True
+              ([], [EBoost _, EStatus _], TargetFoe, Nothing, Nothing, Nothing, Nothing) -> True
               -- slice 9g: boosts and then the move's own onHit, on the user (Clangorous Soul: its onTryHit applies the boosts and deletes them)
               ([], [EBoost _, EOwnHit], TargetSelf, Nothing, Nothing, Nothing, Nothing) -> True
               -- slice 7c: encore, taunt: the move's own volatile on the foe and nothing else
@@ -580,6 +584,8 @@ inertKeys =
   -- Loaded Dice raises the count of a 2-5 move and of Population Bomb (battle-actions.ts 938-944, 'Engine.Turn.hitLoop') and deletes `multiaccuracy`; Dragon Darts' fixed 2 is neither.
   -- slice 10f
   , ("smartTarget", "Dragon Darts: in singles getSmartTargets finds no ally and sets it to false (pokemon.ts 777-780), and the false value (a boolean) changes only log lines")
+  -- slice 10k
+  , ("tracksTarget", "Snipe Shot: only `getTarget` (battle.ts 2456-2461) and `getMoveTargets` (pokemon.ts 850, behind `activePerHalf > 1`) read it, and in singles the original target is the one foe either way; Stalwart and Propeller Tail set it in their own onModifyMove")
   ]
 
 -- | Flags that cannot matter while the engine has none of the thing that reads them.
@@ -639,8 +645,8 @@ moveRule condOf ownRejected (Object o) = do
       hasCondField = conditionField moveId o /= Nothing || ownVolatile
   -- slice 10j. The @condition@ blocks that singles never reaches (the volatile of Helping Hand and Dragon Cheer needs an ally to target: `adjacentAlly` has no target here,
   -- battle-actions.ts 529-532; the side conditions of Fire Pledge and Grass Pledge are added only by a pledge combination, which needs an ally's pledge in the queue, and
-  -- Water Pledge's, moves.ts 5385-5447, 7584-7644) hold no handler that can run: their names are no rejection.
-  let unreachableCond = moveId `elem` ["helpinghand", "dragoncheer", "firepledge", "grasspledge"]
+  -- Water Pledge's, moves.ts 5385-5447, 7584-7644; slice 10k: waterpledge's @condition@ (20550-20575) is the side condition that only the combination adds, `move.self = {sideCondition: 'waterpledge'}`) hold no handler that can run: their names are no rejection.
+  let unreachableCond = moveId `elem` ["helpinghand", "dragoncheer", "firepledge", "grasspledge", "waterpledge"]
   when (not (null conditionNames) && not hasCondField && not unreachableCond) $
     Left ("has handler code " <> showHandlers (Array (V.fromList (map String conditionNames))))
   -- slice 10j: a top-level @on<Event>Priority@, @Order@ or @SubOrder@ of one of the move's own handlers is that handler's metadata ('Engine.Dex.effectFor' reads it): False Swipe's
@@ -926,6 +932,8 @@ volatileRows = concat
   , [VolRow (Just "detect") VolTop "protect" (Just EOwnVolatile) "protect", handler "allyswitch"]
   , [VolRow (Just "syrupbomb") VolSecondary "syrupbomb" (Just EOwnVolatile) "syrupbomb"]
   , [handler m | m <- ["beakblast", "bounce", "dig", "dive", "fly", "shadowforce", "focuspunch", "furycutter", "lockon", "perishsong", "rollout"]]
+  -- slice 10k: the binding moves with a condition the engine runs (LATENT(10g) above: Bind is 10j's)
+  , [VolRow (Just m) VolTop "partiallytrapped" (Just EOwnVolatile) "partiallytrapped" | m <- ["sandtomb", "thundercage", "wrap"]]
   ]
   where
     own m = VolRow (Just m) VolTop m (Just EOwnVolatile) m
