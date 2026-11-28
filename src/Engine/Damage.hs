@@ -129,12 +129,12 @@ monTypesStored dx m
     -- slice 10b. The species condition's Type listener (priority 1, so before Roost's -1): the @arceus@ condition of an Arceus forme as base species (conditions.ts 856-870,
     -- inherited by every forme: dex-species.ts 528-535): `if (pokemon.transformed || pokemon.ability !== 'multitype' && this.gen >= 8) return types`; else the type of the
     -- plate in `pokemon.getItem()` (the raw item: no 'ignoringItem'), or Normal without one. The raw ability is tested ('monAbility', not 'hasAbility': the ability being ignored
-    -- changes nothing, and Multitype is cantsuppress). LATENT(10x): `pokemon.transformed` returns the types unchanged; no Pokemon transforms yet.
+    -- changes nothing, and Multitype is cantsuppress). A transformed Pokemon returns the types unchanged (`pokemon.transformed`).
     -- The Silvally condition is not modelled: RKS System has no legal holder, so its listener always returns the types it was given.
     -- A Pokemon out of play has no handlers for a @runEvent@ on itself (battle.ts 1075-1084: `target.isActive || source?.isActive`, and the Type event has no source), so its
     -- types are the stored ones: a benched Arceus, and every Pokemon before the first switch-in, shows its forme's own type (the snapshots read them).
     base
-      | monActive m, monAbility m == dxMultitype dx, spBaseSpecies (speciesData dx (monBaseSpecies m)) == "Arceus" =
+      | monActive m, not (monTransformed m), monAbility m == dxMultitype dx, spBaseSpecies (speciesData dx (monBaseSpecies m)) == "Arceus" =
           let plate = if monItem m == noItem then noType else dxPlateType dx V.! monItem m
            in (if plate /= noType then plate else fromMaybe noType (typeIdNamed dx "Normal"), noType)
       | otherwise = (monType1 m, monType2 m)

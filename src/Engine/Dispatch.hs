@@ -5202,7 +5202,7 @@ runNative10i dx n c relay = do
       iceWeather = maybe False (`elem` fieldIds dx ["hail", "snowscape"]) (effectiveWeather dx b)
       foes = foesOf b holder
       -- shieldsdown.onStart and onResidual (abilities.ts 4240-4284), the same body but for the residual's HP test
-      shieldsDown = when (spBaseSpecies (speciesData dx (monBaseSpecies m)) == "Minior") $
+      shieldsDown = when (spBaseSpecies (speciesData dx (monBaseSpecies m)) == "Minior" && not (monTransformed m)) $ -- (abilities.ts 4243, 4256: `|| pokemon.transformed` returns)
         if monHp m * 2 > monMaxHp m
           then unless (speciesIs m "miniormeteor") (changeForme "miniormeteor" False)
           else when (speciesIs m "miniormeteor") (formeChange dx holder (monBaseSpecies m) (Just key) False)
@@ -5246,11 +5246,11 @@ runNative10i dx n c relay = do
               void (boostMon dx (Just holder) Nothing (Just key) f [(BEvasion, -1)])
           keep
     -- battlebond.onSourceAfterFaint(length, target, source, effect) (362-373): `if (source.bondTriggered) return; if (effect?.effectType !== 'Move') return;` then, for a
-    -- Greninja-Bond with HP that is not transformed (no Transform yet: LATENT(10x)) and a foe with Pokemon left (`foePokemonLeft()`: the faint already counted), the boost
+    -- Greninja-Bond with HP that is not transformed (`!source.transformed`) and a foe with Pokemon left (`foePokemonLeft()`: the faint already counted), the boost
     -- `{atk: 1, spa: 1, spe: 1}` (source, source, this.effect) and `source.bondTriggered = true`, set whether or not a stage moved
     NBattleBondAfterFaint
       | monBondTriggered m -> keep
-      | Just (EffectKey EffMove _) <- cEffect c, speciesIs m "greninjabond", monHp m > 0, sLeft (sideOf (other (playerOf holder)) b) > 0 -> do
+      | Just (EffectKey EffMove _) <- cEffect c, speciesIs m "greninjabond", monHp m > 0, not (monTransformed m), sLeft (sideOf (other (playerOf holder)) b) > 0 -> do
           void (boostMon dx (Just holder) Nothing (Just key) holder [(BAtk, 1), (BSpa, 1), (BSpe, 1)])
           modify' (modifyMon holder (\x -> x {monBondTriggered = True}))
           keep
@@ -5368,8 +5368,8 @@ runNative10i dx n c relay = do
     NShieldsDownStart -> shieldsDown >> keep
     NShieldsDownResidual -> when (monHp m > 0) shieldsDown >> keep
     -- shieldsdown.onSetStatus (4262-4270): a Meteor Minior takes no status (the `-immune` is logged only for a move's status); onTryAddVolatile: nor Yawn
-    NShieldsDownSetStatus -> if speciesIs m "miniormeteor" then returning stop else keep
-    NShieldsDownTryAddVolatile -> if speciesIs m "miniormeteor" && relay == RText "yawn" then returning stop else keep
+    NShieldsDownSetStatus -> if speciesIs m "miniormeteor" && not (monTransformed m) then returning stop else keep -- (4268: `|| target.transformed` returns)
+    NShieldsDownTryAddVolatile -> if speciesIs m "miniormeteor" && not (monTransformed m) && relay == RText "yawn" then returning stop else keep -- (4275)
     -- iceface.onStart(pokemon) (1970-1977): `this.field.isWeather(['hail', 'snowscape']) && pokemon.species.id === 'eiscuenoice'` -> `this.effectState.busted = false` ('esA' 0),
     -- `pokemon.formeChange('Eiscue', this.effect, true)`: permanent, and the ability stays (pokemon.ts 1495)
     NIceFaceStart
@@ -7058,7 +7058,7 @@ moveAfterMove dx user target mv = case moveSpec mv POwn EvAfterMove >>= hsBody o
 
 -- | slice 10i and 10j (one function for both: stacking). @singleEvent('AfterMoveSecondarySelf', move, null, pokemon, target, move)@ (battle-actions.ts 605), the move's own
 -- @onAfterMoveSecondarySelf@, before the event on the Pokemon in play. Relic Song's (data/moves.ts 14952-14958): `pokemon.baseSpecies.baseSpecies === 'Meloetta' &&
--- !pokemon.transformed` (no Transform yet: LATENT(10x)) -> `pokemon.formeChange(species.id === 'meloettapirouette' ? 'Meloetta' : 'Meloetta-Pirouette', this.effect, false, '0',
+-- !pokemon.transformed` -> `pokemon.formeChange(species.id === 'meloettapirouette' ? 'Meloetta' : 'Meloetta-Pirouette', this.effect, false, '0',
 -- '[msg]')`: not permanent, so the forme goes back at the switch-out. The event has no @hp@ test: a user that fainted of recoil changes forme as well. Fell Stinger's
 -- (data/moves.ts 5208): `if (!target || target.fainted || target.hp <= 0) this.boost({ atk: 3 }, pokemon, pokemon, move)`.
 moveAfterSecondarySelf :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
@@ -7067,7 +7067,7 @@ moveAfterSecondarySelf dx user target mv = case moveSpec mv POwn EvAfterMoveSeco
     b <- get
     let m = monOf b user
         newId = if spId (speciesData dx (monSpecies m)) == "meloettapirouette" then "meloetta" else "meloettapirouette" :: T.Text
-    when (spBaseSpecies (speciesData dx (monBaseSpecies m)) == "Meloetta") $
+    when (spBaseSpecies (speciesData dx (monBaseSpecies m)) == "Meloetta" && not (monTransformed m)) $
       forM_ (M.lookup newId (dxSpeciesIx dx)) (\ns -> formeChange dx user ns (Just (EffectKey EffMove 0)) False)
   Just (BNative NFellStingerAfterMoveSecondarySelf) -> do
     tm <- gets (`monOf` target)
@@ -7749,14 +7749,14 @@ moveOwnHit10h dx user target mv n = do
       t = monOf b target
       typeId name = typeIdNamed dx name
       ok r = if r then HitOk else HitFail
-      -- mimic and sketch: `move = target.lastMove`; `source.transformed` is LATENT(10x); a null move, a move the user knows, one with the flag, or a user with no slot of the move
+      -- mimic and sketch: `move = target.lastMove`; a transformed user (`source.transformed`, moves.ts 11862, 16572: slice 10x), a null move, a move the user knows, one with the flag, or a user with no slot of the move
       -- (Mimic, Sketch) fails. The move and the slot to rewrite. Struggle has both flags (its dex rule is not translated, so the flag is read by id).
       copiedMove flagName =
         let lm = monLastMove t
             lmv = moveData dx lm
             (flag, selfName) = if flagName == ("failmimic" :: T.Text) then (FlFailMimic, "mimic") else (FlNoSketch, "sketch")
             idx = SV.findIndex (\ms -> mvId (moveData dx (msMove ms)) == selfName) (monMoves u)
-         in if lm < 0 || mvId lmv == "struggle" || moveHasFlag flag (mvRule lmv) || SV.any ((== lm) . msMove) (monMoves u) then Nothing else (,) lm <$> idx
+         in if monTransformed u || lm < 0 || mvId lmv == "struggle" || moveHasFlag flag (mvRule lmv) || SV.any ((== lm) . msMove) (monMoves u) then Nothing else (,) lm <$> idx
   case n of
     -- acupressure (137-167): `for (stat in target.boosts) if (target.boosts[stat] < 6) stats.push(stat)` (the boost table's order: atk, def, spa, spd, spe, accuracy,
     -- evasion); none left is false; else `this.sample(stats)` (a draw) and `this.boost({[randomStat]: 2})` (the event's target and source: the user)
@@ -7852,7 +7852,6 @@ moveOwnHit10h dx user target mv n = do
       modify' (modifyMon user (\x -> x {monBoosts = monBoosts t}))
       modify' (modifyMon target (\x -> x {monBoosts = monBoosts u}))
       pure HitOk
-    -- LATENT(10x): `source.transformed` (a Transformed user fails Mimic and Sketch) needs Transform
     -- mimic (11848-11870): `move = target.lastMove`; a null one, a move with `failmimic`, or one the user knows fails; the user must have Mimic. The slot of Mimic becomes
     -- a virtual slot of the move (`pp: move.pp, maxpp: move.pp`, not disabled, not used), until the Pokemon leaves the field ('mtBaseMoves')
     NMimicHit -> case copiedMove "failmimic" of

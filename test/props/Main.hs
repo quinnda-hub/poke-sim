@@ -1004,7 +1004,8 @@ slotMovesHold dex = property $ do
           u1 = monOf b1 user
           known = SV.any ((== lm) . msMove) (monMoves u0)
           firstSlot = fromMaybe (-1) (SV.findIndex ((== mvIx) . msMove) (monMoves u0))
-          copies = lm >= 0 && not known && not (moveHasFlag flag (mvRule (moveData dex lm)))
+          -- (slice 10x, stacking: a transformed user fails both, `source.transformed`, moves.ts 11862, 16572)
+          copies = lm >= 0 && not known && not (moveHasFlag flag (mvRule (moveData dex lm))) && not (monTransformed u0)
           restored = clearVolatileTurnState u1
       draws === 0
       if copies
@@ -1534,6 +1535,10 @@ filletAwayCost dex = property $ do
       cover 5 "Fillet Away was tried in isolation" True
       -- (slice 10c, stacking: an Update berry whose trigger holds once the half is paid eats in the same step and heals or boosts, items.ts onUpdate: 'berryMayEat', as 'selfCostMoves')
       if quiet b' && activeActor p b' == a && monActive m' && monHp m' > 0 && monStatus m' == StatusNone && abilityId dex (monAbility m') == abilityId dex (monAbility m) && not (berryMayEat dex m (max 1 (monMaxHp m `quot` 2)))
+        -- (slice 10i, stacking: a Truant holder with the volatile loses the move at BeforeMove, abilities.ts 5191-5196; slice 10d: a Moody holder's Residual moves two stages, 2702-2727)
+        && not (hasVolatileOf CTruant m) && abilityId dex (monAbility m) /= "moody"
+        -- (slice 10i, stacking: and a foe that brings Intimidate or Supersweet Syrup in lowers a stage of the user at its switch-in, which Defiant or Competitive answers: abilities.ts 4713-4730; a Mirror Armor holder reflects the Sticky Web's Speed drop back, as in 'selfCostMoves')
+        && not (any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "supersweetsyrup", "mirrorarmor"]) (SV.toList (sMons (sideOf (other p) b))))
         then
           if works
             then (monHp m' === monHp m - max 1 (monMaxHp m `quot` 2)) >> (after === raised)
@@ -1559,19 +1564,21 @@ noTargetMoves dex = property $ do
           quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
       cover 5 "a move with no target was tried in isolation" True
       -- (the Pokemon that moved is still the one in play: a Pokemon that is not asked for a move cannot have used it)
-      if quiet b' && activeActor p b' == activeActor p b && monActive m' && monSpecies m' == monSpecies m && length (ppOf m') == 1
+      -- (slice 10i, stacking: a Truant holder with the volatile loses the move at BeforeMove before it spends the PP, abilities.ts 5191-5196)
+      if quiet b' && activeActor p b' == activeActor p b && monActive m' && monSpecies m' == monSpecies m && length (ppOf m') == 1 && not (hasVolatileOf CTruant m)
         then do
           ppOf m' === map (subtract 1) (ppOf m)
           monHp m' === monHp m
           -- (slice 10d, stacking: a Moody holder's Residual raises one stat by 2 and lowers another by 1, abilities.ts 2702-2727)
           -- (slice 10i, stacking: and a foe that brings Intimidate or Supersweet Syrup in lowers the user's Attack or evasion at its switch-in, abilities.ts Intimidate, 4713-4730)
-          let foeLowers = any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "supersweetsyrup"]) (SV.toList (sMons (sideOf (other p) b)))
+          let foeLowers = any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "supersweetsyrup", "mirrorarmor"]) (SV.toList (sMons (sideOf (other p) b)))
           if abilityId dex (monAbility m) == "moody" || foeLowers then success else monBoosts m' === monBoosts m
           monStatus m' === monStatus m
           -- (a Choice item's @onModifyMove@ adds the choicelock volatile while the move's ModifyMove event runs, before the no-target failure: battle-actions.ts 495, 529-532; items.ts 971-1040)
           -- (a volatile with a duration, Taunt's or Encore's, counts it down in the step's residual and may end in it: battle.ts @endTurn@ / @residualEvent@, so only the ones with none are held)
+          -- (slice 10g, stacking: and the linked trapped and trapper volatiles, which go with the foe's switch-out, pokemon.ts 1548-1552 `removeLinkedVolatiles`)
           -- (slice 10i, stacking: and Truant's volatile, which its holder's BeforeMove adds when the move is attempted, abilities.ts 5191-5196: `pokemon.addVolatile('truant')`, before the no-target failure)
-          let volatileIds x = [i | Volatile i st <- SV.toList (monVolatiles x), i /= fromEnum CChoiceLock, i /= fromEnum CTruant, esDuration st == 0]
+          let volatileIds x = [i | Volatile i st <- SV.toList (monVolatiles x), i /= fromEnum CChoiceLock, i /= fromEnum CTruant, i `notElem` map fromEnum [CTrapped, CTrapper], esDuration st == 0]
           volatileIds m' === volatileIds m
         else success
     _ -> success
@@ -3613,7 +3620,7 @@ fractionalPriority dex = property $ do
   -- (only the cases with an active holder count, about 40% of them, so the weights keep every cover below well above its threshold at 100 tests)
   -- (slice 10g: Custap Berry weighs 7 and a half of the HPs are above a quarter, so that "held above a quarter" and "was eaten" both keep their margin as the battles reached
   -- get longer; the covers were within noise of their thresholds)
-  item <- forAll (Gen.frequency [(4, pure "quickclaw"), (7, pure "custapberry"), (2, Gen.element (supportedItems dex)), (1, pure ""), (2, pure "laggingtail")])
+  item <- forAll (Gen.frequency [(6, pure "quickclaw"), (7, pure "custapberry"), (2, Gen.element (supportedItems dex)), (1, pure ""), (3, pure "laggingtail")])
   -- (slice 10b: an even share above and below a quarter: with the old 2 to 1 the cover below sat at about 6% of the cases against its 1.5% and failed 1 run in 60 at 100 tests)
   -- (slice 10x: the share above a quarter starts at 60%, not 26%: the HP of a low-level Pokemon is a few points, and 26% of them is already a quarter or less, so "held above a quarter" had 1% to 3% of the cases at a threshold of 1.5%)
   hpPct <- forAll (Gen.frequency [(1, Gen.int (Range.linear 1 25)), (1, Gen.int (Range.linear 60 100))])
@@ -3718,6 +3725,7 @@ multitypeTypes dex = property $ do
           itemIx = if T.null plate then noItem else fromMaybe noItem (M.lookup plate (dxItemIx dex))
           m = worn
             { monAbility = abilityIx dex ab, monItem = itemIx, monActive = inPlay
+            , monTurn = (monTurn worn) {mtTransformed = False} -- (slice 10x, stacking: a Transform leaves the types alone, `pokemon.transformed`, conditions.ts 859; a played battle can hand over a transformed Pokemon)
             , monAddedType = noType -- (slice 10h: `getTypes()` appends an added type, pokemon.ts 2166; a played battle can hand over a Pokemon with one)
             , monVolatiles = if roost then SV.singleton (Volatile (fromEnum CRoost) noEffectState) else SV.empty
             , monTerastallized = tera /= Nothing, monTeraType = maybe (monTeraType worn) (\t -> fromMaybe 0 (V.elemIndex t (dxTypeNames dex))) tera }

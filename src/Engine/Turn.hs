@@ -469,7 +469,7 @@ terastallize dx a@(Actor p _) = do
     when (spId (speciesData dx (monSpecies (monOf bT a))) == "terapagosterastal") $
       forM_ (M.lookup "terapagosstellar" (dxSpeciesIx dx)) $ \ns -> formeChange dx a ns Nothing True
     mT <- gets (`monOf` a)
-    when (spBaseSpecies (speciesData dx (monSpecies mT)) == "Morpeko" && monBaseSpecies mT /= monSpecies mT) $
+    when (spBaseSpecies (speciesData dx (monSpecies mT)) == "Morpeko" && not (monTransformed mT) && monBaseSpecies mT /= monSpecies mT) $
       modify' (modifyMon a (\x -> x {monFormeRegression = True, monBaseSpecies = monSpecies x}))
     void (runEvent dx EvAfterTerastallization a Nothing Nothing RNone)
 
