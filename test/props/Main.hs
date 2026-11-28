@@ -2765,7 +2765,9 @@ immunityAbilities dex = property $ do
           -- (Ivy Cudgel is Rock, Fire or Water for an Ogerpon forme with a mask, moves.ts ivycudgel `onModifyType` (by species name), so it is no Grass move for those users)
           userSp = speciesData dex (monSpecies (monOf b0 user))
           ivyChanges = spBaseSpecies userSp == "Ogerpon" && spId userSp /= "ogerpon"
-          eligible = [(i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), blockedBy dex ability mv, mvId mv /= "curse" || hasTypeNamed dex "Ghost" (monOf b0 user), mvId mv /= "ivycudgel" || not ivyChanges]
+          -- (slice 10h: Raging Bull is Fire for Tauros-Paldea-Blaze and Water for Tauros-Paldea-Aqua, moves.ts ragingbull `onModifyType` 14638-14652; Combat keeps Fighting)
+          bullChanges = spId userSp `elem` ["taurospaldeablaze", "taurospaldeaaqua"]
+          eligible = [(i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), blockedBy dex ability mv, mvId mv /= "curse" || hasTypeNamed dex "Ghost" (monOf b0 user), mvId mv /= "ivycudgel" || not ivyChanges, mvId mv /= "ragingbull" || not bullChanges]
       (ix, mv) <- forAll (Gen.element eligible)
       let -- (slice 10g: the user has no volatiles: a confused or infatuated one has draws and a self-hit of its own before the move runs, conditions.ts confusion and attract onBeforeMove)
           clean m = (withAbility dex "noability" m) {monStatus = StatusNone, monVolatiles = SV.empty}
