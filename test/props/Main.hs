@@ -1061,7 +1061,8 @@ abilityMovesHold dex = property $ do
           cm <- forAll (Gen.element (if null contacts then [mv] else contacts))
           let ((_, b3), _) = runCounter (runStateT (runEvent dex EvDamagingHit target (Just user) (Just cm) (RInt 1)) b2)
               u3 = monOf b3 user
-              spreads = not (cant abU) && idOf abU /= "lingeringaroma" && mrContact (mvRule cm) && monHp u0 > 0
+              -- (an attacker with Neutralizing Gas makes the holder's ability ignored, `ignoringAbility` pokemon.ts 891, so its handler does not run)
+              spreads = not (cant abU) && idOf abU /= "lingeringaroma" && idOf abU /= "neutralizinggas" && mrContact (mvRule cm) && monHp u0 > 0
           if spreads then monAbility u3 === ix "lingeringaroma" else monAbility u3 === abU
 
 -- | slice 9d. 'playouts' over 'genLockTeams': 'checkBattle' holds each lock volatile to its state (durations, the move it names, a charge's pairing of
