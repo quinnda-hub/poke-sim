@@ -236,9 +236,6 @@ data Condition = Condition
   , cnFlags :: ![T.Text]
   -- ^ The truthy keys of the effect's @flags@ (an ability's @notrace@, @failroleplay@, @noreceiver@, @noentrain@, @failskillswap@, @cantsuppress@, @breakable@, ...): the readers
   -- (Trace, Role Play, Receiver, Entrainment) test one by name ('cnHasFlag'). Not a hot path.
-  -- slice 10j
-  , cnPlate :: !(Maybe T.Text)
-  -- ^ An item's @onPlate@ (the type name a Plate gives): read by Judgment's @onModifyType@ ('Engine.Dispatch.singleMoveEvent'). LATENT(10b): the arceus species condition reads it too.
   }
   deriving (Show)
 
@@ -814,11 +811,7 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
     (flagOf "ignoreKlutz") (flagOf "suppressWeather")
     (case v of
        Object o | Just (Object fl) <- KM.lookup "flags" o -> [K.toText k | (k, x) <- KM.toList fl, truthy x]
-       _ -> [])
-    -- slice 10j
-    (case v of
-       Object o | Just (String t) <- KM.lookup "onPlate" o -> Just t
-       _ -> Nothing))
+       _ -> []))
 
 -- | A constant handler value: not an object or an array (a nested block), and not null.
 isConstant :: Value -> Bool
