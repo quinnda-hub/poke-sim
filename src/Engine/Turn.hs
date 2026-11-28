@@ -1821,7 +1821,9 @@ getDamage fmt dx user target mv0 = do
   (bp0, mv) <- basePowerCallback dx user target mv0
   -- slice 10b. `if (!basePower) return basePower === 0 ? undefined : basePower` (battle-actions.ts 1678): a base power of 0 (Fling with Flower Sweet) is no damage and no
   -- draw, before the crit roll
-  if bp0 == 0 then pure (noDamageHit, mv) else getDamageRest fmt dx user target b bp0 mv
+  -- (only Fling's power can be exactly 0: the other callbacks are floored here where Showdown's are not (Eruption and Water Spout give a fraction below 1, which is
+  -- truthy and clamps to 1), and a move with a static power of 0 is a status move, which has no damage)
+  if bp0 == 0 && mvId mv == "fling" then pure (noDamageHit, mv) else getDamageRest fmt dx user target b bp0 mv
 
 -- | The rest of 'getDamage' once the base power is known and is not 0 (@b@ is the state 'getDamage' began from).
 {-# INLINABLE getDamageRest #-}

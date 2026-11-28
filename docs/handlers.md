@@ -3672,8 +3672,9 @@ item is on a team but the forme change is only seen for Zamazenta. `SLICE10B_ZAC
 
 **One change outside the items: a hit with no damage number.** Flower Sweet flings at power 0, and `getDamage` returns `undefined` for it before the crit roll
 (battle-actions.ts 1678), so Showdown draws neither the crit roll nor the damage roll, skips `spreadDamage`, `DamagingHit`, `AfterHit` and `timesAttacked`, and still runs the
-move's own steps and `gotAttacked`. The engine had clamped the power to 1. `getDamage` now returns `noDamageHit` (-1) for a power of 0; `hitTarget` goes straight to the
-rest of the hit, `hitSubstitute` treats it as a failed `onTryPrimaryHit`, and `hitEffects` and `afterHits` read -1 as "not a number". Nothing else in the corpus has a power of 0. This is
+move's own steps and `gotAttacked`. The engine had clamped the power to 1. `getDamage` now returns `noDamageHit` (-1) for Fling with a power of 0 (only Fling can be exactly 0: the engine floors Eruption's and Water Spout's callbacks, which Showdown does not,
+so their fraction below 1 reads as 0 here and must still clamp to 1; the first version of this edit broke four traces of 9f and 9j on exactly that); `hitTarget` goes straight to the
+rest of the hit, `hitSubstitute` treats it as a failed `onTryPrimaryHit`, and `hitEffects` and `afterHits` read -1 as "not a number". Nothing else has an exact power of 0. This is
 a small edit of the hit step in `Engine.Turn`, not a new event point or sort.
 
 **Surprises.**
@@ -3682,9 +3683,26 @@ a small edit of the hit step in `Engine.Turn`, not a new event point or sort.
   hold it; the generator records that step again without the flag.
 - The first snapshot of a battle is taken in team preview, with no Pokemon in play, so every Type event there has no handler: the stored types are shown.
 
+**Existing properties that the items reach**, each changed by the exact case:
+- `moveEventsOnlyOfMoves`: Iron Ball's `onEffectiveness` is the second exemption, after Disguise's (items.ts 3062-3075; `hitTypeMod` reads it).
+- `effectsSupported`: Ring Target and Lagging Tail list their constant as a body (`BConst`), so that the table names every handler the effect runs.
+- `itemMoves` (Knock Off, Thief, Trick): the crystals, globe, core and Rusted items refuse for their species like the plates (`boundItems10b`); the property wears the species as the
+  base species too (`monBaseSpecies`), which these items read.
+- `groundedHolds` (Smack Down, Magnet Rise): an Iron Ball holder is grounded whatever lifts it, and so is a Pokemon that already has Smack Down (pokemon.ts 2170-2182 asks both
+  before Magnet Rise). The second case was the property's known flake.
+- `fractionalPriority`: Lagging Tail adds -0.1 (a cover for it; the Custap Berry covers got an even share of HP above and below a quarter, as the cover under it failed about 1 run in 60).
+
+**Failures that are not 10b's.** Two rare ones showed in the fast tier and involve no 10b entry. Neither is settled here.
+- `random playouts over the slot teams`: `P2 1: a volatile that breaks its invariant [(19,79,-1,0)]`, a Substitute (id 19) of 79 HP, once in a fast run (59 tests); 40 later runs of the
+  long variant ("every case of ...") are in the report. Base-a's findings record an unreproduced failure of this property too.
+- `random playouts over teams heavy in self-switch moves ...` (`Main.hs` 322): `P2: Supreme Overlord with fallen 1 and totalFainted 0`, once in 3037 tests. The teams are
+  old species. Libero's and Supreme Overlord's states both use `esA` (Libero's "used" is 1, Supreme Overlord's `fallen` is the same field), and Skill Swap moves an ability between
+  Pokemon; I think a stale 1 outlives the swap-back, but have not shown it.
+
 **Properties** (`test/props/Main.hs`, `Playout.hs`): `items10bPlayouts` (teams heavy in the new items and species, with `state10b` and `step10b`: a species-bound item stays with its
 species and a Pokemon of the species never gains one; a holder of a Rusted item is Crowned with no Iron Head slot once the battle has started; an Arceus in play with Multitype has
-its plate's type), `multitypeTypes` (the species condition on a worn species, ability, item and Roost: the order, Tera and a Pokemon out of play), `dataItems10b` (the 68 items are
+its plate's type), `multitypeTypes` (the species condition on a worn species, ability, item and Roost: the order, Tera and a Pokemon out of play), `shedShellTrap` (the TrapPokemon event with and
+without the item, a binding volatile and Fairy Lock), `dataItems10b` (the 68 items are
 accepted with an empty handler list, and no accepted item with an empty list has an event key in the export). Exemptions added to existing invariants, each exact:
 - `checkBattle`'s type invariant: an Arceus in play with Multitype (conditions.ts 856-870), computed from the plate table of items.ts;
 - its trapped-flag invariant: a holder of a usable Shed Shell (items.ts 5657-5665);

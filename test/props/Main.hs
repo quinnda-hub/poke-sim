@@ -540,7 +540,10 @@ groundedHolds dex = property $ do
       with c = modifyMon a (\x -> x {monVolatiles = SV.snoc (monVolatiles x) (Volatile (fromEnum c) noEffectState)})
       plain = isGrounded dex b0 a
       b1 = (if smack then with CSmackDown else id) ((if rise then with CMagnetRise else id) b0)
-      expected | smack = True
+      -- pokemon.ts 2170-2182 asks Smack Down (`'smackdown' in this.volatiles`: also one the playout already put on the Pokemon, which made this property flaky) and then Iron Ball
+      -- (slice 10b: `item === 'ironball'` while the item counts) before Magnet Rise's `return false`: both ground a Pokemon whatever else lifts it
+      grounded0 = any (\(Volatile i _) -> i == fromEnum CSmackDown) (monVolatiles (monOf b0 a)) || hasItemNamed dex b0 "ironball" (monOf b0 a)
+      expected | smack || grounded0 = True
                | rise = False
                | otherwise = plain
   isGrounded dex b1 a === expected
@@ -593,7 +596,7 @@ healBellHolds dex = property $ do
   (res == HitOk) === any curable [0 .. n - 1]
 
 -- | slice 9c. @battle.skillSwap@ (battle.ts 1325): it fails exactly when a Pokemon has fainted or an ability has @failskillswap@, and changes nothing then; otherwise the two abilities are
--- exchanged (the base abilities stay), and a second swap puts them back.
+-- exchanged (the base abilities stay), and a second swap puts them back. Slice 10b: an Ability Shield holder on either side blocks it.
 skillSwapHolds :: Dex -> Property
 skillSwapHolds dex = property $ do
   r <- reachedBattle dex
@@ -606,7 +609,10 @@ skillSwapHolds dex = property $ do
           target = activeActor (if who == P1 then P2 else P1) b0
           b1 = modifyMon target (\x -> x {monAbility = ab2}) (modifyMon source (\x -> x {monAbility = ab1}) b0) {bQueue = SV.empty}
           fails i = maybe False cnFailSkillSwap (dxAbilities dex V.!? i)
-          expectOk = not (monFainted (monOf b1 source) || monFainted (monOf b1 target) || fails ab1 || fails ab2)
+          -- (slice 10b: Ability Shield's onSetAbility returns null (items.ts 2-20), and skillSwap runs `SetAbility` on the target and then on the source (battle.ts 1337-1349), so a
+          -- holder on either side that has the item (`hasItem`: not ignored) fails the swap)
+          shielded x = hasItemNamed dex b1 "abilityshield" (monOf b1 x)
+          expectOk = not (monFainted (monOf b1 source) || monFainted (monOf b1 target) || fails ab1 || fails ab2 || shielded source || shielded target)
           run bb = fst (runCounter (runStateT (skillSwap dex source target) bb))
           (ok, b2) = run b1
           (ok2, b3) = run b2
@@ -1719,7 +1725,8 @@ itemMoves dex = property $ do
   let user = activeActor who b0
       target = activeActor (other who) b0
       ix m name = fromMaybe (-1) (M.lookup name (m dex))
-      setup a sp ab it = modifyMon a (\m -> m {monSpecies = ix dxSpeciesIx sp, monAbility = ix dxAbilityIx ab, monItem = if T.null it then noItem else ix dxItemIx it, monItemState = noEffectState})
+      -- (slice 10b: the species is worn as a base species too: Showdown's `baseSpecies.num` tests, which the crystals and the Rusted items read, are 'monBaseSpecies')
+      setup a sp ab it = modifyMon a (\m -> m {monSpecies = ix dxSpeciesIx sp, monBaseSpecies = ix dxSpeciesIx sp, monAbility = ix dxAbilityIx ab, monItem = if T.null it then noItem else ix dxItemIx it, monItemState = noEffectState})
       b = setup target spT abT itT (setup user spU abU itU b0)
       moveNamed name = V.find ((== name) . mvId) (dxMoves dex)
       itemOf bb a = monItem (monOf bb a)
@@ -1735,7 +1742,11 @@ itemMoves dex = property $ do
       -- `singleEvent('TakeItem', item, ..., pokemon, source)`: the handler's `pokemon` is the event's target, its `source` the event's source. Knock Off and Thief take the holder's
       -- item with the holder as the event's target; Trick and Switcheroo check each item with the *other* Pokemon as the event's target (moves.ts trick `onHit`: `TakeItem, myItem,
       -- target.itemState, source, target` and `yourItem, source.itemState, target, source`), so an Ogerpon cannot receive a mask by Trick either
+      -- (slice 10b: the crystals, the globe, the core and the Rusted Sword and Shield refuse the same way for their own species: items.ts adamantcrystal 75, lustrousglobe 3614,
+      -- griseouscore 2672, rustedsword 5427 and rustedshield `source?.baseSpecies.num === N || pokemon.baseSpecies.num === N`; the table is "Playout".'boundItems10b')
+      boundTo bb a = if itemOf bb a == noItem then Nothing else lookup (itemId dex (itemOf bb a)) boundItems10b
       refusesTake bb owner evTarget evSource = (isPlate bb owner && (baseSp bb evTarget == "Arceus" || baseSp bb evSource == "Arceus")) || (isMask bb owner && baseSp bb evTarget == "Ogerpon")
+        || maybe False (\sp -> baseSp bb evTarget == sp || baseSp bb evSource == sp) (boundTo bb owner)
       -- Knock Off calls `target.takeItem()` with no source, which then is the holder itself (pokemon.ts 1873-1874)
       koGuard = refusesTake b target target target
       -- (each item is checked twice: first `target.takeItem(source)` and `source.takeItem()`, the holder as the event's target, then the swapped pair of `singleEvent`s)
@@ -1750,7 +1761,8 @@ itemMoves dex = property $ do
     Finished _ -> success
     Awaiting {} | not active -> success
     Awaiting {} -> do
-      -- Knock Off
+      -- Knock Off (moves.ts 9983: `target.takeItem()`, so the taker of onTakeItem's `source` is the holder itself: only the holder's species counts, whoever the user is;
+      -- slice 10b: with 18 Arceus formes accepted, an Arceus user meeting a plate on another species shows it)
       case moveNamed "knockoff" of
         Nothing -> footnote "knockoff is not in the dex" >> failure
         Just mv -> do
@@ -2442,15 +2454,16 @@ recycleAndBugBite dex = property $ do
 
 -- | @queue.resolveAction@'s @FractionalPriority@ (battle-queue.ts 249) for a @move@ action of an active Pokemon: Quick Claw draws once (@randomChance(1, 5)@)
 -- and its fraction is 0 or 0.1 ('acFractional' 0 or 1); Custap Berry at a quarter of the HP or less is eaten, with no draw, for 0.1, and above it
--- changes nothing; any other item (or none) draws nothing and adds nothing. The action's priority is its move's integer priority times 10 plus the
+-- changes nothing; any other item (or none) draws nothing and adds nothing (slice 10b: Lagging Tail adds -0.1). The action's priority is its move's integer priority times 10 plus the
 -- fraction, so it is a multiple of 10 only without one.
 fractionalPriority :: Dex -> Property
 fractionalPriority dex = property $ do
   b0 <- someBattle dex
   who <- forAll Gen.enumBounded
   -- (only the cases with an active holder count, about 40% of them, so the weights keep every cover below well above its threshold at 100 tests)
-  item <- forAll (Gen.frequency [(3, pure "quickclaw"), (5, pure "custapberry"), (2, Gen.element (supportedItems dex)), (1, pure "")])
-  hpPct <- forAll (Gen.frequency [(2, Gen.int (Range.linear 1 25)), (1, Gen.int (Range.linear 26 100))])
+  item <- forAll (Gen.frequency [(3, pure "quickclaw"), (5, pure "custapberry"), (2, Gen.element (supportedItems dex)), (1, pure ""), (2, pure "laggingtail")])
+  -- (slice 10b: an even share above and below a quarter: with the old 2 to 1 the cover below sat at about 6% of the cases against its 1.5% and failed 1 run in 60 at 100 tests)
+  hpPct <- forAll (Gen.frequency [(1, Gen.int (Range.linear 1 25)), (1, Gen.int (Range.linear 26 100))])
   let a = activeActor who b0
       nMoves = SV.length (monMoves (monOf b0 a))
   slot <- forAll (Gen.int (Range.linear (-2) (nMoves - 1)))
@@ -2462,7 +2475,7 @@ fractionalPriority dex = property $ do
       custapEats = item == "custapberry" && monHp m * 4 <= monMaxHp m
       ready = awaiting b0 && monActive m && not (monFainted m) && monHp m > 0
   if not ready then success else do
-    assert (acFractional ac' `elem` [0, 1])
+    assert (acFractional ac' `elem` [-1, 0, 1])
     (acPriority ac' - acFractional ac') `mod` priorityScale === 0
     case item of
       "quickclaw" -> draws === 1 >> b' === b
@@ -2470,11 +2483,14 @@ fractionalPriority dex = property $ do
         draws === 0
         acFractional ac' === fromEnum custapEats
         if custapEats then monItem (monOf b' a) === noItem >> monLastItem (monOf b' a) === itemIx else b' === b
+      -- slice 10b. Lagging Tail's constant `onFractionalPriority: -0.1` (items.ts 3255): a tenth of a bracket below, with no draw and no change
+      "laggingtail" -> draws === 0 >> acFractional ac' === (-1) >> b' === b
       _ -> draws === 0 >> acFractional ac' === 0 >> b' === b
     -- (the counting monad draws 0 for every roll, so Quick Claw's chance always passes here: the draw count is what is checked)
     cover 4 "Quick Claw held" (item == "quickclaw")
     cover 4 "Custap Berry was eaten" custapEats
     cover 1.5 "Custap Berry was held above a quarter" (item == "custapberry" && not custapEats)
+    cover 1.5 "Lagging Tail held" (item == "laggingtail")
 
 -- | slice 10b. Playouts over 'genItems10bTeams': every state and step is checked as in 'playChecked', and the invariants of 'state10b' and 'step10b' too ("Playout"), and
 -- the teams reach what the items do (the coverage statements fail the property if they stop doing so).
@@ -2561,8 +2577,10 @@ shedShellTrap dex = property $ do
           b1 = modifyMon target wear b0
           (((), b2), _) = runCounter (runStateT (void (runEvent dex EvTrapPokemon target Nothing Nothing RNone)) b1)
           ghost = hasTypeNamed dex "Ghost" (monOf b1 target)
-          expected = bound && not shell && not ghost
-      footnote ("shell " ++ show shell ++ ", bound " ++ show bound ++ ", ghost " ++ show ghost)
+          -- Fairy Lock in the field traps too (`onTrapPokemon` of the pseudo-weather, conditions.ts 'fairylock'), whoever holds the item
+          fairyUp = any (\(CondEntry i _) -> Just i == M.lookup "fairylock" (dxFieldIx dex)) (SV.toList (fPseudo (bField b0)))
+          expected = (bound || fairyUp) && not shell && not ghost
+      footnote ("shell " ++ show shell ++ ", bound " ++ show bound ++ ", fairy lock " ++ show fairyUp ++ ", ghost " ++ show ghost)
       monTrapped (monOf b2 target) === expected
       cover 10 "a Shed Shell holder was bound and was freed" (shell && bound && not ghost)
       cover 10 "a bound Pokemon without the item was trapped" (not shell && bound && not ghost)

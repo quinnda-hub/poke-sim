@@ -49,6 +49,7 @@ module Playout
   , play10b
   , Seen10b (..)
   , plateTypes10b
+  , boundItems10b
   ) where
 
 import Data.Bits (complement, (.&.))
