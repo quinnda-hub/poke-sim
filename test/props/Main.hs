@@ -2198,7 +2198,7 @@ damageAbilities dex = property $ do
       let overlord k = modifyMon user (\m -> m {monAbility = ix "supremeoverlord", monAbilityState = noEffectState {esA = k}}) base
           byCount = map (dmg . overlord) [1 .. 5]
       dmg (overlord (-1)) === dmg base
-      assert ((and (zipWith (<=) byCount (drop 1 byCount)) && all (>= dmg base) byCount) || wraps (dmg base))
+      assert ((and (zipWith (<=) byCount (drop 1 byCount)) && all (>= dmg base) byCount) || wrapRisk (dmg base) (maximum byCount))
       cover 5 "Supreme Overlord raised the damage" (last byCount > dmg base)
       -- Vessel of Ruin: a Special hit on a holder is lowered; a Physical hit is not; a holder that attacks, or two holders, change nothing
       only (not physical) atMost base target "vesselofruin"
