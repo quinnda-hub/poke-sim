@@ -64,8 +64,12 @@ type CondLookup = T.Text -> Either Reason Int
 data BoostStat = BAtk | BDef | BSpa | BSpd | BSpe | BAccuracy | BEvasion
   deriving (Eq, Show)
 
--- | The major statuses of slice 1 (@Pokemon.status@). Sleep is not in the slice.
+-- | The major statuses of slice 1 (@Pokemon.status@).
 data StatusId = Brn | Par | Psn | Tox | Frz
+  -- slice 9b
+  | Slp
+  -- ^ @slp@: put on a Pokemon by Rest ('Engine.Dispatch.setStatusFx'), never by a move's @status@ key ('statusOf' still rejects it: the moves
+  -- gen9ou's @Sleep Moves Clause@ bans, config/formats.ts 75 and data/rulesets.ts 1001-1008, are the only ones that carry it).
   deriving (Eq, Show)
 
 -- | One effect of a move on a Pokemon.
@@ -90,6 +94,13 @@ data Effect
   | EOwnHitField
   -- ^ The move's own @onHitField@ handler (a move on @all@): @singleEvent('HitField', ...)@ in @runMoveEffects@ (battle-actions.ts
   -- 1328-1331). Slice 4c.
+  -- slice 9b
+  | EConfuse
+  -- ^ @volatileStatus: 'confusion'@ (only ever a secondary effect: Hurricane, Strange Steam): @target.addVolatile('confusion', source, move)@ in
+  -- @runMoveEffects@ (battle-actions.ts 1294).
+  | ESecondaryHit
+  -- ^ The @secondary@'s own @onHit@ handler (Alluring Voice; Burning Jealousy and Throat Chop will use it): @singleEvent('Hit', moveData, {}, target,
+  -- source, move)@ where @moveData@ is the secondary (battle-actions.ts 1338). Only ever a secondary effect, and the secondary's only one.
   deriving (Eq, Show)
 
 -- | @move.damage@ (battle-actions.ts 1666-1670): the damage is fixed, and @getDamage@ returns it before the crit roll, the
@@ -196,6 +207,13 @@ data MoveRule = MoveRule
   , mrBreaksProtect :: !Bool
   -- ^ @move.breaksProtect@ (Hyperspace Fury; 9d's Phantom Force and Shadow Force, Feint and Hyperspace Hole are the others): after the accuracy
   -- check the target loses its protect volatiles and @stall@ (@hitStepBreakProtect@, battle-actions.ts 822-845).
+  -- slice 9b
+  , mrSleepUsable :: !Bool
+  -- ^ @move.sleepUsable@ (Sleep Talk): the @slp@ condition's @onBeforeMove@ lets such a move go on (data/conditions.ts 74-77).
+  , mrNoSleepTalk :: !Bool
+  -- ^ @flags.nosleeptalk@: Sleep Talk's @onHit@ leaves the move out of the moves it can pick (data/moves.ts 16889).
+  , mrCallsMove :: !Bool
+  -- ^ @move.callsMove@ (Sleep Talk): Libero's and Protean's @onPrepareHit@ ignore it (data/abilities.ts 2319, 3498).
   }
   deriving (Eq, Show)
 
@@ -244,6 +262,10 @@ plainRule = MoveRule
   , mrReflectable = False
   -- slice 9a
   , mrBreaksProtect = False
+  -- slice 9b
+  , mrSleepUsable = False
+  , mrNoSleepTalk = False
+  , mrCallsMove = False
   }
 
 -- | The part of the vocabulary the engine can run in the current phase (phases 1 to 3: HP effects, stat stages
@@ -301,6 +323,9 @@ executable r =
       EOwnVolatile -> False
       EOwnHit -> False
       EOwnHitField -> False
+      -- slice 9b: a secondary's confusion, and its own onHit
+      EConfuse -> True
+      ESecondaryHit -> True
     -- the damage-formula fields only a damaging move can use
     damageStats m = mrOverrideOffensiveStat m /= Nothing || mrOverrideDefensiveStat m /= Nothing
       || mrOverrideOffensivePokemon m || mrIgnoreDefensive m || mrIgnoreEvasion m
@@ -327,6 +352,8 @@ ruleKeys =
   , "volatileStatus"
   -- slice 9a
   , "breaksProtect"
+  -- slice 9b
+  , "sleepUsable", "callsMove"
   ]
 
 -- | Keys that are truthy on moves the engine accepts but cannot change the outcome, and why.
@@ -451,7 +478,8 @@ moveRule condOf ownRejected (Object o) = do
     Nothing -> Right []
     Just (Object s) -> selfEffects "self" s
     Just v -> Left ("self " <> showV v)
-  secondaries <- secondariesOf (look "secondary") (look "secondaries")
+  -- slice 9b: a secondary that has an @onHit@ of its own (the export lists @secondary.onHit@ and @secondaries.0.onHit@)
+  secondaries <- secondariesOf ("secondary.onHit" `elem` ownNames && "secondaries.0.onHit" `elem` ownNames) (look "secondary") (look "secondaries")
   ignoreImm <- case look "ignoreImmunity" of
     Nothing -> Right False
     Just (Bool b) -> Right b
@@ -543,6 +571,10 @@ moveRule condOf ownRejected (Object o) = do
     , mrReflectable = "reflectable" `elem` flags
     -- slice 9a
     , mrBreaksProtect = maybe False truthy (look "breaksProtect")
+    -- slice 9b
+    , mrSleepUsable = maybe False truthy (look "sleepUsable")
+    , mrNoSleepTalk = "nosleeptalk" `elem` flags
+    , mrCallsMove = maybe False truthy (look "callsMove")
     }
   where
     -- a flag that is true or absent
@@ -573,7 +605,7 @@ moveRule _ _ _ = Left "move is not an object"
 
 -- | The moves whose top-level @volatileStatus@ is their own id and is translated (slice 7a).
 ownVolatileMoves :: [T.Text]
-ownVolatileMoves = ["protect", "spikyshield", "banefulbunker", "endure", "encore", "taunt" {- slice 7c -}, "substitute" {- slice 7b -}]
+ownVolatileMoves = ["protect", "spikyshield", "banefulbunker", "endure", "encore", "taunt" {- slice 7c -}, "substitute" {- slice 7b -}, "attract" {- slice 9b -}]
 
 -- | A key of the move is accounted for. @condition@ is the block of the field condition that the move's
 -- @sideCondition@, @weather@, @terrain@ or @pseudoWeather@ names; it is translated into the condition table.
@@ -599,6 +631,7 @@ checkFlag f
   | f == "bullet" = Right () -- 'mrBullet'
   | f == "mustpressure" = Right () -- translated: 'mrMustPressure' (slice 8e)
   | f == "reflectable" = Right () -- translated: 'mrReflectable' (slice 8f)
+  | f == "nosleeptalk" = Right () -- translated: 'mrNoSleepTalk' (slice 9b), ahead of the 'inertFlags' entry of the same name
   | Just _ <- lookup f inertFlags = Right ()
   | otherwise = Left ("not modelled: flag " <> f)
 
@@ -665,8 +698,8 @@ selfEffects what s = do
 
 -- | @secondaries@, checked against its @secondary@ alias (Showdown's dex copies a lone @secondary@ into
 -- @secondaries@).
-secondariesOf :: Maybe Value -> Maybe Value -> Either Reason [Secondary]
-secondariesOf single many = do
+secondariesOf :: Bool -> Maybe Value -> Maybe Value -> Either Reason [Secondary]
+secondariesOf ownHit single many = do
   list <- case many of
     Nothing -> Right []
     Just (Array xs) -> Right (V.toList xs)
@@ -674,6 +707,8 @@ secondariesOf single many = do
   case single of
     Nothing -> Right ()
     Just s -> unless (list == [s]) (Left "secondary differs from secondaries")
+  -- slice 9b: only `secondaries.0.onHit` is accepted as a handler name ('Engine.Dex.effectFor'), so a second secondary is a different move
+  when (ownHit && length list /= 1) (Left "secondaries with an onHit of their own: not one")
   traverse one list
   where
     -- `secondary: {}` (Ceaseless Edge, Stone Axe: "Sheer Force-boosted"): no chance, so it always applies, and it does nothing; the
@@ -688,7 +723,10 @@ secondariesOf single many = do
       boosts <- traverse (fmap (: []) . fmap EBoost . boostTable) (truthyLookup "boosts" s)
       status <- traverse (fmap (: []) . fmap EStatus . statusOf) (truthyLookup "status" s)
       flinched <- traverse flinch (truthyLookup "volatileStatus" s)
-      let onTarget = concat (concat [maybe [] (: []) boosts, maybe [] (: []) status, maybe [] (: []) flinched])
+      -- slice 9b: the secondary's own onHit (Alluring Voice) is its only effect
+      when (ownHit && (not (null (concat (concat [maybe [] (: []) boosts, maybe [] (: []) status, maybe [] (: []) flinched]))) || KM.member "self" s)) $
+        Left "secondary with its own onHit and another effect"
+      let onTarget = [ESecondaryHit | ownHit] ++ concat (concat [maybe [] (: []) boosts, maybe [] (: []) status, maybe [] (: []) flinched])
       onSelf <- case truthyLookup "self" s of
         Just (Object x) -> selfEffects "secondary.self" x
         Just v -> Left ("secondary.self " <> showV v)
@@ -697,6 +735,7 @@ secondariesOf single many = do
       pure (Secondary chance onTarget onSelf)
     one v = Left ("secondary " <> showV v)
     flinch (String "flinch") = Right [EFlinch]
+    flinch (String "confusion") = Right [EConfuse] -- slice 9b
     flinch v = Left ("secondary volatileStatus " <> showV v)
     truthyLookup k s = case KM.lookup (K.fromText k) s of
       Just v | truthy v -> Just v

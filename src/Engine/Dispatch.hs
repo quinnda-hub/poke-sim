@@ -45,6 +45,10 @@ module Engine.Dispatch
   , updateSpeedAll
   , Owner (..)
   , addVolatile
+  -- slice 9b
+  , addVolatileSrc
+  , setStatusFx
+  , moveSecondaryHit
   , useItem
   , effectiveTerrain
   , addSideCondition
@@ -87,12 +91,13 @@ import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
 import Engine.Chance
-import Engine.Damage (disguiseGuards, hasAbility, hasItemNamed, hasTypeNamed, hitTypeMod, ignoringAbility, isGrounded, isSemiInvulnerable, monTypes, suppressingAbility, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod)
+import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeNamed, hitTypeMod, ignoringAbility, isGrounded, isSemiInvulnerable, monTypes, suppressingAbility, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod)
 import Engine.Dex
 import Engine.Event
 import Engine.Modifier (baseMod, chainModify, modify)
 import Engine.Rule (BoostStat (..), Hits (..), MoveRule (..), Secondary (..), StatusId (..))
 import Engine.State
+import Engine.Format (trunc, truncBits)
 import Engine.Stats (actionSpeed, boostedStat, parSpe)
 
 -- | The engine monad: battle state over the chance monad.
@@ -109,8 +114,7 @@ statusCond s = case s of
   StatusPsn -> Just CPsn
   StatusTox -> Just CTox
   StatusFrz -> Just CFrz
-  -- slice 9 base: no sleep condition yet (9b adds it with CSlp)
-  StatusSlp -> Nothing
+  StatusSlp -> Just CSlp -- slice 9b
   StatusNone -> Nothing
   StatusFainted -> Nothing
 
@@ -194,7 +198,13 @@ addVolatile dx a c = addVolatileFx dx a c Nothing
 -- | 'addVolatile' with the effect that adds it (@sourceEffect@: `effect?.name === 'Booster Energy'` in the Paradox
 -- volatiles' @onStart@).
 addVolatileFx :: MonadChance m => Dex -> Actor -> CondId -> Maybe EffectKey -> Eng m Bool
-addVolatileFx dx a c eff = do
+addVolatileFx dx a c eff = addVolatileSrc dx a c Nothing Nothing eff
+
+-- | slice 9b. 'addVolatileFx' with the source Pokemon and the move of @addVolatile(status, source, sourceEffect)@: the Start event (and
+-- TryAddVolatile) gets them as its source and move, which attract's @onStart@ (the genders of the two) and confusion's (Axe Kick) read. The
+-- source of a volatile that Showdown gives none (`this.battle.event.source`, or the Pokemon itself) stays 'Nothing': no handler reads it.
+addVolatileSrc :: MonadChance m => Dex -> Actor -> CondId -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Eng m Bool
+addVolatileSrc dx a c src mv eff = do
   m <- gets (`monOf` a)
   if monHp m <= 0
     then pure False
@@ -203,17 +213,18 @@ addVolatileFx dx a c eff = do
     -- status, this.volatiles[status.id], this, source, sourceEffect); }` (slice 7a: stall). The result is the handler's, `true` for none.
     then case condSpec (conditionOf dx c) POwn EvRestart >>= hsBody of
       Nothing -> pure False
-      Just _ -> relayTruthy <$> singleEventFx dx EvRestart key (OwnMon a) Nothing Nothing eff RNone
+      Just _ -> relayTruthy <$> singleEventFx dx EvRestart key (OwnMon a) src mv eff RNone
     else do
       immune <- runStatusImmunity dx a (condName c)
-      allowed <- if immune then relayTruthy <$> runEvent dx EvTryAddVolatile a Nothing Nothing (RText (condName c)) else pure False
+      -- (slice 9b: `runEvent('TryAddVolatile', this, source, sourceEffect, status)` with the source and the effect it was given)
+      allowed <- if immune then relayTruthy <$> runEventEff dx eff EvTryAddVolatile a src mv (RText (condName c)) else pure False
       if not allowed
         then pure False
         else do
           -- this.volatiles[status.id] = this.battle.initEffectState({ id, name, target: this }) (pokemon.ts 2021)
           order <- stateOrderFor a
           modify' (modifyMon a (\x -> x {monVolatiles = SV.snoc (monVolatiles x) (Volatile (fromEnum c) noEffectState {esOrder = order, esDuration = cnDuration (conditionOf dx c)})}))
-          r <- singleEventFx dx EvStart key (OwnMon a) Nothing Nothing eff RNone
+          r <- singleEventFx dx EvStart key (OwnMon a) src mv eff RNone
           if relayTruthy r
             then pure True
             else modify' (modifyMon a (removeVolatile (fromEnum c))) >> pure False
@@ -231,10 +242,18 @@ trySetStatus dx a st = trySetStatusFx dx a st Nothing Nothing
 -- that inflicts it and the effect it comes from (a move: 'moveCause'; an ability, item or condition: its key), which @SetStatus@ and
 -- @AfterSetStatus@ hand to their handlers. With no source @setStatus@ takes the Pokemon itself (pokemon.ts 1713: `if (!source) source = this`).
 trySetStatusFx :: MonadChance m => Dex -> Actor -> StatusId -> Maybe Actor -> Maybe EffectKey -> Eng m Bool
-trySetStatusFx dx a st msrc eff = do
+trySetStatusFx dx a st msrc eff = setStatusFx dx a st msrc eff True
+
+-- | slice 9b. @pokemon.setStatus(status, source, sourceEffect)@ (pokemon.ts 1708-1771). With @tryOnly@ it is @trySetStatus@, which calls
+-- @setStatus(this.status || status)@ and so fails whenever the Pokemon has a status. Without it (Rest's @onHit@ calls @target.setStatus@
+-- directly) only the same status fails (`this.status === status.id`), and any other status is replaced by the new one with a fresh state.
+setStatusFx :: MonadChance m => Dex -> Actor -> StatusId -> Maybe Actor -> Maybe EffectKey -> Bool -> Eng m Bool
+setStatusFx dx a st msrc eff tryOnly = do
   b <- get
   let m = monOf b a
-      has = monStatus m `elem` [StatusBrn, StatusPar, StatusPsn, StatusTox, StatusFrz]
+      has
+        | tryOnly = monStatus m `elem` [StatusBrn, StatusPar, StatusPsn, StatusTox, StatusFrz, StatusSlp]
+        | otherwise = monStatus m == monStatusOf st
   -- setStatus: `this.runStatusImmunity(status.id === 'tox' ? 'psn' : status.id)`: the type table, then the Immunity event
   -- (Sunny Day's frz, Sand Rush's sandstorm), which only runs when the type does not already block it
   ok0 <- if monHp m <= 0 || not (monActive m) || has || typeImmuneTo dx (statusKey st) m
@@ -265,18 +284,24 @@ trySetStatusFx dx a st msrc eff = do
       Psn -> "psn"
       Tox -> "tox"
       Frz -> "frz"
-    monStatusOf s = case s of
-      Brn -> StatusBrn
-      Par -> StatusPar
-      Psn -> StatusPsn
-      Tox -> StatusTox
-      Frz -> StatusFrz
+      Slp -> "slp" -- slice 9b
     condOf s = case s of
       Brn -> CBrn
       Par -> CPar
       Psn -> CPsn
       Tox -> CTox
       Frz -> CFrz
+      Slp -> CSlp -- slice 9b
+
+-- | The 'MonStatus' of a status.
+monStatusOf :: StatusId -> MonStatus
+monStatusOf s = case s of
+  Brn -> StatusBrn
+  Par -> StatusPar
+  Psn -> StatusPsn
+  Tox -> StatusTox
+  Frz -> StatusFrz
+  Slp -> StatusSlp -- slice 9b
 
 -- | @pokemon.runStatusImmunity(type)@ (pokemon.ts 2299): false for a fainted Pokemon, when a type of it is immune to the
 -- key (@dex.getImmunity@: types.json @otherDamageTaken@), or when the @Immunity@ event returns false (the
@@ -1330,8 +1355,8 @@ runNative dx n c relay = do
       _ -> keep
     -- The moves' own @onBasePower@ (run by 'runEventOnEffect': the holder is the attacker, the event's target, and the
     -- source the defender, as in the move's `onBasePower(basePower, pokemon, target)`).
-    -- facade: `pokemon.status && pokemon.status !== 'slp'` -> chainModify(2) (sleep is not in the state)
-    NFacadePower | monStatus m /= StatusNone -> chained (2, 1)
+    -- facade: `pokemon.status && pokemon.status !== 'slp'` -> chainModify(2) (slice 9b: a sleeping user does not get it)
+    NFacadePower | monStatus m /= StatusNone && monStatus m /= StatusSlp -> chained (2, 1)
     -- psyblade: `this.field.isTerrain('electricterrain')` -> chainModify(1.5)
     NPsybladePower -> do
       b <- get
@@ -1469,7 +1494,7 @@ runNative dx n c relay = do
       _ -> keep
     -- sweetveil.onAllySetStatus (4788): `status.id === 'slp'` -> null; onAllyTryAddVolatile: `status.id === 'yawn'` -> null. The holder is
     -- the target's ally (or the target itself).
-    -- LATENT(sleep): neither can happen (no sleep status, no Yawn); written as Showdown does it.
+    -- (slice 9b: sleep comes from Rest, which `setStatus('slp')` hands to this handler; Yawn is not accepted (Sleep Moves Clause), so the second never runs.)
     NSweetVeilSetStatus -> if relay == RText "slp" then returning stop else keep
     NSweetVeilTryAddVolatile -> if relay == RText "yawn" then returning stop else keep
     -- slice 4c: the moves' own bodies are run by 'moveAfterHit', 'moveOwnHit', 'moveFieldHit', 'moveTryHit', 'moveTry' and
@@ -1512,8 +1537,10 @@ runNative dx n c relay = do
     -- and Fury) are not accepted; Outrage's lockedmove reset is not modelled.
     NProtectTryHit -> protectBlock Nothing
     NSpikyShieldTryHit -> protectBlock (Just (\src srcM -> void (damageMon dx src (Just holder) Nothing (Just (cKey c)) (max 1 (monMaxHp srcM `quot` 8)))))
-    -- (slice 8d: `source.trySetStatus('psn', target)`: the holder is the source and the volatile the effect, which Synchronize reads)
-    NBanefulBunkerTryHit -> protectBlock (Just (\src _ -> void (trySetStatusFx dx src Psn (Just holder) (Just (cKey c)))))
+    -- (slice 8d: `source.trySetStatus('psn', target)`: the holder is the source, which Synchronize reads.) slice 9b: the source effect is the move
+    -- `this.dex.getActiveMove('Baneful Bunker')` (data/moves.ts 1021), whose effectType is Move: Poison Puppeteer's `effect.effectType !== 'Move'`
+    -- lets a Pecharunt's attacker that touched the bunker be confused
+    NBanefulBunkerTryHit -> protectBlock (Just (\src _ -> void (trySetStatusFx dx src Psn (Just holder) moveCause)))
     NInertZMaxHit -> keep
     -- endure.condition.onDamage(damage, target, source, effect): `if (effect?.effectType === 'Move' && damage >= target.hp)` the
     -- damage becomes `target.hp - 1` (data/moves.ts 4834-4839)
@@ -2357,13 +2384,13 @@ runNative dx n c relay = do
       keep
     -- baddreams.onResidual(pokemon) (data/abilities.ts 320-333): `if (!pokemon.hp) return; for (const target of pokemon.foes())`, a foe that is
     -- asleep (`status === 'slp'`) or has Comatose takes this.damage(target.baseMaxhp / 8, target, pokemon)
-    -- LATENT(sleep): sleep is not modelled (no Pokemon can be asleep), so only Comatose, which no supported species has, can satisfy it.
+    -- (slice 9b: a Pokemon is asleep after Rest; Comatose is still unsupported)
     NBadDreamsResidual -> do
       b <- get
       let Actor hp' _ = holder
           foe = activeActor (other hp') b
           fm = monOf b foe
-          asleep = False -- LATENT(sleep): `target.status === 'slp'`
+          asleep = monStatus fm == StatusSlp -- `target.status === 'slp'`
       when (monHp m > 0 && monHp fm > 0 && monActive fm && (asleep || hasAbility dx b foe "comatose")) $
         void (damageMon dx foe (Just holder) Nothing (Just (cKey c)) (max 1 (monMaxHp fm `quot` 8)))
       keep
@@ -2473,6 +2500,7 @@ runNative dx n c relay = do
       Just mv
         | esA (monAbilityState m) /= 1
         , not (mvHasBounced mv)
+        , not (mrCallsMove (mvRule mv)) -- slice 9b: `move.callsMove` (Sleep Talk) returns
         , mvType mv /= noType
         , let (t1, t2) = monTypes dx m
         , not (t2 == noType && t1 == mvType mv)
@@ -2537,6 +2565,109 @@ runNative dx n c relay = do
       (Just mv, Just src)
         | src /= holder, not (mvHasBounced mv), mrReflectable (mvRule mv), not (isSemiInvulnerable m) -> returning (Replace RBounce)
       _ -> keep
+    -- slice 9b. slp.onStart(target, source, sourceEffect) (data/conditions.ts 52-69): `this.effectState.startTime = this.random(2, 5)` (1 to 3
+    -- turns), `time = startTime`: the status state's 'esB' and 'esA' (the keys record.js writes). `target.removeVolatile('nightmare')` has no
+    -- Nightmare to remove (not supported). The log lines depend on the source effect and are not kept.
+    NSlpStart -> do
+      t <- roll 2 5
+      setState c (\st -> st {esA = t, esB = t})
+      keep
+    -- slp.onBeforeMove(pokemon, target, move) (priority 10; 70-82): `if (pokemon.hasAbility('earlybird')) time--` (Early Bird is not on the whitelist),
+    -- `time--`, and at 0 or less `pokemon.cureStatus()` and the move goes on (`return`); else `cant`, and a `sleepUsable` move (Sleep Talk) goes on too,
+    -- any other is stopped (false).
+    NSlpBeforeMove -> do
+      let t = esA (monStatusState m) - (if hasAbility dx b0 holder "earlybird" then 2 else 1)
+      setState c (\st -> st {esA = t})
+      if t <= 0
+        then modify' (cureStatus holder) >> keep
+        else if maybe False (mrSleepUsable . mvRule) (cMove c) then keep else returning stop
+    -- confusion.onStart(target, source, sourceEffect) (data/conditions.ts 163-175): `time = this.random(min, 6)` with `min = sourceEffect?.id === 'axekick'
+    -- ? 3 : 2`, the volatile state's 'esA' (the key record.js writes). The effect is the move that added it ('cMove'). LATENT(9d): the fatigue of Outrage
+    -- (`sourceEffect.id === 'lockedmove'`) only changes the log line.
+    NConfusionStart -> do
+      t <- roll (if maybe False ((== "axekick") . mvId) (cMove c) then 3 else 2) 6
+      setState c (\st -> st {esA = t})
+      keep
+    -- confusion.onBeforeMove(pokemon) (priority 3; 179-196): `time--`; at 0 `pokemon.removeVolatile('confusion')` and the move goes on; else
+    -- `randomChance(33, 100)`: when it hits, `this.activeTarget = pokemon` and the self-hit (`getConfusionDamage(pokemon, 40)`, a typeless hit with the
+    -- pseudo-move `confused`) ends the move (false).
+    NConfusionBeforeMove -> do
+      let t = esA (fromMaybe noEffectState (effectState m (cKey c))) - 1
+      setState c (\st -> st {esA = t})
+      if t == 0
+        then do
+          -- pokemon.removeVolatile: `if (!this.hp) return false`; the End event only logs
+          modify' (modifyMon holder (\x -> if monHp x > 0 then removeVolatile (fromEnum CConfusion) x else x))
+          keep
+        else do
+          hit <- randomChance 33 100
+          if not hit
+            then keep
+            else do
+              -- getConfusionDamage (battle-actions.ts 1908-1925): `calculateStat('atk', boosts.atk)` and `calculateStat('def', boosts.def)`, each running
+              -- ModifyBoost on the Pokemon itself. `this.activeTarget = pokemon` makes Unaware's `onAnyModifyBoost` leave both alone (its holder is
+              -- never `activeTarget` while the Pokemon is the active one), which the engine's Unaware reads from the move in use: run the two events
+              -- with no move in use. Then the 16-bit base damage (the level term is `2 * level / 5 + 2`, base power 40, no weather, crit or STAB)
+              -- and `randomizer` (one `random(16)` draw), at least 1.
+              saved <- gets bActiveMove
+              modify' (\bb -> bb {bActiveMove = Nothing})
+              atkS <- modifyBoost dx holder BAtk (bsAtk (monBoosts m))
+              defS <- modifyBoost dx holder BDef (bsDef (monBoosts m))
+              modify' (\bb -> bb {bActiveMove = saved})
+              r <- roll 0 16
+              let attack = boostedStat (stAtk (monStats m)) atkS
+                  defense = boostedStat (stDef (monStats m)) defS
+                  base = truncBits fmt 16 (baseDamage fmt (monLevel m) 40 attack defense + 2)
+                  dmg = max 1 (trunc fmt (trunc fmt (base * (100 - r)) `quot` 100))
+                  -- `{ id: 'confused', effectType: 'Move', type: '???' }`: a typeless one-hit Move for the Damage handlers (Berserk reads `multihit`)
+                  confused = (dxStruggle dx) {mvId = "confused", mvType = noType, mvStruggleRecoil = False}
+              void (damageMon dx holder (Just holder) (Just confused) moveCause dmg)
+              returning stop
+    -- attract.condition.onStart(pokemon, source, effect) (data/moves.ts 718-733): fails (false) unless one is a man and the other a woman;
+    -- `runEvent('Attract', pokemon, source)` has no whitelisted listener (Destiny Knot's onAttract is not on the whitelist). The volatile keeps its source
+    -- (`effectState.source`, set by addVolatile) in 'esA' as 'actorCode'; the other keys (`sourceSlot`, `sourceEffect`) are not read.
+    NAttractStart -> case cSource c of
+      Just src | oppositeGenders (monGender m) (monGender (monOf b0 src)) -> do
+        setState c (\st -> st {esA = actorCode src})
+        keep
+      _ -> returning stop
+    -- attract.condition.onUpdate(pokemon) (734-741): `if (this.effectState.source && !this.effectState.source.isActive && pokemon.volatiles['attract'])`
+    -- the volatile goes (removeVolatile: the Pokemon has HP while Update runs for it)
+    NAttractUpdate -> do
+      let src = actorOfCode (maybe 0 esA (effectState m (cKey c)))
+      unless (monActive (monOf b0 src)) (modify' (modifyMon holder (\x -> if monHp x > 0 then removeVolatile (fromEnum CAttract) x else x)))
+      keep
+    -- attract.condition.onBeforeMove(pokemon, target, move) (priority 2; 742-748): `-activate`, then `randomChance(1, 2)`: `cant` and false
+    NAttractBeforeMove -> do
+      stuck <- randomChance 1 2
+      returning (if stuck then stop else Keep)
+    -- run by 'moveTry' (rest, sleeptalk) and 'moveTryImmunity' (attract)
+    NRestTry -> keep
+    NSleepTalkTry -> keep
+    NAttractTryImmunity -> keep
+    -- run by 'moveOwnHitResult' (rest, sleeptalk) and 'moveSecondaryHit' (alluringvoice)
+    NRestHit -> keep
+    NSleepTalkHit -> keep
+    NAlluringVoiceSecondaryHit -> keep
+    -- cutecharm.onDamagingHit(damage, target, source, move) (data/abilities.ts 799-805): `if (this.checkMoveMakesContact(move, source, target))` then
+    -- `if (this.randomChance(3, 10)) source.addVolatile('attract', this.effectState.target)`. As Static: the draw is made for every contact hit; the
+    -- volatile's source is the holder and the effect the ability.
+    NCuteCharmDamagingHit -> case (cMove c, cSource c) of
+      (Just mv, Just src) | mrContact (mvRule mv) -> do
+        hit <- randomChance 3 10
+        when hit (void (addVolatileSrc dx src CAttract (Just holder) Nothing (Just (cKey c))))
+        keep
+      _ -> keep
+    -- poisonpuppeteer.onAnyAfterSetStatus(status, target, source, effect) (data/abilities.ts 3359-3365): the holder is `effectState.target`. `source.baseSpecies.name
+    -- !== "Pecharunt"` returns; `source !== this.effectState.target || target === source || effect.effectType !== 'Move'` returns; a poison or bad poison
+    -- gives `target.addVolatile('confusion')` (source: the event's, the effect: the ability).
+    NPoisonPuppeteerAfterSetStatus -> case (cSource c, cEffect c, relay) of
+      (Just src, Just (EffectKey EffMove _), RText st)
+        | spBaseSpecies (speciesData dx (monSpecies (monOf b0 src))) == "Pecharunt"
+        , src == holder, cTarget c /= src, st `elem` ["psn", "tox"] -> do
+            void (addVolatileSrc dx (cTarget c) CConfusion (Just src) Nothing (Just (cKey c)))
+            keep
+      _ -> keep
   where
     -- the edits the earlier handlers of this event made to the move ('RMoveEdits')
     edits = case relay of RMoveEdits es -> es; _ -> []
@@ -2548,6 +2679,10 @@ runNative dx n c relay = do
       _ -> False
     -- vesselofruin: `move.ruinedSpA` names the holder; the slot is the side and the original position
     ruinSlot (Actor p o) = playerIx p * 6 + o
+    -- slice 9b: the state's way to keep a Pokemon (attract's source): the same side and position code
+    actorCode = ruinSlot
+    actorOfCode k = Actor (if k >= 6 then P2 else P1) (k `rem` 6)
+    oppositeGenders g1 g2 = (g1 == GenderM && g2 == GenderF) || (g1 == GenderF && g2 == GenderM)
     -- flamebody, static: a contact move and a 3 in 10 draw, then the attacker's status (effect: the ability, source: the holder)
     contactStatus st = case (cMove c, cSource c) of
       (Just mv, Just src) | mrContact (mvRule mv) -> do
@@ -2776,6 +2911,10 @@ data HitResult
   -- hit that did something, and the move succeeds.
   | HitFail
   -- ^ @false@ or @null@: the move fails ("-fail"), with none of the hit loop's @Update@ events.
+  -- slice 9b
+  | HitCallMove !Int
+  -- ^ ESCAPE HATCH: sleeptalk. The body picked a move (the 'Engine.Dex' index) that its @onHit@ then uses with @useMove@; the dispatcher sits below the move pipeline,
+  -- so 'Engine.Turn' runs the nested use. The @onHit@ returns nothing after it: the hit did something, as 'HitOk'.
   deriving (Eq, Show)
 
 -- | @battle.heal(damage, target, source, effect)@ (battle.ts 2277-2319): the one path of every heal that Showdown makes through it, as 'damageMon'
@@ -2951,6 +3090,26 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
       -- protect, spikyshield, banefulbunker, endure .onHit(pokemon): `pokemon.addVolatile('stall')`; returns nothing (true). A stall
       -- already there restarts (its counter triples)
       NStallHit -> addVolatile dx target CStall >> pure HitOk
+      -- slice 9b. rest.onHit(target, source, move) (data/moves.ts 14988-14994): `const result = target.setStatus('slp', source, move); if (!result) return
+      -- result;` (setStatus, not trySetStatus: any status already there is replaced), then `statusState.time = 3; startTime = 3` and `this.heal(target.maxhp)`
+      -- (the event's target and source, the move as the effect)
+      NRestHit -> do
+        ok <- setStatusFx dx target Slp (Just user) moveCause False
+        if not ok
+          then pure HitFail
+          else do
+            modify' (modifyMon target (\x -> x {monStatusState = (monStatusState x) {esA = 3, esB = 3}}))
+            _ <- battleHeal dx target (Just user) (Just mv) moveCause (monMaxHp t)
+            pure HitOk
+      -- ESCAPE HATCH: sleeptalk. sleeptalk.onHit(pokemon) (16883-16900): every move slot of the user whose move has neither `nosleeptalk` nor `charge` (and is no
+      -- Z or Max move) is a candidate, in slot order; with none the move fails (false), else `this.sample(moves)` (one `random(n)` draw, even for one
+      -- candidate) picks the move that 'Engine.Turn' then uses.
+      -- LATENT(9d): the `charge` flag (Solar Beam, Meteor Beam, Phantom Force) is not translated, so a move that has it is not accepted yet; 9d adds it to the filter.
+      NSleepTalkHit -> do
+        let candidates = [msMove ms | ms <- SV.toList (monMoves (monOf b user)), not (mrNoSleepTalk (mvRule (moveData dx (msMove ms))))]
+        if null candidates
+          then pure HitFail
+          else (\i -> HitCallMove (candidates !! i)) <$> roll 0 (length candidates)
       _ -> pure HitOk
   _ -> pure HitOk
   where
@@ -2959,6 +3118,16 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
 
 playerOf :: Actor -> Player
 playerOf (Actor p _) = p
+
+-- | slice 9b. The @onHit@ of a move's secondary (@singleEvent('Hit', secondary, {}, target, source, move)@ when the secondary's chance passes,
+-- battle-actions.ts 1338): its result changes nothing, as no secondary's @onHit@ returns one. Alluring Voice
+-- (data/moves.ts 289-295): `if (target?.statsRaisedThisTurn) target.addVolatile('confusion', source, move)`.
+moveSecondaryHit :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
+moveSecondaryHit dx user target mv = case moveSpec mv POwn EvSecondaryHit >>= hsBody of
+  Just (BNative NAlluringVoiceSecondaryHit) -> do
+    raised <- gets (monStatsRaisedThisTurn . (`monOf` target))
+    when raised (void (addVolatileSrc dx target CConfusion (Just user) (Just mv) moveCause))
+  _ -> pure ()
 
 -- | The entry hazards that Defog, Tidy Up and Rapid Spin remove (`removeAll`, in Showdown's order). G-Max Steelsurge, their
 -- last, is not a condition here.
@@ -3000,6 +3169,15 @@ moveTry dx user target mv = case moveSpec mv POwn EvTry >>= hsBody of
   -- every other user fails it with `-fail` (Hoopa, with `[forme]`) and null: a falsy result that is not NOT_FAIL, so no `moveThisTurnResult`
   -- null (the move result is false, as for Poltergeist)
   Just (BNative NHyperspaceFuryTry) -> gets (\b -> spId (speciesData dx (monSpecies (monOf b user))) == "hoopaunbound")
+  -- slice 9b. rest.onTry(source) (data/moves.ts 14971-14987): `source.status === 'slp' || source.hasAbility('comatose')` fails (false); at full HP it fails
+  -- (null); with Insomnia or Vital Spirit it fails (null). A false and a null both end the move with no result of its own ('trySpreadMoveHit' 664).
+  -- LATENT(9c): Heal Block (`onTry` is the move's; Heal Block's own handlers disable and stop a `heal` move) is not accepted yet.
+  Just (BNative NRestTry) -> gets (\b ->
+    let m = monOf b user
+     in not (monStatus m == StatusSlp || hasAbility dx b user "comatose") && monHp m /= monMaxHp m
+          && not (hasAbility dx b user "insomnia") && not (hasAbility dx b user "vitalspirit"))
+  -- sleeptalk.onTry(source) (16880-16882): `return source.status === 'slp' || source.hasAbility('comatose')`
+  Just (BNative NSleepTalkTry) -> gets (\b -> monStatus (monOf b user) == StatusSlp || hasAbility dx b user "comatose")
   _ -> pure True
 
 -- | @singleEvent('PrepareHit', move, {}, targets[0], pokemon, move)@ (battle-actions.ts 657) of a move on the user, whose handler can
@@ -3055,10 +3233,16 @@ switchCandidates b p
 -- | @singleEvent('TryImmunity', move, {}, target, pokemon, move)@ (battle-actions.ts 739, @hitStepTryImmunity@, after the powder
 -- check): the move's own @onTryImmunity@, whose falsy result makes the target immune. Trick and Switcheroo: `!target.hasAbility('stickyhold')`.
 -- LATENT: Sticky Hold is not a supported ability, so the check never fails; @hasAbility@ also needs the ability not to be ignored.
-moveTryImmunity :: Monad m => Dex -> Actor -> MoveData -> Eng m Bool
-moveTryImmunity dx target mv = case moveSpec mv POwn EvTryImmunity >>= hsBody of
+moveTryImmunity :: Monad m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
+moveTryImmunity dx user target mv = case moveSpec mv POwn EvTryImmunity >>= hsBody of
   Just (BNative NTrickTryImmunity) ->
     gets (\b -> not (hasAbility dx b target "stickyhold"))
+  -- slice 9b. attract.onTryImmunity(target, source) (data/moves.ts 753-755): `(target.gender === 'M' && source.gender === 'F') || (target.gender === 'F'
+  -- && source.gender === 'M')`; the target is immune otherwise (the event's source is the user)
+  Just (BNative NAttractTryImmunity) -> gets (\b ->
+    let g1 = monGender (monOf b target)
+        g2 = monGender (monOf b user)
+     in (g1 == GenderM && g2 == GenderF) || (g1 == GenderF && g2 == GenderM))
   _ -> pure True
 
 -- | @singleEvent('TryHit', moveData, {}, target, pokemon, move)@ (battle-actions.ts 1102), the move's own @onTryHit@, at the start of

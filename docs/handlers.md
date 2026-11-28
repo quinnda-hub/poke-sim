@@ -2533,7 +2533,77 @@ Ball (9h: their `onTakeItem` and Fling data), Phantom Force and Shadow Force's `
 
 ### 9b findings
 
-(9b writes this.)
+**What it adds.** The `slp` status, Rest and Sleep Talk; the `confusion` volatile and the moves that start it (Hurricane, Strange Steam, Alluring
+Voice; the same `volatileStatus: confusion` secondary also lets in Dynamic Punch, Psybeam and Water Pulse, which are off the whitelist); the
+`attract` volatile with the Attract move (not on the whitelist; it cost one entry in `ownVolatileMoves`, one `onTryImmunity` body and nothing
+else, so it is in), Cute Charm and Poison Puppeteer; and the sleep paths of Bad Dreams and Sweet Veil. Disguise is the only ability left.
+Whitelist: 238 of 300 moves (+5), 84 of 85 abilities (+2). The set is `slice9b`, 1200 battles from `tools/oracle/gen-slice9b.js`.
+
+**Sleep.** `Slp` is in `StatusId`, but `statusOf` still rejects the `status: 'slp'` key: the moves it would accept (Spore, Hypnosis, ...) are the
+ones `Sleep Moves Clause` bans, and only Rest reaches sleep. The status state keeps `time` in `esA` and `startTime` in `esB` (the keys record.js
+writes). `slp.onStart` draws `random(2, 5)`; `onBeforeMove` (priority 10) counts down and wakes at 0 with the move going on, else stops the move unless
+it is `sleepUsable` (`mrSleepUsable`). Rest's `onHit` calls `setStatus('slp')`, not `trySetStatus`: it replaces any other status, so
+`trySetStatusFx` is now `setStatusFx ... True` and Rest calls `setStatusFx ... False`. The start still draws `random(2, 5)`, and Rest then
+overwrites both counters with 3. Rest's `onTry` fails (with no result of its own) when asleep, at full HP, with Comatose, Insomnia or Vital
+Spirit; the heal goes through `battleHeal`. Facade no longer doubles for a sleeper (`status !== 'slp'`), and `hasAbility` reads Early Bird in the
+counter (not on the whitelist). Bad Dreams reads `StatusSlp`. Sweet Veil blocks Rest (its `onAllySetStatus` sees `slp`), and so do Electric and Misty
+Terrain; the set reaches all three, and Bad Dreams with and without Magic Guard.
+
+**Sleep Talk** is ESCAPE HATCH: sleeptalk. Its `onTry` needs a sleeper (or Comatose). Its `onHit` draws `sample` over the slots whose move has no
+`nosleeptalk` flag, always one `random(n)` draw (also for one candidate), then `useMove`. The body returns `HitCallMove` to `statusMoveHit`, which runs
+the nested use there, where `useMove` lives. Details of the nested use that Showdown does and are easy to miss:
+- it is called by a move with `pp`, so `DeductPP` runs for the called move's Pressure targets and the extra PP comes off Sleep Talk's slot
+  (`PPSource`, `PPOf`; battle-actions.ts 540-551). Magic Bounce's and a lock's use have no `pp`: `PPNone`;
+- the called move takes Sleep Talk's priority and `pranksterBoosted` (474-476): a Prankster Sleep Talk calls a priority-1 move. The Tera 60 floor must
+  read `dexMove.priority` (battle-actions.ts 1717), not the move in use's; `teraFloor` (Damage.hs) did read the move in use's, which only mattered
+  once a move could carry another's priority. Trace slice9b-437 caught it. Psychic Terrain's `TryHit` does read `move.priority`, and still does;
+- Libero and Protean ignore `callsMove` (Sleep Talk itself), not the called move (`mrCallsMove`);
+- it sets `moveThisTurnResult` through `useMove`, and the outer use keeps that result. It does not set `lastMove`, deduct the called move's PP or
+  run `BeforeMove`.
+
+**Confusion.** `confusion.onStart` draws `random(min, 6)`, `min` 3 when the move that added it is Axe Kick (the Start event now carries the move: 9g's
+Axe Kick needs nothing more); the volatile keeps `time` in `esA` (record.js writes it for volatiles too). `onBeforeMove` (priority 3): count down, at 0
+the volatile goes and the move goes on; else `randomChance(33, 100)` and a self-hit that ends the move. The self-hit is
+`getConfusionDamage` (battle-actions.ts 1908): it rolls (`random(16)`, through `randomizer`), is typeless with base power 40, and uses the 16-bit
+base damage. The two `calculateStat` calls run `ModifyBoost` on the Pokemon, and Showdown sets `this.activeTarget = pokemon` first, which makes
+Unaware (`onAnyModifyBoost`) leave both stages alone; the engine's Unaware reads the move in use, so the two events run with none in use. The damage goes
+through `damageMon` with the move cause and a pseudo-move `confused` (a one-hit Move for Berserk's `multihit` test), so Sturdy, Endure and Magic Guard
+all see a Move, as in Showdown. Hurricane's weather `onModifyMove` already existed (Thunder's body). The secondary is `EConfuse`, an `Effect`
+constructor like `EFlinch`; `addVolatileSrc` is `addVolatileFx` with the source and the move (`TryAddVolatile` and `Start` get them). Misty Terrain
+already blocked it and is exact. Alluring Voice's `secondary.onHit` is `ESecondaryHit` and a new pseudo-event `EvSecondaryHit` ("not an event", as
+`durationCallback`), named `secondary.onHit` in the export; `moveSecondaryHit` runs it for the secondary that rolled. Burning Jealousy (9g) and
+Throat Chop (9c) can use it: they add a body under `moveBodies` and nothing else. Poison Puppeteer's `onAnyAfterSetStatus` needs a Pecharunt as
+the source, the holder as the source, a Move as the effect: Baneful Bunker's contact poison passes the move `getActiveMove('Baneful Bunker')`
+(data/moves.ts 1021), so it counts, and `NBanefulBunkerTryHit` now gives the move cause (trace slice9b-487).
+
+**Attraction.** The volatile keeps its source in `esA` as side * 6 + position. `onStart` fails unless the genders are a man and a woman (the
+`Attract` event has no whitelisted listener: Destiny Knot is not on it), `onUpdate` removes it when the source has left play, `onBeforeMove`
+(priority 2) draws `randomChance(1, 2)`. The move's `onTryImmunity` is the same gender test and now takes the user (`moveTryImmunity`). Cute Charm
+draws on every contact hit (as Static) and adds the volatile with the holder as source. A Magic Bounce holder sends Attract back, which works with no code.
+
+**Events.** Added beyond the design's list: `EvSecondaryHit` (above). `TryAddVolatile` now receives the source and effect `addVolatile` was
+given (Showdown passes them); nothing on the whitelist listens by source.
+
+**Parity compare.** `test/parity/Compare.hs` had to learn the new state: `statusState.time` and `startTime` for a sleeper (and for a Pokemon that
+faints asleep: faint and the `''` after it leave the state alone, as they leave toxic's stage; only sleep sets `esB`, so it tells the two apart), and
+`time` in `volatileKeys` for confusion. `unmodelled` no longer calls those keys unmodelled. Without this no trace of a sleeper or a confused Pokemon can
+pass (record.js writes the keys, and the compare called them unknown); the change only adds comparisons. It is on its own commit, `slice9b-compare`,
+for the lead to take or replace.
+
+**Latent.** `LATENT(9d)`: Sleep Talk's `charge` flag filter (no charge move is accepted yet), a called charge, locked or recharge move, and the fatigue
+confusion of Outrage (log only). `LATENT(9c)`: Heal Block against Rest. 9h: Lum and Chesto cure sleep by id; Lum's confusion cure is theirs
+(`LATENT(9b)` is therefore only a pointer: confusion exists now). 9i: Mental Herb cures attraction through `onUpdate`. 9g: Axe Kick's confusion needs
+nothing from 9b. Interactions found: Sleep Talk calling Facade (no doubling), Pressure, Prankster and Libero (all in the set), a Terastallized sleeper
+(Tera floor), a Prankster Sleep Talk into a Dark type, Focus Sash against confusion damage (`LATENT(9i)`, nothing yet).
+
+**Tests.** `sleepPlayouts` (`genSleepTeams`, both tiers): the invariants of `checkBattle` (a sleeper's `time` and `startTime`, a confusion counter of
+1 to 5, an attraction's source on the other side with the other gender, no sleep state outside sleep, a faint or a replaced faint) and of `checkStep`
+(a sleeper's counter does not go up and it loses PP only in Sleep Talk's slot, except a side that used Rest, which wakes and rests in one move; a confusion
+goes down by at most one a step: it can start again after it ends). Covers: asleep, woke, chose Sleep Talk, confused, a confusion ended, attracted.
+`movesSupported` drops the export's duplicate `secondaries.0.onHit`. The set's generator tallies each branch (Rest failing at full HP, asleep, under
+a terrain or Sweet Veil, replacing a status; Sleep Talk awake and asleep, under Pressure, with Prankster, Facade, Libero; Bad Dreams on a sleeper;
+the confusion's draws, self-hit, KO, Magic Guard, Berserk, Misty Terrain, Substitute; Alluring Voice with and without a raised stat; Attract's gender
+failure, stopped and free turns, removal by a switch, a bounce, Cute Charm; Poison Puppeteer on Pecharunt and on others).
 
 ### 9c findings
 

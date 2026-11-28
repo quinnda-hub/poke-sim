@@ -605,7 +605,10 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
         _ -> names3
       -- slice 8d. berserk.onTryEatItem (abilities.ts 150) runs from `runEvent('TryEatItem')` in eatItem, which only a berry or Berry Juice
       -- reaches; no berry is supported, so it has no event point and no body (LATENT: it returns checkedBerserk for the healing berries)
-      names = if ident == "berserk" && startAsSwitchIn then filter (/= "onTryEatItem") names4 else names4
+      names5 = if ident == "berserk" && startAsSwitchIn then filter (/= "onTryEatItem") names4 else names4
+      -- slice 9b: the export lists a move's secondary @onHit@ twice, as @secondary.onHit@ and @secondaries.0.onHit@: one handler,
+      -- 'EvSecondaryHit' ('parseHandlerName'). Another @secondaries.N.onHit@ stays a handler with no body, so such a move is rejected.
+      names = filter (/= "secondaries.0.onHit") names5
   boosts <- case v of
     Object o | startAsSwitchIn, Just (Object bo) <- KM.lookup "boosts" o ->
       traverse (\(k, x) -> (,) <$> boostStatOf (K.toText k) <*> asInt x) (KM.toList bo)
@@ -733,9 +736,13 @@ moveOf tix condLookup conds v = do
       roost = conds V.! fromEnum CRoost
       -- Chilly Reception's priorityChargeCallback adds its own volatile: the same
       chilly = conds V.! fromEnum CChillyReception
+      confusion = conds V.! fromEnum CConfusion -- slice 9b
       rejected = case rejected0 of
         Nothing | ERoost `elem` mrSelf rule, not (cnSupported roost) -> Just ("condition roost is not supported: " <> fromMaybe "" (cnReject roost))
         Nothing | ident == "chillyreception", not (cnSupported chilly) -> Just ("condition chillyreception is not supported: " <> fromMaybe "" (cnReject chilly))
+        -- slice 9b: a move whose secondary confuses is supported when the confusion volatile is
+        Nothing | any (EConfuse `elem`) (map secTarget (mrSecondaries rule)), not (cnSupported confusion) ->
+                  Just ("condition confusion is not supported: " <> fromMaybe "" (cnReject confusion))
         -- slice 7a: a move that adds its own volatile (the protect family) also adds stall, so both conditions must be supported
         Nothing | EOwnVolatile `elem` mrOnHit rule, (c : _) <- [c | c <- [minBound .. maxBound], condName c == ident]
                 , (cn : _) <- [cn | cn <- [conds V.! fromEnum c, conds V.! fromEnum CStall], not (cnSupported cn)] ->
