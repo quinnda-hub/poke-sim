@@ -2414,7 +2414,8 @@ immunityAbilities dex = property $ do
           ivyChanges = spBaseSpecies userSp == "Ogerpon" && spId userSp /= "ogerpon"
           eligible = [(i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), blockedBy dex ability mv, mvId mv /= "curse" || hasTypeNamed dex "Ghost" (monOf b0 user), mvId mv /= "ivycudgel" || not ivyChanges]
       (ix, mv) <- forAll (Gen.element eligible)
-      let clean m = (withAbility dex "noability" m) {monStatus = StatusNone}
+      let -- (slice 10g: the user has no volatiles: a confused or infatuated one has draws and a self-hit of its own before the move runs, conditions.ts confusion and attract onBeforeMove)
+          clean m = (withAbility dex "noability" m) {monStatus = StatusNone, monVolatiles = SV.empty}
           b1 = modifyMon target (withAbility dex ability) (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.empty}
           (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b1) dex user 0) b1)
           t0 = monOf b1 target
@@ -2455,7 +2456,8 @@ shellArmor dex = property $ do
           eligible = [ (i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), mvSupported mv, mrDamaging (mvRule mv), mrTarget (mvRule mv) == TargetFoe
                      , mrDamage (mvRule mv) == Nothing, mvCritRatio mv >= 1 ]
       (ix, mv) <- forAll (Gen.element eligible)
-      let clean m = (withAbility dex "noability" m) {monStatus = StatusNone}
+      let -- (slice 10g: the user has no volatiles: a confused or infatuated one has draws and a self-hit of its own before the move runs, conditions.ts confusion and attract onBeforeMove)
+          clean m = (withAbility dex "noability" m) {monStatus = StatusNone, monVolatiles = SV.empty}
           prepared name = modifyMon target (\m -> (withAbility dex name m) {monHp = monMaxHp m}) (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.empty}
           run name = let b1 = prepared name
                          (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b1) dex user 0) b1)
@@ -2685,13 +2687,13 @@ eatPath dex = property $ do
   b0 <- someBattle dex
   who <- forAll Gen.enumBounded
   -- (a refused eat needs Sitrus Berry, Berserk, a flag of 0 and no force: about 13% of the cases, so the coverage threshold below holds at 100 tests)
-  berry <- forAll (Gen.frequency [(5, pure "sitrusberry"), (5, Gen.element (filter (/= "quickclaw") (berryItems dex)))])
+  berry <- forAll (Gen.frequency [(8, pure "sitrusberry"), (5, Gen.element (filter (/= "quickclaw") (berryItems dex)))])
   ab <- forAll (Gen.frequency [(6, pure "berserk"), (2, pure "unburden"), (1, pure "noability"), (1, pure "levitate"), (1, pure "sturdy")])
   hpPct <- forAll (Gen.frequency [(1, Gen.int (Range.linear 1 25)), (1, Gen.int (Range.linear 26 100))])
   status <- forAll (Gen.element [StatusNone, StatusBrn, StatusPar, StatusPsn])
   pending <- forAll (Gen.element [StaleNone, StaleInternal, StaleExternal])
   stale <- forAll (Gen.element [StaleNone, StaleInternal, StaleExternal])
-  berserkFlag <- forAll (Gen.element [-1, 0, 0, 0, 1])
+  berserkFlag <- forAll (Gen.element [-1, 0, 0, 0, 0, 0, 1])
   force <- forAll (Gen.frequency [(1, pure True), (4, pure False)])
   let a = activeActor who b0
       itemIx = fromMaybe (-1) (M.lookup berry (dxItemIx dex))
@@ -2808,7 +2810,9 @@ fractionalPriority dex = property $ do
   b0 <- someBattle dex
   who <- forAll Gen.enumBounded
   -- (only the cases with an active holder count, about 40% of them, so the weights keep every cover below well above its threshold at 100 tests)
-  item <- forAll (Gen.frequency [(3, pure "quickclaw"), (5, pure "custapberry"), (2, Gen.element (supportedItems dex)), (1, pure ""), (2, pure "laggingtail")])
+  -- (slice 10g: Custap Berry weighs 7 and a half of the HPs are above a quarter, so that "held above a quarter" and "was eaten" both keep their margin as the battles reached
+  -- get longer; the covers were within noise of their thresholds)
+  item <- forAll (Gen.frequency [(4, pure "quickclaw"), (7, pure "custapberry"), (2, Gen.element (supportedItems dex)), (1, pure ""), (2, pure "laggingtail")])
   -- (slice 10b: an even share above and below a quarter: with the old 2 to 1 the cover below sat at about 6% of the cases against its 1.5% and failed 1 run in 60 at 100 tests)
   hpPct <- forAll (Gen.frequency [(1, Gen.int (Range.linear 1 25)), (1, Gen.int (Range.linear 26 100))])
   let a = activeActor who b0
