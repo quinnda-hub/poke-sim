@@ -1196,8 +1196,8 @@ sliceTenRules dex movesJson = withTests 1 $ property $ do
       mrIgnoreAbility r === truthyKey (KM.lookup "ignoreAbility" o)
       mvIgnoreAbility m === mrIgnoreAbility r
       footnote (name ++ ": a rule no phase runs is not accepted")
-      -- (slice 10f: the clause for `ohko: true` is gone: Fissure, Guillotine and Horn Drill are accepted, with their traces. Sheer Cold's `ohko: 'Ice'` is 10h's and stays gated)
-      let gated = (case mrOhko r of OhkoImmuneType _ -> True; _ -> False) || mrIgnoreAbility r || mrTarget r == TargetNone
+      -- (slice 10f: the clause for `ohko: true` is gone: Fissure, Guillotine and Horn Drill are accepted, with their traces. Sheer Cold's `ohko: 'Ice'` too: the OHKO path is 10f's)
+      let gated = mrIgnoreAbility r || mrTarget r == TargetNone
             || EStatus Slp `elem` mrOnHit r || any (elem (EStatus Slp) . secTarget) (mrSecondaries r)
       assert (not (mvSupported m && gated))
     _ -> success) entries

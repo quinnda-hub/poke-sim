@@ -334,6 +334,8 @@ data MoveRule = MoveRule
   , mrOhko :: !Ohko
   -- ^ @move.ohko@. Read by the hit steps ('Engine.Turn.useMoveHit', 'hitDamage') and Sturdy's @onTryHit@ (slice 10f); 'executable' still refuses Sheer Cold's (10h's).
   , mrIgnoreAbility :: !Bool
+  , mrSheerForceBoost :: !Bool
+  -- ^ slice 10f: @hasSheerForceBoost@ (Electro Shot, Order Up, ...): read by Sheer Force only (abilities.ts 4205, 4216; LATENT(10e): not accepted yet), so it changes nothing here.
   -- ^ @move.ignoreAbility@ of the dex (Moongeist Beam, Sunsteel Strike, Photon Geyser): the move in use starts with it ('Engine.Dex.mvIgnoreAbility'), as an
   -- ActiveMove copies it from the dex move. 'executable' refuses a move that has it until the phase that owns those moves has traces.
   }
@@ -408,6 +410,7 @@ plainRule = MoveRule
   , mrFlags = 0
   , mrOhko = NoOhko
   , mrIgnoreAbility = False
+  , mrSheerForceBoost = False
   }
 
 -- | The part of the vocabulary the engine can run in the current phase (phases 1 to 3: HP effects, stat stages
@@ -424,9 +427,8 @@ executable :: MoveRule -> Bool
 executable r
   -- slice 10 base. The rule vocabulary of the phases is translated before the engine runs it; a rule that uses it is not executable until the phase that owns those moves
   -- has traces, and deletes its clause here: a move with `ignoreAbility` (10k), a sleep status as its move's or a secondary's (10k), or no target in singles (10h).
-  -- (slice 10f deleted the clause for `ohko: true`: Fissure, Guillotine and Horn Drill have their traces. Sheer Cold's `ohko: 'Ice'` is 10h's move: its clause stays, for
-  -- 10h to delete with its trace; the hit steps already run it.)
-  | ohkoByType || mrIgnoreAbility r || mrTarget r == TargetNone || usesSleep = False
+  -- (slice 10f deleted the `ohko` clause: the OHKO path is 10f's, Sheer Cold's included: it is in the 10f set.)
+  | mrIgnoreAbility r || mrTarget r == TargetNone || usesSleep = False
   -- slice 9e: a status move on the user whose only effect is a slot condition (Wish, Healing Wish, Lunar Dance); Healing Wish and Lunar Dance also faint
   -- their user (@selfdestruct: 'ifHit'@). Nothing else may come with it: the cases below read no slot condition.
   | Just _ <- mrSlotCondition r =
@@ -477,7 +479,6 @@ executable r
               ([], [], TargetAll, Nothing, Nothing, Nothing, Just _) -> True
               _ -> False)
   where
-    ohkoByType = case mrOhko r of OhkoImmuneType _ -> True; _ -> False -- slice 10f: Sheer Cold, 10h's
     usesSleep = EStatus Slp `elem` mrOnHit r || any (elem (EStatus Slp) . secTarget) (mrSecondaries r)
     boostOnly (EBoost _) = True
     boostOnly _ = False
@@ -534,6 +535,8 @@ ruleKeys =
   , "willCrit", "hasCrashDamage", "mindBlownRecoil", "selfdestruct"
   -- slice 10 base
   , "ohko", "ignoreAbility"
+  -- slice 10f
+  , "hasSheerForceBoost"
   ]
 
 -- | Keys that are truthy on moves the engine accepts but cannot change the outcome, and why.
@@ -545,8 +548,6 @@ inertKeys =
   -- slice 9g
   -- Loaded Dice raises the count of a 2-5 move and of Population Bomb (battle-actions.ts 938-944, 'Engine.Turn.hitLoop') and deletes `multiaccuracy`; Dragon Darts' fixed 2 is neither.
   -- slice 10f
-  -- LATENT(10e): Sheer Force reads `hasSheerForceBoost` (abilities.ts 4205, 4216); it is not accepted until 10e, so the key changes nothing yet.
-  , ("hasSheerForceBoost", "Electro Shot, Order Up and the other moves Sheer Force boosts: read by Sheer Force only, which is not yet accepted (LATENT(10e))")
   , ("smartTarget", "Dragon Darts: in singles getSmartTargets finds no ally and sets it to false (pokemon.ts 777-780), and the false value (a boolean) changes only log lines")
   ]
 
@@ -798,6 +799,7 @@ moveRule condOf ownRejected (Object o) = do
     , mrFlags = foldr (\f acc -> if moveFlagName f `elem` flags then acc .|. bit (fromEnum f) else acc) 0 [minBound .. maxBound]
     , mrOhko = ohko
     , mrIgnoreAbility = ignoreAbility
+    , mrSheerForceBoost = maybe False truthy (look "hasSheerForceBoost")
     }
   where
     -- a flag that is true or absent

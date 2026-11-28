@@ -3917,13 +3917,13 @@ against each new ability.
 
 ### 10f findings
 
-10f accepts 28 moves and one ability: Ally Switch, Aqua Ring, Beak Blast, Bounce, Burning Bulwark, Charge, Defense Curl, Detect, Dig, Disable, Dive, Echoed Voice,
+10f accepts 29 moves and one ability: Ally Switch, Aqua Ring, Beak Blast, Bounce, Burning Bulwark, Charge, Defense Curl, Detect, Dig, Disable, Dive, Echoed Voice,
 Electro Shot, Fissure, Fly, Focus Punch, Follow Me, Freeze Shock, Fury Cutter, Glaive Rush, Grav Apple, Gravity, Guillotine, Horn Drill, Ice Burn, Ingrain, Lock-On,
-Minimize, and No Guard. Sheer Cold is 10h's: its `ohko: 'Ice'` clause stays in `executable`, and the hit steps already run it.
+Minimize, No Guard, and Sheer Cold: the OHKO path is 10f's (lead's decision), so the whole `ohko` clause of `executable` is gone and Sheer Cold is in the 10f set (`ohko: 'Ice'`: Ice types are immune; accuracy 20 for a non-Ice user). Electro Shot's `hasSheerForceBoost` is the Bool `mrSheerForceBoost` on `MoveRule`, the name 10k uses.
 
-**The set** (`tools/oracle/gen-slice10f.js`, 1,200 battles from a fresh pool, 1,069 scripted). 19 kinds of scripted opening, one per mechanic or interaction (the
+**The set** (`tools/oracle/gen-slice10f.js`, 1,200 battles from a fresh pool, 1,066 scripted). 19 kinds of scripted opening, one per mechanic or interaction (the
 header of the file lists them); the rest is random play with the moves sprinkled on the sets. A choice Showdown rejects is repaired in place, as in 9j. No scripted choice
-terastallizes: Showdown accepts `move 1 terastallize` for a locked Pokemon, which its `legal` list does not offer, so the engine rightly refuses it. Parity: 1,200 of 1,200 traces, 104,770 decision points, 206,087 draws.
+terastallizes: Showdown accepts `move 1 terastallize` for a locked Pokemon, which its `legal` list does not offer, so the engine rightly refuses it. Parity: 1,200 of 1,200 traces, 104,204 decision points, 205,173 draws.
 Tally from Showdown's own methods (`stderr` of the generator, events not battles): every counter is above zero. Moves used: each of the 28 at least 715 times (Glaive Rush 715, Focus Punch 744, Beak Blast 620). Two-turn moves: 914 misses against a semi-invulnerable Pokemon (Fly 257, Bounce 224, Dig 155, Dive 278), 345 hits that reached one, 44 by Lock-On and 208 by No Guard, 12 Gust or Twister doublings, 201 second turns, 119 Power Herb skips, 101 Electro Shot rain skips. Gravity: 630 starts, 18 Fly or Bounce users brought down by it and 58 by Smack Down, 10 Magnet Rises ended, 40 moves blocked, 131 Grav Apple boosts. OHKO: 873 hits, 348 level gate refusals, 871 misses, 238 Sturdy blocks, 34 Focus Sash survivals, 18 against a semi-invulnerable target, 103 behind a Substitute, 103 with Lock-On and 295 with No Guard. Accuracy skips: Lock-On 342, Minimize 134, Glaive Rush 157. Protect-like: Detect 346 blocks, Burning Bulwark 350 blocks and 100 burns, 50 Outrages met it. Focus Punch 681 executed and 181 lost focus; Beak Blast burned 59 attackers. Aqua Ring 2,841 and Ingrain 4,529 heals, 144 drags refused. Disable: 547 starts, 79 blocked moves, 433 failures with no last move, 62 on Struggle. Fury Cutter 114 doublings and 51 at 4x. Echoed Voice 133 uses at 3x or more. Ally Switch 158 repeats.
 
 **What was built.**

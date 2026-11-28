@@ -59,9 +59,9 @@ const speStat = (id, level, ev) => Math.floor(Math.floor((2 * dex.species.get(id
 
 // the moves of this slice, for the tally and the coverage line
 const NEW_MOVES = ['allyswitch', 'aquaring', 'beakblast', 'bounce', 'burningbulwark', 'charge', 'defensecurl', 'detect', 'dig', 'disable', 'dive', 'echoedvoice', 'electroshot',
-	'fissure', 'fly', 'focuspunch', 'followme', 'freezeshock', 'furycutter', 'glaiverush', 'gravapple', 'gravity', 'guillotine', 'horndrill', 'iceburn', 'ingrain', 'lockon', 'minimize'];
+	'fissure', 'fly', 'focuspunch', 'followme', 'freezeshock', 'furycutter', 'glaiverush', 'gravapple', 'gravity', 'guillotine', 'horndrill', 'iceburn', 'ingrain', 'lockon', 'minimize', 'sheercold'];
 const CHARGERS = ['fly', 'bounce', 'dig', 'dive', 'freezeshock', 'iceburn', 'electroshot'];
-const OHKOS = ['fissure', 'guillotine', 'horndrill'];
+const OHKOS = ['fissure', 'guillotine', 'horndrill', 'sheercold'];
 
 let lastKind = 'random';
 const teamMoves = new Set();
@@ -233,7 +233,8 @@ function assign(scenario0, pool, seed) {
 		const lvH = pick([100, 100, 50, 30]), lvO = v === 6 ? 100 : pick([100, 100, 50, 30, 60]);
 		duel(int(2) === 0, lvH, lvO);
 		const ok = only(OHKOS);
-		set(H, ok[0 % ok.length], ok[1 % ok.length], ok[2 % ok.length], v === 5 ? charger() : 'lockon');
+		const rot = int(ok.length), o = (i) => ok[(i + rot) % ok.length];
+		set(H, o(0), o(1), o(2), v === 5 ? charger() : 'lockon');
 		if (v === 0) ab(O, 'sturdy');
 		if (v === 1) item(O, 'focussash');
 		if (v === 2 && has('substitute')) set(O, 'substitute', strikeAt(H), idle(), strikeAt(H));
