@@ -3269,3 +3269,186 @@ for `nosleeptalk`, `heal` and `charge`; the `pendingCondIds` guard of `NLockedMo
   invariant (Berserk only with `checkedBerserk` false) are narrowed to the cases Showdown allows, each with its comment; `healBellHolds` has sleepers with a sleep state;
   a property keeps Multitype rejected (with the Arceus `onType` note at the species gate in `Engine.Dex`); `ruinSlot` is `actorCode`.
 - The 9j set's benchmark (below) shows the top 20% slower than main on identical teams; nothing was optimised.
+
+## Full Gen 9 (slice 10)
+
+The owner widened the scope on 2026-11-27, in two steps. First: "any non uber mon can be used in OU". Then: "we should still have support for every species, item, ability etc in gen 9, even if those mons are in ubers. Basically just full support."
+
+The target is therefore everything Showdown's Gen 9 dex marks as legal (`isNonstandard` empty), Ubers and entries banned in OU included. The usage whitelist (slices 0 to 9) was the first 80%. At the top of slice 9, these are missing:
+
+| | Legal in Gen 9 | Accepted | Missing |
+|---|---|---|---|
+| Species (team-selectable) | 895 | 875 | 20 |
+| Abilities | 310 | 97 | 213 |
+| Items | 249 | 79 | 170 |
+| Moves | 685 | 507 | 178 |
+
+Six read-only scouts classed every missing entry from its Showdown body. Their per-entry tables are the phases' starting notes, not facts: verify each claim against the source. The tables give each entry's events, keys and Showdown file:line.
+
+- `local/research/slice10/laneA0.md`, `laneA1.md`, `laneA2.md`: the abilities, and the species in laneA2;
+- `laneB-items.md`: the items;
+- `laneC0.md`, `laneC1.md`: the moves.
+
+`assignment.tsv`, in the same folder, gives every entry exactly one owner.
+
+### Scope decisions
+
+- **The reference stays gen9ou.** Showdown 0.11.11, c7fa6f1, as before. `record.js` builds `new Battle({formatid})` without team validation, so the OU banlist and its validator clauses (Sleep Moves, OHKO, Evasion) do not stop a trace from holding Ubers, Moody, King's Rock, Baton Pass or Spore. The battle-time rules stay those of gen9ou. Note that gen9ou has `!Sleep Clause Mod`.
+- **The 37 abilities no legal Pokémon can hold stay rejected.** Each gets the reason "no legal Gen 9 holder" at the gate:
+
+  aerilate, aurabreak, ballfetch, beastboost, colorchange, cottondown, darkaura, defeatist, deltastream, desolateland, emergencyexit, fairyaura, flowergift, forecast, gorillatactics, innardsout, ironbarbs, mimicry, mummy, neuroforce, normalize, parentalbond, pastelveil, perishbody, powerconstruct, primordialsea, refrigerate, rkssystem, schooling, screencleaner, stancechange, steelworker, victorystar, wanderingspirit, wimpout, wonderguard, zenmode.
+
+  Their holders are all Past, Future or Custom. Trace, Skill Swap, Role Play, Entrainment, Doodle, Receiver, Power of Alchemy, Transform and Imposter copy only abilities already in the battle. Mummy and Lingering Aroma spread only themselves. So no legal battle reaches these, and the coverage check could not be satisfied for them. Shedinja (Past) stays accepted as before; Wonder Guard stays rejected.
+- **A team is accepted only if the validator would not change it.** The validator forces formes and items (team-validator.ts 1663-1666, 1709-1710), and the parity of several entries depends on that pairing:
+  - a species with `requiredItem` or `requiredItems` must hold one of them;
+  - a base species holding an item with a `forcedForme` for it is rejected: Arceus holding a plate, Zacian holding Rusted Sword is fine (that forme change happens in battle), Dialga holding Adamant Crystal is rejected, and so on, by Showdown's own rule;
+  - an Arceus forme must hold its own plate.
+
+  This is a check in `newBattle`'s team acceptance, with a property.
+- **Doubles-only handlers.**
+  - A handler that Showdown runs in singles is implemented, even when it does nothing there. It still enters the speed sort, which can draw on a tie (battle.ts 795-801).
+  - A handler singles never reaches is filtered by name, with the citation, as 9f did for Counter's `onRedirectTarget`. Examples: `onAnyRedirectTarget` (RedirectTarget runs only when `activePerHalf > 1`), the pledges' combination conditions, Happy Hour's `onTryHit`.
+- **Metronome** is accepted only once every move it can call is accepted. It samples over the whole Gen 9 dex (moves.ts metronome), not over the accepted moves. It is 10z's, last.
+
+### The trace contract (lead decision)
+
+**A trace's `legal` list is the set of choices Showdown accepts.** Today `record.js` reads it from the request sent to the player, and that request hides two things:
+- a hidden trap (`tryTrap(true)`: Shadow Tag, Arena Trap, Magnet Pull) shows only as `maybeTrapped` (pokemon.ts 1149-1153), yet `chooseSwitch` rejects the switch (side.ts 996);
+- a hidden disable (Imprison) shows the move as enabled (pokemon.ts 1046-1047), yet `chooseMove` rejects it (side.ts 740-755).
+
+`record.js` therefore reads trapping and disabling from the battle's Pokémon objects, not from the request. Revival Blessing's revive request (choose a fainted Pokémon) is the same kind of case. No accepted entry today makes any of these, so every existing trace's lists are unchanged. The base proves this by re-recording a sample of existing sets byte for byte.
+
+The engine's `legalChoices` already means the accepted choices: it reads the true state.
+
+### Phase table
+
+| Phase | Covers (owned entries: `assignment.tsv`) | N |
+|---|---|---|
+| base-a | state, formes, the trace contract, team acceptance, the export | 0 |
+| base-b | event points, rule translation, move edits, CondIds, shared helpers | 0 |
+| 10a | modifier abilities: damage, stat, power, accuracy, crit, STAB, weight; Commander and the other singles no-ops (76) | 1500 |
+| 10b | items for power, stats and formes; the 68 data items; plates, orbs, crystals, the mask, the rusted items; Multitype and the 20 species; Utility Umbrella, Protective Pads, Ring Target, Lagging Tail, Safety Goggles, Ability Shield, Shed Shell, Iron Ball, Float Stone (113) | 1500 |
+| 10c | berries and eating; Gluttony, Ripen, Cheek Pouch, Cud Chew, Harvest, Unnerve, the As Ones' Unnerve half; Pluck, Incinerate, Teatime, Stuff Cheeks, Belch (56) | 1200 |
+| 10d | status and volatile guards, on-hit reactions, absorbs, residual abilities (30) | 1200 |
+| 10e | move edits (Sheer Force, Serene Grace, Stench, Skill Link, Scrappy, Mind's Eye, Unseen Fist, Strong Jaw), the type changers (Galvanize, Pixilate), and the triggered and consumed items (27) | 1500 |
+| 10f | charge, two-turn, accuracy, grounding and OHKO moves; Gravity; No Guard, Lock-On, Minimize; volatile moves on existing events (29) | 1200 |
+| 10g | trapping (Mean Look, Spirit Shackle, No Retreat, Shadow Tag, Arena Trap, Magnet Pull), Perish Song, Yawn, Torment, Uproar, Rollout; side guards and rooms; weather suppression (Air Lock, Cloud Nine), Dry Skin, Klutz, the wind abilities (27) | 1200 |
+| 10h | type, ability, stat and move-slot rewrites; the ability copiers (Trace, Receiver, Power of Alchemy, Lingering Aroma) (35) | 1200 |
+| 10i | formes with stats (Shields Down, Zero to Hero, Terapagos, Ice Face, Hunger Switch with Aura Wheel, Gulp Missile, Battle Bond, Intrepid Sword with Zacian-Crowned, Relic Song); boost, faint and switch-in abilities (34) | 1200 |
+| 10j | one-off move bodies, first half (laneC0's C0e) (41) | 1200 |
+| 10k | one-off move bodies and key translations, second half (laneC1's C1-a and the translation-only moves) (42) | 1200 |
+| 10x | Transform, Imposter, Illusion, Revival Blessing, Imprison, Copycat, Instruct, Fusion Bolt, Fusion Flare (9) | 1000 |
+| 10z | stacking and integration: Baton Pass, Shed Tail, Dancer, Metronome; the combined set; the LATENT notes; the scope docs | 3000 |
+
+`assignment.tsv` is binding: a phase implements exactly its own entries. If an entry needs work outside its phase, the phase leaves a `LATENT(10Y)` comment and reports it.
+
+### Base
+
+The base adds no entry and changes no behaviour. The corpus must replay with exactly the same decision points and draws: 37,200 traces at the top of slice 9, plus the Red Card fix's set changes if any.
+
+It has two parts, built in parallel from the top of slice 9, then stacked with base-b on base-a.
+
+**base-a: state, formes, the trace contract, team acceptance, the export.**
+1. **The trace contract** (above), in `tools/oracle/record.js`.
+   - `legal` drops a switch when the active Pokémon's `trapped` is truthy, `'hidden'` included.
+   - It drops a move whose slot's `disabled` is truthy, `'hidden'` included.
+   - During a revive request it lists the fainted party members as switch targets: read side.ts `chooseSwitch` and the `revivalblessing` slot condition, and follow exactly what Showdown accepts.
+
+   **Proof:** re-record at least 100 traces from each of three existing sets, with the same arguments and seeds, and show the JSON is byte-identical to the unpacked originals. If a generator cannot reproduce its own traces byte for byte, report it.
+2. **The set's spread on the Side.** `sSetSpreads :: V.Vector SetSpread`: the strict, immutable level, nature, EVs and IVs of each team member, as `sSetItems` (9-base) keeps the items.
+3. **`monBaseSpecies` and `monBaseStoredStats` on the Mon.**
+   - One `setSpecies` / `formeChange` follows pokemon.ts 1409-1528 exactly: `spreadModify` from the set, `updateMaxHp`, permanent against non-permanent, `baseSpecies`, the ability on a permanent change, and the weight and types.
+   - 9a's `formeChange` becomes this function. Disguise and Ogerpon's Tera formes must give identical results, and parity checks that.
+   - `clearVolatile` restores `storedStats` from `baseStoredStats`, and a non-permanent forme reverts, both as pokemon.ts does at switch-out.
+4. **Per-turn and battle move memory**, each written where Showdown writes it. Nothing reads them yet.
+   - `hurtThisTurn` and `timesAttacked` on the Mon;
+   - `lastMoveUsed`, distinct from `lastMove`, on the Mon;
+   - `battle.lastMove`, `lastSuccessfulMoveThisTurn` and `faintedLastTurn`;
+   - `moveSlot.used`;
+   - `addedType` and a `???` type.
+
+   Per-turn fields go in `monTurn` (9-base).
+5. **Team acceptance** (above), with a property. The parity test must still accept every existing team: if one is rejected, stop and report it.
+6. **The export.** Add `nfe` to species in `tools/oracle/export-dex.js`, plus any other field the base needs. Regenerate `data/gen9`. The diff must be the added fields only: report it.
+7. **Docs:**
+   - CLAUDE.md's scope line becomes "Scope is everything legal in Gen 9 (Showdown's gen9 dex, Ubers and OU bans included). Do not implement mechanics for other generations or build a generation-agnostic framework.";
+   - the trace contract goes in docs/oracle-testing.md.
+
+**base-b: event points, rule translation, move edits, CondIds, shared helpers.**
+1. **The new event points,** each at its exact Showdown call site, with no listener yet:
+
+   | Event | Call site |
+   |---|---|
+   | `Accuracy` | battle-actions.ts 802 and 1000. A `true` relay skips the accuracy draw. |
+   | `ModifyWeight` | pokemon.ts 707: `getWeight` becomes monadic. |
+   | `MaybeTrapPokemon` | in `endTurn` beside `TrapPokemon` (battle.ts). The foe species' other-ability `singleEvent('FoeMaybeTrapPokemon')` loop (battle.ts 1750-1773) only writes `maybeTrapped`, which is not compared: leave it out, with that citation. |
+   | `ModifySTAB` | `modifyDamage`, non-Stellar branch |
+   | `NegateImmunity` | pokemon.ts 2271: `isImmune` becomes monadic where it must |
+   | `HitSide` | with a side-target handler collector |
+   | `SideConditionStart` | |
+   | `Flinch` | |
+   | `Attract` | |
+   | `PseudoWeatherChange` | |
+   | the start-of-battle species event | Zacian's and Zamazenta's crowned formes (battle.ts 2733) |
+
+   Phases may not add event points. One that needs another stops and reports.
+2. **Rule translation** in Rule.hs and Dex.hs. Every accepted move must keep its translation; prove it with a property comparing the old and new rule of every accepted move.
+   - **Flags.** The inert flags whose readers are now in scope (`gravity`, `failcopycat`, `failinstruct`, `charge`, `recharge`, `minimize`, `pulse`, `bite`, `dance`, `metronome`, `nosketch`, `failmimic`, `noparentalbond`, `wind`, `notrace`, `pledgecombo`) become real flags on MoveRule. A bitset is fine.
+   - **Singles targets.** `adjacentAlly` gives no target and runs the `!target` fail path (battle-actions.ts 529-532); `adjacentAllyOrSelf` is the user (battle.ts 2518-2519); `adjacentFoe` is the foe.
+   - **Keys:** `ohko`, `ignoreAbility`, `status: 'slp'` on a move, a top-level `confusion`, and the executable combinations the lanes list.
+   - **One table of the keys that add a volatile,** replacing the hand lists at Rule.hs 568-574, 673-678 and 782-786 and Dex.hs 547-576 and 825-848.
+   - **Constant handler values** (`onFractionalPriority: -0.1`, `onNegateImmunity: false`, `onEat: false`, `onCriticalHit: false`, Stall's constant) are translated in `effectFor`. A property rejects any accepted entry whose export holds an untranslated constant: an empty `Just []` must never silently drop one.
+   - **Ability subOrder exceptions** (battle.ts 993-997) as data.
+3. **MoveEdit constructors:**
+   - add a secondary;
+   - multiply the secondaries' chances;
+   - fix the hit count;
+   - delete a flag;
+   - a per-type `ignoreImmunity`;
+   - `typeChangerBoosted`;
+   - the Ruin fields for Def, SpD and Atk beside `mvRuinedSpA`;
+   - `hasSheerForce` with its deletion of secondaries and `self`.
+
+   Also the `suppressingSecondaries` gates at battle-actions.ts 604 and 1068, and in every accepted path that reads `hasSheerForce`: Life Orb, Throat Spray, Eject Button, Red Card, Kee Berry, Magician, Pickpocket, Berserk and the five accepted moves. Nothing sets them yet.
+4. **CondIds** for every new volatile, side condition, slot condition and pseudo-weather the lanes name, pre-added as 9-base did.
+5. **Shared helpers, each the one function its users call:**
+   - `ignoringItem` (pokemon.ts 900-907) in every item gate and in `hasItemNamed`;
+   - per-Pokémon `effectiveWeather` (pokemon.ts 2212-2228);
+   - `checkMoveMakesContact` (battle.ts 1303), replacing the inline contact tests;
+   - a real `suppressingWeather`;
+   - `isGrounded` with its Iron Ball, Gravity and Ingrain clauses (pokemon.ts 2170-2180);
+   - `isSemiInvulnerable`'s list.
+6. **Existing-path corrections the scouts found,** neutral on the corpus. Verify each against Showdown first.
+   - Bug Bite and Fling set `ateBerry` and run `EatItem` only for a berry with `onEat` (moves.ts 1925-1933, 5755-5766).
+   - `eatItem`'s 0-HP refusal exempts Jaboca and Rowap (pokemon.ts 1792).
+   - Fling's kinds gain `volatileStatus`, and an `effect` dispatched by item.
+
+**Base acceptance:**
+- the long tier passes with the exact counts at the top of slice 9;
+- `cabal build all --enable-benchmarks` has 0 warnings;
+- the benchmark (banana, `taskset -c 2`, 3 interleaved rounds of 5 s, slice6, slice8g and slice9j teams) is within 5% of the top of slice 9. Report a larger cost with a profile.
+
+### Decisions shared by every phase
+
+- **The Showdown referee rules** of CLAUDE.md, and `.claude/rules/engine.md`.
+- **State.** Only the base's state table and per-entry state the lead lists below. A phase that needs more stops and reports.
+  - 10g: the `trapped` / `trapper` link (which Pokémon holds the other).
+  - 10h: Power Trick's swap flag, Mimic's and Sketch's slot rewrite (the move-slot vector against the base move slots).
+  - 10i: `bondTriggered`, Supersweet Syrup's `syrupTriggered`, Intrepid Sword's `swordBoost`.
+  - 10x: Transform's copied state, Illusion's disguise, the revive request.
+
+  Each is a strict field with a default, reset where Showdown resets it.
+- **Event points.** Only base-b's. A phase never adds, removes or moves an event point or a sort.
+- **Escape hatches,** allowed only where named:
+  - 10x: Transform, Illusion's mask, Revival Blessing's request, Instruct's queue insertion, Copycat's call;
+  - 10z: Dancer's re-entrant `runMove`, Metronome's call, Baton Pass's copy.
+
+  Anything else is a handler.
+- **Rule kinds.** A phase may add a `MoveEdit` constructor or an exec shape only from base-b's list. A native with three or more identical users becomes one parametrized native (the absorb family, the priority block, the AfterFaint boost, the Origin items' power). That is not a new rule kind.
+- **The public interface** (`newBattle`, `request`, `legalChoices`, `step`, `MonadChance`, `Choice`) changes only for 10x's revive request. 10x proposes its shape in its findings before it builds it.
+- **Interactions.** Where a mechanic meets another phase's, leave `-- LATENT(10Y): <what>`. 10z resolves them all. Mold Breaker against each new breakable ability, Neutralizing Gas, Sheer Force, Gluttony, the weather suppressors and Utility Umbrella are the known wide ones.
+- **Shared lists.** Keep additions in one block per shared list, headed `-- slice 10X`: the CondId, NativeId and EventId enums, `abilityBodies`, `itemBodies`, the native dispatch, the property and cover lists. Do not reorder existing code.
+- **Recording.** Each phase's `gen-slice10X.js` scripts its triggers; the lanes' section 4 lists them.
+  - Pair each forme with its item.
+  - Unvalidated teams are fine; illegal pairings are not (team acceptance rejects them).
+  - Teams may hold Ubers and OU-banned entries.
