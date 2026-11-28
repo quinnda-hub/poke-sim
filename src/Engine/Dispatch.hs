@@ -6431,6 +6431,7 @@ moveTryImmunity dx user target mv = case moveSpec mv POwn EvTryImmunity >>= hsBo
   -- slice 10g. meanlook.onTryImmunity(target) (data/moves.ts 11509-11511): `return target.runTrappingImmunity()` (pokemon.ts 2291-2297): gen >= 6, a Ghost type cannot be trapped
   Just (BNative NMeanLookTryImmunity) -> gets (\b -> not (hasTypeNamed dx "Ghost" (monOf b target)))
   -- slice 10j. dreameater.onTryImmunity(target) (data/moves.ts 4256): `return target.status === 'slp' || target.hasAbility('comatose')`
+  -- LATENT(10d): Comatose is not accepted in this branch, so the clause is unreachable here; it reads `hasAbility`, as Hex does
   Just (BNative NDreamEaterTryImmunity) -> gets (\b -> monStatus (monOf b target) == StatusSlp || hasAbility dx b target "comatose")
   _ -> pure True
 
