@@ -270,6 +270,9 @@ abilityBodies ty wx name = case name of
   "neutralizinggas" -> Just [(POwn, EvSwitchIn, BNative NNeutralizingGasSwitchIn), (POwn, EvEnd, BNative NNeutralizingGasEnd)]
   -- magicbounce (2438): onTryHit (priority 1) and onAllyTryHitSide reflect a reflectable move (ESCAPE HATCH)
   "magicbounce" -> Just [(POwn, EvTryHit, BNative NMagicBounce), (PAlly, EvTryHitSide, BNative NMagicBounce)]
+  -- slice 9b. cutecharm (799): onDamagingHit attracts a contact attacker on a 3 in 10 draw; poisonpuppeteer (3358): onAnyAfterSetStatus
+  "cutecharm" -> Just [(POwn, EvDamagingHit, BNative NCuteCharmDamagingHit)]
+  "poisonpuppeteer" -> Just [(PAny, EvAfterSetStatus, BNative NPoisonPuppeteerAfterSetStatus)]
   _ -> Nothing
   where
     speed ws = do
@@ -587,6 +590,13 @@ moveBodies name = case name of
   "thunderclap" -> Just [(POwn, EvTry, BNative NSuckerPunchTry)]
   -- slice 7b. substitute (18311): onTryHit fails it, onHit pays the quarter (its volatile is added just before, runMoveEffects)
   "substitute" -> Just [(POwn, EvTryHit, BNative NSubstituteTryHit), (POwn, EvHit, BNative NSubstituteHit)]
+  -- slice 9b. rest (14962): onTry fails it, onHit puts the user to sleep and heals it; sleeptalk (16870): onTry needs a sleeping user, onHit
+  -- picks a move (ESCAPE HATCH: sleeptalk); alluringvoice (282): the secondary's onHit confuses a target that raised a stat this turn;
+  -- attract (706): onTryImmunity needs a man and a woman (its volatile is added by runMoveEffects; the condition is in 'nativeBody')
+  "rest" -> Just [(POwn, EvTry, BNative NRestTry), (POwn, EvHit, BNative NRestHit)]
+  "sleeptalk" -> Just [(POwn, EvTry, BNative NSleepTalkTry), (POwn, EvHit, BNative NSleepTalkHit)]
+  "alluringvoice" -> Just [(POwn, EvSecondaryHit, BNative NAlluringVoiceSecondaryHit)]
+  "attract" -> Just [(POwn, EvTryImmunity, BNative NAttractTryImmunity)]
   _ -> Nothing
   where
     -- slice 7a: the handlers the four moves share

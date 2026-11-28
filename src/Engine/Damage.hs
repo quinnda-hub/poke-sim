@@ -30,6 +30,7 @@ module Engine.Damage
   ) where
 
 import Data.Bits (testBit)
+import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import Data.Maybe (fromMaybe)
 import qualified Data.Vector as V
@@ -217,6 +218,7 @@ statusKey st = case st of
   Psn -> "psn"
   Tox -> "psn"
   Frz -> "frz"
+  Slp -> "slp" -- slice 9b
 
 -- | Total type effectiveness exponent (@runEffectiveness@): +1 per super-effective type, -1 per resisted, clamped to [-6, 6].
 typeMod :: Dex -> Int -> Mon -> Int
@@ -346,10 +348,13 @@ modifyDamage f dx attacker typeModOfHit mv crit guts roll16 base1 =
 teraFloor :: Dex -> Mon -> MoveData -> Int -> Int
 teraFloor dx user mv power
   | monTerastallized user, ofType
-  , power < 60, mvPriority mv <= 0, mrHits (mvRule mv) == OneHit
+  , power < 60, dexPriority <= 0, mrHits (mvRule mv) == OneHit
   , not ((mvPower mv == 0 || mvPower mv == 150) && hasCallback) = 60
   | otherwise = power
   where
+    -- slice 9b: `dexMove.priority` (battle-actions.ts 1717), the dex's, not the move in use's: a move that another move calls (Sleep Talk) carries that
+    -- move's priority (useMoveInner 474), and a Prankster-boosted Sleep Talk has 1 but the move it calls keeps its own floor
+    dexPriority = maybe (mvPriority mv) (mvPriority . moveData dx) (M.lookup (mvId mv) (dxMoveIx dx))
     ofType
       | isStellar dx user = mvType mv == noType || not (testBit (monStellarBoosted user) (mvType mv))
       | otherwise = mvType mv /= noType && mvType mv == fst (monTypes dx user)

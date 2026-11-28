@@ -229,6 +229,11 @@ data EventId
   | EvModifyCritRatio
   -- ^ @runEvent('ModifyCritRatio', source, target, move, critRatio)@ in @getDamage@ (battle-actions.ts 1692-1693): the relay value is the move's
   -- crit ratio ('RInt'). No listener in the base (Focus Energy 9c, Scope Lens 9i).
+  -- slice 9b
+  | EvSecondaryHit
+  -- ^ Not an event: a move's @secondary.onHit@ (the export lists it as @secondary.onHit@), which @runMoveEffects@ calls as @singleEvent('Hit', secondary,
+  -- {}, target, source, move)@ when the secondary's chance passes (battle-actions.ts 1338). The engine keeps it as the handler @(POwn, EvSecondaryHit)@, as it does
+  -- @durationCallback@; 'Engine.Dispatch.moveSecondaryHit' runs it. Alluring Voice; 9c's Throat Chop and 9g's Burning Jealousy have one too.
   deriving (Eq, Show, Enum, Bounded)
 
 -- | How @runEvent@ orders the handlers of an event (battle.ts 797-803).
@@ -354,6 +359,8 @@ eventName e = case e of
   EvTryHeal -> "TryHeal"
   EvHeal -> "Heal"
   EvModifyCritRatio -> "ModifyCritRatio"
+  -- slice 9b
+  EvSecondaryHit -> "SecondaryHit"
 
 -- | Which Pokemon a handler reacts to: the holder (@onX@), its allies (@onAllyX@), its foes (@onFoeX@), the
 -- source of the event (@onSourceX@) or anyone (@onAnyX@).
@@ -383,6 +390,7 @@ parseHandlerName "durationCallback" = Just (POwn, EvDurationCallback)
 parseHandlerName "basePowerCallback" = Just (POwn, EvBasePowerCallback)
 parseHandlerName "damageCallback" = Just (POwn, EvDamageCallback)
 parseHandlerName "priorityChargeCallback" = Just (POwn, EvPriorityChargeCallback)
+parseHandlerName "secondary.onHit" = Just (POwn, EvSecondaryHit) -- slice 9b
 parseHandlerName n = case T.stripPrefix "on" n of
   Nothing -> Nothing
   Just rest -> case [(p, e) | p <- [minBound .. maxBound], e <- [minBound .. maxBound], prefixName p <> eventName e == rest] of
@@ -407,8 +415,8 @@ data CondId = CBrn | CPar | CPsn | CTox | CFrz | CFlinch | CProtosynthesis | CQu
   | CFlashFire
   -- slice 9 (pre-added by the base so that no two phases edit these lines; each phase writes the bodies of its own, and 'pendingCondIds' lists
   -- the ones that have none yet. A constructor no phase uses is removed in 9j.)
-  -- 9b
-  | CConfusion | CAttract
+  -- 9b (CSlp is the @slp@ status: its condition is in conditions.json)
+  | CConfusion | CAttract | CSlp
   -- 9c
   | CHealBlock | CLeechSeed | CSaltCure | CCurse | CDestinyBond | CThroatChop | CSmackDown | CMagnetRise | CFocusEnergy | CStockpile | CPartiallyTrapped
   -- 9d
@@ -450,6 +458,7 @@ condName c = case c of
   -- slice 9
   CConfusion -> "confusion"
   CAttract -> "attract"
+  CSlp -> "slp"
   CHealBlock -> "healblock"
   CLeechSeed -> "leechseed"
   CSaltCure -> "saltcure"
@@ -484,10 +493,9 @@ lockVolatiles = [CLockedMove, CTwoTurnMove, CMustRecharge]
 -- @solarblade@ volatiles: @dex.conditions.get@ gives @{exists: false}@) is supported at once and stays here only until its phase says so.
 pendingCondIds :: [CondId]
 pendingCondIds =
-  -- 9b
-  [ CConfusion, CAttract
+  -- 9b: none (confusion, attract and slp have their bodies)
   -- 9c
-  , CHealBlock, CLeechSeed, CSaltCure, CCurse, CDestinyBond, CThroatChop, CSmackDown, CMagnetRise, CFocusEnergy, CStockpile, CPartiallyTrapped
+  [ CHealBlock, CLeechSeed, CSaltCure, CCurse, CDestinyBond, CThroatChop, CSmackDown, CMagnetRise, CFocusEnergy, CStockpile, CPartiallyTrapped
   -- 9d
   , CLockedMove, CMustRecharge, CTwoTurnMove, CMeteorBeam, CSolarBeam, CSolarBlade, CPhantomForce
   -- 9f
@@ -1063,6 +1071,38 @@ data NativeId
   -- ^ disguise @onUpdate@: a busted Mimikyu changes forme to Busted and loses 1/8 of its HP.
   | NHyperspaceFuryTry
   -- ^ hyperspacefury @onTry@: only Hoopa-Unbound can use it.
+  -- slice 9b
+  | NSlpStart
+  -- ^ slp @onStart@ (data/conditions.ts 52-66): @startTime = random(2, 5)@, @time = startTime@ (the status state's 'esB' and 'esA').
+  | NSlpBeforeMove
+  -- ^ slp @onBeforeMove@ (priority 10, 70-82): the counter goes down (twice with Early Bird); at 0 the Pokemon wakes and the move goes on, else the move is
+  -- stopped unless it has @sleepUsable@.
+  | NConfusionStart
+  -- ^ confusion @onStart@ (data/conditions.ts 163-175): @time = random(2, 6)@, @random(3, 6)@ when Axe Kick's secondary adds it (the volatile state's 'esA').
+  | NConfusionBeforeMove
+  -- ^ confusion @onBeforeMove@ (priority 3, 179-196): the counter goes down, at 0 the volatile ends; else a 33 in 100 draw hits the Pokemon with typeless damage.
+  | NAttractStart
+  -- ^ attract @condition.onStart@ (data/moves.ts 718-733): fails unless the genders are a man and a woman; the volatile's 'esA' holds the source.
+  | NAttractUpdate
+  -- ^ attract @condition.onUpdate@ (734-741): the volatile goes when its source is no longer in play.
+  | NAttractBeforeMove
+  -- ^ attract @condition.onBeforeMove@ (priority 2, 742-748): `randomChance(1, 2)` stops the move.
+  | NAttractTryImmunity
+  -- ^ attract @onTryImmunity@ (753-755): only a man and a woman.
+  | NRestTry
+  -- ^ rest @onTry@ (data/moves.ts 14971-14987): fails when asleep, with Comatose, at full HP, or with Insomnia or Vital Spirit.
+  | NRestHit
+  -- ^ rest @onHit@ (14988-14994): @setStatus('slp')@ (it replaces any other status), the counter set to 3, then the heal of the whole HP.
+  | NSleepTalkTry
+  -- ^ sleeptalk @onTry@ (16880-16882): only for an asleep user (or Comatose).
+  | NSleepTalkHit
+  -- ^ ESCAPE HATCH: sleeptalk. @onHit@ (16883-16900): the @sample@ draw over the user's eligible moves; 'Engine.Turn' runs the @useMove@ it picks.
+  | NAlluringVoiceSecondaryHit
+  -- ^ alluringvoice @secondary.onHit@ (data/moves.ts 372-376): a target that raised a stat this turn becomes confused.
+  | NCuteCharmDamagingHit
+  -- ^ cutecharm @onDamagingHit@ (data/abilities.ts 799-805): a contact hit attracts its user on a 3 in 10 draw.
+  | NPoisonPuppeteerAfterSetStatus
+  -- ^ poisonpuppeteer @onAnyAfterSetStatus@ (3359-3365): a Pecharunt's move that poisons confuses the target.
   deriving (Eq, Show)
 
 -- | The body of each handler the engine implements (written by hand: Showdown's handlers are code). A condition
@@ -1136,6 +1176,16 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CFlashFire, EvEnd) -> Just NLogOnly
   (CFlashFire, EvModifyAtk) -> Just NFlashFireBoost
   (CFlashFire, EvModifySpA) -> Just NFlashFireBoost
+  -- slice 9b: slp and confusion (data/conditions.ts), and attract (the @condition@ block of data/moves.ts 706-757); the End handlers only log
+  (CSlp, EvStart) -> Just NSlpStart
+  (CSlp, EvBeforeMove) -> Just NSlpBeforeMove
+  (CConfusion, EvStart) -> Just NConfusionStart
+  (CConfusion, EvEnd) -> Just NLogOnly
+  (CConfusion, EvBeforeMove) -> Just NConfusionBeforeMove
+  (CAttract, EvStart) -> Just NAttractStart
+  (CAttract, EvUpdate) -> Just NAttractUpdate
+  (CAttract, EvBeforeMove) -> Just NAttractBeforeMove
+  (CAttract, EvEnd) -> Just NLogOnly
   (_, EvModifyAtk) | paradox c -> Just NParadoxAtk
   (_, EvModifyDef) | paradox c -> Just NParadoxDef
   (_, EvModifySpA) | paradox c -> Just NParadoxSpA
