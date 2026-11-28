@@ -38,7 +38,7 @@ import System.Random.SplitMix (mkSMGen)
 import Engine
 import Engine.Chance (runSample, speedSortWith)
 import Engine.Dex (Condition (..), Dex (..), FlingData (..), EvMask (..), MoveData (..), SpeciesData (..), noType, abilityId, evBit, evMaskHas, moveSpec, prefixMask, dexCondLookup, itemId, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
-import Engine.Dispatch (HitResult (..), getActionSpeed, runEvent, addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry, eatItem, flingOf, futureMoveCause, mirrorBoostsOf, mirrorPack)
+import Engine.Dispatch (HitResult (..), getActionSpeed, runEvent, addVolatile, addVolatileSrc, drainCause, trySetStatusFx, addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry, eatItem, flingOf, futureMoveCause, mirrorBoostsOf, mirrorPack)
 import Engine.Queue (resolveAction)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
@@ -281,6 +281,25 @@ main = do
             withTests (fromIntegral n) (quickFeetSpeed dex))
         , ("Heavy Metal and Light Metal: Low Kick and Grass Knot never give less against a heavier holder, and Heavy Slam never gives more, and the holder of neither is between them",
             withTests (fromIntegral n) (metalWeights dex))
+        -- slice 10d
+        , ("random playouts over small teams heavy in the abilities of slice 10d (the status and volatile guards, the on-hit reactions, the absorbs and the residual abilities) and the moves and items they meet keep the invariants",
+            withTests (fromIntegral n) (playouts10d dex))
+        , ("Earth Eater, Lightning Rod and Motor Drive block a move of their type before any other effect: the move changes nothing but the holder's HP (Earth Eater), Special Attack (Lightning Rod) or Speed (Motor Drive), and draws nothing",
+            withTests (fromIntegral n) (absorbs10d dex))
+        , ("Corrosion: a poisoner with it succeeds wherever one without it does, with the same result, and the two differ only for a Pokemon the type table protects",
+            withTests (fromIntegral n) (corrosionHolds dex))
+        , ("Immunity, Limber, Magma Armor and Comatose refuse exactly their statuses at SetStatus and change nothing for the others; Own Tempo and Oblivious refuse their volatile; and the Update cures what each one refuses",
+            withTests (fromIntegral n) (statusGuards10d dex))
+        , ("Liquid Ooze: a drain or Leech Seed heal of its victim damages the healer by the same amount, heals nothing, and changes nothing else; with no Liquid Ooze the healer only gains",
+            withTests (fromIntegral n) (liquidOoze10d dex))
+        , ("Queenly Majesty stops a move with priority against its holder, and Damp one that explodes (whichever side holds it), before any other effect: the target and the user's HP are unchanged and nothing is drawn",
+            withTests (fromIntegral n) (moveStoppers10d dex))
+        , ("Rock Head: a move with recoil costs its holder no HP",
+            withTests (fromIntegral n) (rockHead10d dex))
+        , ("Moody: a Residual raises at most one of the five stats below +6 and lowers at most one other above -6, draws one sample for each candidate list that is not empty, and leaves accuracy and evasion alone",
+            withTests (fromIntegral n) (moody10d dex))
+        , ("Pickup: a holder with no item takes the foe's last item when the foe used it this turn, with exactly one draw of random(1), and otherwise changes nothing and draws nothing",
+            withTests (fromIntegral n) (pickup10d dex))
         ] ++ allCases
     , checkSequential $ Group "arithmetic (against JavaScript semantics)" $ sel
         [ ("roundDiv is Math.round(n / d)", withTests (fromIntegral n) propRoundDiv)
@@ -730,7 +749,7 @@ selfCostMoves dex = property $ do
           -- (a Mirror Herb holder copies the stage a foe raises as it switches in, Dauntless Shield's Defense or Intrepid Sword's Attack: items.ts mirrorherb `onFoeAfterBoost`)
           quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
       case (costChoices, switches) of
-        ((c, mid) : _, sw : _) | monStatus m == StatusNone, not (hardLocked m), not residualItem, not residualVolatile, not triggerBerry, not slotPending, not mayBeStopped, abilityId dex (monAbility m) /= "speedboost", not foeDisturbs -> do
+        ((c, mid) : _, sw : _) | monStatus m == StatusNone, not (hardLocked m), not residualItem, not residualVolatile, not triggerBerry, not slotPending, not mayBeStopped, abilityId dex (monAbility m) /= "speedboost", abilityId dex (monAbility m) /= "moody" {- slice 10d: Moody moves two stages at the Residual, abilities.ts 2702-2727 -}, not foeDisturbs -> do
           let cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
           b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
           let m' = monOf b' (activeActor p b')
@@ -3134,3 +3153,273 @@ healingWishSwap dex = property $ do
           monStatus m' === StatusNone
           (if lunar then map msPP (SV.toList (monMoves m')) else map msPP (SV.toList (monMoves m1))) === (if lunar then map msMaxPP (SV.toList (monMoves m1)) else map msPP (SV.toList (monMoves m1)))
         else m' === m1
+
+-- ---------------------------------------------------------------------------
+-- slice 10d
+
+-- | A Pokemon with no status, volatile, ability or item, and no types when asked: the clean target of the slice 10d properties.
+clean10d :: Dex -> Mon -> Mon
+clean10d dex m = (withAbility dex "noability" m) {monStatus = StatusNone, monStatusState = noEffectState, monTerastallized = False}
+
+-- | Earth Eater (a Ground move), Lightning Rod and Motor Drive (an Electric move) stop a move at @TryHit@ (data/abilities.ts 1133, 2344, 2736), before
+-- the accuracy roll and every effect: the target is unchanged except for the HP Earth Eater heals, the Special Attack Lightning Rod raises and the
+-- Speed Motor Drive raises (by one stage at most); the user loses no HP; no draw is made.
+absorbs10d :: Dex -> Property
+absorbs10d dex = property $ do
+  r <- reachedBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      ability <- forAll (Gen.element ["eartheater", "lightningrod", "motordrive" :: T.Text])
+      let user = activeActor (other who) b0
+          target = activeActor who b0
+          ty = if ability == "eartheater" then "Ground" else "Electric"
+          stat = if ability == "lightningrod" then BSpa else BSpe
+          -- (a move with `hasCrashDamage` (Supercell Slam, data/moves.ts 940, 8913, 9855) hurts its user in `onMoveFail` when it is blocked too: exempt)
+          eligible = [(i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), mvSupported mv, mrTarget (mvRule mv) == TargetFoe, typeIsNamed dex (mvType mv) ty, not (mrCrashDamage (mvRule mv))]
+      (ix, mv) <- forAll (Gen.element eligible)
+      let b1 = modifyMon target (withAbility dex ability) (modifyMon user (\m -> (clean10d dex m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.empty}
+          (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b1) dex user 0) b1)
+          t0 = monOf b1 target
+          t1 = monOf b' target
+          norm x = modTurn (\t -> t {mtStatsRaisedThisTurn = False}) x {monHp = 0, monBoosts = setBoostOf stat 0 (monBoosts x)}
+      footnote (T.unpack (mvId mv) ++ " into " ++ T.unpack ability ++ ", draws " ++ show draws)
+      draws === []
+      monHp (monOf b' user) === monHp (monOf b1 user)
+      assert (norm t0 == norm t1)
+      if ability == "eartheater"
+        then assert (monHp t1 >= monHp t0 && monBoosts t1 == monBoosts t0)
+        else assert (monHp t1 == monHp t0 && boostOf stat (monBoosts t1) >= boostOf stat (monBoosts t0) && boostOf stat (monBoosts t1) <= boostOf stat (monBoosts t0) + 1)
+
+-- | @setStatus@ (pokemon.ts 1708-1771): `!(source?.hasAbility('corrosion') && ['tox', 'psn'].includes(status.id))` skips the immunity step (the type table
+-- and the Immunity event) and nothing else. So where a poisoner with no ability succeeds, one with Corrosion succeeds with the same result; where the target
+-- has a type the table protects (Poison, Steel) the first fails; and for any other target the two agree.
+corrosionHolds :: Dex -> Property
+corrosionHolds dex = property $ do
+  r <- reachedBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      st <- forAll (Gen.element [Psn, Tox])
+      ty <- forAll (Gen.element ["Poison", "Steel", "Poison", "Steel", "Water", "Fire", "Grass", "Normal" :: T.Text])
+      let src = activeActor (other who) b0
+          tgt = activeActor who b0
+          tIx = fromMaybe (-1) (V.findIndex (== ty) (dxTypeNames dex))
+          prep ab = modifyMon src (withAbility dex ab) (modifyMon tgt (\m -> (clean10d dex m) {monType1 = tIx, monType2 = noType}) b0) {bQueue = SV.empty}
+          run ab = fst (runTape [] (runStateT (trySetStatusFx dex tgt st (Just src) Nothing) (prep ab)))
+          (okC, bC) = run "corrosion"
+          (ok0, bN) = run "noability"
+          blocked = ty `elem` ["Poison", "Steel"]
+      footnote ("a " ++ T.unpack ty ++ " target: with Corrosion " ++ show okC ++ ", without " ++ show ok0)
+      if blocked then ok0 === False else okC === ok0
+      if ok0 then (okC === True) >> (monOf bC tgt === monOf bN tgt) else success
+      -- (the Corrosion case lets a protected type through unless the field refuses the status: Misty Terrain, or a Pokemon already poisoned)
+      if blocked && fTerrain (bField b0) == noCond then okC === True else success
+
+-- | The status and volatile guards (data/abilities.ts 2097, 2369, 2502, 213, 3009, 3145). At @SetStatus@ Immunity refuses psn and tox, Limber par, Magma Armor
+-- frz (through the Immunity event) and Comatose every status; every other status goes as it does for a Pokemon with no ability. Own Tempo refuses the
+-- confusion volatile and Oblivious attract. Their @Update@ removes what they refuse: the status (not Comatose's: it has no Update), Own Tempo's confusion,
+-- Oblivious's attract and taunt.
+statusGuards10d :: Dex -> Property
+statusGuards10d dex = property $ do
+  r <- reachedBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      (ability, refused, cures) <- forAll (Gen.element
+        [ ("immunity" :: T.Text, [Psn, Tox], [Psn, Tox]), ("limber", [Par], [Par]), ("magmaarmor", [Frz], [Frz])
+        , ("comatose", [Brn, Par, Psn, Tox, Frz, Slp], []) ])
+      st <- forAll (Gen.element [Brn, Par, Psn, Tox, Frz, Slp])
+      let src = activeActor (other who) b0
+          tgt = activeActor who b0
+          untyped m = (clean10d dex m) {monType1 = noType, monType2 = noType}
+          prep ab = modifyMon src (withAbility dex "noability") (modifyMon tgt (\m -> withAbility dex ab (untyped m)) b0) {bQueue = SV.empty}
+          set ab = fst (runTape [] (runStateT (trySetStatusFx dex tgt st (Just src) Nothing) (prep ab)))
+          (okG, bG) = set ability
+          (ok0, bN) = set "noability"
+          asMon s = case s of Brn -> StatusBrn; Par -> StatusPar; Psn -> StatusPsn; Tox -> StatusTox; Frz -> StatusFrz; Slp -> StatusSlp
+      footnote (T.unpack ability ++ " against " ++ show st ++ ": " ++ show okG ++ ", with no ability " ++ show ok0)
+      if st `elem` refused
+        then okG === False >> monStatus (monOf bG tgt) === StatusNone
+        else okG === ok0 >> withAbility dex "noability" (monOf bG tgt) === withAbility dex "noability" (monOf bN tgt)
+      -- Update: a holder that has the status (it got the ability afterwards) is cured of what the ability cures and of nothing else
+      let ill ab = modifyMon src (withAbility dex "noability") (modifyMon tgt (\m -> (withAbility dex ab (untyped m)) {monStatus = asMon st}) b0)
+          after ab = snd (fst (runTape [] (runStateT (eachEvent dex EvUpdate) (ill ab) {bQueue = SV.empty})))
+          cured = monStatus (monOf (after ability) tgt) == StatusNone
+      cured === (st `elem` cures)
+      monStatus (monOf (after "noability") tgt) === asMon st
+      -- the volatiles
+      (vab, vol, vols) <- forAll (Gen.element
+        [ ("owntempo" :: T.Text, CConfusion, [CConfusion]), ("oblivious", CAttract, [CAttract, CTaunt]) ])
+      held <- forAll (Gen.element vols)
+      let vtgt ab = modifyMon src (withAbility dex "noability") (modifyMon tgt (\m -> withAbility dex ab (untyped m)) b0) {bQueue = SV.empty}
+          added ab = fst (runTape [] (runStateT (addVolatile dex tgt vol) (vtgt ab)))
+          (vOk, vB) = added vab
+          hasVol c m = any (\(Volatile i _) -> i == fromEnum c) (SV.toList (monVolatiles m))
+          -- the volatile is added the way a move adds it (with its source: Attract's state names it), by a foe of the opposite gender, before the ability arrives
+          withVol ab =
+            let b1 = modifyMon tgt (\m -> m {monGender = GenderM}) (modifyMon src (\m -> m {monGender = GenderF}) (vtgt "noability"))
+                bV = snd (fst (runTape [] (runStateT (addVolatileSrc dex tgt held (Just src) Nothing Nothing) b1)))
+             in modifyMon tgt (\m -> m {monAbility = abilityIx dex ab, monBaseAbility = abilityIx dex ab}) bV
+          afterV ab = snd (fst (runTape [] (runStateT (eachEvent dex EvUpdate) (withVol ab))))
+      footnote (T.unpack vab ++ " against the volatile " ++ show vol ++ ": " ++ show vOk)
+      vOk === False
+      assert (not (hasVol vol (monOf vB tgt)))
+      -- (when the volatile could be added at all: Misty Terrain refuses a confusion)
+      if hasVol held (monOf (withVol "noability") tgt)
+        then assert (not (hasVol held (monOf (afterV vab) tgt))) >> assert (hasVol held (monOf (afterV "noability") tgt))
+        else success
+
+-- | Liquid Ooze (data/abilities.ts 2403): `onSourceTryHeal` with the effect drain, leechseed or strengthsap damages the healer by the heal and returns 0.
+-- The event runs before the full-HP test, so the healer is hurt even at full HP. Without the ability the heal only raises the healer's HP.
+liquidOoze10d :: Dex -> Property
+liquidOoze10d dex = property $ do
+  r <- reachedBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      amount <- forAll (Gen.int (Range.linear 1 400))
+      cause <- forAll (Gen.element [drainCause, Just (EffectKey EffVolatile (fromEnum CLeechSeed))])
+      ooze <- forAll Gen.bool
+      let healer = activeActor (other who) b0
+          holder = activeActor who b0
+          b1 = modifyMon holder (withAbility dex (if ooze then "liquidooze" else "noability")) (modifyMon healer (clean10d dex) b0) {bQueue = SV.empty}
+          ((res, b'), draws) = runTape [] (runStateT (battleHeal dex healer (Just holder) Nothing cause amount) b1)
+          h0 = monHp (monOf b1 healer)
+          h1 = monHp (monOf b' healer)
+      draws === []
+      monOf b' holder === monOf b1 holder
+      if ooze
+        then do
+          res === False
+          h0 - h1 === min amount h0
+        else assert (h1 >= h0)
+
+-- | Queenly Majesty (data/abilities.ts 3717) and Damp (811) stop the move at @TryMove@, after the PP and before the accuracy roll and every effect: the
+-- user's move on the holder (a move with priority above 0.1 for Queenly Majesty; Explosion, Self-Destruct, Misty Explosion and Mind Blown for Damp, whichever
+-- Pokemon holds Damp) changes the target not at all, leaves the user's HP alone (no recoil, no self-faint) and draws nothing.
+moveStoppers10d :: Dex -> Property
+moveStoppers10d dex = property $ do
+  r <- reachedBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      ability <- forAll (Gen.element ["queenlymajesty", "damp" :: T.Text])
+      damper <- forAll Gen.bool
+      let user = activeActor (other who) b0
+          target = activeActor who b0
+          holderIs = if ability == "damp" && damper then user else target
+          stopped mv = mvSupported mv && mrTarget (mvRule mv) == TargetFoe
+            && (if ability == "queenlymajesty" then mvPriority mv > 0 else mvId mv `elem` ["explosion", "selfdestruct", "mistyexplosion", "mindblown"])
+          eligible = [(i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), stopped mv]
+      if null eligible then success else do
+        (ix, mv) <- forAll (Gen.element eligible)
+        let prepared m = (clean10d dex m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}
+            b1 = modifyMon holderIs (withAbility dex ability) (modifyMon target (clean10d dex) (modifyMon user prepared b0)) {bQueue = SV.empty}
+            b2 = if holderIs == user then modifyMon user (\m -> (withAbility dex ability m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b1 else b1
+            (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b2) dex user 0) b2)
+        footnote (T.unpack (mvId mv) ++ " against " ++ T.unpack ability ++ ", draws " ++ show draws)
+        draws === []
+        monOf b' target === monOf b2 target
+        monHp (monOf b' user) === monHp (monOf b2 user)
+
+-- | Rock Head (data/abilities.ts 3907): `onDamage` with the effect recoil returns null, so a move with recoil costs its holder nothing.
+rockHead10d :: Dex -> Property
+rockHead10d dex = property $ do
+  r <- reachedBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      let user = activeActor (other who) b0
+          target = activeActor who b0
+          eligible = [(i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), mvSupported mv, mrRecoil (mvRule mv) /= Nothing, mrTarget (mvRule mv) == TargetFoe]
+      if null eligible then success else do
+        (ix, mv) <- forAll (Gen.element eligible)
+        seeds <- forAll (Gen.list (Range.singleton 40) (Gen.int (Range.linear 0 1000)))
+        let b1 = modifyMon target (clean10d dex) (modifyMon user (\m -> (withAbility dex "rockhead" (clean10d dex m)) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.empty}
+            (((), b'), _) = runTape seeds (runStateT (runMove (bFormat b1) dex user 0) b1)
+        footnote (T.unpack (mvId mv))
+        monHp (monOf b' user) === monHp (monOf b1 user)
+
+-- | Moody (data/abilities.ts 2702): at Residual one `sample` over the stats below +6 gives a +2 and a second over the stats above -6 other than that one gives a
+-- -1 (accuracy and evasion are never in them). So the draws are `random(k)` for the candidate lists that are not empty, the change has at most one raise and
+-- one drop on different stats, and the other stats and accuracy and evasion stay.
+moody10d :: Dex -> Property
+moody10d dex = property $ do
+  r <- reachedBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      vals <- forAll (Gen.list (Range.singleton 5) (Gen.frequency [(3, Gen.int (Range.linear (-6) 6)), (2, Gen.element [6, -6])]))
+      seeds <- forAll (Gen.list (Range.singleton 8) (Gen.int (Range.linear 0 1000)))
+      let holder = activeActor who b0
+          foe = activeActor (other who) b0
+          stats = [BAtk, BDef, BSpa, BSpd, BSpe]
+          bs0 = foldl (\bs (s, v) -> setBoostOf s v bs) (monBoosts (monOf b0 holder)) (zip stats vals)
+          quiet = b0 {bQueue = SV.empty, bField = noField}
+          b1 = modifyMon foe (clean10d dex) (modifyMon holder (\m -> (withAbility dex "moody" (clean10d dex m)) {monBoosts = bs0}) quiet)
+          (((), b'), draws) = runTape seeds (runStateT (fieldEvent dex EvResidual Nothing) b1)
+          after = monBoosts (monOf b' holder)
+          deltas = [(s, boostOf s after - boostOf s bs0) | s <- stats]
+          ups = length [() | s <- stats, boostOf s bs0 < 6]
+          downs = length [() | s <- stats, boostOf s bs0 > -6]
+          raised = [(s, d) | (s, d) <- deltas, d > 0]
+          lowered = [(s, d) | (s, d) <- deltas, d < 0]
+      footnote ("boosts " ++ show vals ++ ", draws " ++ show draws ++ ", deltas " ++ show deltas)
+      (\m -> (monHp m, monStatus m, monBoosts m, monItem m)) (monOf b' foe) === (\m -> (monHp m, monStatus m, monBoosts m, monItem m)) (monOf b1 foe)
+      -- the draws: one per list that is not empty, the second list one shorter when the first stat was also in it
+      assert (all ((== 0) . fst) draws)
+      case draws of
+        [] -> ups === 0 >> downs === 0
+        [(0, k1)] -> assert ((ups == 0 && k1 == downs) || (ups > 0 && k1 == ups && downs <= 1))
+        [(0, k1), (0, k2)] -> k1 === ups >> assert (k2 == downs || k2 == downs - 1)
+        _ -> footnote "more draws than the two samples" >> failure
+      assert (length raised <= 1 && length lowered <= 1)
+      assert (all (\(_, d) -> d <= 2) raised && all (\(_, d) -> d >= -1) lowered)
+      assert (all (\(s, _) -> s `notElem` map fst lowered) raised)
+      boostOf BAccuracy after === boostOf BAccuracy bs0
+      boostOf BEvasion after === boostOf BEvasion bs0
+
+-- | Pickup (data/abilities.ts 3263): a holder with no item picks the foe's @lastItem@ when the foe @usedItemThisTurn@: one `sample` over the one candidate
+-- (a draw of `random(1)`), the foe's lastItem is cleared and the holder holds the item. With an item of its own, or a foe that did not use one, nothing
+-- happens and nothing is drawn (the speed-tie draws of the Residual sort are `random(s, e)` with e >= 2, so a `(0, 1)` draw is the sample).
+pickup10d :: Dex -> Property
+pickup10d dex = property $ do
+  r <- reachedBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      let candidates = [i | n <- ["lifeorb", "rockyhelmet", "focussash", "scopelens", "mentalherb"], Just i <- [M.lookup n (dxItemIx dex)]]
+      lastIt <- forAll (Gen.element (noItem : candidates))
+      used <- forAll Gen.bool
+      holds <- forAll Gen.bool
+      let holder = activeActor who b0
+          foe = activeActor (other who) b0
+          quiet = b0 {bQueue = SV.empty, bField = noField}
+          withItem m = if holds then m {monItem = case candidates of (i : _) -> i; [] -> noItem} else m {monItem = noItem}
+          b1 = modifyMon foe (\m -> modTurn (\t -> t {mtLastItem = lastIt, mtUsedItemThisTurn = used}) (clean10d dex m))
+                 (modifyMon holder (\m -> withItem ((withAbility dex "pickup" (clean10d dex m)) {monItem = noItem})) quiet)
+          (((), b'), draws) = runTape [] (runStateT (fieldEvent dex EvResidual Nothing) b1)
+          picks = length [() | d <- draws, d == (0, 1)]
+          takes = not holds && used && lastIt /= noItem
+      footnote ("last item " ++ show lastIt ++ ", used " ++ show used ++ ", holds " ++ show holds ++ ", draws " ++ show draws)
+      picks === (if takes then 1 else 0)
+      if takes
+        then do
+          monItem (monOf b' holder) === lastIt
+          monLastItem (monOf b' foe) === noItem
+        else do
+          monItem (monOf b' holder) === monItem (monOf b1 holder)
+          monLastItem (monOf b' foe) === monLastItem (monOf b1 foe)
+
+-- | slice 10d. 'playouts' over 'genTeams10d': the invariants of 'checkBattle' and 'checkStep' at every state and step. It has no cover threshold: the generator gives the abilities
+-- most sets, and the properties above check what each one does.
+playouts10d :: Dex -> Property
+playouts10d dex = property $ do
+  (t1, t2) <- forAll (genTeams10d dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playChecked dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, _) -> case request b of
+      Finished _ -> success
+      Awaiting {} -> footnote "playout ended without a result" >> failure

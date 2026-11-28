@@ -431,6 +431,60 @@ abilityBodies ty wx name = case name of
   "battery" -> Just [(PAlly, EvBasePower, BNative NLogOnly)]
   "friendguard" -> Just [(PAny, EvModifyDamage, BNative NLogOnly)]
   "healer" -> Just [(POwn, EvResidual, BNative NLogOnly)]
+  -- slice 10d (data/abilities.ts). Status and volatile guards, on-hit reactions, absorbs and residual abilities.
+  -- aftermath (78): onDamagingHit (order 1); damp (811): onAnyTryMove and onAnyDamage
+  "aftermath" -> Just [(POwn, EvDamagingHit, BNative NAftermathDamagingHit)]
+  "damp" -> Just [(PAny, EvTryMove, BNative NDampTryMove), (PAny, EvDamage, BNative NDampDamage)]
+  -- aromaveil (234): onAllyTryAddVolatile; comatose (588): onStart logs, onSetStatus is false; corrosion (691) and earlybird (1126) have no
+  -- handler (pokemon.ts setStatus 1732 and conditions.ts slp 67-70 read them)
+  "aromaveil" -> Just [(PAlly, EvTryAddVolatile, BNative NAromaVeilTryAddVolatile)]
+  "comatose" -> Just [(POwn, EvStart, BNative NLogOnly), (POwn, EvSetStatus, BNative NComatoseSetStatus)]
+  "corrosion" -> Just []
+  "earlybird" -> Just []
+  -- cursedbody (784), effectspore (1161), electromorphosis (1188), poisonpoint (3345), rattled (3772), sandspit (3989): onDamagingHit;
+  -- poisontouch (3371): onSourceDamagingHit
+  "cursedbody" -> Just [(POwn, EvDamagingHit, BNative NCursedBodyDamagingHit)]
+  "effectspore" -> Just [(POwn, EvDamagingHit, BNative NEffectSporeDamagingHit)]
+  "electromorphosis" -> Just [(POwn, EvDamagingHit, BNative NElectromorphosisDamagingHit)]
+  "poisonpoint" -> Just [(POwn, EvDamagingHit, BNative NPoisonPointDamagingHit)]
+  "poisontouch" -> Just [(PSource, EvDamagingHit, BNative NPoisonTouchDamagingHit)]
+  "rattled" -> Just [(POwn, EvDamagingHit, BNative NRattledDamagingHit), (POwn, EvAfterBoost, BNative NRattledAfterBoost)]
+  "sandspit" -> Just [(POwn, EvDamagingHit, BNative NSandSpitDamagingHit)]
+  -- eartheater (1133), lightningrod (2344), motordrive (2736): onTryHit (lightningrod's onAnyRedirectTarget never runs in singles: 'Engine.Dex.effectFor')
+  "eartheater" -> Just [(POwn, EvTryHit, BNative NEarthEaterTryHit)]
+  "lightningrod" -> Just [(POwn, EvTryHit, BNative NLightningRodTryHit)]
+  "motordrive" -> Just [(POwn, EvTryHit, BNative NMotorDriveTryHit)]
+  -- hospitality (1875): onStart heals the adjacent allies, none in singles (the body logs only, and still enters the SwitchIn sort at priority -2)
+  "hospitality" -> Just [(POwn, EvStart, BNative NLogOnly)]
+  -- icebody (1956), raindish (3760): onWeather; icebody's onImmunity refuses hail
+  "icebody" -> Just [(POwn, EvWeather, BNative NIceBodyWeather), (POwn, EvImmunity, BNative NIceBodyImmunity)]
+  "raindish" -> Just [(POwn, EvWeather, BNative NRainDishWeather)]
+  -- immunity (2097), limber (2369), magmaarmor (2502): onUpdate cures the status, onSetStatus (or onImmunity) refuses it
+  "immunity" -> Just [(POwn, EvUpdate, BNative NImmunityUpdate), (POwn, EvSetStatus, BNative NImmunitySetStatus)]
+  "limber" -> Just [(POwn, EvUpdate, BNative NLimberUpdate), (POwn, EvSetStatus, BNative NLimberSetStatus)]
+  "magmaarmor" -> Just [(POwn, EvUpdate, BNative NMagmaArmorUpdate), (POwn, EvImmunity, BNative NMagmaArmorImmunity)]
+  -- oblivious (3009), owntempo (3145): onUpdate, onImmunity or onTryAddVolatile, onTryHit or onHit, and onTryBoost (Intimidate: Inner Focus's body)
+  "oblivious" ->
+    Just [ (POwn, EvUpdate, BNative NObliviousUpdate), (POwn, EvImmunity, BNative NObliviousImmunity), (POwn, EvTryHit, BNative NObliviousTryHit)
+         , (POwn, EvTryBoost, BNative NInnerFocusTryBoost) ]
+  "owntempo" ->
+    Just [ (POwn, EvUpdate, BNative NOwnTempoUpdate), (POwn, EvTryAddVolatile, BNative NOwnTempoTryAddVolatile), (POwn, EvHit, BNative NLogOnly)
+         , (POwn, EvTryBoost, BNative NInnerFocusTryBoost) ]
+  -- liquidooze (2403): onSourceTryHeal
+  "liquidooze" -> Just [(PSource, EvTryHeal, BNative NLiquidOozeTryHeal)]
+  -- moody (2702), pickup (3263): onResidual (order 28, subOrder 2)
+  "moody" -> Just [(POwn, EvResidual, BNative NMoodyResidual)]
+  "pickup" -> Just [(POwn, EvResidual, BNative NPickupResidual)]
+  -- opportunist (3042): Mirror Herb's shape on the ability's state ('NMirrorHerbFoeAfterBoost' and 'NMirrorHerbEnd' are its first and last handlers);
+  -- onAnyAfterMega never fires in Gen 9 and is dropped by 'Engine.Dex.effectFor'
+  "opportunist" ->
+    Just [ (PFoe, EvAfterBoost, BNative NMirrorHerbFoeAfterBoost), (PAny, EvSwitchIn, BNative NOpportunistTrigger)
+         , (PAny, EvAfterMove, BNative NOpportunistTrigger), (PAny, EvAfterTerastallization, BNative NOpportunistTrigger)
+         , (POwn, EvResidual, BNative NOpportunistTrigger), (POwn, EvEnd, BNative NMirrorHerbEnd) ]
+  -- queenlymajesty (3717): onFoeTryMove
+  "queenlymajesty" -> Just [(PFoe, EvTryMove, BNative NQueenlyMajestyTryMove)]
+  -- rockhead (3907): onDamage
+  "rockhead" -> Just [(POwn, EvDamage, BNative NRockHeadDamage)]
   _ -> Nothing
   where
     speed ws = do

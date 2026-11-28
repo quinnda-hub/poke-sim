@@ -691,7 +691,10 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
       -- ejectpack.onAnyAfterMega (items.ts 1739) runs `afterMega` events, which Gen 9 has none of (no Mega Evolution): no event point, no body
       -- slice 9i: mirrorherb.onAnyAfterMega (items.ts 4168) likewise
       names3 = if ident `elem` ["ejectpack", "mirrorherb"] && startAsSwitchIn then filter (/= "onAnyAfterMega") names2 else names2
-      names4 = names3
+      -- slice 10d. opportunist.onAnyAfterMega (abilities.ts 3060) likewise; lightningrod.onAnyRedirectTarget (abilities.ts 2353) runs from
+      -- `priorityEvent('RedirectTarget')` in @getMoveTargets@ (pokemon.ts 850-851), only when `activePerHalf > 1`: never in singles. No event point and no body.
+      names3b = if ident == "opportunist" && startAsSwitchIn then filter (/= "onAnyAfterMega") names3 else names3
+      names4 = if ident == "lightningrod" && startAsSwitchIn then filter (/= "onAnyRedirectTarget") names3b else names3b
       -- (slice 8d dropped berserk.onTryEatItem while no berry existed; slice 9h restored it: eatItem runs the event)
       names5 = names4
       names6 = names5

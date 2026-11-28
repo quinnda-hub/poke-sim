@@ -1844,6 +1844,79 @@ data NativeId
   -- ^ teatime @onHitField@: every Pokemon in play that holds a berry eats it.
   | NIncinerateHit
   -- ^ incinerate @onHit@: a berry (or gem) of the target is destroyed.
+  -- slice 10d
+  | NAftermathDamagingHit
+  -- ^ aftermath @onDamagingHit@ (order 1): a contact move that leaves the holder at 0 HP costs the attacker a quarter.
+  | NDampTryMove
+  -- ^ damp @onAnyTryMove@: Explosion, Mind Blown, Misty Explosion and Self-Destruct fail.
+  | NDampDamage
+  -- ^ damp @onAnyDamage@: Aftermath's damage is cancelled.
+  | NAromaVeilTryAddVolatile
+  -- ^ aromaveil @onAllyTryAddVolatile@: attract, disable, encore, healblock, taunt and torment are refused.
+  | NComatoseSetStatus
+  -- ^ comatose @onSetStatus@: every status is refused.
+  | NCursedBodyDamagingHit
+  -- ^ cursedbody @onDamagingHit@: a 3 in 10 draw adds @disable@ to the attacker.
+  | NEarthEaterTryHit
+  -- ^ eartheater @onTryHit@: a Ground move heals the holder a quarter.
+  | NEffectSporeDamagingHit
+  -- ^ effectspore @onDamagingHit@: a contact attacker that is not immune to powder gets sleep, paralysis or poison from one @random(100)@ draw.
+  | NElectromorphosisDamagingHit
+  -- ^ electromorphosis @onDamagingHit@ (order 1): the holder gets the @charge@ volatile.
+  | NIceBodyWeather
+  -- ^ icebody @onWeather@: hail and snowscape heal a sixteenth.
+  | NIceBodyImmunity
+  -- ^ icebody @onImmunity@: hail damage is refused.
+  | NImmunityUpdate
+  -- ^ immunity @onUpdate@: poison is cured.
+  | NImmunitySetStatus
+  -- ^ immunity @onSetStatus@: poison and bad poison are refused.
+  | NLimberUpdate
+  -- ^ limber @onUpdate@: paralysis is cured.
+  | NLimberSetStatus
+  -- ^ limber @onSetStatus@: paralysis is refused.
+  | NMagmaArmorUpdate
+  -- ^ magmaarmor @onUpdate@: freeze is cured.
+  | NMagmaArmorImmunity
+  -- ^ magmaarmor @onImmunity@: freeze is refused.
+  | NLightningRodTryHit
+  -- ^ lightningrod @onTryHit@: an Electric move gives the holder +1 Special Attack.
+  | NMotorDriveTryHit
+  -- ^ motordrive @onTryHit@: an Electric move gives the holder +1 Speed.
+  | NLiquidOozeTryHeal
+  -- ^ liquidooze @onSourceTryHeal@: a drain, Leech Seed or Strength Sap heal damages the healer instead.
+  | NMoodyResidual
+  -- ^ moody @onResidual@ (order 28, subOrder 2): two @sample@ draws, +2 and -1.
+  | NObliviousUpdate
+  -- ^ oblivious @onUpdate@: attract and taunt are removed.
+  | NObliviousImmunity
+  -- ^ oblivious @onImmunity@: attract is refused.
+  | NObliviousTryHit
+  -- ^ oblivious @onTryHit@: Attract, Captivate and Taunt fail.
+  | NOpportunistTrigger
+  -- ^ opportunist @onAnySwitchIn@, @onAnyAfterMove@, @onAnyAfterTerastallization@ and @onResidual@: the saved boosts are applied.
+  | NOwnTempoUpdate
+  -- ^ owntempo @onUpdate@: confusion is removed.
+  | NOwnTempoTryAddVolatile
+  -- ^ owntempo @onTryAddVolatile@: confusion is refused.
+  | NPickupResidual
+  -- ^ pickup @onResidual@ (order 28, subOrder 2): the foe's used item, one @sample@ draw.
+  | NPoisonPointDamagingHit
+  -- ^ poisonpoint @onDamagingHit@.
+  | NPoisonTouchDamagingHit
+  -- ^ poisontouch @onSourceDamagingHit@.
+  | NQueenlyMajestyTryMove
+  -- ^ queenlymajesty @onFoeTryMove@: a move with priority above 0.1 against the holder's side fails.
+  | NRainDishWeather
+  -- ^ raindish @onWeather@: rain heals a sixteenth.
+  | NRattledDamagingHit
+  -- ^ rattled @onDamagingHit@: Dark, Bug and Ghost moves give +1 Speed.
+  | NRattledAfterBoost
+  -- ^ rattled @onAfterBoost@: Intimidate's Attack drop gives +1 Speed.
+  | NRockHeadDamage
+  -- ^ rockhead @onDamage@: recoil is cancelled.
+  | NSandSpitDamagingHit
+  -- ^ sandspit @onDamagingHit@: the weather becomes a sandstorm.
   deriving (Eq, Show)
 
 -- | slice 10a. The parameters of the shared natives above.

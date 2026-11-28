@@ -1429,10 +1429,11 @@ hitLoop fmt dx user target mv = do
       -- draw after the sample, for a roll of 2 or 3 hits only.
       loaded <- gets (\b -> hasItemNamed dx b "loadeddice" (monOf b user))
       if n < 4 && loaded then (5 -) <$> roll 0 2 else pure (n :: Int)
-  -- LATENT, kept: the loop's `if (hit > 1 && pokemon.status === 'slp' && (!isSleepUsable || this.battle.gen === 4)) break;` (battle-actions.ts 954) is not here. It needs
-  -- the user to fall asleep between two hits of its own multi-hit move, and nothing accepted does that: Spore, Sleep Powder and Hypnosis are banned by Sleep Moves Clause,
-  -- Effect Spore is not on the whitelist, and Rest and Yawn are the user's own. A sleeper's multi-hit move is Sleep Talk's call, which is `isSleepUsable` and goes on.
-  (total, lastSub, firstFailed, lastDealt, hitCount) <- hits targetHits (1 :: Int) 0 False 0 mv
+  -- slice 10d. The loop's `if (hit > 1 && pokemon.status === 'slp' && (!isSleepUsable || this.battle.gen === 4)) break;` (battle-actions.ts 954): the user fell asleep between
+  -- two hits of its own multi-hit move (Effect Spore's draw on a contact hit). `isSleepUsable` is `move.sleepUsable || sourceEffect.sleepUsable`: a user that was asleep when
+  -- the move began can only be using a sleep-usable move or Sleep Talk's call, so that test is `asleep0`.
+  asleep0 <- gets (\b -> monStatus (monOf b user) == StatusSlp)
+  (total, lastSub, firstFailed, lastDealt, hitCount) <- hits asleep0 targetHits (1 :: Int) 0 False 0 mv
   -- slice 8c. `if (hit === 1) return damage.fill(false)` (battle-actions.ts 1037): a first hit whose damage event failed ends the move
   -- here, with no faint resolution, recoil or Update, and the move has failed (`moveResult` false)
   if firstFailed then pure False else afterHits dx user target mv total lastSub lastDealt hitCount >> pure True
@@ -1442,12 +1443,13 @@ hitLoop fmt dx user target mv = do
     -- (slice 7b: it also returns whether the last hit went to a Substitute: that hit's targetsCopy entry is null)
     -- (slice 8c: and whether the loop ended at its first hit because that hit's damage event failed)
     -- (slice 9 base: and the last hit's damage, @moveDamage[i]@ of the last @spreadMoveHit@, which @gotAttacked@ records)
-    hits n hit acc sub lastD m
+    hits asleep0 n hit acc sub lastD m
       | hit > n = pure (acc, sub, False, lastD, hit - 1)
       | otherwise = do
           b <- get
+          -- `if (hit > 1 && pokemon.status === 'slp' && !isSleepUsable) break;` (slice 10d), then
           -- `if (targets.every(target => !target?.hp)) break;`
-          if monHp (monOf b target) <= 0
+          if (hit > 1 && monStatus (monOf b user) == StatusSlp && not asleep0 && not (mrSleepUsable (mvRule m))) || monHp (monOf b target) <= 0
             then pure (acc, sub, False, lastD, hit - 1)
             else do
               -- slice 9f. `move.hit = hit` (battle-actions.ts 969), then the multiaccuracy roll of a hit after the first (977-994: Triple Axel,
@@ -1473,8 +1475,7 @@ hitLoop fmt dx user target mv = do
                   eachEvent dx EvUpdate -- eachEvent('Update') after each hit
                   -- `if (!pokemon.hp && targets.length === 1) break;`
                   userDown <- gets (\bb -> monHp (monOf bb user) <= 0)
-                  -- (slice 10b: `damage[i] = md === true || !md ? 0 : md`: a hit with no damage number, 'noDamageHit', counts 0)
-                  if userDown then pure (acc + max 0 dealt, onSub, False, dealt, hit) else hits n (hit + 1) (acc + max 0 dealt) onSub dealt m'
+                  if userDown then pure (acc + max 0 dealt, onSub, False, dealt, hit) else hits asleep0 n (hit + 1) (acc + max 0 dealt) onSub dealt m'
 
 -- | slice 9f. The accuracy roll of a hit after the first of a @multiaccuracy@ move (battle-actions.ts @hitStepMoveHitLoop@ 977-994: Triple Axel, Population
 -- Bomb): the accuracy is scaled by the user's accuracy stage and then the target's evasion stage, each from the table @[1, 4/3, 5/3, 2, 7/3, 8/3, 3]@ by
