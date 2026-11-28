@@ -180,7 +180,7 @@ buildSide fmt dx (Team team) = do
     -- slice 9 base
     , sSetItems = U.fromList (map ssItem team)
     -- slice 10 base
-    , sSetSpreads = SV.fromList [SetSpread (ssLevel t) (ssNature t) (ssEvs t) (ssIvs t) | t <- team]
+    , sSetSpreads = SV.fromList [SetSpread (ssLevel t) (ssNature t) (ssEvs t) (ssIvs t) (ssSpecies t) | t <- team]
     , sFaintedThisTurn = -1
     , sFaintedLastTurn = -1
     -- slice 9e
@@ -199,7 +199,7 @@ buildMon fmt dx s = do
       FixedGenderless -> pure GenderNone
       GenderFree -> (\r -> if r == 0 then GenderM else GenderF) <$> roll 0 2
   let level = ssLevel s
-      (hpS, stats) = spreadStats fmt dx (SetSpread level (ssNature s) (ssEvs s) (ssIvs s)) sp
+      (hpS, stats) = spreadStats fmt dx (SetSpread level (ssNature s) (ssEvs s) (ssIvs s) (ssSpecies s)) sp
       -- pokemon.ts setSpecies: `if (this.species.maxHP) stats.hp = this.species.maxHP`
       maxHp = if spMaxHp sp /= 0 then spMaxHp sp else hpS
       slot m =
@@ -247,5 +247,10 @@ buildMon fmt dx s = do
     , monBaseStoredStats = stats
     , monLastMoveUsed = -1
     , monAddedType = -1
+    -- slice 10i: pokemon.ts 279-284, 499-503, 1478
+    , monBondTriggered = False
+    , monSyrupTriggered = False
+    , monSwordBoost = False
+    , monFormeRegression = False
     , monTurn = freshTurn
     }

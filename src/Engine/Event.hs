@@ -748,8 +748,7 @@ pendingCondIds =
   -- slice 10f: written (the volatiles of 'nativeBody')
   -- slice 10g: none left (the bodies of its volatiles are in 'nativeBody')
   -- slice 10h: written (the bodies of both are 'nativeBody' entries; their @onCopy@ is filtered by name)
-  -- slice 10i
-  , CTruant
+  -- slice 10i: none (Truant's volatile is bare and its bodies are written)
   -- slice 10k
   , CRagePowder, CShadowForce, CSkyAttack
   -- slice 10x
@@ -1327,8 +1326,9 @@ data NativeId
   -- ^ berserk @onDamage@: records in the ability state whether the damage came from a single-hit move ('esA' is @checkedBerserk@).
   | NBerserkAfterMoveSecondary
   -- ^ berserk @onAfterMoveSecondary@: +1 Special Attack when a move took the holder across half HP.
-  | NMoxieAfterFaint
-  -- ^ moxie @onSourceAfterFaint@: +1 Attack per faint, when a move caused it.
+  | NAfterFaintBoost !BoostStat !(Maybe T.Text)
+  -- ^ @onSourceAfterFaint@ of moxie (Attack), chillingneigh (Attack), grimneigh (Special Attack) and the two As Ones (the same stat, with the neighing ability as the effect, the
+  -- 'Just' name): +length of the stat per faint, when a move caused it. (slice 10i: moxie's body, parametrized by the stat and an effect override.)
   | NShieldDustModifySecondaries
   -- ^ shielddust @onModifySecondaries@: only the secondaries with a @self@ effect remain.
   -- slice 8e
@@ -2209,6 +2209,93 @@ data NativeId
   -- ^ trace @onUpdate@: the holder copies the ability of one of the adjacent foes (a @sample@ draw).
   | NLingeringAromaDamagingHit
   -- ^ lingeringaroma @onDamagingHit@: a contact attacker takes the ability.
+  -- slice 10i
+  | NFrzStart
+  -- ^ frz @onStart@ (data/conditions.ts 85-98): the log, then Shaymin-Sky's permanent forme change to Shaymin.
+  | NCompetitiveAfterEachBoost
+  -- ^ competitive @onAfterEachBoost@: a stat lowered by another Pokemon gives +2 Special Attack (Defiant's shape).
+  | NSteadfastFlinch
+  -- ^ steadfast @onFlinch@: +1 Speed.
+  | NDownloadStart
+  -- ^ download @onStart@: +1 Special Attack or Attack by the foe's boosted, unmodified Defense and Special Defense.
+  | NIntrepidSwordStart
+  -- ^ intrepidsword @onStart@: +1 Attack once per battle ('Engine.State.monSwordBoost').
+  | NSupersweetSyrupStart
+  -- ^ supersweetsyrup @onStart@: once per battle ('monSyrupTriggered'), -1 evasion on the foe.
+  | NBattleBondAfterFaint
+  -- ^ battlebond @onSourceAfterFaint@: once per battle ('monBondTriggered'), +1 Attack, Special Attack and Speed for a Greninja-Bond.
+  | NBattleBondModifyMove
+  -- ^ battlebond @onModifyMove@ (priority -1): Water Shuriken's three hits for a Greninja-Ash, which no legal battle holds.
+  | NAngerPointHit
+  -- ^ angerpoint @onHit@: a critical hit sets Attack to +6.
+  | NSoulHeartFaint
+  -- ^ soulheart @onAnyFaint@ (priority 1): +1 Special Attack on the holder.
+  | NAsOneStart
+  -- ^ asone* @onStart@ (priority 1): the Unnerve half; the state's @unnerved@ is 'esA'.
+  | NAsOneEnd
+  -- ^ asone* @onEnd@: @unnerved = false@.
+  | NAsOneFoeTryEatItem
+  -- ^ asone* @onFoeTryEatItem@: `!this.effectState.unnerved`.
+  | NForewarnStart
+  -- ^ forewarn @onStart@: the foes' strongest moves, and a @sample@ of them (one draw).
+  | NFlowerVeilTryBoost
+  -- ^ flowerveil @onAllyTryBoost@: a Grass-type target keeps its stat drops from others off.
+  | NFlowerVeilSetStatus
+  -- ^ flowerveil @onAllySetStatus@: a Grass-type target is not statused by another Pokemon.
+  | NFlowerVeilTryAddVolatile
+  -- ^ flowerveil @onAllyTryAddVolatile@: a Grass-type target does not get Yawn.
+  | NShedSkinResidual
+  -- ^ shedskin @onResidual@ (order 5, subOrder 3): a status is cured on a 33 in 100 draw.
+  | NSlowStartStart
+  -- ^ slowstart @onStart@: @counter = 5@ ('esA').
+  | NSlowStartResidual
+  -- ^ slowstart @onResidual@ (order 28, subOrder 2): the counter counts down once the Pokemon has been active a turn.
+  | NSlowStartModify
+  -- ^ slowstart @onModifyAtk@ (priority 5) and @onModifySpe@: halved while the counter runs.
+  | NTruantStart
+  -- ^ truant @onStart@: the @truant@ volatile is removed, and added for a Pokemon that has been active and has moved (or will not move).
+  | NTruantBeforeMove
+  -- ^ truant @onBeforeMove@ (priority 9): with the volatile the move is lost, else the volatile is added.
+  | NStickyHoldTakeItem
+  -- ^ stickyhold @onTakeItem@: another Pokemon (or Knock Off) cannot take the item.
+  | NGulpMissileTryPrimaryHit
+  -- ^ gulpmissile @onSourceTryPrimaryHit@: Surf from a Cramorant changes it to Gulping or Gorging.
+  | NGulpMissileDamagingHit
+  -- ^ gulpmissile @onDamagingHit@: a Gulping or Gorging holder spits at the attacker and goes back to Cramorant.
+  | NHungerSwitchResidual
+  -- ^ hungerswitch @onResidual@ (order 29): Morpeko and Morpeko-Hangry trade places, not permanently.
+  | NShieldsDownStart
+  -- ^ shieldsdown @onStart@ (priority -1): the Minior forme by the HP.
+  | NShieldsDownResidual
+  -- ^ shieldsdown @onResidual@ (order 29).
+  | NShieldsDownSetStatus
+  -- ^ shieldsdown @onSetStatus@: a Meteor Minior takes no status.
+  | NShieldsDownTryAddVolatile
+  -- ^ shieldsdown @onTryAddVolatile@: a Meteor Minior takes no Yawn.
+  | NIceFaceStart
+  -- ^ iceface @onStart@ (priority -2): snow restores the face.
+  | NIceFaceDamage
+  -- ^ iceface @onDamage@ (priority 1): a Physical move breaks the face and does no damage.
+  | NIceFaceCriticalHit
+  -- ^ iceface @onCriticalHit@: no critical hit against the face. Read by the hit, as Disguise's is.
+  | NIceFaceEffectiveness
+  -- ^ iceface @onEffectiveness@: read by 'Engine.Damage.hitTypeMod', not run as an event.
+  | NIceFaceUpdate
+  -- ^ iceface @onUpdate@: a broken face becomes Eiscue-Noice.
+  | NIceFaceWeatherChange
+  -- ^ iceface @onWeatherChange@: snow restores the face.
+  | NTeraShiftSwitchIn
+  -- ^ terashift @onSwitchIn@ (priority 2): Terapagos becomes Terapagos-Terastal.
+  | NTeraformZeroAfterTerastallization
+  -- ^ teraformzero @onAfterTerastallization@: a Terapagos-Stellar clears the weather and the terrain.
+  | NZeroToHeroSwitchOut
+  -- ^ zerotohero @onSwitchOut@: Palafin becomes Palafin-Hero for good.
+  | NAuraWheelTry
+  -- ^ aurawheel @onTry@: only a Morpeko may use it.
+  | NAuraWheelType
+  -- ^ aurawheel @onModifyType@: Dark for Morpeko-Hangry, else Electric.
+  | NRelicSongAfterMoveSecondarySelf
+  -- ^ relicsong @onAfterMoveSecondarySelf@: a Meloetta changes forme, not permanently.
   deriving (Eq, Show)
 
 -- | slice 10a. The parameters of the shared natives above.
@@ -2268,7 +2355,7 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CTox, EvStart) -> Just NToxStart
   (CTox, EvSwitchIn) -> Just NToxSwitchIn
   (CTox, EvResidual) -> Just NToxResidual
-  (CFrz, EvStart) -> Just NLogOnly
+  (CFrz, EvStart) -> Just NFrzStart -- slice 10i: the log, then Shaymin-Sky's forme change (data/conditions.ts 85-98)
   (CFrz, EvBeforeMove) -> Just NFrzBeforeMove
   (CFrz, EvModifyMove) -> Just NFrzModifyMove
   (CFrz, EvAfterMoveSecondary) -> Just NFrzAfterMoveSecondary

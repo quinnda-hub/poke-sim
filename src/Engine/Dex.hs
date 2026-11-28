@@ -175,6 +175,10 @@ data MoveData = MoveData
   , mvTotalDamage :: !Int
   -- ^ @move.totalDamage@ (battle-actions.ts 1015-1017) once the hit loop has run: the sum of the hits' damage. 'Engine.Turn.useMoveHit' sets it on the copy it hands to
   -- @AfterMoveSecondarySelf@ (Shell Bell). 0 in the dex.
+  -- slice 10i
+  , mvHitCrit :: !Bool
+  -- ^ @target.getMoveHitData(move).crit@ of the hit in progress (battle-actions.ts 1696-1706): 'Engine.Turn.getDamage' stores it, as 'mvHitTypeMod', for the readers after the damage
+  -- (Anger Point's @onHit@). False in the dex. Set only on the copy in use.
   --
   -- A 'MoveData' is also the move in use (Showdown's @ActiveMove@, a copy made when the move is used): the handlers
   -- that Showdown lets change the move return a changed copy, and every later step of the use reads the copy. It is never
@@ -855,11 +859,10 @@ speciesOf itemOk tix v = do
       supported =
         ident == "shedinja"
           || (num > 0 && not (truthyField "isNonstandard" v) && not (truthyField "battleOnly" v) && itemsOk
-               -- Shaymin-Sky: its freeze (conditions.ts 92-94, @frz@ @onStart@) is a permanent forme change to Shaymin that recomputes
-               -- the stats from the set's EVs, IVs and nature (pokemon.ts 1409-1445, @setSpecies@), which the state does not hold
-               -- (a Mon keeps its computed stats only). LATENT, kept: accepted when 'Engine.Team' keeps the spread (Shaymin-Sky is in no pool: its freeze is a permanent forme change).
+               -- (slice 10i: Shaymin-Sky is accepted. Its freeze (conditions.ts 92-94, @frz@ @onStart@) is a permanent forme change to Shaymin that recomputes the stats from
+               -- the set's spread: 'Engine.Dispatch.formeChange'. LATENT(10e): its own ability, Serene Grace, is 10e's.)
                -- (slice 10b: the @arceus@ species condition's @onType@, conditions.ts 856-870, is 'Engine.Damage.monTypesPreTera'; Multitype is accepted.)
-               && ident /= "shayminsky")
+               )
   baseSp <- case v of
     Object o | Just (String b) <- KM.lookup "baseSpecies" o -> Right b
     _ -> Right ""
@@ -943,7 +946,9 @@ moveOf tix condLookup conds v = do
     -- slice 10 base
     [] (-1) (-1) (-1) (-1) False
     -- slice 10e
-    0)
+    0
+    -- slice 10i
+    False)
 
 natureOf :: Value -> Either String NatureData
 natureOf v = do

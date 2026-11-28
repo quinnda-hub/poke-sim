@@ -123,7 +123,9 @@ main = do
             -- slice 10g
             , ("random playouts over the trap teams", trapPlayouts dex)
             -- slice 10h
-            , ("random playouts over the rewrite teams", rewritePlayouts dex) ] ]
+            , ("random playouts over the rewrite teams", rewritePlayouts dex)
+            -- slice 10i
+            , ("random playouts over the teams of slice 10i", tenIPlayouts dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $ sel $
@@ -152,6 +154,9 @@ main = do
         -- slice 9a
         , ("random playouts over teams heavy in the formes (Mimikyu with Disguise, Ogerpon with its masks, Arceus with its plates, Hoopa, Latios, Pikachu) and the item and protection moves that meet them keep the invariants, the forme changes and the untakeable masks and plates included",
             stat (formePlayouts dex))
+        -- slice 10i
+        , ("random playouts over teams heavy in the formes and boost abilities of slice 10i (Shields Down, Zero to Hero, Tera Shift and Tera Shell, Ice Face, Hunger Switch, Gulp Missile, Relic Song, Battle Bond, Intrepid Sword, Supersweet Syrup, As One, Chilling and Grim Neigh, Truant, Slow Start, Stall and the rest) keep the invariants: the species, stats and maximum HP of every forme, the once-only flags and the abilities' states",
+            stat (tenIPlayouts dex))
         , ("Disguise: a Move's damage to an intact Mimikyu deals nothing and sets busted, any other damage and any other holder is unchanged; the Update that follows busts it into its Busted forme for exactly an eighth of its HP, once",
             stat (disguiseDamage dex))
         , ("the species gate: a battle-only forme is not a team member, nor one whose required item is unsupported nor Shaymin-Sky, and every other forme is",
@@ -1152,7 +1157,8 @@ selfCostMoves dex = property $ do
           -- (a Mirror Herb holder copies the stage a foe raises as it switches in, Dauntless Shield's Defense or Intrepid Sword's Attack: items.ts mirrorherb `onFoeAfterBoost`)
           quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
       case (costChoices, switches) of
-        ((c, mid) : _, sw : _) | monStatus m == StatusNone, not (hardLocked m), not residualItem, not residualVolatile, not triggerBerry, not slotPending, not mayBeStopped, abilityId dex (monAbility m) /= "speedboost", abilityId dex (monAbility m) /= "moody" {- slice 10d: Moody moves two stages at the Residual, abilities.ts 2702-2727 -}, not foeDisturbs -> do
+        -- (slice 10i: a Truant holder with the volatile loses the move at BeforeMove: abilities.ts 5193-5202)
+        ((c, mid) : _, sw : _) | monStatus m == StatusNone, not (hardLocked m), not residualItem, not residualVolatile, not triggerBerry, not slotPending, not mayBeStopped, abilityId dex (monAbility m) /= "speedboost", abilityId dex (monAbility m) /= "moody" {- slice 10d: Moody moves two stages at the Residual, abilities.ts 2702-2727 -}, not foeDisturbs, not (hasVolatileOf CTruant m) -> do
           let cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
           b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
           let m' = monOf b' (activeActor p b')
@@ -1470,7 +1476,8 @@ substituteCost dex = property $ do
           -- a confused or infatuated holder may be stopped before the move (conditions.ts 179-196; moves.ts 706)
           mayBeStopped = any (\(Volatile i _) -> i `elem` map fromEnum [CConfusion, CAttract]) (SV.toList (monVolatiles m))
       case (subChoices, switches) of
-        (c : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, not triggersBerry, not slotPending, not (hardLocked m), not mayBeStopped -> do
+        -- (slice 10i: a Truant holder that carries the volatile loses its move at BeforeMove, so no Substitute is made: abilities.ts 5193-5202)
+        (c : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, not triggersBerry, not slotPending, not (hardLocked m), not mayBeStopped, not (hasVolatileOf CTruant m) -> do
           let cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
           b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
           let m' = monOf b' (activeActor p b')
@@ -1588,8 +1595,9 @@ sliceTenRules dex movesJson = withTests 1 $ property $ do
       mvIgnoreAbility m === mrIgnoreAbility r
       footnote (name ++ ": a rule no phase runs is not accepted")
       -- (slice 10f: the clause for `ohko: true` is gone: Fissure, Guillotine and Horn Drill are accepted, with their traces. Sheer Cold's `ohko: 'Ice'` too: the OHKO path is 10f's)
+      -- (slice 10i: a secondary's sleep is executable: Relic Song, the one legal move with it)
       let gated = mrIgnoreAbility r || mrTarget r == TargetNone
-            || EStatus Slp `elem` mrOnHit r || any (elem (EStatus Slp) . secTarget) (mrSecondaries r)
+            || EStatus Slp `elem` mrOnHit r
       assert (not (mvSupported m && gated))
     _ -> success) entries
 
@@ -1914,7 +1922,8 @@ moveEventsOnlyOfMoves dex = withTests 1 $ property $ do
     -- (slice 9a: Disguise's @onEffectiveness@ is the one other listener: 'Engine.Damage.hitTypeMod' reads it, so the fast path is sound)
     -- (slice 10b: Iron Ball's @onEffectiveness@ (items.ts 3062-3075, the holder's, for a Ground move) is read there too)
     -- (slice 10g: so is Tar Shot's volatile, data/moves.ts 18964: 'Engine.Damage.moveTypeMod' reads the volatile of the target (typeMod + 1 for a Fire move against its first type))
-    assert (null [() | (_, e, spec) <- cnHandlers c, e `elem` moveOnly, Just _ <- [hsBody spec], not (what == "ability" && cnId c == "disguise" && e == EvEffectiveness), not (what == "item" && cnId c == "ironball" && e == EvEffectiveness)
+    -- (slice 10i: and Ice Face's onEffectiveness (abilities.ts 1993-2003), which 'Engine.Damage.hitTypeMod' reads the same way as Disguise's)
+    assert (null [() | (_, e, spec) <- cnHandlers c, e `elem` moveOnly, Just _ <- [hsBody spec], not (what == "ability" && cnId c `elem` ["disguise", "iceface"] && e == EvEffectiveness), not (what == "item" && cnId c == "ironball" && e == EvEffectiveness)
                      , not (what == "condition" && cnId c == "tarshot" && e == EvEffectiveness)])) (V.toList table)) tables
 
 -- | @LockMove@ (slice 9 base): 'getLockedMove' and 'hardLocked' skip the event for a Pokemon that holds none of 'lockVolatiles', which is exact only
@@ -2243,10 +2252,15 @@ itemMoves dex = property $ do
       -- (slice 10b: the crystals, the globe, the core and the Rusted Sword and Shield refuse the same way for their own species: items.ts adamantcrystal 75, lustrousglobe 3614,
       -- griseouscore 2672, rustedsword 5427 and rustedshield `source?.baseSpecies.num === N || pokemon.baseSpecies.num === N`; the table is "Playout".'boundItems10b')
       boundTo bb a = if itemOf bb a == noItem then Nothing else lookup (itemId dex (itemOf bb a)) boundItems10b
+      -- (slice 10i: a Sticky Hold holder with HP and no Sticky Barb refuses `takeItem` from another Pokemon, and Knock Off's: abilities.ts 4623-4636 stickyhold.onTakeItem, `source !== pokemon
+      -- || this.activeMove.id === 'knockoff'`. It is the holder's ability, which `takeItem` asks as the event's target, so it does not answer the swapped `singleEvent`s of Trick, whose
+      -- handler is the item's own)
+      stickyHolds bb x = hasAbility dex bb x "stickyhold" && monHp (monOf bb x) > 0 && itemOf bb x /= noItem && itemId dex (itemOf bb x) /= "stickybarb"
       refusesTake bb owner evTarget evSource = (isPlate bb owner && (baseSp bb evTarget == "Arceus" || baseSp bb evSource == "Arceus")) || (isMask bb owner && baseSp bb evTarget == "Ogerpon")
         || maybe False (\sp -> baseSp bb evTarget == sp || baseSp bb evSource == sp) (boundTo bb owner)
+        || (evTarget == owner && evSource /= owner && stickyHolds bb owner)
       -- Knock Off calls `target.takeItem()` with no source, which then is the holder itself (pokemon.ts 1873-1874)
-      koGuard = refusesTake b target target target
+      koGuard = refusesTake b target target target || stickyHolds b target
       -- (each item is checked twice: first `target.takeItem(source)` and `source.takeItem()`, the holder as the event's target, then the swapped pair of `singleEvent`s)
       trickGuard bb = or [refusesTake bb target target user, refusesTake bb target user target, refusesTake bb user user user, refusesTake bb user target user]
       -- (slice 9 base: an item taken or set also sets `pendingStaleness`)
@@ -2264,7 +2278,8 @@ itemMoves dex = property $ do
       case moveNamed "knockoff" of
         Nothing -> footnote "knockoff is not in the dex" >> failure
         Just mv -> do
-          let (((), b'), draws) = runCounter (runStateT (moveAfterHit dex user target mv) b)
+          let koB = b {bActiveMove = Just (MoveInUse user False (M.findWithDefault (-1) "knockoff" (dxMoveIx dex)) False)}
+              (((), b'), draws) = runCounter (runStateT (moveAfterHit dex user target mv) koB)
           draws === 0
           monOf b' user === monOf b user
           assert ((present b' \\ present b) == [])
@@ -3068,7 +3083,8 @@ eatPath dex = property $ do
       b = modifyMon (activeActor (other who) b0) (withAbility dex "noability") (modifyMon a (modTurn (\t -> t {mtPendingStaleness = pending, mtStaleness = stale}) . prepare) b0)
       m = monOf b a
       ok0 = awaiting b0 && monActive m && not (monFainted m) && monHp m > 0
-      refused = not force && berry == "sitrusberry" && ab == "berserk" && berserkFlag == 0 && hasAbility dex b a "berserk"
+      -- (slice 10i: a foe with As One refuses every berry, `onFoeTryEatItem`: abilities.ts 249-272)
+      refused = not force && ((berry == "sitrusberry" && ab == "berserk" && berserkFlag == 0 && hasAbility dex b a "berserk") || unnervedBy dex b who)
       ((ate, b'), draws) = runCounter (runStateT (eatItem dex a force (Just a) Nothing) b)
       m' = monOf b' a
       restorative = berry == "sitrusberry"
@@ -3152,7 +3168,8 @@ recycleAndBugBite dex = property $ do
         (((_, bB), dB)) = runCounter (runStateT (moveOwnHit dex user target bite) b)
         tm = monOf b target
         berries = [ixOf i | i <- filter (/= "quickclaw") (berryItems dex)]
-        takes = monItem tm `elem` berries
+        -- (slice 10i: Sticky Hold refuses the taking, `onTakeItem` with a source other than the holder: abilities.ts 4623-4636)
+        takes = monItem tm `elem` berries && not (hasAbility dex b target "stickyhold")
     dB === 0
     if takes
       then do
@@ -3552,6 +3569,33 @@ formePlayouts dex = property $ do
         Finished _ -> success
         Awaiting {} -> footnote "playout ended without a result" >> failure
 
+-- slice 10i
+
+-- | 'playouts' over 'genTenITeams': every state and step is checked as in 'pivotPlayouts', with the state invariants of slice 10i in 'checkBattle' (the formes of the slice are a
+-- species and base species the abilities and moves give, the stats and the maximum HP follow the species, the once-only flags and Tera Shell's and Ice Face's states have their
+-- owners, the @truant@ volatile its own) and the covers keep the generator reaching each forme change and boost.
+tenIPlayouts :: Dex -> Property
+tenIPlayouts dex = property $ do
+  (t1, t2) <- forAll (genTenITeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playTenI dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      cover 9 "a Minior changed forme" (tsMeteor seen > 0)
+      cover 1.5 "a Palafin became Palafin-Hero" (tsHero seen > 0)
+      cover 2.5 "a Terapagos became Terastal or Stellar" (tsTera seen > 0)
+      cover 0.7 "Tera Shell resisted a hit" (tsShell seen > 0)
+      cover 2 "an Ice Face broke or came back" (tsFace seen > 0)
+      cover 1.5 "a Morpeko changed forme" (tsHunger seen > 0)
+      cover 2.5 "a Gulp Missile forme came or went" (tsGulp seen > 0)
+      cover 2.5 "a Meloetta changed forme" (tsRelic seen > 0)
+      cover 6 "a once-only flag (Battle Bond, Supersweet Syrup, Intrepid Sword) was set" (tsFlags seen > 0)
+      cover 1.5 "a Truant holder gained the volatile" (tsTruant seen > 0)
+      cover 5 "a holder of a boost ability gained stages" (tsBoost seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
 -- slice 9e
 
 -- | 'playouts' over 'genSlotTeams': every state and step is checked as in 'pivotPlayouts', the slot-condition invariants of 'checkBattle' and
@@ -3631,8 +3675,12 @@ disguiseDamage dex = property $ do
       cover 6 "an intact Mimikyu met another damage" (intact && not isMove)
       cover 5 "another species held Disguise" (not intact)
 
+-- | slice 10i. Whether the Pokemon holds the volatile.
+hasVolatileOf :: CondId -> Mon -> Bool
+hasVolatileOf c m = any (\(Volatile i _) -> i == fromEnum c) (SV.toList (monVolatiles m))
+
 -- | The species gate ('Engine.Dex.speciesOf') against Showdown's species data, for the formes slice 9a lets in: a species with a @battleOnly@ base
--- is not a team member, nor is one whose required item (@requiredItem@, or none of @requiredItems@) is not a supported item, nor Shaymin-Sky;
+-- is not a team member, nor is one whose required item (@requiredItem@, or none of @requiredItems@) is not a supported item (slice 10i: Shaymin-Sky is a team member);
 -- every other species with @num > 0@ that is not nonstandard is, whatever its @forme@ (Rotom-Wash, Landorus-Therian, Hoopa-Unbound, ...).
 speciesGate :: Dex -> Value -> Property
 speciesGate dex speciesJson = withTests 1 $ property $ do
@@ -3650,7 +3698,7 @@ speciesGate dex speciesJson = withTests 1 $ property $ do
   mapM_ (\(k, v) -> do
     footnote ("species " ++ T.unpack k)
     if k == "shedinja" then assert (k `Set.member` supported)
-    else if candidate v && itemsOk v && k /= "shayminsky" then assert (k `Set.member` supported)
+    else if candidate v && itemsOk v then assert (k `Set.member` supported)
     else assert (not (k `Set.member` supported))) entries
   -- the formes the whitelist names are team members
   mapM_ (\k -> assert (k `Set.member` supported))
