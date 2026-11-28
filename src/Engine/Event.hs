@@ -16,6 +16,7 @@ module Engine.Event
   , CondId (..)
   , condName
   , condByName
+  , moveVolatile -- slice 9c
   , pendingCondIds
   , lockVolatiles
   , EffectKind (..)
@@ -234,6 +235,16 @@ data EventId
   -- ^ Not an event: a move's @secondary.onHit@ (the export lists it as @secondary.onHit@), which @runMoveEffects@ calls as @singleEvent('Hit', secondary,
   -- {}, target, source, move)@ when the secondary's chance passes (battle-actions.ts 1338). The engine keeps it as the handler @(POwn, EvSecondaryHit)@, as it does
   -- @durationCallback@; 'Engine.Dispatch.moveSecondaryHit' runs it. Alluring Voice; 9c's Throat Chop and 9g's Burning Jealousy have one too.
+  -- slice 9c
+  | EvSetAbility
+  -- ^ @runEvent('SetAbility', pokemon, source, effect, ability)@ in @setAbility@ (pokemon.ts 1942) and, twice, in @skillSwap@ (battle.ts 1334-1336): the relay value is
+  -- the ability the Pokemon would get ('RText' id). A falsy result stops the change. No supported effect listens (Ability Shield is not on the
+  -- whitelist), but the event point keeps its (draw-free, with fewer than two handlers) sort.
+  | EvFaint
+  -- ^ @runEvent('Faint', pokemon, faintData.source, faintData.effect)@ in @resolveFaints@ (battle.ts 2599, gen >= 5), after the faint is counted and before the
+  -- ability and item @End@ events and @clearVolatile@: Destiny Bond's @onFaint@. The event's source and effect are those of the faint queue's entry.
+  | EvMoveAborted
+  -- ^ @runEvent('MoveAborted', pokemon, target, move)@ in @runMove@ (battle-actions.ts 307), when @BeforeMove@ stopped the move: Destiny Bond's @onMoveAborted@.
   deriving (Eq, Show, Enum, Bounded)
 
 -- | How @runEvent@ orders the handlers of an event (battle.ts 797-803).
@@ -361,6 +372,10 @@ eventName e = case e of
   EvModifyCritRatio -> "ModifyCritRatio"
   -- slice 9b
   EvSecondaryHit -> "SecondaryHit"
+  -- slice 9c
+  EvSetAbility -> "SetAbility"
+  EvFaint -> "Faint"
+  EvMoveAborted -> "MoveAborted"
 
 -- | Which Pokemon a handler reacts to: the holder (@onX@), its allies (@onAllyX@), its foes (@onFoeX@), the
 -- source of the event (@onSourceX@) or anyone (@onAnyX@).
@@ -493,11 +508,9 @@ lockVolatiles = [CLockedMove, CTwoTurnMove, CMustRecharge]
 -- @solarblade@ volatiles: @dex.conditions.get@ gives @{exists: false}@) is supported at once and stays here only until its phase says so.
 pendingCondIds :: [CondId]
 pendingCondIds =
-  -- 9b: none (confusion, attract and slp have their bodies)
-  -- 9c
-  [ CHealBlock, CLeechSeed, CSaltCure, CCurse, CDestinyBond, CThroatChop, CSmackDown, CMagnetRise, CFocusEnergy, CStockpile, CPartiallyTrapped
+  -- 9b and 9c: none (every 9b and 9c condition has its body)
   -- 9d
-  , CLockedMove, CMustRecharge, CTwoTurnMove, CMeteorBeam, CSolarBeam, CSolarBlade, CPhantomForce
+  [ CLockedMove, CMustRecharge, CTwoTurnMove, CMeteorBeam, CSolarBeam, CSolarBlade, CPhantomForce
   -- 9f
   , CCounter, CMirrorCoat
   ]
@@ -507,6 +520,17 @@ condByName :: T.Text -> Maybe CondId
 condByName n = case [c | c <- [minBound .. maxBound], condName c == n] of
   (c : _) -> Just c
   [] -> Nothing
+
+-- | slice 9c. The volatile a move adds by its own @volatileStatus@ (@EOwnVolatile@): the condition named for the move, except for the moves
+-- whose @volatileStatus@ has another name (the binding moves add @partiallytrapped@, Psychic Noise's secondary adds @healblock@).
+moveVolatile :: T.Text -> Maybe CondId
+moveVolatile moveId = case moveId of
+  "infestation" -> Just CPartiallyTrapped
+  "whirlpool" -> Just CPartiallyTrapped
+  "firespin" -> Just CPartiallyTrapped
+  "magmastorm" -> Just CPartiallyTrapped
+  "psychicnoise" -> Just CHealBlock
+  _ -> condByName moveId
 
 -- | What kind of effect holds a handler. Showdown's other kinds (slot conditions, the move itself) join when their
 -- holders exist in the state. A move is one for @onEffect@ events.
@@ -1103,6 +1127,91 @@ data NativeId
   -- ^ cutecharm @onDamagingHit@ (data/abilities.ts 799-805): a contact hit attracts its user on a 3 in 10 draw.
   | NPoisonPuppeteerAfterSetStatus
   -- ^ poisonpuppeteer @onAnyAfterSetStatus@ (3359-3365): a Pecharunt's move that poisons confuses the target.
+  -- slice 9c
+  | NLeechSeedStart
+  -- ^ leechseed @condition.onStart@: the volatile's @sourceSlot@ (the source's side) is the state's 'esA'. Showdown's @addVolatile@ writes it before @Start@.
+  | NLeechSeedResidual
+  -- ^ leechseed @condition.onResidual@ (order 8): damage of an eighth to the holder and a heal of that damage to whoever is active in the source's slot.
+  | NLeechSeedTryImmunity
+  -- ^ leechseed @onTryImmunity@: a Grass type is immune.
+  | NSaltCureResidual
+  -- ^ saltcure @condition.onResidual@ (order 13): an eighth of the maximum HP, a quarter for a Water or Steel type.
+  | NCurseResidual
+  -- ^ curse @condition.onResidual@ (order 12): a quarter of the maximum HP.
+  | NCurseModifyMove
+  -- ^ curse @onModifyMove@: a user that is not a Ghost type makes the move one on itself.
+  | NCurseTryHit
+  -- ^ curse @onTryHit@: a user that is not a Ghost type loses the move's volatile and onHit and gets the self boosts; a Ghost user fails against a cursed target.
+  | NCurseHit
+  -- ^ curse @onHit@: the user loses half its maximum HP (@directDamage@).
+  | NDestinyBondPrepareHit
+  -- ^ destinybond @onPrepareHit@: `!pokemon.removeVolatile('destinybond')`: the move fails when the volatile was there.
+  | NDestinyBondFaint
+  -- ^ destinybond @condition.onFaint@: a Pokemon of the other side that fainted it with a move faints too.
+  | NDestinyBondBeforeMove
+  -- ^ destinybond @condition.onBeforeMove@ (priority -1): any move but Destiny Bond itself removes the volatile.
+  | NDestinyBondMoveAborted
+  -- ^ destinybond @condition.onMoveAborted@: the volatile goes.
+  | NHealBlockDuration
+  -- ^ healblock @condition.durationCallback@: 2 for Psychic Noise, else 5 (7 with Persistent: not on the whitelist).
+  | NHealBlockStart
+  -- ^ healblock @condition.onStart@: `source.moveThisTurnResult = true`.
+  | NHealBlockDisable
+  -- ^ healblock @condition.onDisableMove@: every move slot of a move with the @heal@ flag is disabled.
+  | NHealBlockBeforeMove
+  -- ^ healblock @condition.onBeforeMove@ (priority 6): a move with the @heal@ flag is stopped.
+  | NHealBlockModifyMove
+  -- ^ healblock @condition.onModifyMove@: the same, as a falsy @ModifyMove@ result.
+  | NHealBlockTryHeal
+  -- ^ healblock @condition.onTryHeal@: every heal of the holder fails.
+  | NHealBlockRestart
+  -- ^ healblock @condition.onRestart@: nothing for Psychic Noise.
+  | NThroatChopSecondaryHit
+  -- ^ throatchop @secondary.onHit@ (data/moves.ts 19435-19440): `target.addVolatile('throatchop')`, run by 'Engine.Dispatch.moveSecondaryHit'.
+  | NThroatChopDisable
+  -- ^ throatchop @condition.onDisableMove@: every move slot of a sound move is disabled.
+  | NThroatChopBeforeMove
+  -- ^ throatchop @condition.onBeforeMove@ (priority 6): a sound move is stopped.
+  | NThroatChopModifyMove
+  -- ^ throatchop @condition.onModifyMove@: the same, as a falsy @ModifyMove@ result.
+  | NSmackDownStart
+  -- ^ smackdown @condition.onStart@: it applies to a Flying type, a Levitate holder or a Pokemon on a Magnet Rise (which it ends), and fails otherwise.
+  | NSmackDownRestart
+  -- ^ smackdown @condition.onRestart@: only `fly` and `bounce` react, and neither exists here.
+  | NMagnetRiseTry
+  -- ^ magnetrise @onTry@: fails against a Smack Down.
+  | NMagnetRiseImmunity
+  -- ^ magnetrise @condition.onImmunity@: Ground returns false (the event only runs for status keys).
+  | NFocusEnergyCritRatio
+  -- ^ focusenergy @condition.onModifyCritRatio@: +2.
+  | NStockpileTry
+  -- ^ stockpile @onTry@: fails at three layers.
+  | NStockpileStart
+  -- ^ stockpile @condition.onStart@: one layer, Defense and Special Defense +1 and a count of the stages that moved.
+  | NStockpileRestart
+  -- ^ stockpile @condition.onRestart@: one more layer up to three, the same boosts and count.
+  | NStockpileEnd
+  -- ^ stockpile @condition.onEnd@: the counted stages go back.
+  | NPartiallyTrappedDuration
+  -- ^ partiallytrapped @durationCallback@: `random(5, 7)` (8 with Grip Claw: not on the whitelist).
+  | NPartiallyTrappedStart
+  -- ^ partiallytrapped @onStart@: records the source (the state's 'esA'); Binding Band is not on the whitelist, so the divisor is 8.
+  | NPartiallyTrappedResidual
+  -- ^ partiallytrapped @onResidual@ (order 13): ends when the source left, fainted or has not been in play a turn, else an eighth of the maximum HP.
+  | NPartiallyTrappedTrap
+  -- ^ partiallytrapped @onTrapPokemon@: traps while the source is in play.
+  | NFairyLockTrap
+  -- ^ fairylock @condition.onTrapPokemon@: `pokemon.tryTrap()`.
+  | NHealBellHit
+  -- ^ healbell @onHit@: every Pokemon of the user's team is cured of its status, unless it is protected; the move fails when none was cured.
+  | NSkillSwapHit
+  -- ^ skillswap @onHit@: @battle.skillSwap(source, target)@.
+  | NWorrySeedTryHit
+  -- ^ worryseed @onTryHit@: fails against an ability with @cantsuppress@.
+  | NWorrySeedTryImmunity
+  -- ^ worryseed @onTryImmunity@: Truant and Insomnia holders are immune.
+  | NWorrySeedHit
+  -- ^ worryseed @onHit@: the target's ability becomes Insomnia.
   deriving (Eq, Show)
 
 -- | The body of each handler the engine implements (written by hand: Showdown's handlers are code). A condition
@@ -1191,6 +1300,46 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (_, EvModifySpA) | paradox c -> Just NParadoxSpA
   (_, EvModifySpD) | paradox c -> Just NParadoxSpD
   (_, EvModifySpe) | paradox c -> Just NParadoxSpe
+  -- slice 9c. The @condition@ blocks of the moves (data/moves.ts) and partiallytrapped (data/conditions.ts 222-250). A handler that only logs is 'NLogOnly'.
+  (CLeechSeed, EvStart) -> Just NLeechSeedStart
+  (CLeechSeed, EvResidual) -> Just NLeechSeedResidual
+  (CSaltCure, EvStart) -> Just NLogOnly
+  (CSaltCure, EvResidual) -> Just NSaltCureResidual
+  (CSaltCure, EvEnd) -> Just NLogOnly
+  (CCurse, EvStart) -> Just NLogOnly
+  (CCurse, EvResidual) -> Just NCurseResidual
+  (CDestinyBond, EvStart) -> Just NLogOnly
+  (CDestinyBond, EvFaint) -> Just NDestinyBondFaint
+  (CDestinyBond, EvBeforeMove) -> Just NDestinyBondBeforeMove
+  (CDestinyBond, EvMoveAborted) -> Just NDestinyBondMoveAborted
+  (CHealBlock, EvDurationCallback) -> Just NHealBlockDuration
+  (CHealBlock, EvStart) -> Just NHealBlockStart
+  (CHealBlock, EvDisableMove) -> Just NHealBlockDisable
+  (CHealBlock, EvBeforeMove) -> Just NHealBlockBeforeMove
+  (CHealBlock, EvModifyMove) -> Just NHealBlockModifyMove
+  (CHealBlock, EvEnd) -> Just NLogOnly
+  (CHealBlock, EvTryHeal) -> Just NHealBlockTryHeal
+  (CHealBlock, EvRestart) -> Just NHealBlockRestart
+  (CThroatChop, EvStart) -> Just NLogOnly
+  (CThroatChop, EvDisableMove) -> Just NThroatChopDisable
+  (CThroatChop, EvBeforeMove) -> Just NThroatChopBeforeMove
+  (CThroatChop, EvModifyMove) -> Just NThroatChopModifyMove
+  (CThroatChop, EvEnd) -> Just NLogOnly
+  (CSmackDown, EvStart) -> Just NSmackDownStart
+  (CSmackDown, EvRestart) -> Just NSmackDownRestart
+  (CMagnetRise, EvStart) -> Just NLogOnly
+  (CMagnetRise, EvImmunity) -> Just NMagnetRiseImmunity
+  (CMagnetRise, EvEnd) -> Just NLogOnly
+  (CFocusEnergy, EvStart) -> Just NLogOnly
+  (CFocusEnergy, EvModifyCritRatio) -> Just NFocusEnergyCritRatio
+  (CStockpile, EvStart) -> Just NStockpileStart
+  (CStockpile, EvRestart) -> Just NStockpileRestart
+  (CStockpile, EvEnd) -> Just NStockpileEnd
+  (CPartiallyTrapped, EvDurationCallback) -> Just NPartiallyTrappedDuration
+  (CPartiallyTrapped, EvStart) -> Just NPartiallyTrappedStart
+  (CPartiallyTrapped, EvResidual) -> Just NPartiallyTrappedResidual
+  (CPartiallyTrapped, EvEnd) -> Just NLogOnly
+  (CPartiallyTrapped, EvTrapPokemon) -> Just NPartiallyTrappedTrap
   _ -> Nothing
 nativeBody _ _ _ = Nothing
 

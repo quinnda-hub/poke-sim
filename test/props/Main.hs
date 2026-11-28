@@ -41,7 +41,7 @@ import Engine.Dex (Condition (..), Dex (..), EvMask (..), MoveData (..), Species
 import Engine.Dispatch (HitResult (..), addSideCondition, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveFieldHit, moveOwnHit, moveTry)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
-import Engine.Damage (hasAbility, ignoringAbility, moveTypeMod, typeIsNamed)
+import Engine.Damage (hasAbility, hasTypeNamed, ignoringAbility, moveTypeMod, typeIsNamed)
 import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condName, parseHandlerName, pendingCondIds, lockVolatiles)
 import Engine.Format (trunc, truncBits)
 import Engine.Rule (BoostStat (..), DamageKind (..), MoveRule (..), RuleTarget (..), executable, moveRule)
@@ -1116,7 +1116,9 @@ trapAndLock dex = property $ do
       isSwitch c = case c of Switch _ -> True; _ -> False
       trapped = modifyMon a (\m -> m {monTrapped = True}) b0
       locked = modifyMon a (\m -> m {monVolatiles = SV.snoc (monVolatiles m) (Volatile (fromEnum CLockedMove) noEffectState)}) b0
-  assert (not (monTrapped (monOf b0 a)) && not (hardLocked (monOf b0 a)))
+  -- (slice 9c: a Pokemon can be trapped for real now (partiallytrapped, Fairy Lock: pokemon.trapped), and `trapped` set again changes nothing, so only
+  -- the lock is asserted absent: the lock volatiles are 9d's)
+  assert (not (hardLocked (monOf b0 a)))
   case request b0 of
     Awaiting MoveRequest True True -> do
       legalChoices trapped who === filter (not . isSwitch) (legalChoices b0 who)
@@ -1469,7 +1471,8 @@ immunityAbilities dex = property $ do
       ability <- forAll (Gen.element ["goodasgold", "waterabsorb", "sapsipper", "soundproof", "bulletproof", "levitate" :: T.Text])
       let user = activeActor (other who) b0
           target = activeActor who b0
-          eligible = [(i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), blockedBy dex ability mv]
+          -- (slice 9c: Curse by a user that is not a Ghost type is a move on itself (data/moves.ts 3277-3282), which Good as Gold lets through: `target !== source`)
+          eligible = [(i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), blockedBy dex ability mv, mvId mv /= "curse" || hasTypeNamed dex "Ghost" (monOf b0 user)]
       (ix, mv) <- forAll (Gen.element eligible)
       let clean m = (withAbility dex "noability" m) {monStatus = StatusNone}
           b1 = modifyMon target (withAbility dex ability) (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False)}) b0) {bQueue = SV.empty}

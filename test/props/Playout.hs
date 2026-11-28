@@ -45,7 +45,7 @@ import Engine
 import Engine.Chance (Sample)
 import Engine.Dex (Condition (..), Dex (..), MoveData (..), SpeciesData (..), abilityId, itemId, noType, speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
 import Engine.Rule (Effect (..), MoveRule (..))
-import Engine.Damage (hasAbility, hasItemNamed, ignoringAbility, monTypes)
+import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, monTypes)
 import Engine.Choice (hardLocked)
 import Engine.Event (CondId (..))
 import Engine.State
@@ -332,7 +332,10 @@ disablers dx m =
 slotAllowed :: Dex -> Mon -> MoveSlot -> Bool
 slotAllowed dx m ms = msPP ms > 0 && maybe True (== msMove ms) encored && not (taunted && status && mvId mv /= "mefirst")
   && (null locks || msMove ms `elem` locks) && not (vest && status)
+  -- slice 9c: Heal Block disables the moves with the `heal` flag (healblock.onDisableMove), Throat Chop the sound moves (throatchop.onDisableMove)
+  && not (holds CHealBlock && mrHeal (mvRule mv)) && not (holds CThroatChop && mrSound (mvRule mv))
   where
+    holds c = any (\(Volatile i _) -> i == fromEnum c) (SV.toList (monVolatiles m))
     (encored, taunted, locks, vest) = disablers dx m
     mv = dxMoves dx V.! msMove ms
     status = mvStatus mv
@@ -1057,8 +1060,15 @@ checkBattle dx b = do
         then bad "newlySwitched, or a move result this turn, at a move request" else Right ()
       if moveRequest && inPlay && bTurn b >= 2 && (monUsedItemThisTurn m || monStatsRaisedThisTurn m || monStatsLoweredThisTurn m)
         then bad "usedItemThisTurn, statsRaisedThisTurn or statsLoweredThisTurn at a move request past turn 1" else Right ()
-      if moveRequest && inPlay && monTrapped m && not (hardLocked m) then bad "trapped with no lock at a move request" else Right ()
-      if monStaleness m /= StaleNone || monVolatileStaleness m || monPendingStaleness m == StaleExternal then bad "a stale Pokemon" else Right ()
+      -- (slice 9c: pokemon.trapped is what endTurn's TrapPokemon event and a hard lock left: a Pokemon that is not a Ghost type is trapped by a Fairy Lock in play and by
+      -- a partiallytrapped volatile whose source is in play, 'NFairyLockTrap' and 'NPartiallyTrappedTrap', and by nothing else)
+      let ghostM = hasTypeNamed dx "Ghost" m
+          fairyUp = any (\(CondEntry i _) -> Just i == M.lookup "fairylock" (dxFieldIx dx)) (SV.toList (fPseudo (bField b)))
+          partialUp = or [monActive (monOf b (Actor (if code >= 8 then P2 else P1) (code `rem` 8))) | Volatile i st <- SV.toList (monVolatiles m), i == fromEnum CPartiallyTrapped, let code = esA st]
+          trappedExpected = hardLocked m || (not ghostM && (fairyUp || partialUp))
+      if moveRequest && inPlay && monTrapped m /= trappedExpected then bad ("trapped " ++ show (monTrapped m) ++ " at a move request, but the lock and the traps in play give " ++ show trappedExpected) else Right ()
+      -- (slice 9c: Skill Swap makes its foe-side target externally stale (`volatileStaleness`), until it leaves the field)
+      if monStaleness m /= StaleNone || (monVolatileStaleness m && not (monActive m && not (monFainted m))) || monPendingStaleness m == StaleExternal then bad "a stale Pokemon" else Right ()
       if monActiveMoveActions m < 0 then bad "a negative activeMoveActions" else Right ()
       -- slice 9b: sleep. Its status state holds the counter (esA, `time`) and the start time (esB, `startTime`): a sleeper has 1 <= time <= startTime
       -- <= 4 (the start is random(2, 5) or Rest's fixed time, and a counter that reaches 0 wakes the Pokemon before it moves); a Pokemon with a
@@ -1121,7 +1131,19 @@ checkBattle dx b = do
             -- (esA = side * 6 + position) of the other gender (a man and a woman, attract's onStart)
             | i == fromEnum CConfusion = live && esDuration st == 0 && esA st >= 1 && esA st <= 5
             | i == fromEnum CAttract = live && esDuration st == 0 && esA st >= 0 && esA st < 12 && attractSourceOk (esA st)
+            -- slice 9c: the volatile moves. Each lives on an active Pokemon with HP; the ones with no countdown have duration 0. Heal Block lasts 5 turns (2 from Psychic
+            -- Noise), Throat Chop 2, Magnet Rise 5, partial trapping 5 or 6 (`random(5, 7)`), each counting down to 1 (0 ends it). Leech Seed's 'esA' is its source's side
+            -- (0 or 1), a partial trap's the source Pokemon's side and position (side * 8 + position), Stockpile's 'esA' its layers (1..3) and 'esB' the counts of the
+            -- stages that moved (def * 4 + spd, each at most the layers)
+            | i == fromEnum CHealBlock = inPlay' && esDuration st >= 1 && esDuration st <= 5
+            | i == fromEnum CLeechSeed = inPlay' && esDuration st == 0 && esA st `elem` [0, 1]
+            | i `elem` map fromEnum [CSaltCure, CCurse, CDestinyBond, CSmackDown, CFocusEnergy] = inPlay' && esDuration st == 0
+            | i == fromEnum CThroatChop = inPlay' && esDuration st >= 1 && esDuration st <= 2
+            | i == fromEnum CMagnetRise = inPlay' && esDuration st >= 1 && esDuration st <= 5
+            | i == fromEnum CStockpile = inPlay' && esDuration st == 0 && esA st >= 1 && esA st <= 3 && esB st `quot` 4 <= esA st && esB st `rem` 4 <= esA st
+            | i == fromEnum CPartiallyTrapped = inPlay' && esDuration st >= 1 && esDuration st <= 6 && (esA st `quot` 8) `elem` [0, 1] && esA st `rem` 8 < 6
             | otherwise = False
+          inPlay' = monActive m && not (monFainted m) && monHp m > 0
           -- a live Pokemon flagged to switch out (a pivot's or an Eject Button's switch request) means the turn is not over
           -- (a battle that ends mid-turn, on Spiky Shield's damage for one, never reaches the Residual that removes them)
           finished = case request b of Finished _ -> True; _ -> False

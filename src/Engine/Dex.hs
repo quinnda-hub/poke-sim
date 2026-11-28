@@ -178,6 +178,9 @@ data Condition = Condition
   , cnCantSuppress :: !Bool
   -- ^ An ability's @flags.cantsuppress@ (Comatose, Disguise, Zen Mode, ...): @pokemon.ignoringAbility@ returns false for it, so Neutralizing
   -- Gas and Gastro Acid never suppress it (pokemon.ts 883).
+  -- slice 9c
+  , cnFailSkillSwap :: !Bool
+  -- ^ An ability's @flags.failskillswap@ (Neutralizing Gas, Disguise, the Paradox abilities, ...): @battle.skillSwap@ fails when either Pokemon has one (battle.ts 1330).
   }
   deriving (Show)
 
@@ -651,7 +654,10 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
       cantSuppress = case v of
         Object o | Just (Object fl) <- KM.lookup "flags" o -> maybe False truthy (KM.lookup "cantsuppress" fl)
         _ -> False
-  pure (Condition duration handlers (reject == Nothing) reject breakable ident boosts (eventBits handlers) (prefixBits handlers) cantSuppress)
+      failSkillSwap = case v of
+        Object o | Just (Object fl) <- KM.lookup "flags" o -> maybe False truthy (KM.lookup "failskillswap" fl)
+        _ -> False
+  pure (Condition duration handlers (reject == Nothing) reject breakable ident boosts (eventBits handlers) (prefixBits handlers) cantSuppress failSkillSwap)
 
 speciesOf :: (T.Text -> Bool) -> M.Map T.Text Int -> Value -> Either String SpeciesData
 speciesOf itemOk tix v = do
@@ -747,6 +753,12 @@ moveOf tix condLookup conds v = do
         Nothing | EOwnVolatile `elem` mrOnHit rule, (c : _) <- [c | c <- [minBound .. maxBound], condName c == ident]
                 , (cn : _) <- [cn | cn <- [conds V.! fromEnum c, conds V.! fromEnum CStall], not (cnSupported cn)] ->
                   Just ("condition " <> ident <> " or stall is not supported: " <> fromMaybe "" (cnReject cn))
+        -- slice 9c: a move that adds a volatile of another name than its own (the binding moves, Psychic Noise), or as a secondary (Psychic Noise, Salt
+        -- Cure, Throat Chop), is supported when the volatile is
+        Nothing | Just c <- moveVolatile ident
+                , EOwnVolatile `elem` mrOnHit rule || any (elem EOwnVolatile . secTarget) (mrSecondaries rule)
+                , cn <- conds V.! fromEnum c, not (cnSupported cn) ->
+                  Just ("condition " <> condName c <> " is not supported: " <> fromMaybe "" (cnReject cn))
         _ -> rejected0
       supported = isNothing rejected && executable rule
   pure (MoveData ident ty (cat == "Physical") (cat == "Status") bp acc prio crit pp noBoost (truthyField "struggleRecoil" v) rule rejected supported effect (mrSelfSwitch rule) False False False False False False (-1))
