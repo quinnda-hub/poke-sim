@@ -2230,12 +2230,6 @@ data NativeId
   -- ^ angerpoint @onHit@: a critical hit sets Attack to +6.
   | NSoulHeartFaint
   -- ^ soulheart @onAnyFaint@ (priority 1): +1 Special Attack on the holder.
-  | NAsOneStart
-  -- ^ asone* @onStart@ (priority 1): the Unnerve half; the state's @unnerved@ is 'esA'.
-  | NAsOneEnd
-  -- ^ asone* @onEnd@: @unnerved = false@.
-  | NAsOneFoeTryEatItem
-  -- ^ asone* @onFoeTryEatItem@: `!this.effectState.unnerved`.
   | NForewarnStart
   -- ^ forewarn @onStart@: the foes' strongest moves, and a @sample@ of them (one draw).
   | NFlowerVeilTryBoost

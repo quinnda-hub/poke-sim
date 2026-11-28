@@ -607,9 +607,8 @@ abilityBodies ty wx name = case name of
       Just [(POwn, EvModifyAtk, r), (POwn, EvModifySpA, r)]
     -- slice 8b: `move.type === T` -> chainModify(n / d) on both stat events, under each of the prefixes
     -- slice 10i: the As Ones' bodies; the stat and the neighing ability are the only differences
-    asOne st neigh =
-      [ (POwn, EvStart, BNative NAsOneStart), (POwn, EvEnd, BNative NAsOneEnd), (PFoe, EvTryEatItem, BNative NAsOneFoeTryEatItem)
-      , (PSource, EvAfterFaint, BNative (NAfterFaintBoost st (Just neigh))) ]
+    -- (stacking: the Unnerve half is 10c's 'unnerveHandlers', the same three handlers; the neighing half is the AfterFaint boost)
+    asOne st neigh = unnerveHandlers ++ [(PSource, EvAfterFaint, BNative (NAfterFaintBoost st (Just neigh)))]
     typeRule t n d ps = do
       i <- ty t
       let r = BRule (RChainModify n d [CMoveType i])
@@ -1311,7 +1310,7 @@ choiceItem statEvent =
 
 -- | slice 10c. Unnerve's handlers (abilities.ts 5260-5277: @onStart@ (switch-in priority 1), @onEnd@, @onFoeTryEatItem@). As One (Glastrier) and (Spectrier) (249, 273) run the
 -- same three; 10i's entries for them append @onSourceAfterFaint@ (Chilling Neigh and Grim Neigh) to this list. The state is the ability state's 'esA'.
--- LATENT(10i): As One (Glastrier) and (Spectrier) are not accepted here; their table entries are @unnerveHandlers ++ [(PSource, EvAfterFaint, ...)]@, 10i's.
+-- As One (Glastrier) and (Spectrier) (slice 10i) are @unnerveHandlers ++ [(PSource, EvAfterFaint, ...)]@.
 unnerveHandlers :: [(Prefix, EventId, Body)]
 unnerveHandlers =
   [ (POwn, EvStart, BNative NUnnerveStart), (POwn, EvEnd, BNative NUnnerveEnd), (PFoe, EvTryEatItem, BNative NUnnerveFoeTryEatItem) ]

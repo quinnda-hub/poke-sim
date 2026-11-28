@@ -4500,7 +4500,7 @@ runNative dx n c relay = do
         RText t -> setState c (\st -> st {esA = if t `elem` ripenWeakenBerries then 1 else 0})
         _ -> pure ()
       keep
-    -- unnerve (5260) and As One's Unnerve half: onStart `if (this.effectState.unnerved) return; ... unnerved = true`, onEnd `unnerved = false`, onFoeTryEatItem
+    -- unnerve (5260) and As One's Unnerve half (249-255, 'unnerveHandlers'): onStart `if (this.effectState.unnerved) return; ... unnerved = true`, onEnd `unnerved = false`, onFoeTryEatItem
     -- `return !this.effectState.unnerved` ('esA' 1 is true; absent is -1)
     NUnnerveStart -> setState c (\st -> st {esA = 1}) >> keep
     NUnnerveEnd -> setState c (\st -> st {esA = 0}) >> keep
@@ -5170,11 +5170,6 @@ runNative10i dx n c relay = do
       | otherwise -> keep
     -- soulheart.onAnyFaint (4427-4436, priority 1): `this.boost({spa: 1}, this.effectState.target)`: the boost's source is the event's, the faint's source
     NSoulHeartFaint -> void (boostMon dx (cSource c) Nothing (Just key) holder [(BSpa, 1)]) >> keep
-    -- asone*.onStart(pokemon) (249-255): `if (this.effectState.unnerved) return; ... this.effectState.unnerved = true` ('esA' 1), onEnd: `unnerved = false`,
-    -- onFoeTryEatItem: `return !this.effectState.unnerved` (a falsy result makes the foe's berry stay)
-    NAsOneStart -> when (stateA /= 1) (setState (\st -> st {esA = 1})) >> keep
-    NAsOneEnd -> setState (\st -> st {esA = 0}) >> keep
-    NAsOneFoeTryEatItem -> if stateA == 1 then returning stop else keep
     -- forewarn.onStart(pokemon) (1505-1530): over the moves of the foes, `bp = move.basePower`; an OHKO move is 150; Counter, Metal Burst and Mirror Coat 120; a
     -- base power of 1 is 80; no power on a move that is not Status is 80. The moves above the best so far (it starts at 1) replace the list, an equal one joins it;
     -- `this.sample(warnMoves)` is `random(length)`, one draw even for one move (prng.ts 132-136), only when the list is not empty. The rest is the log.
