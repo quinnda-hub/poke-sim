@@ -10,12 +10,14 @@ module Engine.Choice
   , request
   , legalChoices
   , mustStruggle
+  , hardLocked
   ) where
 
 import Data.List (sort)
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
+import Engine.Event (CondId (..))
 import Engine.State
 
 -- | A choice for one side.
@@ -87,6 +89,16 @@ mustStruggle :: Battle -> Player -> Bool
 mustStruggle b p = not (any usable (monMoves (activeMon p b)))
   where usable ms = msPP ms > 0 && not (msDisabled ms)
 
+-- | Whether the active Pokemon is hard-locked into its move (@getLockedMove()@ is not null, pokemon.ts 965-968), as @getMoveRequestData@ reads
+-- it (1105-1109). @LockMove@'s listeners are the volatiles @lockedmove@ (Outrage), @twoturnmove@ (the charge moves) and @mustrecharge@ (Hyper
+-- Beam), and nothing else on the whitelist locks, so this is whether the Pokemon holds one of them. 'legalChoices' is a pure function of the
+-- battle and has no 'Engine.Dex.Dex' to run the event with; 'Engine.Turn.step' runs the event itself ('Engine.Dispatch.getLockedMove') when it
+-- queues a choice and when the move runs. A new listener must be added here.
+hardLocked :: Mon -> Bool
+hardLocked m = SV.any (\(Volatile i _) -> i `elem` locks) (monVolatiles m)
+  where
+    locks = map fromEnum [CLockedMove, CTwoTurnMove, CMustRecharge]
+
 -- | Whether a choice is legal for a side now: in 'legalChoices', or, at team preview, any permutation of
 -- 1..n (Showdown accepts any order; 'legalChoices' lists only the n lead choices).
 isLegal :: Battle -> Player -> Choice -> Bool
@@ -102,18 +114,24 @@ legalChoices b p = case request b of
   Finished _ -> []
   Awaiting TeamPreview _ _ ->
     let n = SV.length (sMons s) in [Team (k : [i | i <- [1 .. n], i /= k]) | k <- [1 .. n]]
-  Awaiting MoveRequest _ _ -> moves ++ switches
+  Awaiting MoveRequest _ _ -> moves ++ [sw | not (trapped || monTrapped am), sw <- switches]
   Awaiting SwitchRequest a1 a2 -> if asked a1 a2 then switches else []
   where
     s = sideOf p b
+    am = activeMon p b
+    -- getMoveRequestData (pokemon.ts 1104-1170) with record.js's @legalChoices@: a hard-locked Pokemon (the lock sets @trapped@, 1107-1109) is
+    -- offered its one move, @move 1@, with no Tera (1167: the request carries @canTerastallize@ only without a locked move); `if (!active.trapped)`
+    -- gates the switches, which a forced-switch request does not ask (no @trapped@ there). Struggle is the same path's last case: `!moves.length` makes
+    -- `lockedMove = 'struggle'` (1133-1139), so it has no Tera either, and no @trapped@.
+    trapped = hardLocked am
     asked a1 a2 = if p == P1 then a1 else a2
     -- each move's Tera variant follows it while `canTerastallize` holds (pokemon.ts getMoveRequestData 1167-1168: the request
     -- carries it only without a locked move; battle-actions.ts 2004-2006: not once a member of the side has Terastallized).
     -- A Pokemon that must Struggle has no Tera choice: getMoveRequestData sets `lockedMove = 'struggle'` (pokemon.ts 1133-1139),
     -- which skips the `canTerastallize` line, so the recorded list is `move 1` alone.
-    -- LATENT: no locking move or volatile is supported yet, so Struggle is the only locked move.
     withTera i = if sTeraUsed s then [Move i] else [Move i, MoveTera i]
     moves
+      | trapped = [Move 1]
       | mustStruggle b p = [Move 1]
       | otherwise = concat [withTera i | (i, ms) <- zip [1 ..] (SV.toList (monMoves (activeMon p b))), msPP ms > 0, not (msDisabled ms)]
     switches =

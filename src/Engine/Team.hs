@@ -222,4 +222,18 @@ buildMon fmt dx s = do
     , monActiveTurns = 0
     -- slice 8a
     , monShieldBoost = False
+    -- slice 9 base: pokemon.ts 479-496 (the constructor), then `this.clearVolatile()` (525) sets `newlySwitched`, `moveThisTurnResult` and
+    -- `moveLastTurnResult` (1565-1573); `trapped` and `usedItemThisTurn` start false, `staleness` fields undefined
+    , monTrapped = False
+    , monMoveThisTurnResult = MoveUndefined
+    , monMoveLastTurnResult = MoveUndefined
+    , monNewlySwitched = True
+    , monAttackedBy = SV.empty
+    , monStatsRaisedThisTurn = False
+    , monStatsLoweredThisTurn = False
+    , monActiveMoveActions = 0
+    , monUsedItemThisTurn = False
+    , monStaleness = StaleNone
+    , monPendingStaleness = StaleNone
+    , monVolatileStaleness = False
     }

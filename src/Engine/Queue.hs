@@ -73,12 +73,14 @@ actionSpeedOf dx ac = do
       s <- getActionSpeed dx a
       pure withPriority {acSpeed = s * speedScale}
 
--- | The move in a slot; Struggle is slot -1.
+-- | The move in a slot; Struggle is slot -1. Slot -2 is the lock @recharge@ ('Engine.Turn.choiceActions'): Showdown has no move of that id, so none
+-- here (LATENT(9d)).
 -- LATENT: Showdown's getActionSpeed also adds fractionalPriority (battle.ts 2701); the scaled keys have room for the
 -- fraction, but nothing sets one yet.
 moveInSlot :: Dex -> Mon -> Int -> Maybe MoveData
 moveInSlot dx m slot
-  | slot < 0 = Just (dxStruggle dx)
+  | slot == -1 = Just (dxStruggle dx)
+  | slot < 0 = Nothing
   | otherwise = (\ms -> moveData dx (msMove ms)) <$> monMoves m SV.!? slot
 
 -- | @queue.resolveAction@ for a freshly built action: fill in order, priority and speed,

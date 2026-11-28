@@ -278,6 +278,7 @@ effectOf dx (EffectKey kind i) = case kind of
   EffPseudoWeather -> dxFieldConds dx V.!? i
   EffMove -> Nothing -- a move's effect is 'mvEffect' of the move in use
   EffRecoil -> Nothing
+  EffDrain -> Nothing -- slice 9 base
 {-# INLINE effectOf #-}
 
 -- | A move's own handler for a prefix and event, if the engine has one (docs/handlers.md, "A move's own handlers").
@@ -460,7 +461,11 @@ immunityOf names v = do
 -- block of the move (@dex.conditions.get@ finds it there: dex-conditions.ts 692-699), whose handler names are the owner's
 -- @condition.on...@ entries. See 'effectFor'.
 conditionFor :: Value -> Value -> Value -> CondId -> Either String Condition
-conditionFor conditionsV abilitiesV movesV c = do
+conditionFor conditionsV abilitiesV movesV c
+  -- slice 9 base: the volatile a charge move adds under its own id (`attacker.addVolatile(effect.id)`, conditions.ts twoturnmove onStart) has no
+  -- data: `dex.conditions.get` makes `{name: id, exists: false}` (dex-conditions.ts 706), a condition with no callbacks
+  | c `elem` [CMeteorBeam, CSolarBeam, CSolarBlade] = effectFor (condName c) 0 POwn False (Object KM.empty) (Just [])
+  | otherwise = do
   (v, typeOrder) <- case (abilityOf c, moveOf' c) of
     (Just ab, _) -> owned abilitiesV ab
     (_, Just mv) -> owned movesV mv
@@ -505,6 +510,22 @@ conditionFor conditionsV abilitiesV movesV c = do
       CEncore -> Just "encore"
       CTaunt -> Just "taunt"
       CSubstitute -> Just "substitute" -- slice 7b
+      -- slice 9 base: the @condition@ blocks of the moves whose volatiles later phases implement (data/moves.ts; confusion, partiallytrapped,
+      -- lockedmove, mustrecharge and twoturnmove are in conditions.json)
+      CAttract -> Just "attract"
+      CHealBlock -> Just "healblock"
+      CLeechSeed -> Just "leechseed"
+      CSaltCure -> Just "saltcure"
+      CCurse -> Just "curse"
+      CDestinyBond -> Just "destinybond"
+      CThroatChop -> Just "throatchop"
+      CSmackDown -> Just "smackdown"
+      CMagnetRise -> Just "magnetrise"
+      CFocusEnergy -> Just "focusenergy"
+      CStockpile -> Just "stockpile"
+      CPhantomForce -> Just "phantomforce"
+      CCounter -> Just "counter"
+      CMirrorCoat -> Just "mirrorcoat"
       _ -> Nothing
 
 -- | A move's field condition by key, if the engine runs it ('Engine.Rule.CondLookup').
