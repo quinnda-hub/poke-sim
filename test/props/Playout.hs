@@ -2654,8 +2654,9 @@ checkBattle dx b = do
             -- where some Pokemon in the battle has or had the ability (a holder that lost it to Skill Swap or Worry Seed keeps the volatile: it has no End)
             | i == fromEnum CTruant = inPlay' && esDuration st == 0 && esA st == -1 && truantAround
             | otherwise = False
-          inPlay' = monActive m && not (monFainted m) && monHp m > 0
-          livePlay = inPlay' || (finished && monActive m && not (monFainted m)) -- slice 10f
+          -- (slice 10i: and a Pokemon at 0 HP in play when the battle has ended, a double KO whose faints were not resolved)
+          inPlay' = (monActive m && not (monFainted m) && monHp m > 0) || (finished && monActive m && monHp m == 0)
+          livePlay = inPlay' -- slice 10f's; slice 10i's 'inPlay'' above covers the same finished-battle case (an active Pokemon at 0 HP whose faint was not resolved)
           -- a live Pokemon flagged to switch out (a pivot's or an Eject Button's switch request) means the turn is not over
           -- (a battle that ends mid-turn, on Spiky Shield's damage for one, never reaches the Residual that removes them)
           finished = case request b of Finished _ -> True; _ -> False
