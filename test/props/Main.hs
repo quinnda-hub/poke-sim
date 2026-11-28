@@ -1930,7 +1930,14 @@ magicBounceHolds dex = property $ do
           -- (slice 9 base: the bounced move is the holder's own use, which writes its `moveThisTurnResult`, battle-actions.ts 434-438)
           -- (slice 10 base: and its `lastMoveUsed`, which `useMoveInner` sets, battle-actions.ts 455)
           let bounced x = (modTurn (\t -> t {mtMoveThisTurnResult = MoveUndefined}) x) {monLastMoveUsed = -1}
-          bounced (monOf b' holder) === bounced (monOf b0 holder)
+              -- (slice 10e: the bounced use is the holder's own, whose accuracy step can miss, and a Blunder Policy holder then uses the item for +2 Speed
+              -- (battle-actions.ts 814-816). That case, a policy that is gone after the step, is held to the item and the stage alone)
+              hBefore = monOf b0 holder
+              hAfter = monOf b' holder
+              policyUsed = hasItemNamed dex b0 "blunderpolicy" hBefore && monItem hAfter == noItem
+          if policyUsed
+            then assert (bsSpe (monBoosts hAfter) /= bsSpe (monBoosts hBefore) || abs (bsSpe (monBoosts hBefore)) == 6)
+            else bounced hAfter === bounced hBefore
           holderSide b' === holderSide b0
           cover 20 "the bounced move changed the user or its side" landed
           -- (the move's PP is in the holder's Mon: a Pressure user must not take PP from the holder's slot of the bounced move)
@@ -2415,16 +2422,18 @@ moveEdits dex = property $ do
           tm0 = monOf b0 target
           prepared f = modifyMon target (\m -> (withAbility dex "noability" m) {monHp = monMaxHp m})
             (modifyMon user (\m -> f ((withAbility dex "noability" m) {monStatus = StatusNone, monMoves = SV.singleton (MoveSlot ix 5 5 False False)})) b0) {bQueue = SV.empty}
-          run f = let b1 = prepared f
-                      (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b1) dex user 0) b1)
-                      hits = monTimesAttacked (monOf b' target) - monTimesAttacked (monOf b1 target)
-                   in (monMaxHp (monOf b1 target) - monHp (monOf b' target), length draws, hits, monHp (monOf b' target) > 0)
+          runD f = let b1 = prepared f
+                       (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b1) dex user 0) b1)
+                       hits = monTimesAttacked (monOf b' target) - monTimesAttacked (monOf b1 target)
+                    in (monMaxHp (monOf b1 target) - monHp (monOf b' target), draws, hits, monHp (monOf b' target) > 0)
+          run f = let (l, ds, h, al) = runD f in (l, length ds, h, al)
           holding name m = m {monAbility = abilityIx dex name, monBaseAbility = abilityIx dex name}
           holdingItem name m = m {monItem = fromMaybe noItem (M.lookup name (dxItemIx dex))}
-          (lossP, drawsP, hitsP, _) = run id
+          (lossP, drawsP, hitsP, alivePlain) = run id
           hit = hitsP > 0
           flinches s = EFlinch `elem` secTarget s
       footnote (T.unpack (mvId mv) ++ ": plain loss " ++ show lossP ++ ", draws " ++ show drawsP ++ ", hits " ++ show hitsP ++ " (target " ++ show (monMaxHp tm0) ++ ")")
+      footnote ("the draws of the plain move: " ++ show (let (_, ds, _, _) = runD id in ds) ++ "; with Sheer Force: " ++ show (let (_, ds, _, _) = runD (holding "sheerforce") in ds))
       cover 10 "a move that hits and has a secondary" (hit && not (null secs))
       cover 10 "a move that hits and has none" (hit && null secs)
       cover 3 "a move that hits that Skill Link makes hit five times (a [2, 5] move)" (hit && mrHits rule == TwoToFive)
@@ -2432,12 +2441,14 @@ moveEdits dex = property $ do
       -- Sheer Force
       if hit && all drawFreeSecondary secs && mrHits rule == OneHit
         then do
-          let (lossS, drawsS, _, _) = run (holding "sheerforce")
+          let (lossS, drawsS, _, aliveS) = run (holding "sheerforce")
               selfDraws = length [() | EBoost _ <- mrSelf rule]
           if null secs
             then (drawsS === drawsP) >> (lossS === lossP)
             else do
-              drawsP - drawsS === length secs + selfDraws
+              -- (a target that the 1.3 times damage faints, and the plain move leaves standing, has one active Pokemon left for the closing Update, which then draws no
+              -- speed tie: the draws are compared when both runs end with the target standing or both with it down)
+              if aliveS == alivePlain then drawsP - drawsS === length secs + selfDraws else success
               assert (lossS >= lossP)
         else success
       -- Serene Grace
