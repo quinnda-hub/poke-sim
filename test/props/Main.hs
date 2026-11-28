@@ -1199,7 +1199,8 @@ selfCostMoves dex = property $ do
                      in (100 * monHp m > 33 * monMaxHp m && monMaxHp m /= 1 && next /= stages m, hpSoul, next)
           cover 5 "Belly Drum or Clangorous Soul was tried in isolation" True
           -- (and only when the turn was played out: a foe whose incoming Pokemon a hazard knocks out asks for its replacement before the holder's move, battle.ts runAction)
-          if quiet b && quiet b' && bTurn b' > bTurn b && monActive m' && monHp m' > 0 && monStatus m' == StatusNone
+          if quiet b && quiet b' && bTurn b' > bTurn b && activeActor p b' == a && monActive m' && monHp m' > 0 && monStatus m' == StatusNone
+          -- (slice 10j: the Pokemon that paid is still the one in the slot)
             then
               if works
                 then (monHp m' === monHp m - cost) >> (stages m' === (if herb then map (max 0) expected else expected))
@@ -1504,7 +1505,7 @@ filletAwayCost dex = property $ do
           works = 2 * monHp m > monMaxHp m && monMaxHp m /= 1 && raised /= before
           quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
       cover 5 "Fillet Away was tried in isolation" True
-      if quiet b' && monActive m' && monHp m' > 0 && monStatus m' == StatusNone && abilityId dex (monAbility m') == abilityId dex (monAbility m)
+      if quiet b' && activeActor p b' == a && monActive m' && monHp m' > 0 && monStatus m' == StatusNone && abilityId dex (monAbility m') == abilityId dex (monAbility m)
         then
           if works
             then (monHp m' === monHp m - max 1 (monMaxHp m `quot` 2)) >> (after === raised)
@@ -1530,7 +1531,7 @@ noTargetMoves dex = property $ do
           quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
       cover 5 "a move with no target was tried in isolation" True
       -- (the Pokemon that moved is still the one in play: a Pokemon that is not asked for a move cannot have used it)
-      if quiet b' && monActive m' && monSpecies m' == monSpecies m && length (ppOf m') == 1
+      if quiet b' && activeActor p b' == activeActor p b && monActive m' && monSpecies m' == monSpecies m && length (ppOf m') == 1
         then do
           ppOf m' === map (subtract 1) (ppOf m)
           monHp m' === monHp m
@@ -1626,7 +1627,8 @@ substituteCost dex = property $ do
               works = not (hasSub m) && 4 * monHp m > monMaxHp m && monMaxHp m /= 1
               subHp = [esA st | Volatile i st <- SV.toList (monVolatiles m'), i == fromEnum CSubstitute]
           cover 1 "a Substitute was tried in isolation" True
-          if fieldQuiet && bTurn b' > bTurn b && monActive m' && monHp m' > 0
+          -- (slice 10j: the Pokemon that paid is still in play: an Eject Pack that an Intimidate switch-in set off, or any other switch-out in the step, leaves another one in the slot)
+          if fieldQuiet && bTurn b' > bTurn b && activeActor p b' == activeActor p b && monActive m' && monHp m' > 0
             then if works then (monHp m' === monHp m - q) >> (subHp === [q]) else (monHp m' === monHp m) >> (hasSub m' === hasSub m)
             else success
         _ -> success
