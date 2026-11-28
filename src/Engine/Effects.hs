@@ -613,6 +613,8 @@ moveBodies name = case name of
   "alluringvoice" -> Just [(POwn, EvSecondaryHit, BNative NAlluringVoiceSecondaryHit)]
   -- slice 9c. throatchop (19396): the secondary's onHit adds the move's volatile (`target.addVolatile('throatchop')`)
   "throatchop" -> Just [(POwn, EvSecondaryHit, BNative NThroatChopSecondaryHit)]
+  -- slice 9g. burningjealousy (2074): the secondary's onHit burns a target that raised a stat this turn
+  "burningjealousy" -> Just [(POwn, EvSecondaryHit, BNative NBurningJealousySecondaryHit)]
   "attract" -> Just [(POwn, EvTryImmunity, BNative NAttractTryImmunity)]
   -- slice 9c (data/moves.ts line in brackets). leechseed (10209): onTryImmunity keeps a Grass type out. curse (3269): onModifyMove, onTryHit and onHit
   -- split the Ghost and the other path. destinybond (3485): onPrepareHit removes the volatile and fails the move when it was there. magnetrise (10860):
@@ -653,6 +655,24 @@ moveBodies name = case name of
   "tripleaxel" -> Just [(POwn, EvBasePowerCallback, BNative NTripleAxelPower)]
   -- beatup (1150): basePowerCallback shifts `move.allies`, onModifyMove makes the list
   "beatup" -> Just [(POwn, EvBasePowerCallback, BNative NBeatUpPower), (POwn, EvModifyMove, BNative NBeatUpModifyMove)]
+  -- slice 9g
+  -- firstimpression (5479), upperhand (20194): onTry
+  "firstimpression" -> Just [(POwn, EvTry, BNative NFirstImpressionTry)]
+  "upperhand" -> Just [(POwn, EvTry, BNative NUpperHandTry)]
+  -- highjumpkick (8904), axekick (931), supercellslam (18452): onMoveFail costs the user half its maximum HP; steelbeam (17883): round(maxhp / 2)
+  "highjumpkick" -> Just [(POwn, EvMoveFail, BNative NCrashMoveFail)]
+  "axekick" -> Just [(POwn, EvMoveFail, BNative NCrashMoveFail)]
+  "supercellslam" -> Just [(POwn, EvMoveFail, BNative NCrashMoveFail)]
+  "steelbeam" -> Just [(POwn, EvMoveFail, BNative NSteelBeamMoveFail)]
+  -- mistyexplosion (12142): onBasePower under Misty Terrain
+  "mistyexplosion" -> Just [(POwn, EvBasePower, BNative NMistyExplosionPower)]
+  -- bellydrum (1216), takeheart (18936): onHit; clangoroussoul (2501): onTry, onTryHit, onHit
+  "bellydrum" -> Just [(POwn, EvHit, BNative NBellyDrumHit)]
+  "takeheart" -> Just [(POwn, EvHit, BNative NTakeHeartHit)]
+  "clangoroussoul" -> Just [(POwn, EvTry, BNative NClangorousTry), (POwn, EvTryHit, BNative NClangorousTryHit), (POwn, EvHit, BNative NClangorousHit)]
+  -- growth (7866): onModifyMove; sparklingaria (17361): onAfterMove
+  "growth" -> Just [(POwn, EvModifyMove, BNative NGrowthModifyMove)]
+  "sparklingaria" -> Just [(POwn, EvAfterMove, BNative NSparklingAriaAfterMove)]
   _ -> Nothing
   where
     -- slice 9f: the handlers counter and mirrorcoat share

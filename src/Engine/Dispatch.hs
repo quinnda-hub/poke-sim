@@ -91,6 +91,11 @@ module Engine.Dispatch
   , futureSightTry
   , addSlotCondition
   , removeSlotCondition
+  -- slice 9g
+  , moveFail
+  , moveAfterMove
+  , crashCause
+  , faintMon
   ) where
 
 import Control.Monad (forM, forM_, unless, void, when)
@@ -1609,6 +1614,10 @@ runNative dx n c relay = do
     NExpandingForcePower -> do
       b <- get
       if terrainIs dx b ["psychicterrain"] && isGrounded dx b holder then chained (3, 2) else keep
+    -- slice 9g. mistyexplosion: `this.field.isTerrain('mistyterrain') && source.isGrounded()` -> chainModify(1.5)
+    NMistyExplosionPower -> do
+      b <- get
+      if terrainIs dx b ["mistyterrain"] && isGrounded dx b holder then chained (3, 2) else keep
     -- ficklebeam: `if (this.randomChance(3, 10))` -> chainModify(2). The draw is made when this handler runs, at its place in
     -- the sorted BasePower handlers, after the crit roll (getDamage 1698-1708)
     NFickleBeamPower -> do
@@ -1796,6 +1805,18 @@ runNative dx n c relay = do
     NTeleportTry -> keep
     -- slice 7d: run by 'moveTry'
     NSuckerPunchTry -> keep
+    -- slice 9g: run by 'moveTry', 'moveFail', 'moveStatusTryHit', 'moveOwnHitResult', 'singleMoveEvent' and 'moveAfterMove'
+    NFirstImpressionTry -> keep
+    NUpperHandTry -> keep
+    NCrashMoveFail -> keep
+    NSteelBeamMoveFail -> keep
+    NBellyDrumHit -> keep
+    NTakeHeartHit -> keep
+    NClangorousTry -> keep
+    NClangorousTryHit -> keep
+    NClangorousHit -> keep
+    NGrowthModifyMove -> keep
+    NSparklingAriaAfterMove -> keep
     NPartingShotHit -> keep
     NChillyReceptionCharge -> keep
     -- slice 9f: the moves' callbacks are called directly ('moveBeforeTurn', 'damageCallback', 'moveTry', 'moveTryImmunity', 'basePowerCallback',
@@ -3306,6 +3327,7 @@ runNative9c dx n c relay = do
     -- LATENT(9i): Throat Spray (a sound move raises the user's Special Attack) meets Throat Chop's `sound` tests only through the move's flag.
     -- throatchop.onDisableMove(pokemon) (19412-19418): every slot whose move has the `sound` flag
     NThroatChopSecondaryHit -> keep
+    NBurningJealousySecondaryHit -> keep
     NThroatChopDisable -> disableWhere (mrSound . mvRule)
     -- throatchop.onBeforeMove (19419-19425), priority 6, and onModifyMove (19426-19431): a sound move (no Z or Max power) is `cant` and the handler returns false
     NThroatChopBeforeMove -> if maybe False (mrSound . mvRule) (cMove c) then returning stop else keep
@@ -3548,6 +3570,9 @@ singleMoveEvent dx ev user target mv = case moveSpec mv POwn ev >>= hsBody of
       -- slice 9c. curse.onModifyMove(move, source, target) (data/moves.ts 3277-3282): a user that is not a Ghost type makes it `move.target = 'self'` (a Ghost user's
       -- `randomNormal` is the one foe in singles). The target is chosen again (battle-actions.ts 497-500), so the move runs on the user.
       NCurseModifyMove | not (hasTypeNamed dx "Ghost" (monOf b user)) -> mv {mvRule = (mvRule mv) {mrTarget = TargetSelf}}
+      -- slice 9g. growth.onModifyMove(move, pokemon) (7866): `if (['sunnyday', 'desolateland'].includes(pokemon.effectiveWeather())) move.boosts = {atk: 2, spa: 2}`
+      NGrowthModifyMove
+        | weatherIs dx b user ["sunnyday", "desolateland"] -> mv {mvRule = (mvRule mv) {mrOnHit = [EBoost [(BAtk, 2), (BSpa, 2)]]}}
       -- ivycudgel onModifyType: Ogerpon-Wellspring, -Hearthflame and -Cornerstone (and their Tera forms) change the type.
       -- (slice 9a: the formes are species now. `switch (pokemon.species.name)`: the species' own name, so an Ogerpon in its Tera forme
       -- is the Tera forme's species, and Ogerpon and its Teal Tera forme keep Grass)
@@ -3673,6 +3698,28 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
       NShoreUpHeal ->
         let factor = if maybe False (`elem` fieldIds dx ["sandstorm"]) (effectiveWeather b) then 2732 else 2048
          in healResult (battleHeal dx target (Just user) (Just mv) moveCause (modify fmt (monMaxHp t) factor))
+      -- slice 9g. bellydrum.onHit(target) (data/moves.ts 1216): `if (target.hp <= target.maxhp / 2 || target.boosts.atk >= 6 || target.maxhp === 1) return
+      -- false` (the Shedinja clause), then `this.directDamage(target.maxhp / 2)` (floor, at least 1, no Damage event) and `this.boost({atk: 12}, target)`
+      -- (the event's source and the move as the effect: Contrary turns it into a drop to -6). It returns nothing: the hit did something.
+      -- LATENT(9i): Weakness Policy, Mirror Herb and White Herb-like items answer these boosts (`this.boost`'s events); the boost goes through 'boostMon', so
+      -- the handlers of 9i meet them where Showdown's do, and Throat Spray (9i) meets Clangorous Soul's sound flag through the move.
+      NBellyDrumHit
+        | 2 * monHp t <= monMaxHp t || boostOf BAtk (monBoosts t) >= 6 || monMaxHp t == 1 -> pure HitFail
+        | otherwise -> do
+            modify' (applyDamage target (Just user) moveCause (max 1 (monMaxHp t `quot` 2)))
+            void (boostMon dx (Just user) (Just mv) moveCause target [(BAtk, 12)])
+            pure HitOk
+      -- slice 9g. takeheart.onHit(pokemon) (18936): `const success = !!this.boost({spa: 1, spd: 1}); return pokemon.cureStatus() || success;`: the boost
+      -- first, then the cure, which both run
+      NTakeHeartHit -> do
+        raised <- boostMon dx (Just user) (Just mv) moveCause target [(BSpa, 1), (BSpd, 1)]
+        cured <- gets (\bb -> let x = monOf bb target in monHp x > 0 && monStatus x /= StatusNone)
+        when cured (modify' (cureStatus target))
+        pure (if cured || raised then HitOk else HitFail)
+      -- slice 9g. clangoroussoul.onHit(pokemon): `this.directDamage(pokemon.maxhp * 33 / 100)` (floor, at least 1; onTry has kept HP above 33%)
+      NClangorousHit -> do
+        modify' (applyDamage target (Just user) moveCause (max 1 (monMaxHp t * 33 `quot` 100)))
+        pure HitOk
       -- junglehealing, lunarblessing: `const success = !!this.heal(this.modify(pokemon.maxhp, 0.25));
       -- return pokemon.cureStatus() || success;` The heal comes first, then cureStatus (which needs HP and a status), and
       -- both always run: the result is false only when neither did anything
@@ -3825,6 +3872,10 @@ moveSecondaryHit dx user target mv = case moveSpec mv POwn EvSecondaryHit >>= hs
     when raised (void (addVolatileSrc dx target CConfusion (Just user) (Just mv) moveCause))
   -- slice 9c. throatchop.secondary.onHit(target): `target.addVolatile('throatchop')`
   Just (BNative NThroatChopSecondaryHit) -> void (addVolatileSrc dx target CThroatChop (Just user) (Just mv) moveCause)
+  -- slice 9g. burningjealousy.secondary.onHit(target, source, move) (data/moves.ts 2074): `if (target?.statsRaisedThisTurn) target.trySetStatus('brn', source, move)`
+  Just (BNative NBurningJealousySecondaryHit) -> do
+    raised <- gets (monStatsRaisedThisTurn . (`monOf` target))
+    when raised (void (trySetStatusFx dx target Brn (Just user) moveCause))
   _ -> pure ()
 
 -- | The entry hazards that Defog, Tidy Up and Rapid Spin remove (`removeAll`, in Showdown's order). G-Max Steelsurge, their
@@ -3886,6 +3937,21 @@ moveTry dx user target mv = case moveSpec mv POwn EvTry >>= hsBody of
   Just (BNative NCounterTry) -> gets (\b -> case effectState (monOf b user) (counterKey mv) of
     Just st -> esB st /= -1
     Nothing -> False)
+  -- slice 9g. clangoroussoul.onTry(source) (2501): `if (source.hp <= (source.maxhp * 33 / 100) || source.maxhp === 1) return false`
+  Just (BNative NClangorousTry) -> gets (\b -> let m = monOf b user in not (100 * monHp m <= 33 * monMaxHp m || monMaxHp m == 1))
+  -- slice 9g. firstimpression.onTry(source) (data/moves.ts 5479): `if (source.activeMoveActions > 1) return false` (a hint is logged)
+  Just (BNative NFirstImpressionTry) -> gets (\b -> monActiveMoveActions (monOf b user) <= 1)
+  -- slice 9g. upperhand.onTry(source, target) (20194): `const action = this.queue.willMove(target); const move = action?.choice === 'move' ? action.move : null;
+  -- if (!move || move.priority <= 0.1 || move.category === 'Status') return false`. `action.move.priority` is the priority 'getActionSpeed' wrote into the
+  -- queued move (battle.ts 2702: after ModifyPriority, without the fractional part), the action's own 'acPriority' here; an integer priority is above
+  -- 0.1 exactly when it is at least 1, and a fractional part below 1 cannot reach it. The move is the one of the queued slot (Struggle is slot -1,
+  -- typeless Physical with priority 0; slot -2, the lock `recharge`, has no move). A fainted target has no queued action (`willMove`).
+  Just (BNative NUpperHandTry) -> gets (\b -> case willMove b target of
+    Just ac | acPriority ac >= priorityScale -> case () of
+      _ | acArg ac == -1 -> not (mvStatus (dxStruggle dx))
+        | Just ms <- monMoves (monOf b target) SV.!? acArg ac -> not (mvStatus (moveData dx (msMove ms)))
+      _ -> False
+    _ -> False)
   _ -> pure True
 
 -- | @singleEvent('TryMove', move, null, pokemon, target, move)@ then @runEvent('TryMove', pokemon, target, move)@ (battle-actions.ts 539-546, in
@@ -4026,7 +4092,7 @@ monSubstituteHp m = esA <$> effectState m (EffectKey EffVolatile (fromEnum CSubs
 -- | @singleEvent('TryHit', moveData, {}, target, pokemon, move)@ (battle-actions.ts 1102) of a status move's hit: the move's own
 -- @onTryHit@, whose falsy result ends the move (`return [[false], targets]`). Substitute's (data/moves.ts 18321-18330): a user with a
 -- Substitute already, or with `hp <= maxhp / 4` (exact: `4 * hp <= maxhp`), or a maximum of 1 (Shedinja), fails (NOT_FAIL, and `-fail`).
-moveStatusTryHit :: Monad m => Dex -> Actor -> Actor -> MoveData -> Eng m (Bool, MoveData)
+moveStatusTryHit :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m (Bool, MoveData)
 moveStatusTryHit dx user target mv = case moveSpec mv POwn EvTryHit >>= hsBody of
   Just (BNative NSubstituteTryHit) ->
     gets (\b -> let m = monOf b user in (not (isJust (monSubstituteHp m)) && 4 * monHp m > monMaxHp m && monMaxHp m /= 1, mv))
@@ -4044,6 +4110,12 @@ moveStatusTryHit dx user target mv = case moveSpec mv POwn EvTryHit >>= hsBody o
   -- slice 9e. healingwish.onTryHit(source), lunardance.onTryHit (data/moves.ts 8362, 10578): `if (!this.canSwitch(source.side)) { attrLastMove('[still]');
   -- add('-fail', source); return this.NOT_FAIL }`
   Just (BNative NHealingWishTryHit) -> gets (\b -> (canSwitch b (playerOf user) > 0, mv))
+  -- slice 9g. clangoroussoul.onTryHit(pokemon, target, move) (data/moves.ts 2501): `if (!this.boost(move.boosts!)) return null; delete move.boosts;`.
+  -- `boost` takes the event's target and source (the user) and the move as the effect. A null result fails the move with no `-fail` message, which
+  -- is a failure for 'useMove' all the same; the move in use loses its boosts, so `runMoveEffects` raises nothing again.
+  Just (BNative NClangorousTryHit) | [EBoost bs, EOwnHit] <- mrOnHit (mvRule mv) -> do
+    raised <- boostMon dx (Just user) (Just mv) moveCause user bs
+    pure (raised, if raised then mv {mvRule = (mvRule mv) {mrOnHit = [EOwnHit]}} else mv)
   _ -> pure (True, mv)
 
 -- | @singleEvent('AfterSubDamage', move, null, target, source, move, damage)@ then @runEvent('AfterSubDamage', target, source, move,
@@ -4275,6 +4347,49 @@ applyMoveEdits es mv0 = foldl' edit mv0 es
 -- | The effect of a boost caused by the move in use ('boostMon').
 moveCause :: Maybe EffectKey
 moveCause = Just (EffectKey EffMove 0)
+
+-- | slice 9g. The effect of a crash move's damage to its user ('EffCrash').
+crashCause :: Maybe EffectKey
+crashCause = Just (EffectKey EffCrash 0)
+
+-- | slice 9g. @pokemon.faint(source, effect)@ (pokemon.ts 1603-1615) of a Pokemon with HP: its HP goes to 0 and the faint is queued ('applyDamage' does
+-- the same for the damage that brings a Pokemon to 0). Nothing for a Pokemon that has fainted or is queued to.
+-- LATENT(9c): Destiny Bond reads the queued entry's source and effect; Explosion and Memento queue theirs with the user as source and the move as effect.
+faintMon :: Actor -> Maybe Actor -> Maybe EffectKey -> Battle -> Battle
+faintMon a src eff b = applyDamage a src eff (monHp (monOf b a)) b
+
+-- | @singleEvent('MoveFail', move, null, target, pokemon, move)@ (battle-actions.ts 595) of a move that did not succeed, and had a target: the move's own
+-- @onMoveFail@ (data/moves.ts 8904, 931, 18452, 17883). The crash of High Jump Kick, Axe Kick and Supercell Slam is `this.damage(source.baseMaxhp / 2,
+-- source, source, this.dex.conditions.get(<the move>))`: the amount is not an integer, and 'damageMon''s clamp floors it (`clampIntRange(damage, 1)`,
+-- battle.ts 2124), so an odd maximum loses the half and a maximum of 1 still takes 1. Steel Beam's is `Math.round(source.maxhp / 2)`, and none for a
+-- multi-hit move. The effect is no Move, so Magic Guard blocks it ('EffCrash').
+moveFail :: MonadChance m => Dex -> Actor -> MoveData -> Eng m ()
+moveFail dx user mv = case moveSpec mv POwn EvMoveFail >>= hsBody of
+  Just (BNative NCrashMoveFail) -> do
+    m <- gets (`monOf` user)
+    void (damageMon dx user (Just user) Nothing crashCause (max 1 (monMaxHp m `quot` 2)))
+  Just (BNative NSteelBeamMoveFail) | mrHits (mvRule mv) == OneHit -> do
+    m <- gets (`monOf` user)
+    void (damageMon dx user (Just user) Nothing crashCause (max 1 ((2 * monMaxHp m + 2) `quot` 4)))
+  _ -> pure ()
+
+-- | @singleEvent('AfterMove', move, null, pokemon, target, move)@ (battle-actions.ts 367), the move's own @onAfterMove@. Sparkling Aria's (data/moves.ts
+-- 17361): when the user has fainted, or the move never reached its hit steps (`!move.hitTargets`), every Pokemon in play loses the move's volatile; else a
+-- target that is still active and held the volatile (the secondary applied: Shield Dust drops it) loses it, and its burn is cured. With one target
+-- `numberTargets > 1` is false, so the volatile decides; a target the move did not hit never got it. @hitTargets@ is the target when the move succeeded:
+-- the volatile is added only inside a hit, so holding it implies the target is in the list.
+moveAfterMove :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
+moveAfterMove _ user target mv = case moveSpec mv POwn EvAfterMove >>= hsBody of
+  Just (BNative NSparklingAriaAfterMove) -> do
+    b <- get
+    let ariaI = fromEnum CSparklingAria
+        held a = isJust (effectState (monOf b a) (EffectKey EffVolatile ariaI))
+    if monFainted (monOf b user)
+      then forM_ (getAllActive False b) (\a -> modify' (modifyMon a (removeVolatile ariaI)))
+      else when (monActive (monOf b target) && monHp (monOf b target) > 0 && held target) $ do
+        modify' (modifyMon target (removeVolatile ariaI))
+        when (monStatus (monOf b target) == StatusBrn) (modify' (cureStatus target))
+  _ -> pure ()
 
 -- | The effect of a drain heal: @this.heal(amount, source, target, 'drain')@ makes it @dex.conditions.getByID('drain')@ (battle.ts 2283).
 drainCause :: Maybe EffectKey

@@ -20,6 +20,10 @@ module Playout
   , genSlotTeams
   -- slice 9f
   , genCallbackTeams
+  -- slice 9g
+  , genOneOffTeams
+  , genOneOffTeamsWith
+  , oneOffMoves
   , playChecked
   , Seen (..)
   , advanceWhile
@@ -52,7 +56,7 @@ import qualified Hedgehog.Range as Range
 import Engine
 import Engine.Chance (Sample)
 import Engine.Dex (Condition (..), Dex (..), MoveData (..), SpeciesData (..), abilityId, itemId, moveSpec, noType, speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
-import Engine.Rule (Effect (..), MoveRule (..))
+import Engine.Rule (Effect (..), MoveRule (..), SelfDestruct (..))
 import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, monTypes)
 import Engine.Choice (hardLocked)
 import Engine.Event (CondId (..), EventId (..), Prefix (..))
@@ -278,6 +282,49 @@ genLockTeams dx = (,) <$> genTeam <*> genTeam
         , "evs" .= object [K.fromText k .= v | (k, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] evs]
         ])
 
+-- | slice 9g: the one-off moves of the phase (the ones the engine accepts; Axe Kick is not among them yet), and the moves of the same rules that the
+-- phase's rules let in (Self-Destruct, Blood Moon, Wicked Blow, Frost Breath, Surging Strikes).
+oneOffMoves :: [T.Text]
+oneOffMoves =
+  [ "dragondarts", "gigatonhammer", "bloodmoon", "flowertrick", "wickedblow", "frostbreath", "surgingstrikes", "firstimpression", "upperhand", "highjumpkick"
+  , "supercellslam", "steelbeam", "explosion", "mistyexplosion", "selfdestruct", "memento", "bellydrum", "clangoroussoul", "takeheart", "sparklingaria", "growth"
+  , "burningjealousy" ]
+
+-- | slice 9g: teams of one to three Pokemon, mostly level 100, weighted toward the one-off moves and what meets them (Protect, Substitute, a burn,
+-- a boost, Sunny Day, Misty Terrain, the screens, Encore and Taunt, priority moves) and the abilities that change their outcome (Magic Guard,
+-- Contrary, Clear Body, Mirror Armor, Defiant, Shield Dust, Shell Armor, Sturdy, Pressure), so that the exploding, crashing, self-damaging and
+-- once-only moves are reached at every few turns; a uniform draw over the moves seldom reaches them.
+genOneOffTeams :: Dex -> Gen (Team, Team)
+genOneOffTeams = genOneOffTeamsWith oneOffMoves
+
+-- | 'genOneOffTeams' with another list of the moves it is weighted toward.
+genOneOffTeamsWith :: [T.Text] -> Dex -> Gen (Team, Team)
+genOneOffTeamsWith kitMoves dx = (,) <$> genTeam <*> genTeam
+  where
+    moves = supportedMoves dx
+    kit = [m | m <- kitMoves, m `elem` moves]
+    support = [m | m <- ["protect", "substitute", "willowisp", "swordsdance", "sunnyday", "mistyterrain", "reflect", "lightscreen", "toxic", "recover", "taunt", "encore", "suckerpunch", "quickattack", "closecombat"], m `elem` moves]
+    abilities = supportedAbilities dx
+    kitAbilities = [a | a <- ["magicguard", "contrary", "clearbody", "mirrorarmor", "defiant", "shielddust", "shellarmor", "sturdy", "pressure", "flashfire", "waterabsorb"], a `elem` abilities]
+    items = supportedItems dx
+    natures = M.keys (dxNatureIx dx)
+    teraTypes = [t | t <- V.toList (dxTypeNames dx), t `notElem` ["Stellar", "???"]]
+    pickMove = Gen.frequency ([(6, Gen.element kit) | not (null kit)] ++ [(3, Gen.element support) | not (null support)] ++ [(2, Gen.element moves)])
+    pickAbility = Gen.frequency ([(3, Gen.element kitAbilities) | not (null kitAbilities)] ++ [(3, Gen.element abilities)])
+    genTeam = do
+      n <- Gen.int (Range.linear 1 3)
+      sets <- Gen.list (Range.singleton n) genSet
+      either (\e -> error ("genOneOffTeams: parseTeam rejected a generated team: " ++ e)) pure (parseTeam dx (Array (V.fromList sets)))
+    genSet = do
+      sp <- Gen.element (supportedSpecies dx)
+      ms <- nub <$> Gen.list (Range.linear 1 4) pickMove
+      nat <- Gen.element natures
+      lvl <- Gen.frequency [(3, pure 100), (1, Gen.int (Range.linear 1 100))]
+      ab <- pickAbility
+      it <- Gen.element items
+      tera <- Gen.element teraTypes
+      pure (object ["species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it])
+
 -- | slice 8f: the reflectable status moves whose only effect is on their target (a status, a stat drop, Taunt, Encore, a hazard, Roar or
 -- Whirlwind: no self effect, no self-switch, no move handler of their own). Magic Bounce sends them back and leaves its holder
 -- untouched. (Defog, Strength Sap and Parting Shot are reflectable too, but their bounced use changes the bouncer or its side.)
@@ -465,6 +512,8 @@ slotAllowed dx m ms = msPP ms > 0 && maybe True (== msMove ms) encored && not (t
   && (null locks || msMove ms `elem` locks) && not (vest && status)
   -- slice 9c: Heal Block disables the moves with the `heal` flag (healblock.onDisableMove), Throat Chop the sound moves (throatchop.onDisableMove)
   && not (holds CHealBlock && mrHeal (mvRule mv)) && not (holds CThroatChop && mrSound (mvRule mv))
+  -- slice 9g: battle.ts 1712-1714, a `cantusetwice` move (Gigaton Hammer, Blood Moon) is disabled while it is the move last used
+  && not (mrCantUseTwice (mvRule mv) && monLastMove m == msMove ms)
   where
     holds c = any (\(Volatile i _) -> i == fromEnum c) (SV.toList (monVolatiles m))
     (encored, taunted, locks, vest) = disablers dx m
@@ -627,6 +676,15 @@ data Seen = Seen
   -- ^ the same for Triple Axel and Population Bomb
   , seenPowerOk :: !Int
   -- ^ the same for Payback, Temper Flare, Stomping Tantrum, Avalanche, Eruption, Electro Ball and Beat Up
+  -- slice 9g
+  , seenBoom :: !Int
+  -- ^ a Pokemon of the active slot that used Explosion, Misty Explosion or Self-Destruct in the step (the step checks it fainted)
+  , seenHammerOff :: !Int
+  -- ^ a move request with an active Pokemon whose last move is a `cantusetwice` move that it knows, with its slot disabled
+  , seenSelfCost :: !Int
+  -- ^ a Pokemon of the active slot that used Belly Drum or Clangorous Soul in the step
+  , seenCrashMove :: !Int
+  -- ^ a Pokemon of the active slot that used High Jump Kick, Supercell Slam or Steel Beam in the step
   }
   deriving (Eq, Show)
 
@@ -710,6 +768,11 @@ instance Semigroup Seen where
       , seenEndeavorOk = f seenEndeavorOk
       , seenMultiAccOk = f seenMultiAccOk
       , seenPowerOk = f seenPowerOk
+      -- slice 9g
+      , seenBoom = f seenBoom
+      , seenHammerOff = f seenHammerOff
+      , seenSelfCost = f seenSelfCost
+      , seenCrashMove = f seenCrashMove
       }
     where
       f g = g x + g y
@@ -793,6 +856,11 @@ instance Monoid Seen where
       , seenEndeavorOk = 0
       , seenMultiAccOk = 0
       , seenPowerOk = 0
+      -- slice 9g
+      , seenBoom = 0
+      , seenHammerOff = 0
+      , seenSelfCost = 0
+      , seenCrashMove = 0
       }
 
 -- | Play with random legal choices, checking every state on the way, until the battle ends (or the cap).
@@ -885,7 +953,7 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
 
 -- | The rest of 'checkStep'.
 checkStep9 :: Dex -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
-checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c <> seen9f) <$>) $ pressureOk >> sleepOk9b >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
+checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c <> seen9f <> seen9g) <$>) $ pressureOk >> boomOk >> sleepOk9b >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
   where
     -- slice 9e. Slot conditions across a step (side.slotConditions[0], collected through the Pokemon in the slot, battle.ts 1152-1168). A Healing Wish or
     -- Lunar Dance goes only where a Pokemon switches in (its onSwitchIn runs its onSwap), so the Pokemon in the slot is another one after the step, unless a
@@ -939,6 +1007,25 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
             , seenMultiAccOk = usedOk ["tripleaxel", "populationbomb"]
             , seenPowerOk = usedOk ["payback", "temperflare", "stompingtantrum", "avalanche", "eruption", "electroball", "beatup"]
             }
+    -- slice 9g. The moves a Pokemon of the active slot used in the step: the slots whose PP dropped (a use costs 1 PP, or 2 under Pressure, and nothing else
+    -- takes PP: 'pressureOk' checks it). `selfdestruct: 'always'` (battle-actions.ts 568) faints the user before the hit steps, hit or miss, whatever the
+    -- target does: a user of Explosion, Misty Explosion or Self-Destruct has fainted when the step ends.
+    usedNow = [ (m1, [dxMoves dx V.! msMove ms | (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)), msPP ms' < msPP ms])
+              | p <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b'))), monActive m0 ]
+    boomMove mv = mrSelfDestruct (mvRule mv) == SelfDestructAlways
+    boomOk = case [() | (m1, mvs) <- usedNow, any boomMove mvs, not (monFainted m1)] of
+      [] -> Right ()
+      _ -> Left "a user of Explosion, Misty Explosion or Self-Destruct had not fainted at the end of the step"
+    usedNamed names = length [() | (_, mvs) <- usedNow, any ((`elem` names) . mvId) mvs]
+    seen9g = mempty
+      { seenBoom = length [() | (_, mvs) <- usedNow, any boomMove mvs]
+      , seenSelfCost = usedNamed ["bellydrum", "clangoroussoul"]
+      , seenCrashMove = usedNamed ["highjumpkick", "supercellslam", "steelbeam"]
+      , seenHammerOff = length
+          [ ()
+          | Awaiting MoveRequest _ _ <- [request b'], p <- [P1, P2], sHasActive (sideOf p b'), let m = activeMon p b', not (monFainted m)
+          , any (\ms -> mrCantUseTwice (mvRule (dxMoves dx V.! msMove ms)) && monLastMove m == msMove ms && msDisabled ms) (SV.toList (monMoves m)) ]
+      }
     -- slice 8f: what the step went through in suppression and reflection
     suppressionSeen =
       let gasHolders bb = [Actor p (activeOrig (sideOf p bb)) | p <- [P1, P2], sHasActive (sideOf p bb), let m = activeMon p bb, not (monFainted m), abilityId dx (monAbility m) == "neutralizinggas"]

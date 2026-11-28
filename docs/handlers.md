@@ -2897,7 +2897,66 @@ Payback boosted 400 and not 1,022 times, Temper Flare and Stomping Tantrum 269 a
 
 ### 9g findings
 
-(9g writes this.)
+Phase 9g adds 17 moves on the whitelist (Axe Kick is not one: see below) and 5 more that the same rules let in. Its set is `slice9g`, 1200 battles
+(about 103,000 decision points). The moves, with their Showdown lines in data/moves.ts:
+
+- **The crash moves** (High Jump Kick 8904, Supercell Slam 18452, Steel Beam 17883; Axe Kick 931). `useMoveInner` runs the move's `onMoveFail`
+  (battle-actions.ts 595) when the move did not succeed. A new event, `MoveFail`, is run there. It is not run when the move had no target (the foe
+  has fainted: line 576 returns first). The crash is `this.damage(baseMaxhp / 2, ...)`: the amount is not an integer, and `spreadDamage` floors it
+  (`clampIntRange`), so an odd maximum loses the half and a maximum of 1 still loses 1. Steel Beam rounds (`Math.round(maxhp / 2)`).
+- **The effect of the crash damage** is `dex.conditions.get('High Jump Kick')`, a `Condition` with `exists: false`. It is no Move, so Magic Guard
+  blocks it and Endure and Sturdy do not act on it, and its id is not `recoil`. The engine's `EffectKind` gets `EffCrash` for it.
+- **Steel Beam's other half** is `mindBlownRecoil`: `applyRecoilDamage` takes `round(maxhp / 2)` after a hit that dealt damage (the same effect,
+  battle-actions.ts 1442, 1451), and the Substitute's `onTryPrimaryHit` takes it for a hit on the Substitute (it calls `applyRecoilDamage` with the
+  damage dealt to the Substitute). Both are in the engine's recoil places.
+- **Explosion, Misty Explosion** (and Self-Destruct, which the rules let in). `selfdestruct: 'always'`: `useMoveInner` faints the user at line 568,
+  before the targets are tested and before any hit step, so the user faints whether the move hits, misses, is blocked or has no target (the foe
+  fainted). Its HP is 0 from then on, but it has not fainted: the hit goes on, and the faint is resolved after the hits (the engine's `afterHits`,
+  and the action tail). `faintMon` is `pokemon.faint(source, effect)`: the source is the user and the effect the move. Misty Explosion's
+  `onBasePower` is 1.5 under Misty Terrain for a grounded user.
+- **Memento** is `selfdestruct: 'ifHit'`: `runMoveEffects` (battle-actions.ts 1346) faints the user once the hit reaches a target, after its boosts and
+  whether or not they did anything (Clear Body, Mirror Armor, a foe at -6, Contrary). A Substitute or Protect that blocks the move leaves the target
+  `false` for that loop, and the user does not faint.
+- **First Impression** (5479) reads `activeMoveActions`; **Upper Hand** (20194) reads the target's queued action and `move.priority`, which is the
+  priority `getActionSpeed` wrote into the queued move (battle.ts 2702). The engine compares the queued action's own priority (an integer is above
+  0.1 when it is at least 1) and its move's category.
+- **Gigaton Hammer, Blood Moon** (`cantusetwice`). `endTurn` disables the slot of the move last used, after the `DisableMove` event (battle.ts
+  1709-1714): a new line in `endTurn`'s loop. Showdown also adds a volatile named for the move in `runMove` (battle-actions.ts 324-326, 370) when
+  it is used twice in a row, "for a hint": that needs a second use in a row, which the disabled slot prevents (Encore, Choice lock and Struggle
+  all end in Struggle), so it is not modelled.
+- **Flower Trick** (and Wicked Blow, Frost Breath, Surging Strikes): `willCrit` makes the hit critical with no roll (battle-actions.ts 1696-1700);
+  `ModifyCritRatio` and `CriticalHit` still run (Shell Armor cancels it).
+- **Dragon Darts**: `smartTarget` in singles. `getSmartTargets` finds no ally, sets `move.smartTarget = false` and gives the one target
+  (pokemon.ts 777-780); the false value changes only log lines (`typeof smartTarget === 'boolean'`), so the move is a plain two-hit move.
+- **Belly Drum, Clangorous Soul, Take Heart, Growth.** Belly Drum fails at `hp <= maxhp / 2`, at Attack +6 or with a maximum of 1, else it pays
+  `directDamage(maxhp / 2)` (floor, no Damage event) and boosts by 12. Clangorous Soul's `onTry` fails at 33% or less; its `onTryHit` applies the
+  boosts itself and deletes them from the move in use (null, a failure, when none moved), and its `onHit` pays 33%. The engine's
+  `moveStatusTryHit` therefore returns the move in use (or nothing). Take Heart boosts, then cures the status, and fails only if neither happened.
+  Growth's `onModifyMove` doubles its boosts in sun (`effectiveWeather()` of the user).
+- **Sparkling Aria**: its secondary adds a volatile named for the move (a bare condition, `CSparklingAria`), and its `onAfterMove` (run after `useMove`
+  in `runMove`) removes the volatile of the target that is still active and cures its burn; a user that has fainted clears it from everyone. Shield
+  Dust drops the secondary, so there is no volatile and no cure. **Burning Jealousy**: the secondary `{chance: 100, onHit}` runs `trySetStatus('brn')`
+  when the target's `statsRaisedThisTurn` is set. Its export names are `secondary.onHit` and `secondaries.0.onHit`: `Engine.Dex.moveOf` leaves them
+  out of the move's own handlers for this move only, and the secondary carries `EOwnHit`, which `applyEffect` runs.
+
+Added beyond the design's list: the event `MoveFail` (battle-actions.ts 595, where the design allowed it), `EffCrash` (`EffectKind`), `CSparklingAria`
+(`CondId`), `Rule.SelfDestruct` and five `MoveRule` fields (`mrWillCrit`, `mrCantUseTwice`, `mrCrashDamage`, `mrMindBlownRecoil`, `mrSelfDestruct`),
+and the `endTurn` line for `cantusetwice`. No rule kind: a secondary may carry `EOwnVolatile` and `EOwnHit` (only Sparkling Aria's and Burning
+Jealousy's), which the translation produces for those two moves alone.
+
+What the rules let in beyond the 17: Self-Destruct (`selfdestruct`), Blood Moon (`cantusetwice`), Wicked Blow, Frost Breath and Surging Strikes
+(`willCrit`). They are not on the whitelist, and the set puts each on a team. **Axe Kick stays rejected**: its secondary is `volatileStatus:
+'confusion'`, which is 9b's (`LATENT(9b)` in `Engine.Rule`); its `onMoveFail` body is written. Alluring Voice's and Throat Chop's secondaries have
+the same export names as Burning Jealousy's, and stay rejected (the filter names the move).
+
+Left for the stack: `LATENT(9c)` Destiny Bond against the faint entries; `LATENT(9i)` Weakness Policy, Mirror Herb and Throat Spray against the boost
+moves, and Loaded Dice against Dragon Darts; `LATENT(9b)` above. Showdown's `EmergencyExit` after `MoveFail` and after a recoil has no listener here
+(Emergency Exit and Wimp Out are not supported).
+
+Properties: `random playouts over small teams heavy in the one-off moves` (invariants of every state and step, among them that a user of an
+exploding move has fainted when the step ends, and that the disabled slots are those the disabling effects give, which now include `cantusetwice`;
+four covers) and `Belly Drum and Clangorous Soul` (a use costs the amount Showdown's code gives and raises the stages it gives, or changes nothing
+where its checks fail), both with the foe switching so that nothing else touches the user.
 
 ### 9h findings
 

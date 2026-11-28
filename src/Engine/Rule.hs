@@ -19,6 +19,7 @@ module Engine.Rule
   , Secondary (..)
   , BoostStat (..)
   , StatusId (..)
+  , SelfDestruct (..) -- slice 9g
   , Reason
   , CondLookup
   , conditionField
@@ -72,6 +73,11 @@ data StatusId = Brn | Par | Psn | Tox | Frz
   | Slp
   -- ^ @slp@: put on a Pokemon by Rest ('Engine.Dispatch.setStatusFx'), never by a move's @status@ key ('statusOf' still rejects it: the moves
   -- gen9ou's @Sleep Moves Clause@ bans, config/formats.ts 75 and data/rulesets.ts 1001-1008, are the only ones that carry it).
+  deriving (Eq, Show)
+
+-- | slice 9g. @move.selfdestruct@ (battle-actions.ts 568, 1346): @'always'@ (Explosion, Misty Explosion) faints the user in @useMoveInner@ before the
+-- hit steps, whether or not the move hits; @'ifHit'@ (Memento) faints it in @runMoveEffects@ once the hit reaches a target.
+data SelfDestruct = NoSelfDestruct | SelfDestructAlways | SelfDestructIfHit
   deriving (Eq, Show)
 
 -- | One effect of a move on a Pokemon.
@@ -228,15 +234,23 @@ data MoveRule = MoveRule
   , mrSlotCondition :: !(Maybe Int)
   -- ^ @move.slotCondition@ (Wish, Healing Wish, Lunar Dance): @side.addSlotCondition(target, ...)@ in @runMoveEffects@ (battle-actions.ts 1304), after the side
   -- condition and before the weather. The condition is an index into 'Engine.Dex.dxFieldConds'.
-  , mrSelfdestructIfHit :: !Bool
-  -- ^ @move.selfdestruct === 'ifHit'@ (Healing Wish, Lunar Dance): @runMoveEffects@ faints the user once the hit's effects ran (battle-actions.ts 1346-1348), whether or
-  -- not they did anything. The @'always'@ moves (Explosion, Memento) are 9g's and stay rejected.
   , mrFutureMove :: !Bool
   -- ^ @flags.futuremove@ (Future Sight): Libero, Protean and Eject Button skip it, and @useMoveInner@ runs no @AfterMoveSecondarySelf@ for it (battle-actions.ts 604).
   -- slice 9f
   , mrMultiAccuracy :: !Bool
   -- ^ @move.multiaccuracy@ (Triple Axel, Population Bomb): every hit after the first rolls its own accuracy (battle-actions.ts 977-994, @hitStepMoveHitLoop@),
   -- and a miss ends the loop.
+  -- slice 9g
+  , mrWillCrit :: !Bool
+  -- ^ @move.willCrit === true@ (Flower Trick): @getDamage@ sets the crit without the roll (battle-actions.ts 1696-1700).
+  , mrCantUseTwice :: !Bool
+  -- ^ @flags.cantusetwice@ (Gigaton Hammer): @endTurn@ disables the slot of the move last used (battle.ts 1712-1714).
+  , mrCrashDamage :: !Bool
+  -- ^ @move.hasCrashDamage@ (High Jump Kick, Axe Kick, Supercell Slam): read by Reckless only (data/abilities.ts 3803), which is not supported. The
+  -- crash itself is the move's @onMoveFail@.
+  , mrMindBlownRecoil :: !Bool
+  -- ^ @move.mindBlownRecoil@ (Steel Beam): @applyRecoilDamage@ takes @round(maxhp / 2)@ after the hits (battle-actions.ts 1442).
+  , mrSelfDestruct :: !SelfDestruct
   }
   deriving (Eq, Show)
 
@@ -293,10 +307,15 @@ plainRule = MoveRule
   , mrHeal = False
   -- slice 9e
   , mrSlotCondition = Nothing
-  , mrSelfdestructIfHit = False
   , mrFutureMove = False
   -- slice 9f
   , mrMultiAccuracy = False
+  -- slice 9g
+  , mrWillCrit = False
+  , mrCantUseTwice = False
+  , mrCrashDamage = False
+  , mrMindBlownRecoil = False
+  , mrSelfDestruct = NoSelfDestruct
   }
 
 -- | The part of the vocabulary the engine can run in the current phase (phases 1 to 3: HP effects, stat stages
@@ -318,8 +337,6 @@ executable r
         && not (damageStats r) && null (mrSelfBoost r) && null (mrSelf r) && null (mrOnHit r) && mrTarget r == TargetSelf
         && mrSideCondition r == Nothing && mrPseudoWeather r == Nothing && mrWeather r == Nothing && mrTerrain r == Nothing
         && not (mrSelfSwitch r) && not (mrForceSwitch r) && not (mrThawsTarget r)
-  -- a selfdestruct 'ifHit' with no slot condition has no path yet (9g)
-  | mrSelfdestructIfHit r = False
   | otherwise =
   (not (mrThawsTarget r) || mrDamaging r)
     && all (\s -> all targetEffect (secTarget s) && all boostOnly (secSelf s)) (mrSecondaries r)
@@ -345,6 +362,8 @@ executable r
               ([], [EOwnHit], TargetAllyTeam, Nothing, Nothing, Nothing, Nothing) -> True
               -- the move's own onHit alone, on the user or the foe
               ([], [EOwnHit], t, Nothing, Nothing, Nothing, Nothing) -> t == TargetFoe || t == TargetSelf
+              -- slice 9g: boosts and then the move's own onHit, on the user (Clangorous Soul: its onTryHit applies the boosts and deletes them)
+              ([], [EBoost _, EOwnHit], TargetSelf, Nothing, Nothing, Nothing, Nothing) -> True
               -- slice 7c: encore, taunt: the move's own volatile on the foe and nothing else
               ([], [EOwnVolatile], TargetFoe, Nothing, Nothing, Nothing, Nothing) -> True
               -- a selfSwitch move on the user with nothing else (Teleport: its onTry is its only handler)
@@ -407,7 +426,9 @@ ruleKeys =
   -- slice 9b
   , "sleepUsable", "callsMove"
   -- slice 9e
-  , "slotCondition", "selfdestruct"
+  , "slotCondition"
+  -- slice 9g
+  , "willCrit", "hasCrashDamage", "mindBlownRecoil", "selfdestruct"
   ]
 
 -- | Keys that are truthy on moves the engine accepts but cannot change the outcome, and why.
@@ -416,6 +437,9 @@ inertKeys =
   [ ("baseMoveType", "copy of type; only read by ModifyType handlers of Hidden Power and Terablast, which are rejected")
   -- slice 7a
   , ("stallingMove", "declared in dex-moves.ts and read by nothing in sim/: the stall logic is the move's own onPrepareHit")
+  -- slice 9g
+  -- LATENT(9i): Loaded Dice raises the count of a 2-5 move (battle-actions.ts 938-947) and deletes `multiaccuracy`; Dragon Darts' fixed 2 is neither.
+  , ("smartTarget", "Dragon Darts: in singles getSmartTargets finds no ally and sets it to false (pokemon.ts 777-780), and the false value (a boolean) changes only log lines")
   ]
 
 -- | Flags that cannot matter while the engine has none of the thing that reads them.
@@ -550,13 +574,8 @@ moveRule condOf ownRejected (Object o) = do
   weather <- condition "weather"
   terrain <- condition "terrain"
   pseudo <- condition "pseudoWeather"
-  -- slice 9e: `slotCondition` is the move's own condition (Wish's value is 'Wish', 'toKey' reads it); `selfdestruct` only as 'ifHit'
+  -- slice 9e: `slotCondition` is the move's own condition (Wish's value is 'Wish', 'toKey' reads it)
   slot <- condition "slotCondition"
-  selfdestruct <- case look "selfdestruct" of
-    Nothing -> Right False
-    Just (String "ifHit") -> Right True
-    -- LATENT(9g): `selfdestruct: 'always'` (Explosion, Memento, Misty Explosion) faints the user before the move's hit (battle-actions.ts 568)
-    Just v -> Left ("selfdestruct " <> showV v)
   dmg <- case look "damage" of
     Nothing -> Right Nothing
     Just (String "level") -> Right (Just DamageLevel)
@@ -599,6 +618,16 @@ moveRule condOf ownRejected (Object o) = do
     -- slice 9c: the binding moves add `partiallytrapped` ('Engine.Event.moveVolatile')
     Just (String "partiallytrapped") | moveId `elem` ["infestation", "whirlpool", "firespin", "magmastorm"] -> Right [EOwnVolatile]
     Just v -> Left ("volatileStatus " <> showV v)
+  -- slice 9g
+  selfDestruct <- case look "selfdestruct" of
+    Nothing -> Right NoSelfDestruct
+    Just (String "always") -> Right SelfDestructAlways
+    Just (String "ifHit") -> Right SelfDestructIfHit
+    Just v -> Left ("selfdestruct " <> showV v)
+  willCrit <- case look "willCrit" of
+    Nothing -> Right False
+    Just (Bool True) -> Right True
+    Just v -> Left ("willCrit " <> showV v)
   pure MoveRule
     { mrDamaging = damaging
     , mrHits = hits
@@ -650,10 +679,15 @@ moveRule condOf ownRejected (Object o) = do
     , mrHeal = "heal" `elem` flags
     -- slice 9e
     , mrSlotCondition = slot
-    , mrSelfdestructIfHit = selfdestruct
     , mrFutureMove = "futuremove" `elem` flags
     -- slice 9f
     , mrMultiAccuracy = maybe False truthy (look "multiaccuracy")
+    -- slice 9g
+    , mrWillCrit = willCrit
+    , mrCantUseTwice = "cantusetwice" `elem` flags
+    , mrCrashDamage = maybe False truthy (look "hasCrashDamage")
+    , mrMindBlownRecoil = maybe False truthy (look "mindBlownRecoil")
+    , mrSelfDestruct = selfDestruct
     }
   where
     -- a flag that is true or absent
@@ -715,6 +749,7 @@ checkFlag f
   | f == "nosleeptalk" = Right () -- translated: 'mrNoSleepTalk' (slice 9b), ahead of the 'inertFlags' entry of the same name
   | f == "heal" = Right () -- translated: 'mrHeal' (slice 9c)
   | f == "futuremove" = Right () -- translated: 'mrFutureMove' (slice 9e)
+  | f == "cantusetwice" = Right () -- translated: 'mrCantUseTwice' (slice 9g)
   | Just _ <- lookup f inertFlags = Right ()
   | otherwise = Left ("not modelled: flag " <> f)
 
@@ -825,6 +860,8 @@ secondariesOf moveId ownHit single many = do
     -- slice 9c: the move's own volatile as a secondary: Salt Cure's `saltcure`, Psychic Noise's `healblock` (an alias, 'Engine.Event.moveVolatile')
     flinch (String "saltcure") | moveId == "saltcure" = Right [EOwnVolatile]
     flinch (String "healblock") | moveId == "psychicnoise" = Right [EOwnVolatile]
+    -- slice 9g: Sparkling Aria's @volatileStatus: 'sparklingaria'@ is the move's own id (its condition is the bare one 'Engine.Dex' makes)
+    flinch (String "sparklingaria") = Right [EOwnVolatile]
     flinch v = Left ("secondary volatileStatus " <> showV v)
     truthyLookup k s = case KM.lookup (K.fromText k) s of
       Just v | truthy v -> Just v

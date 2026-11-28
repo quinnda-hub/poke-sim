@@ -253,6 +253,10 @@ endTurn dx = do
           , mtStatsLoweredThisTurn = mtStatsLoweredThisTurn tn && t == 1
           }) m {monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)}
         void (runEvent dx EvDisableMove a Nothing Nothing RNone)
+        -- slice 9g. battle.ts 1709-1715, for each move slot after the DisableMove event: `this.singleEvent('DisableMove', activeMove, null, pokemon)` (no
+        -- move of the engine has an onDisableMove) and `if (activeMove.flags['cantusetwice'] && pokemon.lastMove?.id === moveSlot.id)
+        -- pokemon.disableMove(pokemon.lastMove.id)` (Gigaton Hammer): the slot of the move just used is disabled for the next turn.
+        modify' $ modifyMon a $ \m -> m {monMoves = SV.map (\ms -> if mrCantUseTwice (mvRule (moveData dx (msMove ms))) && monLastMove m == msMove ms then ms {msDisabled = True} else ms) (monMoves m)}
         -- battle.ts 1720-1727: from the newest entry back, an attacker that is still active has `thisTurn = false`, any other entry is dropped
         modify' $ \bb -> modifyMon a (modTurn (\tn -> tn {mtAttackedBy = SV.fromList [at {atThisTurn = False} | at <- SV.toList (mtAttackedBy tn), monActive (monOf bb (atSource at))]})) bb
         -- battle.ts 1742-1744: `pokemon.trapped = pokemon.maybeTrapped = false; this.runEvent('TrapPokemon', pokemon)`. `maybeTrapped` is not in the
@@ -767,6 +771,8 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
           -- one chosen: Showdown passes the ActiveMove after useMove's changes, which no handler of AfterMove reads.
           -- A move stopped before useMove (BeforeMove, the PP check) returns earlier and reaches neither.
           void (singleMoveEvent dx EvAfterMove user (Just target) mv)
+          -- (slice 9g: the move's own onAfterMove has a body to run: Sparkling Aria's volatile and burn cure)
+          moveAfterMove dx user target mv
           void (runEvent dx EvAfterMove user (Just target) (Just mv) RNone)
           -- resolveFaints(); checkWin()
           resolveFaints dx False True
@@ -865,7 +871,17 @@ useMovePressure fmt dx fromPPless user target mv = do
   -- the use's result and ends it: `return tryMoveResult`, where `useMove` then writes `moveThisTurnResult = null` (null: the charge turn)
   tried <- moveTryMove dx user target mv
   if relayTruthy tried
-    then useMoveWith fmt dx user target mv
+    then do
+      -- slice 9g. useMoveInner (battle-actions.ts 568-570), after `TryMove` and before the targets are tested or any hit step runs:
+      -- `if (this.battle.gen !== 4 && move.selfdestruct === 'always') this.battle.faint(pokemon, pokemon, move)` (Explosion, Misty Explosion). The user's HP
+      -- is 0 from here on, though it has not fainted: the move goes on, and the faint is resolved after the hits.
+      when (mrSelfDestruct rule == SelfDestructAlways) $ modify' (faintMon user (Just user) moveCause)
+      moveResult <- useMoveWith fmt dx user target mv
+      -- slice 9g. useMoveInner (battle-actions.ts 594-601): `if (!moveResult) { ...; this.battle.singleEvent('MoveFail', move, null, target, pokemon, move); ...;
+      -- return false }`. A move with no target returned earlier (576-580: `-fail`, false), so it has no MoveFail (the foe has fainted: 'useMoveWith' fails
+      -- it with no draw).
+      when (not moveResult && (foeAlive || mrTarget rule /= TargetFoe)) (moveFail dx user mv)
+      pure moveResult
     else do
       when (tried == RNull) (setMoveResult user MoveNull)
       pure False
@@ -1232,10 +1248,10 @@ statusMoveHit dx user tgt mv0 = do
     -- slice 9e. runMoveEffects (battle-actions.ts 1303-1306): `target.side.addSlotCondition(target, moveData.slotCondition, source, move)` (Wish, Healing Wish,
     -- Lunar Dance: the target is the user), its result the move's. Then `if (moveData.selfdestruct === 'ifHit' && damage[i] !== false) battle.faint(source,
     -- source, move)` (1346): `damage[i]` is still undefined here (a status move's getDamage), so the user faints whether or not the condition was added; only a failed
-    -- onTryHit (above) saves it. The fail message of 1362 is skipped for a selfdestruct move (log only); the move still fails when the condition was not added.
+    -- onTryHit (above) saves it. The faint is the `SelfDestructIfHit` step below (slice 9g, shared with Memento). The fail message of 1362 is skipped for a selfdestruct move (log only); the move still fails when the condition was not added.
     [] | Just ci <- mrSlotCondition (mvRule mv0) -> do
       added <- addSlotCondition dx (playerOfActor tgt) ci user
-      when (mrSelfdestructIfHit (mvRule mv0)) $
+      when (mrSelfDestruct (mvRule mv0) == SelfDestructIfHit) $
         modify' (\bb -> applyDamage user (Just user) moveCause (monHp (monOf bb user)) bb)
       pure (added, mv0)
     [] | mrForceSwitch (mvRule mv0) -> (\bb -> (canSwitch bb (playerOfActor tgt) > 0, mv0)) <$> get
@@ -1243,6 +1259,11 @@ statusMoveHit dx user tgt mv0 = do
     -- `didSomething` is undefined, which is true (battle-actions.ts 1357); the boosts are the self drop's, below
     [] | not (null (mrSelf (mvRule mv0))) -> pure (True, mv0)
     _ -> pure (False, mv0) -- not executable ('Engine.Rule.executable' admits one effect)
+  -- slice 9g. runMoveEffects (battle-actions.ts 1346-1348), after the target's effects and before the selfSwitch step: `if (moveData.selfdestruct ===
+  -- 'ifHit' && damage[i] !== false) this.battle.faint(source, source, move)` (Memento). It sits in the loop over the targets but outside `if (target)`; a
+  -- target that a Substitute blocked is `false` there and the loop skips it (`if (target === false) continue`), so a blocked move does not faint its
+  -- user; a boost that did nothing does (`damage[i]` still true: the failure is combined into it after this line).
+  when (mrSelfDestruct (mvRule mv) == SelfDestructIfHit && not blocked) $ modify' (faintMon user (Just user) moveCause)
   -- runMoveEffects (battle-actions.ts 1349-1353, 1369-1372) for a selfSwitch move: `if (canSwitch(source.side)) didSomething = true;
   -- else didSomething = combineResults(didSomething, false)`. With a switch target the hit did something, whatever the effects
   -- before it returned; without one, `combineResults` keeps a `true` and turns an `undefined` into `false`. A move's own onHit
@@ -1394,6 +1415,9 @@ afterHits dx user target mv total lastSub lastDealt = do
     -- recoil: round(totalDamage * n / d), at least 1, as battle.damage(recoil, pokemon, pokemon, 'recoil'): the Damage event runs
     -- with the 'EffRecoil' effect (Magic Guard and Rock Head read it)
     (_, Just (n, d)) | total > 0 -> void (damageMon dx user (Just user) Nothing (Just (EffectKey EffRecoil 0)) (max 1 (roundDiv (total * n) d)))
+    -- slice 9g. `move.mindBlownRecoil` (Steel Beam): `recoilDamage = Math.round(pokemon.maxhp / 2)` whatever the damage dealt, `this.battle.damage(recoilDamage,
+    -- pokemon, pokemon, this.dex.conditions.get(move.name))` (battle-actions.ts 1442, 1451): the effect is no Move and no recoil ('EffCrash')
+    _ | mrMindBlownRecoil rule, total > 0 -> void (damageMon dx user (Just user) Nothing crashCause (max 1 (roundDiv (monMaxHp um) 2)))
     _ -> pure ()
   -- slice 9 base. hitStepMoveHitLoop (battle-actions.ts 1055-1062), after the recoil: `for (const [i, target] of targetsCopy.entries()) { if (target
   -- && pokemon !== target) target.gotAttacked(move, moveDamage[i], pokemon) }` (pokemon.ts 941-950). `targetsCopy` holds the target unless the last hit
@@ -1569,6 +1593,9 @@ hitSubstitute fmt dx user target mv = do
     (True, _) -> modify' (applyDamage user (Just user) (Just (EffectKey EffRecoil 0)) (max 1 (roundDiv (monMaxHp um) 4)))
     (_, Just (n, d)) -> void (damageMon dx user (Just user) Nothing (Just (EffectKey EffRecoil 0)) (max 1 (roundDiv (dealt * n) d)))
     _ -> pure ()
+  -- slice 9g. applyRecoilDamage's `move.mindBlownRecoil` (Steel Beam): `Math.round(pokemon.maxhp / 2)` of a hit that dealt damage, whatever the amount
+  when (dealt > 0 && mrMindBlownRecoil rule) $
+    void (damageMon dx user (Just user) Nothing crashCause (max 1 (roundDiv (monMaxHp um) 2)))
   -- `if (move.drain) this.heal(Math.ceil(damage * move.drain[0] / move.drain[1]), source, target, 'drain')`
   -- (slice 9 base: through 'battleHeal': target the user, source the target, effect 'drain')
   forM_ (mrDrain rule) $ \(n, d) -> battleHeal dx user (Just target) Nothing drainCause ((dealt * n + d - 1) `quot` d)
@@ -1638,7 +1665,9 @@ getDamage fmt dx user target mv0 = do
   -- before the crit roll
   critRatio <- fromRelay (mvCritRatio mv) <$> runEvent dx EvModifyCritRatio user (Just target) (Just mv) (RInt (mvCritRatio mv))
   -- getDamage: crit roll, then modifyDamage's random(16)
-  crit0 <- case critDenominator critRatio of
+  -- slice 9g: `moveHit.crit = move.willCrit || false; if (move.willCrit === undefined) { if (critRatio) moveHit.crit = randomChance(1, critMult[critRatio]) }`
+  -- (battle-actions.ts 1696-1700): a move with `willCrit: true` (Flower Trick) is a critical hit with no roll, and the 'CriticalHit' event below still runs
+  crit0 <- if mrWillCrit (mvRule mv) then pure True else case critDenominator critRatio of
     Nothing -> pure False
     Just d -> randomChance 1 d
   -- slice 8c. getDamage (battle-actions.ts 1704-1706): `if (moveHit.crit) moveHit.crit = this.battle.runEvent('CriticalHit', target, null, move)`,

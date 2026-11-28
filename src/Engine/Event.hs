@@ -266,6 +266,10 @@ data EventId
   | EvBeforeTurnCallback
   -- ^ Not an event: a move's @beforeTurnCallback@, called directly by the @beforeTurnMove@ action (battle.ts 2784-2791). The export lists it as
   -- the handler @beforeTurnCallback@ and the engine keeps it as @(POwn, EvBeforeTurnCallback)@, as it does @priorityChargeCallback@.
+  -- slice 9g
+  | EvMoveFail
+  -- ^ @singleEvent('MoveFail', move, null, target, pokemon, move)@ in @useMoveInner@ (battle-actions.ts 595), when the move did not succeed: the
+  -- move's own @onMoveFail@ (the crash of High Jump Kick, Axe Kick, Supercell Slam and Steel Beam). Not run when the move had no target.
   deriving (Eq, Show, Enum, Bounded)
 
 -- | How @runEvent@ orders the handlers of an event (battle.ts 797-803).
@@ -407,6 +411,8 @@ eventName e = case e of
   EvSwap -> "Swap"
   -- slice 9f
   EvBeforeTurnCallback -> "BeforeTurnCallback"
+  -- slice 9g
+  EvMoveFail -> "MoveFail"
 
 -- | Which Pokemon a handler reacts to: the holder (@onX@), its allies (@onAllyX@), its foes (@onFoeX@), the
 -- source of the event (@onSourceX@) or anyone (@onAnyX@).
@@ -470,6 +476,8 @@ data CondId = CBrn | CPar | CPsn | CTox | CFrz | CFlinch | CProtosynthesis | CQu
   | CLockedMove | CMustRecharge | CTwoTurnMove | CMeteorBeam | CSolarBeam | CSolarBlade | CPhantomForce
   -- 9f
   | CCounter | CMirrorCoat
+  -- slice 9g
+  | CSparklingAria
   deriving (Eq, Show, Enum, Bounded)
 
 -- | The key of the condition in @conditions.json@ (data/conditions.ts).
@@ -526,6 +534,8 @@ condName c = case c of
   CPhantomForce -> "phantomforce"
   CCounter -> "counter"
   CMirrorCoat -> "mirrorcoat"
+  -- slice 9g
+  CSparklingAria -> "sparklingaria"
 
 -- | The volatiles with a @LockMove@ handler (conditions.ts: @lockedmove@, @twoturnmove@, @mustrecharge@): the only effects that lock a Pokemon into a
 -- move. A property checks the dex for a @LockMove@ handler anywhere else. 'Engine.Choice.hardLocked' and 'Engine.Dispatch.getLockedMove' read it, so
@@ -586,6 +596,11 @@ data EffectKind
     -- table; its state is in 'Engine.State.sSlotConds'. Its callbacks are the plain @on<Event>@ ones ('POwn'), collected through the Pokemon in the
     -- slot (battle.ts 1152-1168). Slice 9e.
     EffSlotCond
+  | -- | slice 9g. The effect of the damage a failed crash move does to its user: @this.damage(..., this.dex.conditions.get('High Jump Kick'))@
+    -- (data/moves.ts, High Jump Kick, Axe Kick, Supercell Slam, Steel Beam; Steel Beam's recoil after a hit too, battle-actions.ts 1451). A move
+    -- with no @condition@ block gives a @Condition@ (dex-conditions.ts 692-709): its effectType is @'Condition'@, so it is no Move (Magic Guard
+    -- blocks it, Endure and Sturdy leave it) and its id is the move's, not @'recoil'@. No state holds it; the key's id is unused.
+    EffCrash
   deriving (Eq, Show)
 
 -- | The prefix of the callbacks an effect of this kind keeps for itself, as @singleEvent@ reads them: a side
@@ -1205,6 +1220,8 @@ data NativeId
   -- ^ healblock @condition.onTryHeal@: every heal of the holder fails.
   | NHealBlockRestart
   -- ^ healblock @condition.onRestart@: nothing for Psychic Noise.
+  | NBurningJealousySecondaryHit
+  -- ^ burningjealousy @secondary.onHit@ (data/moves.ts 2074): `if (target?.statsRaisedThisTurn) target.trySetStatus('brn', source, move)`, run by 'Engine.Dispatch.moveSecondaryHit'.
   | NThroatChopSecondaryHit
   -- ^ throatchop @secondary.onHit@ (data/moves.ts 19435-19440): `target.addVolatile('throatchop')`, run by 'Engine.Dispatch.moveSecondaryHit'.
   | NThroatChopDisable
@@ -1344,6 +1361,31 @@ data NativeId
   -- ^ beatup @onModifyMove(move, pokemon)@: @move.allies@ and @move.multihit@.
   | NTripleAxelPower
   -- ^ tripleaxel @basePowerCallback@: `20 * move.hit`.
+  -- slice 9g: the moves' own bodies, each run at its own call site in "Engine.Dispatch"
+  | NFirstImpressionTry
+  -- ^ firstimpression @onTry(source)@ (data/moves.ts 5479): fails after the user's first move action since it came out (`activeMoveActions > 1`).
+  | NUpperHandTry
+  -- ^ upperhand @onTry(source, target)@: fails unless the target has a queued move action (data/moves.ts 20194) of priority above 0.1 that is not a Status move.
+  | NCrashMoveFail
+  -- ^ highjumpkick, axekick, supercellslam @onMoveFail@: the user takes @baseMaxhp / 2@ (an effect that is no Move).
+  | NSteelBeamMoveFail
+  -- ^ steelbeam @onMoveFail@: the user takes @round(maxhp / 2)@, unless the move is a multi-hit one.
+  | NMistyExplosionPower
+  -- ^ mistyexplosion @onBasePower@: 1.5 under Misty Terrain for a grounded user.
+  | NBellyDrumHit
+  -- ^ bellydrum @onHit@: fails at half HP or less, Attack at +6 or a maximum of 1; else costs half the maximum and raises Attack by 12.
+  | NTakeHeartHit
+  -- ^ takeheart @onHit@: Special Attack and Special Defense +1, then cures the status.
+  | NClangorousTry
+  -- ^ clangoroussoul @onTry@: fails at 33% HP or less or a maximum of 1.
+  | NClangorousTryHit
+  -- ^ clangoroussoul @onTryHit@: applies the move's boosts itself (a failed boost is null) and deletes them from the move.
+  | NClangorousHit
+  -- ^ clangoroussoul @onHit@: the user takes @maxhp * 33 / 100@ (directDamage).
+  | NGrowthModifyMove
+  -- ^ growth @onModifyMove@: in sun the boosts are Attack and Special Attack +2.
+  | NSparklingAriaAfterMove
+  -- ^ sparklingaria @onAfterMove@: cures the burn of the targets that took the move's secondary.
   deriving (Eq, Show)
 
 -- | The body of each handler the engine implements (written by hand: Showdown's handlers are code). A condition
