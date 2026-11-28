@@ -3299,12 +3299,7 @@ Six read-only scouts classed every missing entry from its Showdown body. Their p
   aerilate, aurabreak, ballfetch, beastboost, colorchange, cottondown, darkaura, defeatist, deltastream, desolateland, emergencyexit, fairyaura, flowergift, forecast, gorillatactics, innardsout, ironbarbs, mimicry, mummy, neuroforce, normalize, parentalbond, pastelveil, perishbody, powerconstruct, primordialsea, refrigerate, rkssystem, schooling, screencleaner, stancechange, steelworker, victorystar, wanderingspirit, wimpout, wonderguard, zenmode.
 
   Their holders are all Past, Future or Custom. Trace, Skill Swap, Role Play, Entrainment, Doodle, Receiver, Power of Alchemy, Transform and Imposter copy only abilities already in the battle. Mummy and Lingering Aroma spread only themselves. So no legal battle reaches these, and the coverage check could not be satisfied for them. Shedinja (Past) stays accepted as before; Wonder Guard stays rejected.
-- **A team is accepted only if the validator would not change it.** The validator forces formes and items (team-validator.ts 1663-1666, 1709-1710), and the parity of several entries depends on that pairing:
-  - a species with `requiredItem` or `requiredItems` must hold one of them;
-  - a base species holding an item with a `forcedForme` for it is rejected: Arceus holding a plate, Zacian holding Rusted Sword is fine (that forme change happens in battle), Dialga holding Adamant Crystal is rejected, and so on, by Showdown's own rule;
-  - an Arceus forme must hold its own plate.
-
-  This is a check in `newBattle`'s team acceptance, with a property.
+- **No team acceptance beyond today's.** Recording is unvalidated, and parity already pins every pairing a trace holds. The `arceus` species condition (conditions.ts 856-869) is applied exactly in the types path, before the Type event: its only rival listener is Roost at a lower priority, so the order cannot tie or draw (10b).
 - **Doubles-only handlers.**
   - A handler that Showdown runs in singles is implemented, even when it does nothing there. It still enters the speed sort, which can draw on a tie (battle.ts 795-801).
   - A handler singles never reaches is filtered by name, with the citation, as 9f did for Counter's `onRedirectTarget`. Examples: `onAnyRedirectTarget` (RedirectTarget runs only when `activePerHalf > 1`), the pledges' combination conditions, Happy Hour's `onTryHit`.
@@ -3324,7 +3319,7 @@ The engine's `legalChoices` already means the accepted choices: it reads the tru
 
 | Phase | Covers (owned entries: `assignment.tsv`) | N |
 |---|---|---|
-| base-a | state, formes, the trace contract, team acceptance, the export | 0 |
+| base-a | state, formes, the trace contract, the export | 0 |
 | base-b | event points, rule translation, move edits, CondIds, shared helpers | 0 |
 | 10a | modifier abilities: damage, stat, power, accuracy, crit, STAB, weight; Commander and the other singles no-ops (76) | 1500 |
 | 10b | items for power, stats and formes; the 68 data items; plates, orbs, crystals, the mask, the rusted items; Multitype and the 20 species; Utility Umbrella, Protective Pads, Ring Target, Lagging Tail, Safety Goggles, Ability Shield, Shed Shell, Iron Ball, Float Stone (113) | 1500 |
@@ -3348,7 +3343,7 @@ The base adds no entry and changes no behaviour. The corpus must replay with exa
 
 It has two parts, built in parallel from the top of slice 9, then stacked with base-b on base-a.
 
-**base-a: state, formes, the trace contract, team acceptance, the export.**
+**base-a: state, formes, the trace contract, the export.**
 1. **The trace contract** (above), in `tools/oracle/record.js`.
    - `legal` drops a switch when the active Pokémon's `trapped` is truthy, `'hidden'` included.
    - It drops a move whose slot's `disabled` is truthy, `'hidden'` included.
@@ -3359,7 +3354,7 @@ It has two parts, built in parallel from the top of slice 9, then stacked with b
 3. **`monBaseSpecies` and `monBaseStoredStats` on the Mon.**
    - One `setSpecies` / `formeChange` follows pokemon.ts 1409-1528 exactly: `spreadModify` from the set, `updateMaxHp`, permanent against non-permanent, `baseSpecies`, the ability on a permanent change, and the weight and types.
    - 9a's `formeChange` becomes this function. Disguise and Ogerpon's Tera formes must give identical results, and parity checks that.
-   - `clearVolatile` restores `storedStats` from `baseStoredStats`, and a non-permanent forme reverts, both as pokemon.ts does at switch-out.
+   - `clearVolatile` runs `setSpecies(baseSpecies)` (pokemon.ts 1581), taking `baseStoredStats` as a fast path when the species is already the base, and a non-permanent forme reverts.
 4. **Per-turn and battle move memory**, each written where Showdown writes it. Nothing reads them yet.
    - `hurtThisTurn` and `timesAttacked` on the Mon;
    - `lastMoveUsed`, distinct from `lastMove`, on the Mon;
@@ -3368,9 +3363,8 @@ It has two parts, built in parallel from the top of slice 9, then stacked with b
    - `addedType` and a `???` type.
 
    Per-turn fields go in `monTurn` (9-base).
-5. **Team acceptance** (above), with a property. The parity test must still accept every existing team: if one is rejected, stop and report it.
-6. **The export.** Add `nfe` to species in `tools/oracle/export-dex.js`, plus any other field the base needs. Regenerate `data/gen9`. The diff must be the added fields only: report it.
-7. **Docs:**
+5. **The export.** Add `nfe` to species in `tools/oracle/export-dex.js`, plus any other field the base needs. Regenerate `data/gen9`. The diff must be the added fields only: report it.
+6. **Docs:**
    - CLAUDE.md's scope line becomes "Scope is everything legal in Gen 9 (Showdown's gen9 dex, Ubers and OU bans included). Do not implement mechanics for other generations or build a generation-agnostic framework.";
    - the trace contract goes in docs/oracle-testing.md.
 
@@ -3450,7 +3444,7 @@ It has two parts, built in parallel from the top of slice 9, then stacked with b
 - **Shared lists.** Keep additions in one block per shared list, headed `-- slice 10X`: the CondId, NativeId and EventId enums, `abilityBodies`, `itemBodies`, the native dispatch, the property and cover lists. Do not reorder existing code.
 - **Recording.** Each phase's `gen-slice10X.js` scripts its triggers; the lanes' section 4 lists them.
   - Pair each forme with its item.
-  - Unvalidated teams are fine; illegal pairings are not (team acceptance rejects them).
+  - Unvalidated teams are fine; pair each forme with its item all the same.
   - Teams may hold Ubers and OU-banned entries.
 
 ### 10-base-a findings
@@ -3497,17 +3491,12 @@ each, compared as JSON with keys sorted (the originals' bytes are gone: `unpack`
 scenario shows the three new cases: with a bench the request already shows a trap and a disable (`restrictData` is false), so the hidden forms matter for the last Pokemon, whose
 legal list previously showed disabled moves as enabled.
 
-**The export.** `nfe` is out of `DROP` in `export-dex.js`; regenerating `data/gen9` adds one line per species (1518 insertions: 988 `false`, 530 `true`) and nothing else. `spNfe`,
-`spRequiredItems` (the forme's `requiredItems`, or its `requiredItem`) and `cnForcedForme` (an item's `forcedForme`, as an id) are read from it.
+**The export.** `nfe` is out of `DROP` in `export-dex.js`; regenerating `data/gen9` adds one line per species (1518 insertions: 988 `false`, 530 `true`) and nothing else. `spNfe` reads it.
 
-**Team acceptance: not applied.** `Engine.Team.checkFormeItem` is the check (a forme with `requiredItems` must hold one of them; a base species holding an item whose `forcedForme`
-is a forme of it is refused), tested against the species and item data by a property. **It is not called from `parseTeam`: 264 recorded traces hold teams it refuses** (167 of
-slice 9a and 97 of slice 9j): Ogerpon-Wellspring or -Cornerstone without its mask, an Ogerpon base holding a mask, Arceus holding a plate. The brief says to stop there; the one
-line that applies it is in `parseTeam`, with a comment, and `test/props/Playout.hs`'s generators (which pick species and item independently and `error` on a rejected team) would
-need consistent pairs.
+**No team acceptance.** The lead dropped the check (design item 5) after it refused 264 recorded traces (167 of 9a, 97 of 9j) that parity already matches: `checkFormeItem`, its property and `spRequiredItems` / `cnForcedForme` are removed. The `arceus` condition is applied by 10b in the types path.
 
 **Tests.** The base's two property edits: Magic Bounce's holder masks `monLastMoveUsed` (the bounced use is the holder's own); Disguise's property wears its species through
-`setSpeciesMon` and `updateMaxHpMon` instead of overwriting `monSpecies`, since a forme change now recomputes the maximum HP from the set. New: the acceptance property, the
+`setSpeciesMon` and `updateMaxHpMon` instead of overwriting `monSpecies`, since a forme change now recomputes the maximum HP from the set. New: the
 revert property, and a decision-point invariant on `baseStoredStats`.
 
 **Speed.** Against the top of slice 9 (efb6353, built in a scratch worktree), `taskset -c 2`, 5 s, three interleaved rounds, battles/s: slice6 595 to 579 (-2.6%), slice8g 607
@@ -3515,3 +3504,5 @@ to 591 (-2.6%), slice9j 583 to 569 (-2.4%). The cost is `revertForme` (a record 
 
 **A flaky property that is not the base's.** "Smack Down grounds whatever the types and ability ..." (`groundedHolds`) fails about 1 run in 25 at 2000 tests on the top of slice 9
 too: `someBattle` can reach a Pokemon that Smack Down has already grounded, and the property then expects a Magnet Rise lift. Not touched.
+
+**A second unreproduced long-tier failure.** One long run of "every case of: random playouts over the slot teams" failed at `test/props/Main.hs` 2206 (footnote not kept); 7 later long runs of the props, and 3 of that property alone, passed. Not seen on the fast tier.

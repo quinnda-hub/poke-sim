@@ -14,7 +14,7 @@ import qualified Data.Aeson.KeyMap as KM
 import Control.Monad (foldM)
 import Control.Monad.Trans.State.Strict (State, evalStateT, execStateT, modify', runState, runStateT, state)
 import Data.Functor.Identity (runIdentity)
-import Data.Either (isLeft, isRight)
+import Data.Either (isLeft)
 import Data.List (group, isInfixOf, sort, sortOn, (\\))
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
@@ -53,7 +53,7 @@ import Engine.Turn (endlessBattleClause, getDamage, roundDiv, runMove, stagedAcc
 import Playout
 -- slice 9a
 import Engine.Dispatch (eachEvent, revertForme, setSpeciesMon, setSpreadOf, updateMaxHpMon)
-import Engine.Team (checkFormeItem, spreadStats)
+import Engine.Team (spreadStats)
 import Engine.Dex (speciesData)
 import qualified Data.Set as Set
 
@@ -73,7 +73,6 @@ main = do
   conditionsJson <- eitherDecodeFileStrict' (dexDir </> "conditions.json") >>= either die pure
   abilitiesJson <- eitherDecodeFileStrict' (dexDir </> "abilities.json") >>= either die pure
   speciesJson <- eitherDecodeFileStrict' (dexDir </> "species.json") >>= either die pure -- slice 9a
-  itemsJson <- eitherDecodeFileStrict' (dexDir </> "items.json") >>= either die pure -- slice 10 base
   let n = if tier == ("fast" :: String) then 100 else 2000 :: Int
       -- the properties with `cover` thresholds on rare events decide them statistically, not at a fixed count: 'stat'.
       stat = statistical 400
@@ -136,8 +135,6 @@ main = do
         , ("the species gate: a battle-only forme is not a team member, nor one whose required item is unsupported nor Shaymin-Sky, and every other forme is",
             withTests 1 (speciesGate dex speciesJson))
         -- slice 10 base
-        , ("team acceptance: a species and item pairing is accepted exactly when the validator would not change the set (the forme's required items, an item's forcedForme on its base species)",
-            withTests (fromIntegral n) (formeItemAcceptance dex speciesJson itemsJson))
         , ("a non-permanent forme change is undone by clearVolatile: the species, types, stats and speed are the base species' again, and setSpecies's stats are the set's spread on the species",
             withTests (fromIntegral n) (revertFormeUndoes dex))
         -- slice 9e
@@ -2329,44 +2326,6 @@ speciesGate dex speciesJson = withTests 1 $ property $ do
   mapM_ (\k -> assert (k `Set.member` supported))
     ["ogerponwellspring", "ogerponcornerstone", "samurotthisui", "slowkinggalar", "landorustherian", "deoxysspeed", "weezinggalar", "tornadustherian", "hoopaunbound"
     , "ninetalesalola", "moltresgalar", "zapdosgalar", "goodrahisui", "rotomwash"]
--- | slice 10 base. Team acceptance ('Engine.Team.checkFormeItem') against Showdown's data, read as the validator reads it (team-validator.ts 1663-1666, 1709-1710):
--- a set is refused when its species has @requiredItems@ and the item's name is not one of them, or when the item has a @forcedForme@ whose @baseSpecies@ is the
--- species' own name (the validator would change the species). Pairings are drawn with weight on the cases that matter: an item with a forced forme with its forme, its
--- base and the species of its family, and a species with required items with its item and another.
-formeItemAcceptance :: Dex -> Value -> Value -> Property
-formeItemAcceptance dex speciesJson itemsJson = property $ do
-  let entries v = M.fromList [(K.toText k, e) | Object o <- [v], (k, Object e) <- KM.toList o]
-      spJ = entries speciesJson
-      itJ = entries itemsJson
-      str k e = case KM.lookup k e of Just (String t) -> Just t; _ -> Nothing
-      toId = T.filter (`elem` ['a' .. 'z'] ++ ['0' .. '9']) . T.toLower
-      species = supportedSpecies dex
-      items = supportedItems dex
-      forced = [(i, toId f) | i <- items, Just e <- [M.lookup i itJ], Just f <- [str "forcedForme" e], M.member (toId f) spJ]
-      required = [(sp, [toId n | Just (Array ns) <- [KM.lookup "requiredItems" e], String n <- V.toList ns]) | sp <- species, Just e <- [M.lookup sp spJ], KM.member "requiredItems" e]
-      baseOf f = maybe "" (toId . fromMaybe "" . str "baseSpecies") (M.lookup f spJ)
-  (sp, it) <- forAll $ Gen.frequency
-    [ (3, Gen.element species >>= \x -> (,) x <$> Gen.element items)
-    , (3, if null forced then Gen.discard else Gen.element forced >>= \(i, f) -> Gen.element [f, baseOf f] >>= \x -> pure (x, i))
-    , (3, if null required then Gen.discard else Gen.element required >>= \(x, rs) -> (,) x <$> Gen.element (rs ++ ["", "leftovers"])) ]
-  let spIx = M.findWithDefault 0 sp (dxSpeciesIx dex)
-      itIx = if T.null it then noItem else M.findWithDefault noItem it (dxItemIx dex)
-      nameOf k e = fromMaybe "" (str k e)
-      heldName = maybe "" (nameOf "name") (M.lookup it itJ)
-      spE = fromMaybe KM.empty (M.lookup sp spJ)
-      reqNames = [n | Just (Array ns) <- [KM.lookup "requiredItems" spE], String n <- V.toList ns]
-      wrongItem = not (null reqNames) && heldName `notElem` reqNames
-      changed = case M.lookup it itJ >>= str "forcedForme" of
-        Just f -> maybe False (\fe -> nameOf "baseSpecies" fe == nameOf "name" spE) (M.lookup (toId f) spJ)
-        Nothing -> False
-      expected = not wrongItem && not changed
-  footnote ("species " ++ T.unpack sp ++ ", item " ++ show it)
-  isRight (checkFormeItem dex spIx itIx) === expected
-  cover 15 "the pairing is accepted" expected
-  cover 15 "the pairing is refused" (not expected)
-  cover 5 "refused for a missing required item" wrongItem
-  cover 3 "refused for a base species holding a forcing item" (changed && not wrongItem)
-
 -- | slice 10 base. @setSpecies@ and @clearVolatile@ (pokemon.ts 1409-1445, 1581): a Pokemon made to wear any species by 'setSpeciesMon' without a permanent change
 -- (so its base species stays) has that species' types, the stats of the set's spread on it ('spreadStats') and its Spe as the cached speed, and 'revertForme' gives
 -- back everything that the change moved: the Pokemon is as 'revertForme' alone leaves it.

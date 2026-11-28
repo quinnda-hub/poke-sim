@@ -11,7 +11,6 @@ module Engine.Team
   , buildSide
   -- slice 10 base
   , spreadStats
-  , checkFormeItem
   ) where
 
 import Data.Aeson (Value (..))
@@ -19,7 +18,6 @@ import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.Map.Strict as M
 import Data.List (nub)
-import Data.Char (isAlphaNum)
 import Data.Maybe (fromMaybe)
 import Data.Scientific (toBoundedInteger)
 import qualified Data.Text as T
@@ -120,10 +118,6 @@ parseSet dx (Object o) = do
     Just (String "") -> Right Nothing
     Just (String t) -> maybe (Left ("unknown teraType " ++ T.unpack t)) (Right . Just) (V.elemIndex t (dxTypeNames dx))
     Just _ -> Left "teraType must be a string"
-  -- slice 10 base: a set the validator would change is not a team member ('checkFormeItem'). NOT APPLIED YET: 264 recorded traces (167 of slice 9a, 97 of
-  -- slice 9j) hold teams it refuses (Ogerpon-Wellspring or -Cornerstone without its mask, an Ogerpon holding a mask, Arceus holding a plate), so the lead
-  -- decides between re-recording those sets and a narrower rule. A property tests the function itself. To apply it, add `checkFormeItem dx species item` here;
-  -- the team generators of test/props/Playout.hs then need consistent species and item pairs.
   pure (SetSpec species moves nature evs ivs level ability item gender teraType)
   where
     str k = case KM.lookup k o of
@@ -142,30 +136,6 @@ parseSet dx (Object o) = do
           Just _ -> Left (K.toString k ++ "." ++ T.unpack s ++ " must be an integer in 0.." ++ show (hi :: Int))) statKeys
       Just _ -> Left (K.toString k ++ " must be an object")
 parseSet _ _ = Left "set is not an object"
-
--- | slice 10 base. Team acceptance: the validator forces formes and items, and the parity of several entries depends on the pairing, so a set that
--- the validator (team-validator.ts, @validateSet@) would change is refused:
---
--- * a forme with @requiredItems@ must hold one of them (1663-1666: Arceus holding its plate, a Genesect holding its drive, Ogerpon's masks, Dialga-Origin's
---   crystal; the validator rejects the others, "needs to hold ...");
--- * a set of a base species holding an item whose @forcedForme@ is a forme of it is changed to that forme (1709-1710, @item.forcedForme && species.name ===
---   dex.species.get(item.forcedForme).baseSpecies@), so is refused: Arceus holding a plate, Dialga holding the Adamant Crystal. A forme holding the
---   item that is not the base is the first case's, and an item with no @forcedForme@ (the Rusted Sword: Zacian's change is in battle) never refuses.
---
--- The battle-only formes of the validator's @species.battleOnly@ branch (1630-1662) are not team members ('Engine.Dex.speciesOf').
-checkFormeItem :: Dex -> Int -> Int -> Either String ()
-checkFormeItem dx species item = do
-  let sp = speciesData dx species
-      held = if item == noItem then "" else maybe "" cnId (dxItems dx V.!? item)
-  if null (spRequiredItems sp) || held `elem` spRequiredItems sp
-    then Right ()
-    else Left (T.unpack (spId sp) ++ " needs to hold " ++ T.unpack (T.intercalate " or " (spRequiredItems sp)))
-  case dxItems dx V.!? item of
-    Just c | not (T.null (cnForcedForme c))
-           , Just fi <- M.lookup (cnForcedForme c) (dxSpeciesIx dx)
-           , T.filter isAlphaNum (T.toLower (spBaseSpecies (speciesData dx fi))) == spId sp ->
-      Left (T.unpack (spId sp) ++ " holding " ++ T.unpack (cnId c) ++ " would become " ++ T.unpack (cnForcedForme c))
-    _ -> Right ()
 
 -- | @battle.spreadModify(species.baseStats, set)@ (battle.ts 2362-2395) for a species and a set's spread: the HP stat and the other five, as
 -- @statModify@ computes them. 'Engine.Team.buildMon' (the constructor's @setSpecies@) and @Engine.Dispatch.setSpecies@ both use it.
