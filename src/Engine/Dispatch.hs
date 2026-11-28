@@ -132,8 +132,8 @@ import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasT
 import Engine.Dex
 import Engine.Event
 import Engine.Format (Format (fmtTrunc), TruncRule (..))
-import Engine.Modifier (baseMod, chainModify, modify)
-import Engine.Rule (BoostStat (..), Effect (..), Hits (..), MoveRule (..), RuleTarget (..), Secondary (..), StatusId (..), VolRow (..), VolSite (..), moveDeleteFlag, volatileRowFor)
+import Engine.Modifier (baseMod, chainModify, finalModify, modify)
+import Engine.Rule (BoostStat (..), Effect (..), Hits (..), MoveRule (..), RuleTarget (..), Secondary (..), StatusId (..), VolRow (..), VolSite (..), MoveFlag (..), moveDeleteFlag, moveHasFlag, volatileRowFor)
 import Engine.State
 import Engine.Format (trunc, truncBits)
 import Engine.Stats (actionSpeed, boostedStat, parSpe)
@@ -1743,9 +1743,11 @@ runNative dx n c relay = do
       setStage holder stage
       void (damageMon dx holder Nothing Nothing (Just (cKey c)) (max 1 (monMaxHp m `quot` 16) * stage))
       keep
-    -- par.onModifySpe: spe = finalModify(spe); floor(spe * 50 / 100) (no Quick Feet: no abilities yet)
+    -- par.onModifySpe: spe = finalModify(spe); floor(spe * 50 / 100), unless `pokemon.hasAbility('quickfeet')` (slice 10a: the halving is skipped, the finalModify is not)
     NParModifySpe -> case relay of
-      RInt spe -> let (v, md) = parSpe fmt (cMod c) spe in pure (Res (Replace (RInt v)) md)
+      RInt spe ->
+        let (v, md) = if hasAbility dx b0 holder "quickfeet" then finalModify fmt spe (cMod c) else parSpe fmt (cMod c) spe
+         in pure (Res (Replace (RInt v)) md)
       _ -> keep
     -- par.onBeforeMove: `if (this.randomChance(1, 4)) { cant; return false }`
     NParBeforeMove -> do
@@ -3365,6 +3367,8 @@ runNative dx n c relay = do
     -- returns first (Mycelium Might is not on the whitelist); `priority <= 0 && (pokemon.hp <= pokemon.maxhp / 4 || (... Gluttony))`, then
     -- `pokemon.eatItem()` and, if it was eaten, 0.1 (scaled: 1)
     NCustapFractionalPriority -> case relay of
+      -- slice 10a: `move.category === 'Status' && pokemon.hasAbility('myceliummight')` returns first (items.ts 1257)
+      _ | Just mv <- cMove c, mvStatus mv, hasAbility dx b0 holder "myceliummight" -> keep
       RInt p | p <= 0, monHp m * 4 <= monMaxHp m -> do
         ate <- eatItem dx holder False (Just holder) (Just (cKey c))
         if ate then returning (Replace (RInt 1)) else keep
@@ -3372,6 +3376,8 @@ runNative dx n c relay = do
     -- quickclaw.onFractionalPriority (priority -2): `priority <= 0 && this.randomChance(1, 5)` -> 0.1 (scaled: 1). The draw is made only when the
     -- priority so far is 0 or less
     NQuickClawFractionalPriority -> case relay of
+      -- slice 10a: the Mycelium Might return first (items.ts 5016)
+      _ | Just mv <- cMove c, mvStatus mv, hasAbility dx b0 holder "myceliummight" -> keep
       RInt p | p <= 0 -> do
         hit <- randomChance 1 5
         if hit then returning (Replace (RInt 1)) else keep
@@ -3532,6 +3538,206 @@ runNative dx n c relay = do
     NMetronomeModifyDamage ->
       let num = maybe 0 esA (ownerState b0 (cOwner c) (cKey c))
        in chained (case max 0 (min 5 num) of 0 -> 4096; 1 -> 4915; 2 -> 5734; 3 -> 6553; 4 -> 7372; _ -> 8192, 4096)
+    -- slice 10a. The modifier abilities (data/abilities.ts). The holder is the effect's owner ('cHolder'); 'cTarget' is the event's target, 'cSource' its source.
+    -- adaptability.onModifySTAB(stab, source, target, move) (43): `move.forceSTAB || source.hasType(move.type)`, then 2.25 for a stab of 2 (a Tera type that is an
+    -- original type) and 2 otherwise. The relay is the stab scaled by 4096 (battle-actions.ts 1847, 'Engine.Turn.getDamage'): 8192 is 2, 9216 is 2.25. `hasType` reads
+    -- the current types ('monTypes': a Terastallized Pokemon has only its Tera type), so a Tera user of another type keeps the 1.5 `isSTAB` gave it for an original type.
+    -- LATENT(doubles): `move.forceSTAB` is set only by the Pledge combinations (moves.ts 5419-5424, 7618-7623, 20562), which need an ally.
+    NAdaptabilityModifySTAB -> case (cMove c, relay) of
+      (Just mv, RInt stab) | let (t1, t2) = monTypes dx m, mvType mv == t1 || mvType mv == t2 ->
+        returning (Replace (RInt (if stab == 8192 then 9216 else 8192)))
+      _ -> keep
+    -- analytic.onBasePower(basePower, pokemon) (110, priority 21): no other Pokemon in play (`getAllActive()`, which drops the fainted) has a move queued
+    -- (`queue.willMove`, which is null for a fainted one) -> chainModify([5325, 4096])
+    NAnalyticBasePower
+      | all (isNothing . willMove b0) [a | a <- getAllActive False b0, a /= holder] -> chained (5325, 4096)
+      | otherwise -> keep
+    -- armortail, dazzling .onFoeTryMove(target, source, move) (215, 864): `runEvent('TryMove', pokemon, target, move)` has no relay value, so `target` is the user and
+    -- `source` the move's target. A `foeSide` move, and an `all` move but Perish Song, Flower Shield and Rototiller, return; else when the move's target is an ally of the
+    -- holder (singles: the holder itself, which is its own ally) or the move is an `all` one, and `move.priority > 0.1` (a whole number: the modified priority of the
+    -- move in use), the move fails (false: `cant`). A move on the user (target `self`) has the user as `source`, no ally of the foe holder.
+    NPriorityBlockTryMove -> case (cMove c, cSource c) of
+      (Just mv, Just src)
+        | tgt == TargetFoeSide || (tgt == TargetAll && mvId mv `notElem` ["perishsong", "flowershield", "rototiller"]) -> keep
+        | playerOf src == playerOf holder || tgt == TargetAll, mvPriority mv > 0 -> returning stop
+        where tgt = mrTarget (mvRule mv)
+      _ -> keep
+    -- tabletsofruin.onAnyModifyAtk(atk, source, target, move) (4874), swordofruin.onAnyModifyDef(def, target, source, move) (4821), beadsofruin.onAnyModifySpD (384), as
+    -- vesselofruin's (see 'NVesselOfRuinSpA'): the event's target is the Pokemon whose stat it is. `if (target.hasAbility('X')) return` (Tablets: `source.hasAbility`: the
+    -- same Pokemon); `if (!move.ruinedX?.hasAbility('X')) move.ruinedX = abilityHolder` (Tablets: `if (!move.ruinedAtk)`); `if (move.ruinedX !== abilityHolder) return`;
+    -- chainModify(0.75). In singles the other Pokemon is the only possible holder, so the mark is the holder or unset and it is only read (as Vessel's).
+    -- Foul Play and Body Press still run ModifyAtk and ModifyDef on the user (battle-actions.ts 1766). LATENT: with more than one foe the first holder's mark would be written.
+    NRuinModify stat -> case cMove c of
+      Just mv
+        | hasAbility dx b0 (cTarget c) ruinName -> keep
+        | mark /= -1 && mark /= ruinSlot holder -> keep
+        | otherwise -> chained (3, 4)
+        where
+          (ruinName, mark) = case stat of
+            RuinAtk -> ("tabletsofruin", mvRuinedAtk mv)
+            RuinDef -> ("swordofruin", mvRuinedDef mv)
+            RuinSpD -> ("beadsofruin", mvRuinedSpD mv)
+      Nothing -> keep
+    -- A handler that Showdown runs in singles and that returns before any write or draw there; the handler still takes part in the sort.
+    -- commander (604) onStart, onUpdate and onAnySwitchIn (priority -2): `if (this.gameType !== 'doubles') return` (onUpdate; the other two only call it);
+    -- minus (2644), plus (3318) onModifySpA: `pokemon.allies()` is empty (it leaves the Pokemon itself out); powerspot (3413) onAllyBasePower: `attacker !== this.effectState.target`
+    -- (the attacker is the only Pokemon `alliesAndSelf()` finds, so it is the holder); propellertail (3487), stalwart (4504) onModifyMove: `tracksTarget` only
+    -- matters in `getTarget` (battle.ts 2453-2463) and `getMoveTargets` (pokemon.ts 850), which agree with the plain choice for the one foe of singles;
+    -- symbiosis (4839) onAllyAfterUseItem: the holder's own item use, which clears the item first (pokemon.ts 1827, 1863-1867), so `source.takeItem()` finds none;
+    -- telepathy (4933) onTryHit: `target.isAlly(source)` needs `target !== source` (the foe is no ally).
+    NSinglesNoOp -> keep
+    -- voltabsorb.onTryHit (5342), stormdrain.onTryHit (4637), wellbakedbody.onTryHit (5461): `target !== source && move.type === T`, then Volt Absorb heals baseMaxhp / 4
+    -- (as Water Absorb, 'NWaterAbsorbTryHit'), Storm Drain boosts +1 Special Attack and Well-Baked Body +2 Defense (`this.boost`, as Sap Sipper's), and the hit is blocked (null).
+    -- LATENT(doubles): Storm Drain's onAnyRedirectTarget runs only when `activePerHalf > 1` (pokemon.ts 850), and is dropped by name ('Engine.Dex.effectFor').
+    NAbsorbTryHit kind -> case (cMove c, cSource c) of
+      (Just mv, Just src)
+        | src /= holder, typeIsNamed dx (mvType mv) (case kind of AbsVoltAbsorb -> "Electric"; AbsStormDrain -> "Water"; AbsWellBakedBody -> "Fire") -> do
+            case kind of
+              AbsVoltAbsorb -> void (battleHeal dx holder (Just src) Nothing (Just (cKey c)) (max 1 (monMaxHp m `quot` 4)))
+              AbsStormDrain -> void (boostMon dx (Just src) (Just mv) (Just (cKey c)) holder [(BSpa, 1)])
+              AbsWellBakedBody -> void (boostMon dx (Just src) (Just mv) (Just (cKey c)) holder [(BDef, 2)])
+            returning stop
+      _ -> keep
+    -- stamina (4515): every hit, +1 Defense; watercompaction (5420): Water, +2 Defense; steamengine (4559): Water or Fire, +6 Speed; thermalexchange (4992): Fire, +1 Attack.
+    -- All `this.boost({...})` of onDamagingHit: the target is the holder, the source the attacker (as Justified's).
+    NHitBoostDamagingHit kind -> case cMove c of
+      Just mv
+        | Just table <- case kind of
+            HBStamina -> Just [(BDef, 1)]
+            HBWaterCompaction -> if is "Water" then Just [(BDef, 2)] else Nothing
+            HBSteamEngine -> if is "Water" || is "Fire" then Just [(BSpe, 6)] else Nothing
+            HBThermalExchange -> if is "Fire" then Just [(BAtk, 1)] else Nothing -> do
+            void (boostMon dx (cSource c) (cMove c) (Just (cKey c)) holder table)
+            keep
+        where is = typeIsNamed dx (mvType mv)
+      _ -> keep
+    -- The accuracy handlers (`typeof accuracy !== 'number'` returns: a move that never misses carries the hidden `true`):
+    -- sandveil (4007) in a sandstorm and snowcloak (4371) in hail or snow: the target's, chainModify([3277, 4096]) (`field.isWeather`: the field's weather, not the holder's);
+    -- tangledfeet (4892): a confused target, chainModify(0.5); wonderskin (5575, priority 10): a Status move -> 50 (the value itself); compoundeyes (666, priority -1):
+    -- the user's, chainModify([5325, 4096]); hustle (1909, priority -1): a Physical move, chainModify([3277, 4096])
+    NAccuracyModify kind -> case relay of
+      RInt _ -> do
+        let fieldWeather ns = maybe False (`elem` fieldIds dx ns) (effectiveWeather dx b0)
+        case kind of
+          AccSandVeil | fieldWeather ["sandstorm"] -> chained (3277, 4096)
+          AccSnowCloak | fieldWeather ["hail", "snowscape"] -> chained (3277, 4096)
+          AccTangledFeet | hasVolatileId CConfusion m -> chained (1, 2)
+          AccWonderSkin | maybe False mvStatus (cMove c) -> returning (Replace (RInt 50))
+          AccCompoundEyes -> chained (5325, 4096)
+          AccHustle | maybe False mvPhysical (cMove c) -> chained (3277, 4096)
+          _ -> keep
+      _ -> keep
+    -- hustle.onModifyAtk(atk) (1909, priority 5): `this.modify(atk, 1.5)`, applied to the stat directly (not chainModify)
+    NHustleModifyAtk -> case relay of
+      RInt atk -> returning (Replace (RInt (modify fmt atk 6144)))
+      _ -> keep
+    -- ironfist (2237, priority 23) `flags.punch` [4915, 4096]; megalauncher (2547, priority 19) `flags.pulse` 1.5; toughclaws (5068, priority 21) `flags.contact` [5325, 4096]
+    -- (the flag of the move in use: Long Reach's edit has deleted it); punkrock (3590, priority 7) `flags.sound` [5325, 4096]
+    NFlagBasePower flag -> case cMove c of
+      Just mv -> case flag of
+        PFIronFist | mrPunch (mvRule mv) -> chained (4915, 4096)
+        PFMegaLauncher | moveHasFlag FlPulse (mvRule mv) -> chained (3, 2)
+        PFToughClaws | mrContact (mvRule mv) -> chained (5325, 4096)
+        PFPunkRock | mrSound (mvRule mv) -> chained (5325, 4096)
+        _ -> keep
+      Nothing -> keep
+    -- fluffy.onSourceModifyDamage (1459): `mod = 1; Fire: mod *= 2; contact: mod /= 2; chainModify(mod)` (a mod of 1 is the identity); icescales (2027): Special -> 0.5;
+    -- punkrock (3590): sound -> 0.5. The holder is the target, the event's source.
+    NSourceDamage kind -> case cMove c of
+      Just mv -> case kind of
+        SDFluffy -> chained (if typeIsNamed dx (mvType mv) "Fire" then 2 else 1, if mrContact (mvRule mv) then 2 else 1)
+        SDIceScales | not (mvPhysical mv) && not (mvStatus mv) -> chained (1, 2)
+        SDPunkRock | mrSound (mvRule mv) -> chained (1, 2)
+        _ -> keep
+      Nothing -> keep
+    -- flareboost.onBasePower (1330, priority 19): the attacker is burned and the move Special -> 1.5; toxicboost (5080, priority 19): poisoned (psn or tox) and Physical -> 1.5
+    NFlareBoostBasePower -> case cMove c of
+      Just mv | monStatus m == StatusBrn, not (mvPhysical mv), not (mvStatus mv) -> chained (3, 2)
+      _ -> keep
+    NToxicBoostBasePower -> case cMove c of
+      Just mv | monStatus m == StatusPsn || monStatus m == StatusTox, mvPhysical mv -> chained (3, 2)
+      _ -> keep
+    -- reckless.onBasePower (3800, priority 23): `move.recoil || move.hasCrashDamage` -> [4915, 4096] (Struggle's recoil is `struggleRecoil`, no `recoil`)
+    NRecklessBasePower -> case cMove c of
+      Just mv | isJust (mrRecoil (mvRule mv)) || mrCrashDamage (mvRule mv), mvId mv /= "struggle" -> chained (4915, 4096)
+      _ -> keep
+    -- rivalry.onBasePower(basePower, attacker, defender, move) (3882, priority 24): both have a gender (a genderless one has none): the same -> 1.25, else 0.75
+    NRivalryBasePower -> case cSource c of
+      Just d | monGender m /= GenderNone, monGender (monOf b0 d) /= GenderNone ->
+        if monGender m == monGender (monOf b0 d) then chained (5, 4) else chained (3, 4)
+      _ -> keep
+    -- sandforce.onBasePower (3957, priority 21): `field.isWeather('sandstorm')` and a Rock, Ground or Steel move -> [5325, 4096]
+    NSandForceBasePower -> case cMove c of
+      Just mv | maybe False (`elem` fieldIds dx ["sandstorm"]) (effectiveWeather dx b0), any (typeIsNamed dx (mvType mv)) ["Rock", "Ground", "Steel"] -> chained (5325, 4096)
+      _ -> keep
+    -- marvelscale.onModifyDef (2535, priority 6): `pokemon.status` -> 1.5; quickfeet.onModifySpe (3749): the same for Speed
+    NMarvelScaleModifyDef
+      | monStatus m /= StatusNone -> chained (3, 2)
+      | otherwise -> keep
+    NQuickFeetModifySpe
+      | monStatus m /= StatusNone -> chained (3, 2)
+      | otherwise -> keep
+    -- stakeout.onModifyAtk and onModifySpA(atk, attacker, defender) (4477, priority 5): `!defender.activeTurns` -> chainModify(2). The defender is the event's source
+    NStakeoutModifyAtk -> case cSource c of
+      Just d | monActiveTurns (monOf b0 d) == 0 -> chained (2, 1)
+      _ -> keep
+    -- thickfat.onSourceModifyAtk (priority 6) and onSourceModifySpA (priority 5) (5016): an Ice or Fire move -> chainModify(0.5); the holder is the defender
+    NThickFatModify -> case cMove c of
+      Just mv | typeIsNamed dx (mvType mv) "Ice" || typeIsNamed dx (mvType mv) "Fire" -> chained (1, 2)
+      _ -> keep
+    -- galewings.onModifyPriority(priority, pokemon, target, move) (1589): a Flying move at full HP -> priority + 1; triage (5174): `move.flags['heal']` -> priority + 3
+    NGaleWingsModifyPriority -> case (cMove c, relay) of
+      (Just mv, RInt p) | typeIsNamed dx (mvType mv) "Flying", monHp m == monMaxHp m -> returning (Replace (RInt (p + 1)))
+      _ -> keep
+    NTriageModifyPriority -> case (cMove c, relay) of
+      (Just mv, RInt p) | mrHeal (mvRule mv) -> returning (Replace (RInt (p + 3)))
+      _ -> keep
+    -- myceliummight.onFractionalPriority (2795, priority -1): a Status move -> -0.1 (scaled: -1); onModifyMove: a Status move -> `move.ignoreAbility = true`
+    -- (Quick Claw's and Custap Berry's bodies return first for it, as items.ts 1257 and 5016 do)
+    NMyceliumMightFractionalPriority -> case cMove c of
+      Just mv | mvStatus mv -> returning (Replace (RInt (-1)))
+      _ -> keep
+    NMyceliumMightModifyMove -> case cMove c of
+      Just mv | mvStatus mv -> returning (Replace (RMoveEdits (edits ++ [MEIgnoreAbility])))
+      _ -> keep
+    -- quickdraw.onFractionalPriority (3736, priority -1): `move.category !== 'Status' && this.randomChance(3, 10)` -> 0.1 (scaled: 1). The recharge placeholder (no
+    -- move here) has no category in Showdown, so it draws too; the draw is made only for a move that is not Status.
+    NQuickDrawFractionalPriority -> case cMove c of
+      Just mv | mvStatus mv -> keep
+      _ -> do
+        hit <- randomChance 3 10
+        if hit then returning (Replace (RInt 1)) else keep
+    -- merciless.onModifyCritRatio(critRatio, source, target) (2573): a poisoned target (psn or tox) -> 5 (clamped to 4 by getDamage). The target is the event's source
+    NMercilessModifyCritRatio -> case cSource c of
+      Just t | monStatus (monOf b0 t) == StatusPsn || monStatus (monOf b0 t) == StatusTox -> returning (Replace (RInt 5))
+      _ -> keep
+    -- snowcloak.onImmunity(type) (4371): `type === 'hail'` -> false (Gen 9 has no hail weather, so the event is never run with it; the handler still sorts)
+    NSnowCloakImmunity -> if relay == RText "hail" then returning stop else keep
+    -- simple.onChangeBoost(boost, target, source, effect) (4285): every change times 2 (`effect?.id === 'zpower'` returns: no Z-moves)
+    NSimpleChangeBoost
+      | RBoosts t <- relay -> returning (Replace (RBoosts [(st, v * 2) | (st, v) <- t]))
+      | otherwise -> keep
+    -- hypercutter.onTryBoost (1941): as Big Pecks' for a negative Attack
+    NHyperCutterTryBoost
+      | RBoosts t <- relay, not (selfCaused c) -> returning (Replace (RBoosts (filter (\(st, v) -> st /= BAtk || v >= 0) t)))
+      | otherwise -> keep
+    -- longreach.onModifyMove(move) (2429): `delete move.flags['contact']`
+    NLongReachModifyMove -> returning (Replace (RMoveEdits (edits ++ [MENoContact])))
+    -- solarpower.onWeather(target, source, effect) (4397): `target.effectiveWeather() !== effect.id` returns; sun or Desolate Land -> `this.damage(target.baseMaxhp / 8,
+    -- target, target)` (effect: the ability, so Magic Guard stops it)
+    NSolarPowerWeather -> do
+      when (weatherIs dx b0 holder ["sunnyday", "desolateland"]) $
+        void (damageMon dx holder (Just holder) Nothing (Just (cKey c)) (max 1 (monMaxHp m `quot` 8)))
+      keep
+    -- seedsower.onDamagingHit (4120): `this.field.setTerrain('grassyterrain')` (the source defaults to the event's target, the holder; it runs for a holder that fainted)
+    NSeedSowerDamagingHit -> setTerrainNamed "grassyterrain"
+    -- heavymetal.onModifyWeight (1859, priority 1): weighthg * 2; lightmetal (2335): trunc(weighthg / 2)
+    NHeavyMetalWeight -> case relay of
+      RInt w -> returning (Replace (RInt (w * 2)))
+      _ -> keep
+    NLightMetalWeight -> case relay of
+      RInt w -> returning (Replace (RInt (w `quot` 2)))
+      _ -> keep
     -- slice 9c: the volatile moves' bodies, in 'runNative9c'
     _ -> runNative9c dx n c relay
   where
@@ -4585,7 +4791,10 @@ moveTryMove dx user target mv = do
     Just (BNative n) | n `elem` [NSolarTryMove, NMeteorBeamTryMove, NPhantomForceTryMove] -> chargeTurn n
     _ -> pure RNone
   -- `if (tryMoveResult) tryMoveResult = this.battle.runEvent('TryMove', pokemon, target, move)`
-  if relayTruthy own then runEvent dx EvTryMove user (Just target) (Just mv) RNone else pure own
+  -- (slice 10a: the target of a move on the user, a side or the field is the user, as `getRandomTarget` gives it (battle.ts 2516-2517): Armor Tail's and Dazzling's
+  -- `source` is that target)
+  let eventTarget = if mrTarget (mvRule mv) `elem` [TargetSelf, TargetAllySide, TargetAllyTeam, TargetAll] then user else target
+  if relayTruthy own then runEvent dx EvTryMove user (Just eventTarget) (Just mv) RNone else pure own
   where
     chargeTurn n = do
       -- `if (attacker.removeVolatile(move.id)) return`

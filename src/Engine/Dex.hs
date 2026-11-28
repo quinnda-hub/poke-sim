@@ -685,7 +685,10 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
       -- 'EvSecondaryHit' ('parseHandlerName'). Another @secondaries.N.onHit@ stays a handler with no body, so such a move is rejected.
       -- slice 9f. counter and mirrorcoat @condition.onRedirectTarget@ (data/moves.ts 3000, 12004) runs from `priorityEvent('RedirectTarget')` in
       -- @getMoveTargets@ (pokemon.ts 850), only when `activePerHalf > 1`: never in singles. No event point and no body.
-      names7 = if ident `elem` ["counter", "mirrorcoat"] then filter (/= "onRedirectTarget") names6 else names6
+      names7a = if ident `elem` ["counter", "mirrorcoat"] then filter (/= "onRedirectTarget") names6 else names6
+      -- slice 10a. stormdrain.onAnyRedirectTarget (data/abilities.ts 4646) runs from `priorityEvent('RedirectTarget')` in @getMoveTargets@ (pokemon.ts 850), only when
+      -- `activePerHalf > 1`: never in singles. No event point and no body.
+      names7 = if ident == "stormdrain" && startAsSwitchIn then filter (/= "onAnyRedirectTarget") names7a else names7a
   -- slice 10 base. A handler whose value is no function, but a constant (Shell Armor's @onCriticalHit: false@, Ring Target's @onNegateImmunity: false@, Lagging Tail's
   -- and Stall's @onFractionalPriority: -0.1@, the Eat-less berries' @onEat: false@, mustrecharge's @onLockMove: 'recharge'@, a charge move's @onInvulnerability: false@) is not
   -- listed under @handlers@ by the export, yet Showdown collects it with the constant as its callback (battle.ts 'findPokemonEventHandlers', 'runEvent' 903-905). It is a

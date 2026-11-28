@@ -278,6 +278,130 @@ abilityBodies ty wx name = case name of
   -- slice 9b. cutecharm (799): onDamagingHit attracts a contact attacker on a 3 in 10 draw; poisonpuppeteer (3358): onAnyAfterSetStatus
   "cutecharm" -> Just [(POwn, EvDamagingHit, BNative NCuteCharmDamagingHit)]
   "poisonpuppeteer" -> Just [(PAny, EvAfterSetStatus, BNative NPoisonPuppeteerAfterSetStatus)]
+  -- slice 10a. The modifier abilities (data/abilities.ts; the priorities and the breakable flag come from the export).
+  -- LATENT(10z): Mold Breaker (and Teravolt, Turboblaze, Mycelium Might) against each new breakable ability here (Armor Tail, Battle Armor, Dazzling, Fluffy, Fur Coat, Grass Pelt,
+  -- Heavy Metal, Hyper Cutter, Ice Scales, Illuminate, Light Metal, Marvel Scale, Punk Rock, Sand Veil, Simple, Snow Cloak, Storm Drain, Suction Cups, Tangled Feet, Telepathy,
+  -- Thermal Exchange, Thick Fat, Vital Spirit, Volt Absorb, Water Veil, Well-Baked Body, White Smoke, Wonder Skin): the dispatcher's gate is the one every earlier slice used, and the
+  -- set's Teravolt, Turboblaze and Mycelium Might scripts meet some of them; the combined set meets the rest.
+  -- LATENT(10d): Queenly Majesty is Armor Tail's body ('NPriorityBlockTryMove'); Lightning Rod and Motor Drive are Storm Drain's and Volt Absorb's family ('NAbsorbTryHit').
+  -- LATENT(10b): Utility Umbrella changes `effectiveWeather()` for Solar Power and Orichalcum Pulse (read per Pokemon through 'effectiveWeatherOf'); Float Stone is Light Metal's body.
+  -- LATENT(10c): Gluttony in Custap Berry's threshold (the pinch of the native is a quarter of the HP only).
+  -- LATENT(10j): Heal Pulse reads `hasAbility('megalauncher')` (moves.ts 8416); Gear Up and Magnetic Flux read Plus and Minus by name (moves.ts 6496, 10844).
+  -- no handler, no `sim/` test of the id (fleeing is wild-only): honeygather (1869), runaway (3951)
+  "honeygather" -> Just []
+  "runaway" -> Just []
+  -- battlearmor (355): `onCriticalHit: false`, a constant handler (Shell Armor's)
+  "battlearmor" -> Just [(POwn, EvCriticalHit, BConst (RBool False))]
+  -- dragonsmaw (1058), rockypayload (3919): onModifyAtk and onModifySpA, `move.type === T` -> chainModify(1.5)
+  "dragonsmaw" -> typeRule "Dragon" 3 2 [POwn]
+  "rockypayload" -> typeRule "Rock" 3 2 [POwn]
+  -- furcoat (1579): onModifyDef -> chainModify(2); grasspelt (1698): `field.isTerrain('grassyterrain')` -> 1.5
+  "furcoat" -> Just [(POwn, EvModifyDef, BRule (RChainModify 2 1 []))]
+  "grasspelt" -> do
+    t <- wx "grassyterrain"
+    Just [(POwn, EvModifyDef, BRule (RChainModify 3 2 [CTerrain [t]]))]
+  -- surgesurfer (4757): onModifySpe, Electric Terrain -> chainModify(2)
+  "surgesurfer" -> do
+    t <- wx "electricterrain"
+    Just [(POwn, EvModifySpe, BRule (RChainModify 2 1 [CTerrain [t]]))]
+  -- hadronengine (1783): onStart sets Electric Terrain (Electric Surge's body), onModifySpA, Electric Terrain -> chainModify([5461, 4096])
+  "hadronengine" -> do
+    t <- wx "electricterrain"
+    Just [(POwn, EvStart, BNative NElectricSurge), (POwn, EvModifySpA, BRule (RChainModify 5461 4096 [CTerrain [t]]))]
+  -- orichalcumpulse (3089): onStart sets the sun (Drought's body), onModifyAtk, `pokemon.effectiveWeather()` sun or Desolate Land -> chainModify([5461, 4096])
+  "orichalcumpulse" -> do
+    ws <- traverse wx ["sunnyday", "desolateland"]
+    Just [(POwn, EvStart, BNative NDrought), (POwn, EvModifyAtk, BRule (RChainModify 5461 4096 [CWeather ws]))]
+  -- solarpower (4397): onModifySpA, sun or Desolate Land -> chainModify(1.5); onWeather damages a quarter... an eighth of the HP in it
+  "solarpower" -> do
+    ws <- traverse wx ["sunnyday", "desolateland"]
+    Just [(POwn, EvModifySpA, BRule (RChainModify 3 2 [CWeather ws])), (POwn, EvWeather, BNative NSolarPowerWeather)]
+  -- steelyspirit (4590): onAllyBasePower, a Steel move -> chainModify(1.5); it fires for the holder's own moves (alliesAndSelf)
+  "steelyspirit" -> do
+    i <- ty "Steel"
+    Just [(PAlly, EvBasePower, BRule (RChainModify 3 2 [CMoveType i]))]
+  "adaptability" -> Just [(POwn, EvModifySTAB, BNative NAdaptabilityModifySTAB)]
+  "analytic" -> Just [(POwn, EvBasePower, BNative NAnalyticBasePower)]
+  -- armortail, dazzling: onFoeTryMove (queenlymajesty, slice 10d, is the same body)
+  "armortail" -> Just [(PFoe, EvTryMove, BNative NPriorityBlockTryMove)]
+  "dazzling" -> Just [(PFoe, EvTryMove, BNative NPriorityBlockTryMove)]
+  -- the Ruin abilities: onStart only logs (after a `suppressingAbility` test), onAnyModifyX lowers the stat of the Pokemon that is not a holder
+  "beadsofruin" -> Just [(POwn, EvStart, BNative NLogOnly), (PAny, EvModifySpD, BNative (NRuinModify RuinSpD))]
+  "swordofruin" -> Just [(POwn, EvStart, BNative NLogOnly), (PAny, EvModifyDef, BNative (NRuinModify RuinDef))]
+  "tabletsofruin" -> Just [(POwn, EvStart, BNative NLogOnly), (PAny, EvModifyAtk, BNative (NRuinModify RuinAtk))]
+  -- singles no-ops (see 'NSinglesNoOp' for each Showdown line)
+  "commander" -> Just [(POwn, EvStart, BNative NSinglesNoOp), (POwn, EvUpdate, BNative NSinglesNoOp), (PAny, EvSwitchIn, BNative NSinglesNoOp)]
+  "minus" -> Just [(POwn, EvModifySpA, BNative NSinglesNoOp)]
+  "plus" -> Just [(POwn, EvModifySpA, BNative NSinglesNoOp)]
+  "powerspot" -> Just [(PAlly, EvBasePower, BNative NSinglesNoOp)]
+  "propellertail" -> Just [(POwn, EvModifyMove, BNative NSinglesNoOp)]
+  "stalwart" -> Just [(POwn, EvModifyMove, BNative NSinglesNoOp)]
+  "symbiosis" -> Just [(PAlly, EvAfterUseItem, BNative NSinglesNoOp)]
+  "telepathy" -> Just [(POwn, EvTryHit, BNative NSinglesNoOp)]
+  -- accuracy: compoundeyes (666) and hustle (1909) onSourceModifyAccuracy; sandveil (4007), snowcloak (4371), tangledfeet (4892), wonderskin (5575) onModifyAccuracy
+  "compoundeyes" -> Just [(PSource, EvModifyAccuracy, BNative (NAccuracyModify AccCompoundEyes))]
+  "hustle" -> Just [(POwn, EvModifyAtk, BNative NHustleModifyAtk), (PSource, EvModifyAccuracy, BNative (NAccuracyModify AccHustle))]
+  "sandveil" -> Just [(POwn, EvImmunity, BNative NSandRushImmunity), (POwn, EvModifyAccuracy, BNative (NAccuracyModify AccSandVeil))]
+  "snowcloak" -> Just [(POwn, EvImmunity, BNative NSnowCloakImmunity), (POwn, EvModifyAccuracy, BNative (NAccuracyModify AccSnowCloak))]
+  "tangledfeet" -> Just [(POwn, EvModifyAccuracy, BNative (NAccuracyModify AccTangledFeet))]
+  "wonderskin" -> Just [(POwn, EvModifyAccuracy, BNative (NAccuracyModify AccWonderSkin))]
+  -- base power
+  "flareboost" -> Just [(POwn, EvBasePower, BNative NFlareBoostBasePower)]
+  "toxicboost" -> Just [(POwn, EvBasePower, BNative NToxicBoostBasePower)]
+  "ironfist" -> Just [(POwn, EvBasePower, BNative (NFlagBasePower PFIronFist))]
+  "megalauncher" -> Just [(POwn, EvBasePower, BNative (NFlagBasePower PFMegaLauncher))]
+  "toughclaws" -> Just [(POwn, EvBasePower, BNative (NFlagBasePower PFToughClaws))]
+  "punkrock" -> Just [(POwn, EvBasePower, BNative (NFlagBasePower PFPunkRock)), (PSource, EvModifyDamage, BNative (NSourceDamage SDPunkRock))]
+  "reckless" -> Just [(POwn, EvBasePower, BNative NRecklessBasePower)]
+  "rivalry" -> Just [(POwn, EvBasePower, BNative NRivalryBasePower)]
+  "sandforce" -> Just [(POwn, EvBasePower, BNative NSandForceBasePower), (POwn, EvImmunity, BNative NSandRushImmunity)]
+  -- onSourceModifyDamage: fluffy (1459), icescales (2027), shadowshield (4145: full HP, Multiscale's body, not breakable)
+  "fluffy" -> Just [(PSource, EvModifyDamage, BNative (NSourceDamage SDFluffy))]
+  "icescales" -> Just [(PSource, EvModifyDamage, BNative (NSourceDamage SDIceScales))]
+  "shadowshield" -> Just [(PSource, EvModifyDamage, BNative NMultiscale)]
+  -- stats
+  "marvelscale" -> Just [(POwn, EvModifyDef, BNative NMarvelScaleModifyDef)]
+  "quickfeet" -> Just [(POwn, EvModifySpe, BNative NQuickFeetModifySpe)]
+  "stakeout" -> Just [(POwn, EvModifyAtk, BNative NStakeoutModifyAtk), (POwn, EvModifySpA, BNative NStakeoutModifyAtk)]
+  "thickfat" -> Just [(PSource, EvModifyAtk, BNative NThickFatModify), (PSource, EvModifySpA, BNative NThickFatModify)]
+  -- priority
+  "galewings" -> Just [(POwn, EvModifyPriority, BNative NGaleWingsModifyPriority)]
+  "triage" -> Just [(POwn, EvModifyPriority, BNative NTriageModifyPriority)]
+  "myceliummight" -> Just [(POwn, EvFractionalPriority, BNative NMyceliumMightFractionalPriority), (POwn, EvModifyMove, BNative NMyceliumMightModifyMove)]
+  "quickdraw" -> Just [(POwn, EvFractionalPriority, BNative NQuickDrawFractionalPriority)]
+  -- critical hits: merciless (2573), superluck (4704: critRatio + 1, Scope Lens's body)
+  "merciless" -> Just [(POwn, EvModifyCritRatio, BNative NMercilessModifyCritRatio)]
+  "superluck" -> Just [(POwn, EvModifyCritRatio, BNative NScopeLens)]
+  -- boosts: simple (4285), hypercutter (1941), illuminate (2038: Keen Eye's pair), whitesmoke (5475: Clear Body's)
+  "simple" -> Just [(POwn, EvChangeBoost, BNative NSimpleChangeBoost)]
+  "hypercutter" -> Just [(POwn, EvTryBoost, BNative NHyperCutterTryBoost)]
+  "illuminate" -> Just [(POwn, EvModifyMove, BNative NKeenEyeModifyMove), (POwn, EvTryBoost, BNative NKeenEyeTryBoost)]
+  "whitesmoke" -> Just [(POwn, EvTryBoost, BNative NClearBodyTryBoost)]
+  -- suctioncups (4693): onDragOut -> null (Guard Dog's)
+  "suctioncups" -> Just [(POwn, EvDragOut, BNative NGuardDogDragOut)]
+  -- status guards: vitalspirit (5317: Insomnia's three), waterveil (5431) and thermalexchange (4992: Water Bubble's pair for a burn, and a Fire hit raises Attack)
+  "vitalspirit" -> Just [(POwn, EvUpdate, BNative NInsomniaUpdate), (POwn, EvSetStatus, BNative NInsomniaSetStatus), (POwn, EvTryAddVolatile, BNative NInsomniaTryAddVolatile)]
+  "waterveil" -> Just [(POwn, EvUpdate, BNative NWaterBubbleUpdate), (POwn, EvSetStatus, BNative NWaterBubbleSetStatus)]
+  "thermalexchange" ->
+    Just [ (POwn, EvDamagingHit, BNative (NHitBoostDamagingHit HBThermalExchange)), (POwn, EvUpdate, BNative NWaterBubbleUpdate)
+         , (POwn, EvSetStatus, BNative NWaterBubbleSetStatus) ]
+  -- onDamagingHit: stamina (4515), watercompaction (5420), steamengine (4559), tanglinghair (4906: Gooey's body), seedsower (4120)
+  "stamina" -> Just [(POwn, EvDamagingHit, BNative (NHitBoostDamagingHit HBStamina))]
+  "watercompaction" -> Just [(POwn, EvDamagingHit, BNative (NHitBoostDamagingHit HBWaterCompaction))]
+  "steamengine" -> Just [(POwn, EvDamagingHit, BNative (NHitBoostDamagingHit HBSteamEngine))]
+  "tanglinghair" -> Just [(POwn, EvDamagingHit, BNative NGooeyDamagingHit)]
+  "seedsower" -> Just [(POwn, EvDamagingHit, BNative NSeedSowerDamagingHit)]
+  -- onTryHit absorbs: voltabsorb (5342), stormdrain (4637; its onAnyRedirectTarget is dropped by name in 'Engine.Dex.effectFor'), wellbakedbody (5461)
+  "voltabsorb" -> Just [(POwn, EvTryHit, BNative (NAbsorbTryHit AbsVoltAbsorb))]
+  "stormdrain" -> Just [(POwn, EvTryHit, BNative (NAbsorbTryHit AbsStormDrain))]
+  "wellbakedbody" -> Just [(POwn, EvTryHit, BNative (NAbsorbTryHit AbsWellBakedBody))]
+  -- teravolt (4980), turboblaze (5204): onStart logs, onModifyMove sets ignoreAbility (Mold Breaker's)
+  "teravolt" -> Just [(POwn, EvStart, BNative NLogOnly), (POwn, EvModifyMove, BNative NMoldBreakerModifyMove)]
+  "turboblaze" -> Just [(POwn, EvStart, BNative NLogOnly), (POwn, EvModifyMove, BNative NMoldBreakerModifyMove)]
+  "longreach" -> Just [(POwn, EvModifyMove, BNative NLongReachModifyMove)]
+  -- weight: heavymetal (1859), lightmetal (2335)
+  "heavymetal" -> Just [(POwn, EvModifyWeight, BNative NHeavyMetalWeight)]
+  "lightmetal" -> Just [(POwn, EvModifyWeight, BNative NLightMetalWeight)]
   _ -> Nothing
   where
     speed ws = do

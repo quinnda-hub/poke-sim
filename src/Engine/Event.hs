@@ -28,6 +28,12 @@ module Engine.Event
   , HandlerRule (..)
   , RuleCond (..)
   , NativeId (..)
+  , AbsorbKind (..) -- slice 10a
+  , HitBoostKind (..)
+  , AccuracyKind (..)
+  , RuinStat (..)
+  , PowerFlag (..)
+  , SourceDamageKind (..)
   , Relay (..)
   , MoveEdit (..)
   , relayTruthy
@@ -1686,6 +1692,76 @@ data NativeId
   -- ^ the volatile's @onTryMove@ (priority -2).
   | NMetronomeModifyDamage
   -- ^ the volatile's @onModifyDamage@.
+  -- slice 10a
+  | NAdaptabilityModifySTAB
+  -- ^ adaptability @onModifySTAB@: the relay is the STAB scaled by 4096.
+  | NAnalyticBasePower
+  -- ^ analytic @onBasePower@ (priority 21).
+  | NPriorityBlockTryMove
+  -- ^ armortail, dazzling and (10d) queenlymajesty @onFoeTryMove@: one body, three abilities.
+  | NRuinModify !RuinStat
+  -- ^ tabletsofruin @onAnyModifyAtk@, swordofruin @onAnyModifyDef@, beadsofruin @onAnyModifySpD@ (vesselofruin's @NVesselOfRuinSpA@ is the fourth, kept as it was).
+  | NSinglesNoOp
+  -- ^ A handler Showdown runs in singles that returns before any write or draw there (Commander, Minus, Plus, Power Spot, Propeller Tail, Stalwart, Symbiosis,
+  -- Telepathy): it is collected and takes part in the speed sort.
+  | NAbsorbTryHit !AbsorbKind
+  -- ^ voltabsorb, stormdrain and wellbakedbody @onTryHit@.
+  | NHitBoostDamagingHit !HitBoostKind
+  -- ^ stamina, watercompaction, steamengine and thermalexchange @onDamagingHit@.
+  | NAccuracyModify !AccuracyKind
+  -- ^ the @onModifyAccuracy@ and @onSourceModifyAccuracy@ bodies of sandveil, snowcloak, tangledfeet, wonderskin, compoundeyes and hustle.
+  | NHustleModifyAtk
+  -- ^ hustle @onModifyAtk@ (priority 5): @this.modify(atk, 1.5)@, the stat itself.
+  | NFlagBasePower !PowerFlag
+  -- ^ ironfist, megalauncher, toughclaws and punkrock @onBasePower@: a flag of the move.
+  | NSourceDamage !SourceDamageKind
+  -- ^ fluffy, icescales and punkrock @onSourceModifyDamage@.
+  | NFlareBoostBasePower
+  | NToxicBoostBasePower
+  | NRecklessBasePower
+  | NRivalryBasePower
+  | NSandForceBasePower
+  | NMarvelScaleModifyDef
+  | NQuickFeetModifySpe
+  | NStakeoutModifyAtk
+  -- ^ stakeout @onModifyAtk@ and @onModifySpA@.
+  | NThickFatModify
+  -- ^ thickfat @onSourceModifyAtk@ and @onSourceModifySpA@.
+  | NGaleWingsModifyPriority
+  | NTriageModifyPriority
+  | NMyceliumMightFractionalPriority
+  | NMyceliumMightModifyMove
+  | NQuickDrawFractionalPriority
+  | NMercilessModifyCritRatio
+  | NSnowCloakImmunity
+  | NSimpleChangeBoost
+  | NHyperCutterTryBoost
+  | NLongReachModifyMove
+  | NSolarPowerWeather
+  | NSeedSowerDamagingHit
+  | NHeavyMetalWeight
+  | NLightMetalWeight
+  -- ^ lightmetal @onModifyWeight@ (floatstone's, 10b, is the same body).
+  deriving (Eq, Show)
+
+-- | slice 10a. The parameters of the shared natives above.
+data AbsorbKind = AbsVoltAbsorb | AbsStormDrain | AbsWellBakedBody
+  deriving (Eq, Show)
+
+data HitBoostKind = HBStamina | HBWaterCompaction | HBSteamEngine | HBThermalExchange
+  deriving (Eq, Show)
+
+data AccuracyKind = AccSandVeil | AccSnowCloak | AccTangledFeet | AccWonderSkin | AccCompoundEyes | AccHustle
+  deriving (Eq, Show)
+
+-- | The stat a Ruin ability lowers: Tablets (Atk), Sword (Def), Beads (SpD).
+data RuinStat = RuinAtk | RuinDef | RuinSpD
+  deriving (Eq, Show)
+
+data PowerFlag = PFIronFist | PFMegaLauncher | PFToughClaws | PFPunkRock
+  deriving (Eq, Show)
+
+data SourceDamageKind = SDFluffy | SDIceScales | SDPunkRock
   deriving (Eq, Show)
 
 -- | The body of each handler the engine implements (written by hand: Showdown's handlers are code). A condition

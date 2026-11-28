@@ -30,6 +30,8 @@ module Playout
   , resistBerryItems
   -- slice 9i
   , genItemTeams
+  -- slice 10a
+  , genModifierTeams
   , playChecked
   , Seen (..)
   , advanceWhile
@@ -355,7 +357,8 @@ genBounceTeams dx = do
     -- back onto the bouncer (mirrorarmor.onTryBoost, source = the bouncer) and Synchronize gives it the status the bounced move inflicted
     -- (synchronize.onAfterSetStatus): the bouncer is changed, correctly, and those interactions are 8g's.
     -- Pressure is in the sample, and half the holders know the bounced move: the bounced use must not take PP from the bouncer's slot.
-    banned = ["moldbreaker", "neutralizinggas", "mirrorarmor", "synchronize"]
+    -- (slice 10a: Teravolt, Turboblaze and Mycelium Might set `move.ignoreAbility` too, abilities.ts 4980-4991, 5204-5215, 2795-2812, so a reflectable status move lands on the holder)
+    banned = ["moldbreaker", "neutralizinggas", "mirrorarmor", "synchronize", "teravolt", "turboblaze", "myceliummight"]
     one :: Maybe T.Text -> [T.Text] -> Gen Team
     one user known = do
       sp <- Gen.element (supportedSpecies dx)
@@ -550,6 +553,60 @@ genItemTeams dx = do
         [ "species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it
         , "evs" .= object [K.fromText k .= v | (k, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] evs]
         ])
+
+-- | slice 10a: teams of one or two Pokemon, weighted toward the abilities of the phase (a share of the sets hold one of the modifier abilities of
+-- 'modifierAbilityKit'), the moves that meet them (priority moves for Armor Tail and Dazzling, punches, pulses, sound, contact, recoil, the weather and
+-- terrain setters, Low Kick and the weight moves, Body Press and Foul Play for the Ruin abilities, the status moves for Quick Feet and Marvel Scale)
+-- and the items that status their holder (Flame Orb, Toxic Orb), with the genders set on most sets (Rivalry).
+genModifierTeams :: Dex -> Gen (Team, Team)
+genModifierTeams dx = (,) <$> genTeam <*> genTeam
+  where
+    moves = supportedMoves dx
+    items = supportedItems dx
+    abilities = supportedAbilities dx
+    species = supportedSpecies dx
+    kit = [m | m <- [ "quickattack", "suckerpunch", "extremespeed", "aquajet", "machpunch", "icepunch", "firepunch", "drainpunch", "aurasphere", "darkpulse", "hypervoice"
+                    , "bodyslam", "closecombat", "bravebird", "flareblitz", "highjumpkick", "earthquake", "rockslide", "ironhead", "dragonclaw", "flamethrower", "surf"
+                    , "thunderbolt", "icebeam", "sandstorm", "sunnyday", "snowscape", "electricterrain", "grassyterrain", "lowkick", "grassknot", "heavyslam", "bodypress"
+                    , "foulplay", "thunderwave", "willowisp", "toxic", "roar", "dragontail", "swordsdance", "nastyplot", "recover", "drainpunch", "gigadrain", "hurricane"
+                    , "growl", "tackle", "stoneedge", "focusblast", "thunder", "substitute", "protect", "rest", "dynamicpunch" ]
+         , m `elem` moves]
+    modifierAbilityKit = [a | a <- [ "adaptability", "analytic", "armortail", "battlearmor", "beadsofruin", "compoundeyes", "dazzling", "dragonsmaw", "flareboost", "fluffy", "furcoat"
+                                   , "galewings", "grasspelt", "hadronengine", "heavymetal", "hustle", "hypercutter", "icescales", "illuminate", "ironfist", "lightmetal"
+                                   , "longreach", "marvelscale", "megalauncher", "merciless", "myceliummight", "orichalcumpulse", "punkrock", "quickdraw", "quickfeet"
+                                   , "reckless", "rivalry", "rockypayload", "sandforce", "sandveil", "seedsower", "shadowshield", "simple", "snowcloak", "solarpower"
+                                   , "stakeout", "stamina", "steamengine", "steelyspirit", "stormdrain", "suctioncups", "superluck", "surgesurfer", "swordofruin"
+                                   , "tabletsofruin", "tangledfeet", "tanglinghair", "teravolt", "thermalexchange", "thickfat", "toughclaws", "toxicboost", "triage"
+                                   , "turboblaze", "vitalspirit", "voltabsorb", "watercompaction", "waterveil", "wellbakedbody", "whitesmoke", "wonderskin", "commander"
+                                   , "minus", "plus", "powerspot", "propellertail", "stalwart", "symbiosis", "telepathy" ]
+                       , a `elem` abilities]
+    modItems = [i | i <- ["flameorb", "toxicorb", "quickclaw", "custapberry", "sitrusberry", "lifeorb", "leftovers", "lumberry", ""], i `elem` items]
+    natures = M.keys (dxNatureIx dx)
+    teraTypes = [t | t <- V.toList (dxTypeNames dx), t `notElem` ["Stellar", "???"]]
+    pickMove = if null kit then Gen.element moves else Gen.frequency [(5, Gen.element kit), (1, Gen.element moves)]
+    pickAbility = Gen.frequency ([(7, Gen.element modifierAbilityKit) | not (null modifierAbilityKit)] ++ [(1, Gen.element abilities)])
+    pickItem = Gen.frequency ([(3, Gen.element modItems) | not (null modItems)] ++ [(1, Gen.element items)])
+    genTeam = do
+      n <- Gen.int (Range.linear 1 2)
+      sets <- Gen.list (Range.singleton n) genSet
+      either (\e -> error ("genModifierTeams: parseTeam rejected a generated team: " ++ e)) pure (parseTeam dx (Array (V.fromList sets)))
+    genSet = do
+      sp <- Gen.element species
+      ms <- nub <$> Gen.list (Range.linear 2 4) pickMove
+      nat <- Gen.element natures
+      lvl <- Gen.frequency [(8, pure 100), (1, Gen.int (Range.linear 1 100))]
+      evs <- Gen.list (Range.singleton 6) (Gen.int (Range.linear 0 252))
+      ab <- pickAbility
+      -- (a Quick Feet, Flare Boost or Toxic Boost holder mostly holds the orb that gives it its status)
+      it <- if ab `elem` ["quickfeet", "flareboost", "toxicboost"] && not (null orbs)
+        then Gen.frequency [(3, Gen.element orbs), (1, pickItem)] else pickItem
+      tera <- Gen.element teraTypes
+      gender <- Gen.element (["M", "F", "M", "F", ""] :: [T.Text])
+      pure (object
+        ([ "species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it
+         , "evs" .= object [K.fromText k .= v | (k, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] evs]
+         ] ++ ["gender" .= gender | not (T.null gender)]))
+    orbs = [i | i <- ["flameorb", "toxicorb"], i `elem` items]
 
 -- | slice 7e: a Pokemon with a choicelock volatile and a Choice item (Showdown: the lock is live; a lock with no Choice item is stale and is
 -- dropped by the next BeforeMove or DisableMove event).
@@ -827,6 +884,13 @@ data Seen = Seen
   -- ^ a Sticky Barb whose holder lost it in a step in which a Pokemon of the other side holds one after it (no item move in play)
   , seenMetronome :: !Int
   -- ^ a Pokemon holding a Metronome volatile whose count of consecutive uses is 2 or more after the step
+  -- slice 10a
+  , seenRuin :: !Int
+  -- ^ a step that ended with a holder of Beads, Sword or Tablets of Ruin and a Pokemon of the other side in play with HP
+  , seenQuickFeet :: !Int
+  -- ^ a step that ended with a Quick Feet holder in play with a status
+  , seenPriorityBlock :: !Int
+  -- ^ a step that ended with an Armor Tail or Dazzling holder in play with HP, beside a Pokemon of the other side in play with HP
   }
   deriving (Eq, Show)
 
@@ -931,6 +995,10 @@ instance Semigroup Seen where
       , seenMirror = f seenMirror
       , seenBarb = f seenBarb
       , seenMetronome = f seenMetronome
+      -- slice 10a
+      , seenRuin = f seenRuin
+      , seenQuickFeet = f seenQuickFeet
+      , seenPriorityBlock = f seenPriorityBlock
       }
     where
       f g = g x + g y
@@ -1035,6 +1103,10 @@ instance Monoid Seen where
       , seenMirror = 0
       , seenBarb = 0
       , seenMetronome = 0
+      -- slice 10a
+      , seenRuin = 0
+      , seenQuickFeet = 0
+      , seenPriorityBlock = 0
       }
 
 -- | Play with random legal choices, checking every state on the way, until the battle ends (or the cap).
@@ -1127,7 +1199,7 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
 
 -- | The rest of 'checkStep'.
 checkStep9 :: Dex -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
-checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c <> seen9f <> seen9g <> seen9h <> seen9i) <$>) $ pressureOk >> boomOk >> sleepOk9b >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
+checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c <> seen9f <> seen9g <> seen9h <> seen9i <> seen10a) <$>) $ pressureOk >> boomOk >> sleepOk9b >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
   where
     -- slice 9e. Slot conditions across a step (side.slotConditions[0], collected through the Pokemon in the slot, battle.ts 1152-1168). A Healing Wish or
     -- Lunar Dance goes only where a Pokemon switches in (its onSwitchIn runs its onSwap), so the Pokemon in the slot is another one after the step, unless a
@@ -1375,7 +1447,7 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         let dbgStep = show (chose P1, chose P2, bTurn b, bTurn b', [(q, i', itemId dx (monItem x), itemId dx (monItem y), monActive x, monActive y, monHp x, monHp y, monSwitchFlag y, monForceSwitchFlag y, abilityId dx (monAbility x), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x)]) | q <- [P1, P2], (i', (x, y)) <- zip [0 :: Int ..] (zip (SV.toList (sMons (sideOf q b))) (SV.toList (sMons (sideOf q b'))))])
         let ejected = not stealing && wasOn && itemIs "ejectbutton" m0 && monItem m1 == noItem
             -- (slice 8a: a Guard Dog attacker is not forced out: its DragOut returns null, while the Red Card is still used up)
-            guardDogFoe = sHasActive (sideOf foe b) && abilityIs "guarddog" (monOf b (Actor foe foeBefore))
+            guardDogFoe = sHasActive (sideOf foe b) && (abilityIs "guarddog" (monOf b (Actor foe foeBefore)) || abilityIs "suctioncups" (monOf b (Actor foe foeBefore))) -- (slice 10a: Suction Cups' onDragOut is null too, abilities.ts 4693-4703)
             -- A Future Sight set on the holder's slot lands in this step's Residual, and its source is the Pokemon in the user's slot then (conditions.ts 397-418), which may
             -- be one that switched in during the step, not the one active at its start. The Red Card forces that one out (items.ts redcard onAfterMoveSecondary, the drag in
             -- the action tail, battle.ts runAction), and the drag can bring the start-of-step Pokemon back in. So in the step where a futuremove lands the tracked foe is not the attacker.
@@ -1459,6 +1531,16 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
             , seenBarb = if not stealing && or [itemIs "stickybarb" m0 && monItem m1 == noItem | p <- [P1, P2], (m0, m1) <- pairs p]
                            && or [itemIs "stickybarb" m1 | p <- [P1, P2], (_, m1) <- pairs p, sHasActive (side' p), monItem m1 /= noItem] then 1 else 0
             , seenMetronome = length [() | p <- [P1, P2], m <- SV.toList (sMons (side' p)), Volatile i st <- SV.toList (monVolatiles m), i == fromEnum CMetronome, esA st >= 2]
+            }
+    -- slice 10a: what the state after the step holds of the phase's abilities (each ability is read as the state has it)
+    seen10a =
+      let live p = [m | sHasActive (side' p), let m = activeMon p b', monHp m > 0]
+          holders names p = [m | m <- live p, any (`abilityIs` m) names]
+          facing names = length [() | p <- [P1, P2], not (null (holders names p)), not (null (live (otherP p)))]
+       in mempty
+            { seenRuin = facing ["beadsofruin", "swordofruin", "tabletsofruin"]
+            , seenQuickFeet = length [() | p <- [P1, P2], m <- holders ["quickfeet"] p, monStatus m /= StatusNone]
+            , seenPriorityBlock = facing ["armortail", "dazzling"]
             }
     boostList bs = [bsAtk bs, bsDef bs, bsSpa bs, bsSpd bs, bsSpe bs, bsAccuracy bs, bsEvasion bs]
     zipDiff xs ys = zipWith (-) xs ys
