@@ -2141,3 +2141,286 @@ Protect and Substitute, Unaware against the boost events, and Sturdy and Berserk
 Dark Aura, Fairy Aura, Heal Bell, Aromatherapy: not accepted); a drag-in Intimidate after a Mold Breaker Roar (it can only meet the Roar
 user, which is never its own target); Toxic Chain against Shield Dust under Mold Breaker (the attacker would need both abilities); 8e's
 `AfterMove` after a bounce (no handler reads a field that differs).
+
+## The rest of the whitelist (slice 9)
+
+Roadmap step 5, second part, designed 2026-11-27. After slice 8 the engine
+supports 88 of the whitelist's 102 species, 233 of 300 moves, 82 of 85
+abilities and 37 of 71 items. Slice 9 adds the rest: 14 species, 67 moves, 3
+abilities and 34 items. It is built as a base, `slice9-base`, then nine phases
+in parallel, then an integration phase, 9j. The weights are usage weights from
+`data/usage/gen9ou.json` (2026-10), as `whitelist-report` prints them.
+
+| Phase | What | Weight |
+|---|---|---|
+| 9a, formes | the species gate; Ogerpon-Wellspring and -Cornerstone with their masks and Tera formes; Samurott-Hisui, Slowking-Galar, Landorus-Therian, Deoxys-Speed, Weezing-Galar, Tornadus-Therian, Hoopa-Unbound, Ninetales-Alola, Moltres-Galar, Zapdos-Galar, Goodra-Hisui, Rotom-Wash; Earth Plate, Splash Plate, Soul Dew, Light Ball; Hyperspace Fury; Disguise | 1.100 |
+| 9b, sleep, confusion and attraction | the `slp` status, Rest, Sleep Talk; the `confusion` volatile, Hurricane, Strange Steam, Alluring Voice, Poison Puppeteer; the `attract` volatile, Cute Charm; Bad Dreams and Sweet Veil's LATENT(sleep) paths | 0.376 |
+| 9c, volatile moves | Psychic Noise (Heal Block), Curse, Salt Cure, Destiny Bond, the binding moves (Infestation, Whirlpool, Fire Spin, Magma Storm), Leech Seed, Magnet Rise, Smack Down, Throat Chop, Focus Energy, Stockpile, Fairy Lock, Heal Bell, Skill Swap, Worry Seed | 0.439 |
+| 9d, locked and charging moves | Outrage (`lockedmove`), Hyper Beam (`mustrecharge`), Meteor Beam, Solar Beam, Solar Blade, Phantom Force (`twoturnmove`), Power Herb | 0.124 |
+| 9e, slot conditions | Wish, Healing Wish, Lunar Dance, Future Sight | 0.305 |
+| 9f, power and damage callbacks | Counter, Mirror Coat, Endeavor, Triple Axel and Population Bomb (`multiaccuracy`), Payback, Temper Flare, Stomping Tantrum, Avalanche, Eruption, Electro Ball, Beat Up | 0.184 |
+| 9g, one-off moves | Dragon Darts, Gigaton Hammer, Flower Trick, First Impression, Upper Hand, High Jump Kick, Axe Kick, Supercell Slam, Steel Beam, Explosion, Memento, Misty Explosion, Belly Drum, Clangorous Soul, Take Heart, Sparkling Aria, Growth, Burning Jealousy | 0.217 |
+| 9h, berries and eating | the eat path; Sitrus, Lum, Chesto, the resist berries (Shuca, Colbur, Tanga, Chople, Roseli), Custap, Kee, Lansat, Salac; Quick Claw; Bug Bite, Fling, Recycle | 0.153 |
+| 9i, held items | Air Balloon, Focus Sash, Loaded Dice, Covert Cloak, Weakness Policy, Mental Herb, Mirror Herb, Throat Spray, Wide Lens, Scope Lens, Sticky Barb, Clear Amulet, Punching Glove, the Metronome item | 0.557 |
+
+Population Bomb is in 9f with Triple Axel, because both are
+`multiaccuracy`.
+
+### Base (`slice9-base`, built before the phases)
+
+The base builds the paths that more than one phase needs, and the paths that
+change the engine's public behaviour or the turn loop. It adds no move, item,
+ability or species, and changes no behaviour on the existing corpus: parity
+must pass with the same draws and the same decision points.
+
+1. **Locked moves and the request** (pokemon.ts 965-1010, 1104-1170;
+   side.ts 683-698; battle-actions.ts 337-352).
+   - `getLockedMove` is `priorityEvent('LockMove', pokemon)`. A new event,
+     `LockMove`, with no listener in the base.
+   - `legalChoices`: a hard-locked Pokemon is offered `move 1` only, with no
+     Tera and no switch (`trapped`), as `getMoveRequestData` and record.js's
+     `legalChoices` give. Struggle becomes the same path's last case, as in
+     Showdown.
+   - The choice `move 1` of a locked Pokemon queues the locked move, found by
+     id, whatever the slot (side.ts 683-698). `acArg` gains `-2`, Recharge:
+     the lock `recharge` names no slot (pokemon.ts 988-993). The `Choice`
+     type does not change.
+   - `runMove` asks `getLockedMove` again when the move runs, and a locked
+     move deducts no PP (battle-actions.ts 337-352). Read the lines for the
+     exact conditions.
+   - SemiLockMove has no gen 9 listener on the whitelist, so it is not added.
+     A comment says so.
+2. **Trapping** (battle.ts 1742-1790; pokemon.ts `tryTrap`).
+   - `monTrapped :: !Bool`, reset and recomputed at `endTurn` by
+     `runEvent('TrapPokemon')`, a new event with no listener in the base. A
+     hard lock sets it too, as `getMoveRequestData` does.
+   - `legalChoices` offers no switch to a trapped Pokemon, as record.js does
+     (`if (!active.trapped)`). A forced switch is not affected.
+   - `tryTrap`, with the `trapped` immunity (Ghost), as a helper for 9c.
+   - `MaybeTrapPokemon` and `FoeMaybeTrapPokemon` have no whitelisted
+     listener (Shadow Tag, Arena Trap, Magnet Pull and Shed Shell are not on
+     it), and `maybeTrapped` is not in the request record.js reads. They are
+     not added. A comment says so.
+3. **Healing through one path.** As the damage path in slice 8: every place
+   Showdown heals through `battle.heal` (battle.ts 2277-2319) goes through one
+   function that runs `TryHeal` before and `Heal` after, with the healing
+   effect. Places that call `pokemon.heal` or `sethp` directly stay direct.
+   `TryHeal` and `Heal` are new events. Heal Block (9c) is the only listener
+   in slice 9. Report the list of sites and which path each takes.
+4. **`ModifyCritRatio`**, a new event at its call site in `getMoveHitData`
+   (battle-actions.ts ~1694), with no listener in the base. Focus Energy (9c)
+   and Scope Lens (9i) listen.
+5. **Per-turn Pokemon state**, written everywhere Showdown writes it, read by
+   no handler in the base. See the State table. A reader comes in a phase.
+6. **Staleness and the Endless Battle Clause** (pokemon.ts 41-44, 1808-1820,
+   1882, 1890-1900; battle.ts 1353-1354, 1780, 1820-1900). gen9ou's
+   `Standard` includes `Standard AG`, which has `Endless Battle Clause`
+   (rulesets.ts 16). The base adds the staleness state,
+   sets `pendingStaleness` in `setItem` and clears it in `takeItem`, and
+   makes `endTurn` run the clause's staleness check exactly. Today only the
+   turn limit is checked (`Turn.hs` 207). Skill Swap (9c), Worry Seed (9c)
+   and the restorative berries (Sitrus, 9h) set it. Nothing sets it in the
+   base.
+7. **Pre-added enum and record entries,** so that no two phases edit the same
+   lines:
+   - `MonStatus` gains `StatusSlp`. `Rule.hs`'s `StatusId` does not: 9b adds
+     `Slp` with the condition, so no sleep move is accepted before it works.
+     A cure (Lum, Heal Bell) cures any status by its id.
+   - `CondId` gains one constructor for each new volatile, in a
+     `-- slice 9` block with a comment naming its phase:
+     `CConfusion`, `CAttract` (9b); `CHealBlock`, `CLeechSeed`, `CSaltCure`,
+     `CCurse`, `CDestinyBond`, `CThroatChop`, `CSmackDown`, `CMagnetRise`,
+     `CFocusEnergy`, `CStockpile`, `CPartiallyTrapped` (9c); `CLockedMove`,
+     `CMustRecharge`, `CTwoTurnMove`, `CMeteorBeam`, `CSolarBeam`,
+     `CSolarBlade`, `CPhantomForce` (9d); `CCounter`, `CMirrorCoat` (9f).
+     Each phase writes its bodies. A constructor no phase uses is removed
+     in 9j.
+   - The State table's fields, defaulted.
+
+### Decisions shared by every phase
+
+- **State.** These additions are allowed. Anything else goes to the lead.
+
+  | Where | Field | Meaning | Written by | Read by |
+  |---|---|---|---|---|
+  | `Mon` | `monTrapped :: !Bool` | `pokemon.trapped` | base | base (legal choices), 9c |
+  | `Mon` | `monMoveThisTurnResult`, `monMoveLastTurnResult :: !MoveResult` | `moveThisTurnResult` and `moveLastTurnResult`: `undefined`, `null`, `false` or `true`, a four-valued type (battle-actions.ts 319-682; battle.ts 1691-1692; pokemon.ts 1567-1568) | base | 9c (Heal Block), 9f (Stomping Tantrum, Temper Flare), 9i (Metronome) |
+  | `Mon` | `monNewlySwitched :: !Bool` | pokemon.ts 479, 1573; battle.ts 1690 | base | 9f (Payback) |
+  | `Mon` | `monAttackedBy :: !(SV.Vector Attacker)` | `attackedBy`: source, damage, `thisTurn`, move, slot (pokemon.ts 941-960; battle.ts 1720-1727) | base | 9f (Avalanche); Berserk's `getLastAttackedBy` moves onto it |
+  | `Mon` | `monStatsRaisedThisTurn`, `monStatsLoweredThisTurn :: !Bool` | battle.ts 2102-2103, 1695-1696; battle-actions.ts 141-142; pokemon.ts 487-488 | base (`boostMon`) | 9b (Alluring Voice), 9g (Burning Jealousy) |
+  | `Mon` | `monActiveMoveActions :: !Int` | battle-actions.ts 158, 274; pokemon.ts 496 | base | 9g (First Impression) |
+  | `Mon` | `monUsedItemThisTurn :: !Bool` | `usedItemThisTurn`, set in `useItem` and `eatItem`, reset at `endTurn` (battle.ts 1694) | base, 9h (`eatItem`) | 9h (Fling) |
+  | `Mon` | `monStaleness`, `monPendingStaleness`, `monVolatileStaleness` | the three staleness fields (pokemon.ts 308-313) | base, 9c, 9h | base (`endTurn`) |
+  | `Mon` | `monLastItem :: !Int`, `monAteBerry :: !Bool` | `lastItem`, `ateBerry` (pokemon.ts; set in `useItem`, `eatItem`) | 9h | 9h (Recycle) |
+  | `Mon` | `monSpecies` changes | `formeChange` / `setSpecies` (pokemon.ts 1380-1470): species, types, stats, and an ability only where Showdown changes it | 9a | 9a |
+  | `Side` | `sSlotConds :: !(SV.Vector CondEntry)` | `side.slotConditions[0]` (side.ts 466-512), field-condition ids | 9e | 9e |
+  | status state | `slp`'s `time`, `startTime` in `esA`, `esB` | conditions.ts 47-82 | 9b | 9b, 9h (Chesto, Lum) |
+  | volatile state `esA` / `esB` | each new volatile's keys (`time`, `trueDuration`, `layers`, `source`, `damage`, `slot`, `boundDivisor`, ...) | the condition's `effectState` | its phase | its phase |
+  | ability state | Disguise's `busted` | abilities.ts | 9a | 9a |
+  | item state | the Metronome item's `numConsecutive` and `lastMove` | items.ts | 9i | 9i |
+
+  `hurtThisTurn` and `source.lastDamage` stay LATENT: their only readers
+  (Assurance; Substitute's Gen 1 path) are not in scope. The keys an effect
+  keeps in `esA` and `esB` are named in a comment at its body. A body that
+  needs a third key goes to the lead.
+- **Events.** A phase may add an event only where Showdown runs it, at the
+  same call site and in the same order, with a comment naming the file and
+  function. Expected:
+  - 9a: `TakeItem` already exists. Disguise uses `Damage`, `CriticalHit`,
+    `Effectiveness` and `Update`, which exist.
+  - 9b: `BeforeMove` exists. `AnyAfterSetStatus` uses 8d's prefix.
+  - 9c: `TryHeal` and `TrapPokemon` (base) listeners; `SetAbility`
+    (pokemon.ts `setAbility`), if Worry Seed or Skill Swap reach it.
+  - 9d: `Invulnerability` (battle-actions.ts `hitStepInvulnerabilityEvent`),
+    `ChargeMove` (Power Herb), `LockMove` (base) listeners.
+  - 9e: `Swap` (battle.ts 1609-1622, and `singleEvent('Swap')` from the
+    conditions' `onSwitchIn`).
+  - 9f: `RedirectTarget`, if Counter's or Mirror Coat's `onRedirectTarget`
+    can change a target in singles. Report it if it cannot.
+  - 9g: `MoveFail` (the move's own `onMoveFail`).
+  - 9h: `TryEatItem`, `Eat`, `EatItem` (pokemon.ts 1790-1831),
+    `FractionalPriority` (battle.ts ~2701; Queue.hs 77's LATENT note), and
+    `SourceModifyDamage` for the resist berries if it does not exist.
+    Berserk's `onTryEatItem` (Dex.hs 583-585) is restored.
+  - 9i: `SourceModifyAccuracy` (Wide Lens), `ModifyCritRatio` (base) and
+    the multi-hit count for Loaded Dice.
+
+  Any other change to where sorts or draws happen goes to the lead first.
+- **Request and turn loop.** Only the base changes `request`,
+  `legalChoices`, the `Choice` type or `endTurn`'s structure. A phase that
+  finds it needs another change there stops and reports it. 9d's locks use
+  the base's `LockMove` path. Its `mustrecharge` runs Showdown's `recharge`
+  move (moves.ts, num 0) from `acArg = -2`.
+- **Bodies.** Native (`BNative`) unless an existing rule kind fits exactly.
+  No rule kind is added in a phase. A pattern with three or more users
+  across phases (the resist berries are within one phase) is reported to the
+  lead for 9j.
+- **Escape hatches.** Sleep Talk (9b) calls `useMove` on a random move of the
+  user's, as Magic Bounce does on the reflected move. It is the third escape
+  hatch, marked `-- ESCAPE HATCH: sleeptalk`. Future Sight's delayed hit (9e)
+  runs `trySpreadMoveHit` from a slot condition's `onEnd`. If it cannot be
+  written as an ordinary handler, it is the fourth, and the phase says so.
+- **Ability and item tests.** As in slice 8: abilities through `hasAbility`,
+  items through the dispatcher or one item helper. A phase must not read
+  `monAbility` or `monItem` to decide behaviour.
+- **Interactions.** Each phase must be exact against everything on main and
+  slice 8, which its own pool supplies. Interactions between slice 9 phases
+  belong to 9j. Where a phase can see one coming, it leaves a
+  `-- LATENT(9x):` comment. Expected ones:
+  - Lum and Chesto curing sleep and confusion (9h × 9b);
+  - Sleep Talk calling a charge, locked or recharge move (9b × 9d);
+  - Outrage's fatigue confusion (9d × 9b);
+  - Heal Block against Wish, Rest, Leech Seed and Sitrus (9c × 9e, 9b, 9h);
+  - Focus Sash against Disguise, multi-hit moves, Loaded Dice and confusion
+    damage (9i × 9a, 9b, 9f);
+  - Loaded Dice against Population Bomb and Triple Axel (9i × 9f);
+  - Phantom Force against Hurricane, Smack Down and Air Balloon (9d × 9b, 9c,
+    9i);
+  - Power Herb against the charge moves (in 9d), and Mirror Herb or Weakness
+    Policy against the boost moves (9i × 9g);
+  - Throat Chop and Throat Spray against the sound moves (9c × 9i);
+  - Skill Swap and Worry Seed against Disguise and Neutralizing Gas (9c × 9a,
+    8f);
+  - Fling, Bug Bite and Recycle against every new item (9h × 9i, 9a);
+  - Destiny Bond and the self-destructing moves against the faint queue
+    (9c × 9g);
+  - the binding moves and Fairy Lock against a locked or charging move
+    (9c × 9d).
+- **Parallel work.** As in slices 7 and 8:
+  - each phase keeps its additions to the shared lists in one block per list,
+    headed `-- slice 9x`;
+  - it does not reorder or reformat existing code;
+  - it writes its findings only in its own subsection below.
+- **Traces.** Each phase has `tools/oracle/gen-slice9x.js` and its own set,
+  recorded from its own branch's `engine-pool`, with teams biased toward its
+  mechanics, and every newly accepted species, move, ability and item on some
+  team. JSON is recorded to `local/record/slice9x` and packed into
+  `local/traces/slice9x` once it passes. 9j records one combined set from the
+  stacked engine, aimed at the interactions above.
+
+### Scope decisions
+
+- **Formes.** The species gate (`Dex.hs` 654-657, and the same filter in
+  `gen-slice0.js` 73) rejects every non-base forme. 9a drops the `forme`
+  clause and keeps the rest: a battle-only forme is still not a team member.
+  It also requires that a forme's `requiredItem` is supported. That accepts
+  more formes than the whitelist's 14. 9a lists every newly accepted forme
+  and reports any that needs a mechanic the engine lacks, before it accepts
+  it. The old generators stay as recorded.
+- **Sleep.** gen9ou has `Sleep Moves Clause` and `!Sleep Clause Mod`
+  (config/formats.ts 75-76). The moves the clause bans (rulesets.ts
+  1001-1008: Spore, Sleep Powder, Hypnosis, Yawn and the rest) stay rejected,
+  so only Rest and Sleep Talk reach sleep, besides an item or ability.
+- **Off-whitelist items with the same machinery.** 41 legal berries are off
+  the whitelist. They cost only their bodies once the eat path exists, and
+  each changes the pool. They are left out of slice 9. A later slice can take
+  them.
+
+### Showdown pointers (read the source; these are leads, not facts)
+
+- Locks: pokemon.ts 965-1010 (`getLockedMove`, `getMoves`), 1104-1170
+  (`getMoveRequestData`); side.ts 683-698 (`chooseMove`); battle-actions.ts
+  337-352 (`runMove`); conditions.ts 253-285 (`lockedmove`), 287-330
+  (`twoturnmove`), 364-377 (`mustrecharge`).
+- Trapping and `endTurn`: battle.ts 1682-1790. Staleness and the clause:
+  battle.ts 1820-1900.
+- `slp`: conditions.ts 47-82. `confusion`: conditions.ts 162-197, with
+  `getConfusionDamage` in battle-actions.ts. `partiallytrapped`:
+  conditions.ts 222-250.
+- Most new volatiles are the `condition` block of their move in
+  data/moves.ts, not entries in conditions.ts: attract 706, healblock 8279,
+  leechseed 10209, saltcure 15636, curse 3269, destinybond 3485, throatchop
+  19396, smackdown 16958, magnetrise 10860, focusenergy 5977, stockpile
+  17967, fairylock 5056 (a pseudo-weather), phantomforce 13312.
+- Slot conditions: side.ts 466-512; battle.ts 518 (a fainted holder still
+  runs them at `Residual`), 982-986, 1152-1168, 1609-1622. `futuremove`:
+  conditions.ts 379-420. Wish 20922, Healing Wish 8354, Lunar Dance 10570,
+  Future Sight 6397.
+- Healing: battle.ts 2277-2319. Eating: pokemon.ts 1790-1831. Items:
+  pokemon.ts 1860-1910 (`takeItem`, `setItem`).
+- Per-turn state: battle-actions.ts 141-158, 274, 319-455, 575, 682, 1057;
+  battle.ts 1690-1727, 2102-2103; pokemon.ts 479-496, 941-960, 1565-1576.
+
+### 9-base findings
+
+(The base writes this.)
+
+### 9a findings
+
+(9a writes this.)
+
+### 9b findings
+
+(9b writes this.)
+
+### 9c findings
+
+(9c writes this.)
+
+### 9d findings
+
+(9d writes this.)
+
+### 9e findings
+
+(9e writes this.)
+
+### 9f findings
+
+(9f writes this.)
+
+### 9g findings
+
+(9g writes this.)
+
+### 9h findings
+
+(9h writes this.)
+
+### 9i findings
+
+(9i writes this.)
+
+### 9j findings
+
+(9j writes this.)
