@@ -655,12 +655,15 @@ selfCostMoves dex = property $ do
           triggerBerry = itemId dex (monItem m) `elem` ["sitrusberry", "salacberry", "lansatberry"]
           -- the volatiles with a Residual that takes HP from the holder: the step compares the HP after the whole turn, like the items above
           -- (moves.ts 10209 leechseed, 3269 curse, 15636 saltcure; conditions.ts 233-234 partiallytrapped)
+          -- a slot condition of the holder's side acts in the same step: Wish heals, Healing Wish and Lunar Dance heal and cure, Future Sight hits (moves.ts 20922, 8354, 10570,
+          -- conditions.ts 379-420)
+          slotPending = not (SV.null (sSlotConds (sideOf p b)))
           residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped]) (SV.toList (monVolatiles m))
           foeBench = SV.toList (sMons (sideOf foe b))
           foeDisturbs = any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "neutralizinggas"]) foeBench
           quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
       case (costChoices, switches) of
-        ((c, mid) : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, not triggerBerry, abilityId dex (monAbility m) /= "speedboost", not foeDisturbs -> do
+        ((c, mid) : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, not triggerBerry, not slotPending, abilityId dex (monAbility m) /= "speedboost", not foeDisturbs -> do
           let cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
           b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
           let m' = monOf b' (activeActor p b')
@@ -684,7 +687,7 @@ selfCostMoves dex = property $ do
           if quiet b && quiet b' && monActive m' && monHp m' > 0 && monStatus m' == StatusNone
             then
               if works
-                then footnoteShow (mid, itemId dex (monItem m), abilityId dex (monAbility m), itemId dex (monItem (monOf b (activeActor foe b))), monHp m, monMaxHp m, monHp m', monVolatiles m, monVolatiles m') >> (monHp m' === monHp m - cost) >> (stages m' === expected)
+                then (monHp m' === monHp m - cost) >> (stages m' === expected)
                 else (monHp m' === monHp m) >> (stages m' === stages m)
             else success
         _ -> success

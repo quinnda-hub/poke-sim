@@ -1325,7 +1325,7 @@ data NativeId
   | NLockedMoveAfterMove
   -- ^ lockedmove @onAfterMove@ (273-277): with @duration === 1@ the volatile is removed.
   | NLockedMoveEnd
-  -- ^ lockedmove @onEnd@ (278-281): @trueDuration <= 1@ adds @confusion@ (LATENT(9b)).
+  -- ^ lockedmove @onEnd@ (278-281): @trueDuration <= 1@ adds @confusion@ (the fatigue; in the slice 9j set).
   | NLockedMoveLockMove
   -- ^ lockedmove @onLockMove@ (282-285): the move's id.
   | NMustRechargeBeforeMove
@@ -1483,7 +1483,7 @@ data NativeId
   | NFocusSash
   -- ^ focussash @onDamage@ (priority -40).
   | NLoadedDiceModifyMove
-  -- ^ loadeddice @onModifyMove@: @delete move.multiaccuracy@ (LATENT(9f): no accepted move has one).
+  -- ^ loadeddice @onModifyMove@: @delete move.multiaccuracy@ (Triple Axel, Population Bomb; 'MENoMultiAccuracy').
   | NWeaknessPolicy
   -- ^ weaknesspolicy @onDamagingHit@.
   | NThroatSpray

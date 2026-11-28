@@ -1242,7 +1242,10 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
             usedRest = case chosenSlot >>= \j -> monMoves m0 SV.!? j of
               Just ms -> mvId (dxMoves dx V.! msMove ms) == "rest"
               Nothing -> False
-        if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest
+        -- (slice 9j: a Rest that runs in a step where its user has no choice of its own, the second half of a turn that a pivot or a faint split, also leaves a fresh
+        -- state: time and startTime both 3 (rest.onHit, moves.ts 14988-14994), the sleep that woke at that move's BeforeMove being a new one)
+        let freshRest = esA (monStatusState m1) == 3 && esB (monStatusState m1) == 3 && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
+        if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest && not freshRest
           then do
             if esA (monStatusState m1) > esA (monStatusState m0) || esA (monStatusState m1) < esA (monStatusState m0) - 2 || esB (monStatusState m1) /= esB (monStatusState m0)
               then Left (who ++ "the sleep counter went up or down by more than a turn's step (Early Bird's two), or its start time changed, while it stayed asleep: " ++ show (monStatusState m0, monStatusState m1, chose p, itemId dx (monItem m0), itemId dx (monLastItem m1), abilityId dx (monAbility m0), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m0)])) else Right ()
@@ -1317,12 +1320,13 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
       || any (\m -> abilityIs "pressure" m) (SV.toList (sMons (sideOf (otherP p) b')))
       || (swapMovesIn dx b && any (\q -> any (\m -> abilityIs "pressure" m) (SV.toList (sMons (sideOf q b)))) [P1, P2])
     -- slice 9e: Lunar Dance restores the PP of every move of the Pokemon that switches into its slot (data/moves.ts 10586-10589), a Pokemon that was on the bench
-    -- at the start of the step: so a side whose slot held one at the start may see PP rise on a bench member
+    -- at the start of the step: so a side whose slot held one at the start may see PP rise on a bench member (slice 9j: or on a Pokemon that was active at the start, switched
+    -- out and dragged back in by the same step's Dragon Tail, which the waiting condition then restores: moves.ts 10586-10589 runs for any switch-in to the slot)
     lunarWaiting p = any (\(CondEntry i _) -> maybe "" cnId (dxFieldConds dx V.!? i) == "lunardance") (SV.toList (sSlotConds (sideOf p b)))
     pressureOk = case [(p, d) | (p, d) <- ppDrops, (d < 0 && not (lunarWaiting p)) || d > 2 || (d == 2 && not (foeHasPressure p))] of
-      [] -> case [p | (p, ds, wasActive) <- ppDropsOfMon, not (null ds), not (lunarWaiting p && not wasActive), not wasActive || length ds > 1] of
+      [] -> case [p | (p, ds, wasActive) <- ppDropsOfMon, not (null ds), not (lunarWaiting p && (not wasActive || all (< 0) ds)), not wasActive || length ds > 1] of
         [] -> Right ()
-        p : _ -> Left (show p ++ ": a Pokemon that was not in play at the start of the step, or that used one move, lost PP in more than one slot or at all")
+        p : _ -> Left (show p ++ ": a Pokemon that was not in play at the start of the step, or that used one move, lost PP in more than one slot or at all: " ++ show [(q, ds, wasActive) | (q, ds, wasActive) <- ppDropsOfMon, not (null ds)])
       (p, d) : _ -> Left (show p ++ ": a move slot lost " ++ show d ++ " PP in one step (more than 2, a gain, or 2 with no Pressure holder on the other side)")
     pressureSeen = mempty {seenPressure = length [() | (_, 2) <- ppDrops], seenTypeChange = length [() | p <- [P1, P2], sHasActive (sideOf p b'), let m = activeMon p b', abilityIs "libero" m || abilityIs "protean" m, esA (monAbilityState m) == 1]}
     -- slice 7a: the stall volatiles after the step (the protect volatiles themselves end with the turn, so only stall shows)

@@ -238,7 +238,7 @@ function assign(scenario0, pool, seed) {
 	} else if (kind === 'sleeptalk') {
 		const v = int(6);
 		duel(int(2) === 0);
-		item(H, pick(itemsOnly(['', 'leftovers', 'lumberry', 'sitrusberry', 'powerherb'])));
+		item(H, pick(itemsOnly(['', 'leftovers', 'lumberry', 'metronome', 'metronome', 'powerherb'])));
 		const called = [only(['outrage']), only(['hyperbeam', 'gigaimpact']), only(['counter']), only(['mirrorcoat']), chargers, only(['sparklingaria'])][v];
 		const m1 = called.length ? pick(called) : strike();
 		set(H, 'rest', 'sleeptalk', m1, v === 4 ? pick(multiAcc.concat(['outrage'].filter(has))) : strike());
@@ -247,7 +247,7 @@ function assign(scenario0, pool, seed) {
 	} else if (kind === 'healblock') {
 		const v = int(6);
 		duel(false);
-		const it = [['leftovers'], ['sitrusberry'], [''], ['leftovers'], ['sitrusberry'], ['']][v];
+		const it = [['leftovers'], ['sitrusberry'], ['mentalherb'], ['leftovers'], ['sitrusberry'], ['mentalherb']][v];
 		item(H, it[0]);
 		const drain = pick(only(['drainpunch', 'gigadrain', 'hornleech', 'hornleech', 'drainingkiss', 'paraboliccharge', 'leechlife']));
 		set(H, 'rest', has('wish') ? 'wish' : idle(), drain, has('leechseed') ? 'leechseed' : idle());
@@ -382,8 +382,8 @@ function newTally() {
 	return {
 		sleepCure: { lumSleep: 0, lumConfusion: 0, chestoSleep: 0, healingWishSleep: 0, lunarDanceSleep: 0, healBellSleep: 0, takeHeartCure: 0, restReplaced: 0, restThenLum: 0, restOnConfused: 0 },
 		outrage: { fatigueConfusion: 0, fatigueWithLum: 0 },
-		sleepTalk: { called: 0, outrage: 0, hyperBeam: 0, counter: 0, mirrorCoat: 0, sparklingAria: 0, takeHeart: 0, knowsChargeMove: 0 },
-		healBlock: { total: 0, wish: 0, restBlocked: 0, leechSeed: 0, sitrus: 0, drain: 0, leftovers: 0 },
+		sleepTalk: { metronomeItemCaller: 0, called: 0, outrage: 0, hyperBeam: 0, counter: 0, mirrorCoat: 0, sparklingAria: 0, takeHeart: 0, knowsChargeMove: 0 },
+		healBlock: { mentalHerbCure: 0, total: 0, wish: 0, restBlocked: 0, leechSeed: 0, sitrus: 0, drain: 0, leftovers: 0 },
 		sash: { disguise: 0, multiHit: 0, loadedDice: 0, confusion: 0 },
 		dice: { populationBomb: 0, tripleAxel: 0, diceOnBomb: 0, diceOnAxel: 0, wideOnBomb: 0, wideOnAxel: 0, wideOnLaterHit: 0 },
 		phantom: { hurricane: 0, smackDown: 0, balloonHolder: 0 },
@@ -547,6 +547,7 @@ function install() {
 				if (this.boosts.atk >= 4 || this.boosts.spa >= 4) t.boost.policyAt6++;
 				if (this.species.id === 'mimikyubusted') t.boost.policyOnDisguise++;
 			}
+			if (id === 'mentalherb' && this.volatiles.healblock) t.healBlock.mentalHerbCure++;
 			if (id === 'focussash') {
 				if (this.ability === 'disguise' || this.species.id === 'mimikyubusted') t.sash.disguise++;
 				if (am && am.multihit) t.sash.multiHit++;
@@ -588,6 +589,7 @@ function install() {
 				if (id === 'mirrorcoat') t.sleepTalk.mirrorCoat++;
 				if (id === 'sparklingaria') t.sleepTalk.sparklingAria++;
 				if (id === 'takeheart') t.sleepTalk.takeHeart++;
+				if (pokemon.item === 'metronome') t.sleepTalk.metronomeItemCaller++;
 			}
 			if (id === 'sleeptalk' && pokemon.moveSlots.some(s => dex.moves.get(s.id).flags.charge)) t.sleepTalk.knowsChargeMove++;
 			if (id === 'axekick') t.axeKick.used++;

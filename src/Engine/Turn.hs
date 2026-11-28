@@ -131,9 +131,9 @@ choiceActions dx b kind lock p c = case (kind, c) of
   -- side.ts 683-698 (`chooseMove`): `const lockedMove = pokemon.getLockedMove() || pokemon.getSemiLockedMove(); if (lockedMove)` pushes the one
   -- `move` action with `moveid: toID(lockedMove)` and returns, before the Terastallization and `priorityChargeCallback` code (no Tera, no
   -- priority charge). The move is found by id, whatever its slot (the request offered only `move 1`). `recharge` (mustrecharge, pokemon.ts
-  -- 988-993) names no move slot: `acArg = -2`, which 'runMovePrio' does not run (LATENT(9d): Showdown's `recharge` move, num 0, is 9d's).
+  -- 988-993) names no move slot: `acArg = -2`, which 'runMovePrio' runs as the `recharge` placeholder move (Showdown's num 0, 9d).
   -- A locked move that is in no slot (Sleep Talk calling Outrage: `effectState.move` is the called move's id) has no slot to name: the choice is
-  -- refused (LATENT(9d x 9b)). SemiLockMove has no listener in Gen 9, so `getSemiLockedMove` is never set and is not run.
+  -- refused, as the slice 9j set's Sleep Talk and Outrage battles show. SemiLockMove has no listener in Gen 9, so `getSemiLockedMove` is never set and is not run.
   (MoveRequest, Move _)
     | Just lk <- lock ->
         if lk == "recharge"
@@ -716,7 +716,7 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
     -- (`moveUsed` comes after it), no `lastSuccessfulMoveThisTurn`. A placeholder move (Struggle's data under the id `recharge`) stands for the
     -- nonexistent one in the event; mustrecharge's handler reads none of its fields. The queue entry has priority 0 ('Engine.Queue.moveInSlot'): the
     -- action's priority events read a move with no category and no type, which no supported handler reacts to.
-    -- LATENT(9h): the queue's `runEvent('FractionalPriority', ...)` (Quick Claw) runs for this action too.
+    -- (slice 9h: the queue's `runEvent('FractionalPriority', ...)` (Quick Claw) runs for this action too, in 'Engine.Queue'.)
     _ | slot == -2 -> go target ((inUse b (dxStruggle dx)) {mvId = "recharge"}) (-1) Nothing
     _ -> pure ()
   where
@@ -747,7 +747,7 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
         -- battle-actions.ts 336-352: `if (!externalMove) { const lockedMove = pokemon.getLockedMove(); if (!lockedMove) { if (!pokemon.deductPP(...) &&
         -- move.id !== 'struggle') {`cant nopp`; moveThisTurnResult = false; return} } else sourceEffect = lockedmove; pokemon.moveUsed(...) }`.
         -- A locked move deducts no PP, and its `useMove` has a source effect with no `pp`, so no Pressure PP either ('useMove''s @fromPPless@).
-        -- LATENT(9d): `useMoveInner` also takes `move.ignoreAbility = sourceEffect.ignoreAbility` (undefined for a condition) and `move.sourceEffect =
+        -- LATENT, kept: `useMoveInner` also takes `move.ignoreAbility = sourceEffect.ignoreAbility` (undefined for a condition) and `move.sourceEffect =
         -- 'lockedmove'` (470-471), which a locked move that has `ignoreAbility` of its own would feel.
         lock <- getLockedMove dx user
         b <- get

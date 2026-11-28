@@ -762,7 +762,7 @@ speciesOf itemOk tix v = do
           || (num > 0 && not (truthyField "isNonstandard" v) && not (truthyField "battleOnly" v) && itemsOk
                -- Shaymin-Sky: its freeze (conditions.ts 92-94, @frz@ @onStart@) is a permanent forme change to Shaymin that recomputes
                -- the stats from the set's EVs, IVs and nature (pokemon.ts 1409-1445, @setSpecies@), which the state does not hold
-               -- (a Mon keeps its computed stats only). LATENT(9a): accepted when 'Engine.Team' keeps the spread.
+               -- (a Mon keeps its computed stats only). LATENT, kept: accepted when 'Engine.Team' keeps the spread (Shaymin-Sky is in no pool: its freeze is a permanent forme change).
                && ident /= "shayminsky")
   baseSp <- case v of
     Object o | Just (String b) <- KM.lookup "baseSpecies" o -> Right b

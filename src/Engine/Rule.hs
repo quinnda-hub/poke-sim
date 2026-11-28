@@ -446,7 +446,7 @@ inertKeys =
   -- slice 7a
   , ("stallingMove", "declared in dex-moves.ts and read by nothing in sim/: the stall logic is the move's own onPrepareHit")
   -- slice 9g
-  -- LATENT(9i): Loaded Dice raises the count of a 2-5 move (battle-actions.ts 938-947) and deletes `multiaccuracy`; Dragon Darts' fixed 2 is neither.
+  -- Loaded Dice raises the count of a 2-5 move and of Population Bomb (battle-actions.ts 938-944, 'Engine.Turn.hitLoop') and deletes `multiaccuracy`; Dragon Darts' fixed 2 is neither.
   , ("smartTarget", "Dragon Darts: in singles getSmartTargets finds no ally and sets it to false (pokemon.ts 777-780), and the false value (a boolean) changes only log lines")
   ]
 
