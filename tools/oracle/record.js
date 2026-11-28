@@ -76,8 +76,8 @@ function mulberry32(seed) {
  * are read from the Pokemon objects (`trapped` and a move slot's `disabled`, truthy when `'hidden'`), and the
  * request gives the rest. During a Revival Blessing revive request the choices are the fainted party members
  * (side.ts 943-945, 976-987), not the live ones.
- * Not modelled: when every slot is hidden-disabled, `getMoves()` is empty and `chooseMove` turns any move choice
- * into Struggle (side.ts 719-728), where this lists no move (no accepted entry makes it; Imprison is slice 10x's).
+ * When every slot is disabled (hidden ones included) or out of PP, `getMoves()` is empty and `chooseMove` turns any
+ * `move N` of the request into Struggle (side.ts 719-728), however the request showed the slots.
  */
 function legalChoices(side, opts) {
 	const request = side.activeRequest;
@@ -106,6 +106,15 @@ function legalChoices(side, opts) {
 	const active = request.active[0];
 	const mon = side.active[0];
 	const out = [];
+	// an unlocked request lists every move slot with a `disabled` field; a lock, recharge and Struggle entry has none or is Struggle
+	const unlocked = active.moves.every(m => m.disabled !== undefined) && !(active.moves.length === 1 && active.moves[0].id === 'struggle');
+	if (unlocked && mon && mon.moveSlots.length === active.moves.length && mon.moveSlots.every(sl => sl.disabled || sl.pp <= 0)) {
+		active.moves.forEach((m, i) => {
+			out.push(`move ${i + 1}`);
+			if (opts.tera && active.canTerastallize) out.push(`move ${i + 1} terastallize`);
+		});
+		return out;
+	}
 	active.moves.forEach((m, i) => {
 		if (m.disabled) return;
 		if (m.pp !== undefined && m.pp <= 0) return;
