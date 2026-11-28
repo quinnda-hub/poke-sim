@@ -115,6 +115,11 @@ engine of the branch that adds the set's mechanics:
   interactions between the phases;
 - slices 0 to 6 from the engine of their own slice.
 
+The phase branches are not kept after their slice merges, so a phase set cannot
+be re-recorded byte for byte from main. Re-recording it from main's pool gives
+different teams. They are still valid battles, but they are not the set that
+was checked when the phase was built.
+
 When the engine accepts more moves, abilities or items, re-record only the
 newest slice's set, from a fresh pool. Earlier sets stay as recorded: each set's
 pool must still be accepted by the engine, and the newest set's pool covers what
