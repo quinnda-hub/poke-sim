@@ -768,7 +768,11 @@ checkStep dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> se
               , (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)) ]
     ppDropsOfMon = [ (p, [msPP ms - msPP ms' | (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)), msPP ms /= msPP ms'], monActive m0)
                    | p <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b'))) ]
+    -- (slice 9c: Skill Swap and Worry Seed move Pressure between the Pokemon during a step: DeductPP reads the foe's Pressure when the move is used (battle-actions.ts 543-546),
+    -- after a faster Skill Swap (battle.ts 1325-1359) may have handed it over. So a holder at either end counts, and with a swap move known in play any holder anywhere at the start)
     foeHasPressure p = any (\m -> abilityIs "pressure" m) (SV.toList (sMons (sideOf (otherP p) b)))
+      || any (\m -> abilityIs "pressure" m) (SV.toList (sMons (sideOf (otherP p) b')))
+      || (swapMovesIn dx b && any (\q -> any (\m -> abilityIs "pressure" m) (SV.toList (sMons (sideOf q b)))) [P1, P2])
     pressureOk = case [(p, d) | (p, d) <- ppDrops, d < 0 || d > 2 || (d == 2 && not (foeHasPressure p))] of
       [] -> case [p | (p, ds, wasActive) <- ppDropsOfMon, not (null ds), not wasActive || length ds > 1] of
         [] -> Right ()
@@ -1130,7 +1134,10 @@ checkBattle dx b = do
       if any (\x -> x < -6 || x > 6) stages then bad ("stage outside -6..6: " ++ show stages) else Right ()
       -- slice 8a: only a Dauntless Shield holder has spent the boost
       -- (slice 9c: Skill Swap can hand the ability to a Pokemon whose set has another, and it spends the boost there; nothing resets it)
-      if monShieldBoost m && abilityId dx (monSetAbility m) /= "dauntlessshield" && not (swapMovesIn dx b) then bad "a Dauntless Shield boost on another ability" else Right ()
+      -- (narrowed: the holder has the ability now, or a Skill Swap or Worry Seed is in play and some Pokemon has Dauntless Shield in its set (the ability can come and go by swaps,
+      -- and be swapped back to the original, which no single state tells apart))
+      if monShieldBoost m && abilityId dx (monSetAbility m) /= "dauntlessshield"
+           && not (abilityId dx (monAbility m) == "dauntlessshield" || (swapMovesIn dx b && any (\x -> abilityId dx (monSetAbility x) == "dauntlessshield") (concatMap (SV.toList . sMons) [bP1 b, bP2 b]))) then bad "a Dauntless Shield boost on another ability" else Right ()
       if monFainted m && monHp m /= 0 then bad "fainted with hp > 0" else Right ()
       -- slice 9 base: the per-turn state (docs/handlers.md, 9-base findings). `endTurn` (battle.ts 1690-1727) puts it in order for the Pokemon
       -- in play just before the move request: a request after it finds no Pokemon newly switched, no move result of this turn, every attacker of
