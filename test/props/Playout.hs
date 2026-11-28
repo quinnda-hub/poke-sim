@@ -1598,7 +1598,7 @@ checkBattle dx b = do
         then Left (who ++ "a Mirror Herb's state is not a table of distinct positive boosts: " ++ show (esA st, esB st)) else Right ()
       -- (not once the battle has ended: a replacement that a hazard knocks out at the same SwitchIn event ends it, and `fieldEvent` then runs no later handler (battle.ts, `if (this.ended)
       -- return` after `resolveFaints`), so the other side's replacement, with a Metronome item and 1 HP, is in play without the Start that adds the volatile)
-      if monActive m && monHp m > 0 && hasItemNamed dx b "metronome" m && null [() | Volatile j _ <- SV.toList (monVolatiles m), j == fromEnum CMetronome] && (case request b of Finished _ -> False; _ -> True)
+      if monActive m && monHp m > 0 && holdsRaw dx "metronome" m && null [() | Volatile j _ <- SV.toList (monVolatiles m), j == fromEnum CMetronome] && (case request b of Finished _ -> False; _ -> True)
         then Left (who ++ "a Metronome holder in play has no metronome volatile") else Right ()
     -- slice 9e. Slot conditions at a decision point. An id appears once in a slot (Showdown's @slotConditions[0]@ is keyed by id), in insertion order, so the
     -- @effectOrder@s are increasing and behind the battle's counter. Only the four of the slice exist, none with a duration. A Healing Wish or a Lunar Dance
