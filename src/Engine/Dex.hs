@@ -707,9 +707,12 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
       -- slice 9f. counter and mirrorcoat @condition.onRedirectTarget@ (data/moves.ts 3000, 12004) runs from `priorityEvent('RedirectTarget')` in
       -- @getMoveTargets@ (pokemon.ts 850), only when `activePerHalf > 1`: never in singles. No event point and no body.
       names7a = if ident `elem` ["counter", "mirrorcoat"] then filter (/= "onRedirectTarget") names6 else names6
+      -- slice 10f. followme @condition.onFoeRedirectTarget@ (data/moves.ts 6061) is run by the same `priorityEvent('RedirectTarget')` (pokemon.ts 850), only when
+      -- `activePerHalf > 1`: never in singles. Its move's own @onTry@ (`this.activePerHalf > 1`) fails the move first, so the volatile is never even added.
+      names7b = if ident == "followme" then filter (/= "onFoeRedirectTarget") names7a else names7a
       -- slice 10a. stormdrain.onAnyRedirectTarget (data/abilities.ts 4646) runs from `priorityEvent('RedirectTarget')` in @getMoveTargets@ (pokemon.ts 850), only when
       -- `activePerHalf > 1`: never in singles. No event point and no body.
-      names7 = if ident == "stormdrain" && startAsSwitchIn then filter (/= "onAnyRedirectTarget") names7a else names7a
+      names7 = if ident == "stormdrain" && startAsSwitchIn then filter (/= "onAnyRedirectTarget") names7b else names7b
   -- slice 10 base. A handler whose value is no function, but a constant (Shell Armor's @onCriticalHit: false@, Ring Target's @onNegateImmunity: false@, Lagging Tail's
   -- and Stall's @onFractionalPriority: -0.1@, the Eat-less berries' @onEat: false@, mustrecharge's @onLockMove: 'recharge'@, a charge move's @onInvulnerability: false@) is not
   -- listed under @handlers@ by the export, yet Showdown collects it with the constant as its callback (battle.ts 'findPokemonEventHandlers', 'runEvent' 903-905). It is a
@@ -910,7 +913,9 @@ moveOf tix condLookup conds v = do
       twoturn = conds V.! fromEnum CTwoTurnMove
       rejected = case rejected0 of
         Nothing | ((k, cn) : _) <- unsupportedNeeded -> Just ("condition " <> k <> " is not supported: " <> fromMaybe "" (cnReject cn))
-        Nothing | ident `elem` ["meteorbeam", "solarbeam", "solarblade", "phantomforce"]
+        Nothing | ident `elem` ["meteorbeam", "solarbeam", "solarblade", "phantomforce"
+                               -- slice 10f
+                               , "bounce", "dig", "dive", "fly", "freezeshock", "iceburn", "electroshot"]
                 , (cn : _) <- [cn | cn <- twoturn : [conds V.! fromEnum c | Just c <- [condByName ident]], not (cnSupported cn)] ->
                   Just ("condition twoturnmove or " <> ident <> " is not supported: " <> fromMaybe "" (cnReject cn))
         -- slice 9e: Future Sight's onTry adds the futuremove slot condition, so the move is supported when the condition is

@@ -93,6 +93,8 @@ main = do
             , ("random playouts over the forme teams", formePlayouts dex), ("Disguise", disguiseDamage dex)
             -- slice 9b
             , ("random playouts over the sleep teams", sleepPlayouts dex)
+            -- slice 10f
+            , ("random playouts over the slice 10f teams", tenFPlayouts dex)
             -- slice 9d
             , ("random playouts over the lock teams", lockPlayouts dex)
             -- slice 9e
@@ -235,6 +237,9 @@ main = do
         -- slice 8d
         , ("random playouts over small teams heavy in Flame Body, Static, Rough Skin, Toxic Chain, Synchronize, Magician, Pickpocket, Berserk, Moxie, Shield Dust and Bad Dreams keep the invariants, and no item is ever created",
             stat (abilityPlayouts dex))
+        -- slice 10f
+        , ("random playouts over small teams heavy in the moves of slice 10f (the two-turn moves, Gravity, the OHKO moves, Lock-On, Minimize, Glaive Rush, the protect-like moves, Charge, Aqua Ring, Ingrain, Disable and the rest) and what meets them keep the invariants",
+            stat (tenFPlayouts dex))
         -- slice 9c
         , ("random playouts over small teams heavy in the volatile moves (Psychic Noise, Curse, Salt Cure, Destiny Bond, the binding moves, Leech Seed, Magnet Rise, Smack Down, Throat Chop, Focus Energy, Stockpile, Fairy Lock, Heal Bell, Skill Swap, Worry Seed) keep the invariants, and reach their volatiles, the traps and a trapped Pokemon",
             stat (volatilePlayouts dex))
@@ -548,6 +553,28 @@ volatilePlayouts dex = property $ do
         Finished _ -> success
         Awaiting {} -> footnote "playout ended without a result" >> failure
 
+-- | slice 10f. 'playouts' over 'genTenFTeams': 'checkBattle' holds each volatile of the phase to its state (the semi-invulnerable turn pairs with its twoturnmove, the
+-- one-turn volatiles are gone at a move request, Disable names a move the holder knows and has disabled, Gravity leaves no Pokemon in Fly, Bounce or Magnet Rise and disables
+-- the moves with the `gravity` flag, ...). The covers keep the generator reaching them.
+tenFPlayouts :: Dex -> Property
+tenFPlayouts dex = property $ do
+  (t1, t2) <- forAll (genTenFTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playChecked dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      -- (the thresholds sit under half of the lowest rates the generator reached in samples of 40 to 100 playouts: about 11, 17, 11, 5, 6, 5 and 13 percent)
+      cover 6 "Gravity was up after a step" (seenGravityUp seen > 0)
+      cover 8 "a Pokemon was in the semi-invulnerable turn of Fly, Bounce, Dig or Dive after a step" (seenSemiHeld seen > 0)
+      cover 6 "a Pokemon held Aqua Ring or Ingrain after a step" (seenRingHeld seen > 0)
+      cover 3 "a Pokemon held Disable after a step" (seenDisableHeld seen > 0)
+      cover 3 "a Pokemon held Lock-On after a step" (seenLockOnHeld seen > 0)
+      cover 3 "a Pokemon held Glaive Rush after a step" (seenGlaiveHeld seen > 0)
+      cover 6 "a side chose an OHKO move" (seenOhkoChosen seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
 -- | slice 9c. Heal Block (data/moves.ts 8279): a Pokemon in play with the volatile is never healed through @battle.heal@, whatever the amount, its HP, the source or the effect
 -- (@onTryHeal@ returns false: the Z-power and Pollen Puff exceptions are not supported), and the call changes nothing and draws nothing.
 healBlockHolds :: Dex -> Property
@@ -586,7 +613,10 @@ groundedHolds dex = property $ do
       -- pokemon.ts 2170-2182 asks Smack Down (`'smackdown' in this.volatiles`: also one the playout already put on the Pokemon, which made this property flaky) and then Iron Ball
       -- (slice 10b: `item === 'ironball'` while the item counts) before Magnet Rise's `return false`: both ground a Pokemon whatever else lifts it
       grounded0 = any (\(Volatile i _) -> i == fromEnum CSmackDown) (monVolatiles (monOf b0 a)) || hasItemNamed dex b0 "ironball" (monOf b0 a)
-      expected | smack || grounded0 = True
+      -- (pokemon.ts 2170-2173: Gravity and Ingrain ground a Pokemon before Smack Down, Magnet Rise or the types are asked (slice 10f): a played battle can hold either)
+      fieldGrounds = (dxGravity dex >= 0 && any (\(CondEntry gi _) -> gi == dxGravity dex) (SV.toList (fPseudo (bField b0))))
+        || any (\(Volatile i _) -> i == fromEnum CIngrain) (SV.toList (monVolatiles (monOf b0 a)))
+      expected | smack || grounded0 || fieldGrounds = True
                | rise = False
                | otherwise = plain
   isGrounded dex b1 a === expected
@@ -1164,7 +1194,8 @@ sliceTenRules dex movesJson = withTests 1 $ property $ do
       mrIgnoreAbility r === truthyKey (KM.lookup "ignoreAbility" o)
       mvIgnoreAbility m === mrIgnoreAbility r
       footnote (name ++ ": a rule no phase runs is not accepted")
-      let gated = mrOhko r /= NoOhko || mrIgnoreAbility r || mrTarget r == TargetNone
+      -- (slice 10f: the clause for `ohko: true` is gone: Fissure, Guillotine and Horn Drill are accepted, with their traces. Sheer Cold's `ohko: 'Ice'` is 10h's and stays gated)
+      let gated = (case mrOhko r of OhkoImmuneType _ -> True; _ -> False) || mrIgnoreAbility r || mrTarget r == TargetNone
             || EStatus Slp `elem` mrOnHit r || any (elem (EStatus Slp) . secTarget) (mrSecondaries r)
       assert (not (mvSupported m && gated))
     _ -> success) entries
@@ -1389,7 +1420,7 @@ conditionsSupported dex conditionsV abilitiesV movesV itemsV = withTests 1 $ pro
           | c `elem` slice10Moves -> lookupKey "condition" (lookupKey (condName c) movesV)
         _ -> lookupKey (condName c) conditionsV
       abilityCondition name = lookupKey "condition" (lookupKey name abilitiesV)
-      slice10Moves = [CAquaRing, CBeakBlast, CBounce, CBurningBulwark, CCharge, CDefenseCurl, CDig, CDisable, CDive, CEmbargo, CFly, CFocusPunch, CFollowMe, CFuryCutter, CGastroAcid, CGlaiveRush, CImprison, CIngrain, CLockOn, CMinimize, CNoRetreat, CPerishSong, CPowerTrick, CRagePowder, CRollout, CShadowForce, CSilkTrap, CSkyDrop, CSyrupBomb, CTarShot, CTelekinesis, CTorment, CUproar, CYawn]
+      slice10Moves = [CAllySwitch {- slice 10f -}, CAquaRing, CBeakBlast, CBounce, CBurningBulwark, CCharge, CDefenseCurl, CDig, CDisable, CDive, CEmbargo, CFly, CFocusPunch, CFollowMe, CFuryCutter, CGastroAcid, CGlaiveRush, CImprison, CIngrain, CLockOn, CMinimize, CNoRetreat, CPerishSong, CPowerTrick, CRagePowder, CRollout, CShadowForce, CSilkTrap, CSkyDrop, CSyrupBomb, CTarShot, CTelekinesis, CTorment, CUproar, CYawn]
       slice9Moves = [(c, condName c) | c <- [CAttract, CHealBlock, CLeechSeed, CSaltCure, CCurse, CDestinyBond, CThroatChop, CSmackDown, CMagnetRise, CFocusEnergy, CStockpile, CPhantomForce, CCounter, CMirrorCoat]]
       lookupKey k v = case v of
         Object o -> fromMaybe Null (KM.lookup (K.fromText k) o)
@@ -1483,7 +1514,7 @@ moveEventsOnlyOfMoves :: Dex -> Property
 moveEventsOnlyOfMoves dex = withTests 1 $ property $ do
   -- (slice 8e: ModifyPriority and ModifyType left the list: Prankster and Liquid Voice listen, and 'movePriorityEvent' and 'useMove' run both through runEvent)
   -- (slice 9i: AfterSubDamage left the list: Air Balloon's onAfterSubDamage listens, and 'moveAfterSubDamage' runs it through runEvent)
-  let moveOnly = [EvEffectiveness, EvBasePowerCallback, EvDamageCallback, EvTry, EvAfterHit, EvHitField, EvTryImmunity]
+  let moveOnly = [EvEffectiveness, EvBasePowerCallback, EvDamageCallback, EvTry, EvAfterHit, EvHitField, EvTryImmunity] ++ [EvBeforeMoveCallback] -- slice 10f
       tables = [("ability", dxAbilities dex), ("item", dxItems dex), ("condition", dxConditions dex), ("field condition", dxFieldConds dex)]
   mapM_ (\(what, table) -> mapM_ (\c -> do
     footnote (what ++ " " ++ T.unpack (cnId c) ++ " listens to an event only moves run")
@@ -1632,7 +1663,10 @@ moveBasePowerSortsLast dex = withTests 1 $ property $ do
     mapM_ (\(_, e, spec) -> case hsBody spec of
       Just _ | e == EvBasePower -> do
         footnote (what ++ " " ++ T.unpack (cnId c) ++ " has a BasePower handler with no order and no priority")
-        assert (hsOrder spec /= 0 || hsPriority spec > 0)
+        -- (slice 10f: Bounce's volatile @onSourceBasePower@ (data/moves.ts 1752) is the one exception. It has no priority, but its subOrder is the Condition's 2 against the
+        -- move's own 0, so the two never tie, and the speed order between them is unobservable: Bounce's handler draws nothing, so it cannot move the draw of Fickle Beam's
+        -- `randomChance`, the only draw a move's own BasePower handler makes. Only a Lock-On or No Guard hit reaches a Bounce user with such a move.)
+        assert (hsOrder spec /= 0 || hsPriority spec > 0 || (what == "condition" && cnId c == "bounce"))
       _ -> pure ()) (cnHandlers c)) (V.toList table)) tables
 
 -- | Two teams of one Pokemon: a battle at team preview whose Pokemon are the given species.

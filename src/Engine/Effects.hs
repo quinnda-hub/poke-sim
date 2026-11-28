@@ -208,6 +208,8 @@ abilityBodies ty wx name = case name of
   "vesselofruin" -> Just [(POwn, EvStart, BNative NLogOnly), (PAny, EvModifySpA, BNative NVesselOfRuinSpA)]
   -- unaware: onAnyModifyBoost
   "unaware" -> Just [(PAny, EvModifyBoost, BNative NUnawareModifyBoost)]
+  -- slice 10f. noguard (abilities.ts 2971): onAnyInvulnerability (priority 1) and onAnyAccuracy; not `breakable`
+  "noguard" -> Just [(PAny, EvInvulnerability, BNative NNoGuardInvulnerability), (PAny, EvAccuracy, BNative NNoGuardAccuracy)]
   -- slice 8c. The abilities that block a hit or guard against damage.
   -- All of them but Magic Guard and Poison Heal are `breakable` (Good as Gold, Water Absorb, Levitate, Sturdy, Sap Sipper, Soundproof,
   -- Bulletproof, Sweet Veil, Shell Armor): the dispatcher skips their handlers while 'Engine.Damage.suppressingAbility' holds, and Levitate's
@@ -861,6 +863,14 @@ fieldCondBodies name = case name of
     Just (terrain [(POwn, EvTryHit, BNative NPsychicTerrainTryHit), (POwn, EvBasePower, BNative NPsychicTerrainPower)])
   -- slice 9c. fairylock (data/moves.ts 5056): onFieldStart logs, onTrapPokemon traps; the countdown is the duration key
   "fairylock" -> Just [(PField, EvStart, BNative NLogOnly), (POwn, EvTrapPokemon, BNative NFairyLockTrap)]
+  -- slice 10f. gravity (data/moves.ts 7770): durationCallback (5: Persistent is no legal ability), onFieldStart (grounds the Pokemon in play: removes Fly, Bounce, Magnet
+  -- Rise), onModifyAccuracy (x6840/4096), onDisableMove, onBeforeMove and onModifyMove (a move with the `gravity` flag), onFieldEnd (a log line); the countdown is the
+  -- duration key. echoedvoice (4409): onFieldStart (multiplier 1) and onFieldRestart (the multiplier grows once a turn).
+  "gravity" ->
+    Just [ (POwn, EvDurationCallback, BNative NGravityDuration), (PField, EvStart, BNative NGravityStart), (POwn, EvModifyAccuracy, BNative NGravityModifyAccuracy)
+         , (POwn, EvDisableMove, BNative NGravityDisableMove), (POwn, EvBeforeMove, BNative NGravityBeforeMove), (POwn, EvModifyMove, BNative NGravityModifyMove)
+         , (PField, EvEnd, BNative NLogOnly) ]
+  "echoedvoice" -> Just [(PField, EvStart, BNative NEchoedVoiceStart), (PField, EvRestart, BNative NEchoedVoiceRestart)]
   -- slice 9e: the slot conditions (side.slotConditions; their callbacks are the plain on<Event> ones, collected through the Pokemon in the slot).
   -- wish (data/moves.ts condition 20927): onStart stores the amount and the turn, onRestart fails, onResidual (order 4) ends it a turn later, onEnd heals
   "wish" ->
@@ -1093,6 +1103,33 @@ moveBodies name = case name of
   "belch" -> Just [(POwn, EvTry, BNative NBelchTry), (POwn, EvDisableMove, BNative NBelchDisableMove)]
   "stuffcheeks" -> Just [(POwn, EvTry, BNative NStuffCheeksTry), (POwn, EvDisableMove, BNative NStuffCheeksDisableMove), (POwn, EvHit, BNative NStuffCheeksHit)]
   "teatime" -> Just [(POwn, EvHitField, BNative NTeatimeHitField)]
+  -- slice 10f (data/moves.ts line in brackets). The two-turn moves: bounce (340), dig, dive, fly (5900), freezeshock (6184), iceburn (9324) have 9d's generic
+  -- @onTryMove@ (Phantom Force's body: the volatile of the move's own id is the charge); electroshot (4636) is Meteor Beam's with a rain skip.
+  "bounce" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
+  "dig" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
+  -- LATENT(10i): dive's onTryMove also changes a Cramorant with Gulp Missile to its Gulping or Gorging forme (`attacker.formeChange(forme, move)`, data/moves.ts 3764-3768)
+  "dive" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
+  "fly" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
+  "freezeshock" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
+  "iceburn" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
+  "electroshot" -> Just [(POwn, EvTryMove, BNative NElectroShotTryMove)]
+  -- gravapple (7737): onBasePower; echoedvoice (4409): onTryMove adds the pseudo-weather, basePowerCallback reads it
+  "gravapple" -> Just [(POwn, EvBasePower, BNative NGravAppleBasePower)]
+  "echoedvoice" -> Just [(POwn, EvTryMove, BNative NEchoedVoiceTryMove), (POwn, EvBasePowerCallback, BNative NEchoedVoicePower)]
+  -- focuspunch (5963): priorityChargeCallback adds the volatile, beforeMoveCallback stops a move whose volatile lost its focus; beakblast (1119): the same
+  -- callback, and onAfterMove removes the volatile
+  "focuspunch" -> Just [(POwn, EvPriorityChargeCallback, BNative NFocusPunchPriorityCharge), (POwn, EvBeforeMoveCallback, BNative NFocusPunchBeforeMove)]
+  "beakblast" -> Just [(POwn, EvPriorityChargeCallback, BNative NBeakBlastPriorityCharge), (POwn, EvAfterMove, BNative NBeakBlastAfterMove)]
+  -- allyswitch (302): onPrepareHit adds the volatile, onHit always fails in singles; burningbulwark (202) and detect (3529): the protect family's pair
+  "allyswitch" -> Just [(POwn, EvPrepareHit, BNative NAllySwitchPrepareHit), (POwn, EvHit, BNative NAllySwitchHit)]
+  "burningbulwark" -> Just stallingMove
+  "detect" -> Just stallingMove
+  -- disable (3651): onTryHit; lockon (10401): onTryHit and onHit; followme (6045): onTry (`activePerHalf > 1`: always false in singles);
+  -- furycutter (6311): basePowerCallback
+  "disable" -> Just [(POwn, EvTryHit, BNative NDisableTryHit)]
+  "lockon" -> Just [(POwn, EvTryHit, BNative NLockOnTryHit), (POwn, EvHit, BNative NLockOnHit)]
+  "followme" -> Just [(POwn, EvTry, BNative NFollowMeTry)]
+  "furycutter" -> Just [(POwn, EvBasePowerCallback, BNative NFuryCutterPower)]
   _ -> Nothing
   where
     -- slice 9f: the handlers counter and mirrorcoat share

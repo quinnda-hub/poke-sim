@@ -3913,3 +3913,70 @@ pseudo-weather 102, Start 14), White Herb 206 (switch-in 60, after a move 131, S
 **Left for others.** LATENT(10f): Electro Shot's `hasSheerForceBoost`, Ingrain and Aqua Ring for Big Root. LATENT(10k): Order Up's. LATENT(10c): Incinerate and a gem. LATENT(10i): Shaymin-Sky
 needs Serene Grace, now accepted (its rejection is 10i's to remove). LATENT(10z): Mold Breaker against Mind's Eye (its `breakable` flag is read; no trace pairs them) and Neutralizing Gas
 against each new ability.
+
+
+### 10f findings
+
+10f accepts 28 moves and one ability: Ally Switch, Aqua Ring, Beak Blast, Bounce, Burning Bulwark, Charge, Defense Curl, Detect, Dig, Disable, Dive, Echoed Voice,
+Electro Shot, Fissure, Fly, Focus Punch, Follow Me, Freeze Shock, Fury Cutter, Glaive Rush, Grav Apple, Gravity, Guillotine, Horn Drill, Ice Burn, Ingrain, Lock-On,
+Minimize, and No Guard. Sheer Cold is 10h's: its `ohko: 'Ice'` clause stays in `executable`, and the hit steps already run it.
+
+**The set** (`tools/oracle/gen-slice10f.js`, 1,200 battles from a fresh pool, 1,069 scripted). 19 kinds of scripted opening, one per mechanic or interaction (the
+header of the file lists them); the rest is random play with the moves sprinkled on the sets. A choice Showdown rejects is repaired in place, as in 9j. No scripted choice
+terastallizes: Showdown accepts `move 1 terastallize` for a locked Pokemon, which its `legal` list does not offer, so the engine rightly refuses it. Parity: 1,200 of 1,200 traces, 104,770 decision points, 206,087 draws.
+Tally from Showdown's own methods (`stderr` of the generator, events not battles): every counter is above zero. Moves used: each of the 28 at least 715 times (Glaive Rush 715, Focus Punch 744, Beak Blast 620). Two-turn moves: 914 misses against a semi-invulnerable Pokemon (Fly 257, Bounce 224, Dig 155, Dive 278), 345 hits that reached one, 44 by Lock-On and 208 by No Guard, 12 Gust or Twister doublings, 201 second turns, 119 Power Herb skips, 101 Electro Shot rain skips. Gravity: 630 starts, 18 Fly or Bounce users brought down by it and 58 by Smack Down, 10 Magnet Rises ended, 40 moves blocked, 131 Grav Apple boosts. OHKO: 873 hits, 348 level gate refusals, 871 misses, 238 Sturdy blocks, 34 Focus Sash survivals, 18 against a semi-invulnerable target, 103 behind a Substitute, 103 with Lock-On and 295 with No Guard. Accuracy skips: Lock-On 342, Minimize 134, Glaive Rush 157. Protect-like: Detect 346 blocks, Burning Bulwark 350 blocks and 100 burns, 50 Outrages met it. Focus Punch 681 executed and 181 lost focus; Beak Blast burned 59 attackers. Aqua Ring 2,841 and Ingrain 4,529 heals, 144 drags refused. Disable: 547 starts, 79 blocked moves, 433 failures with no last move, 62 on Struggle. Fury Cutter 114 doublings and 51 at 4x. Echoed Voice 133 uses at 3x or more. Ally Switch 158 repeats.
+
+**What was built.**
+- *Two-turn moves.* Bounce, Dig, Dive, Fly, Freeze Shock and Ice Burn use 9d's Phantom Force body (`NPhantomForceTryMove`: the volatile of the move's own id is the
+  charge). Electro Shot adds the Special Attack boost before the weather test and skips the charge in rain (`NElectroShotTryMove`, data/moves.ts 4640-4663). Fly, Bounce,
+  Dig and Dive hold a volatile with `onInvulnerability` (false for every move but their list) and a Source handler that doubles the moves they let through (Bounce's is
+  `onSourceBasePower`, the others' `onSourceModifyDamage`): one parametrized native each (`NSemiInvulnerable`, `NSemiSourceDamage`). Dig and Dive also stop sandstorm and hail
+  (`onImmunity`). Dive's Gulp Missile forme change is left: `-- LATENT(10i)`.
+- *Gravity* is a pseudo-weather with its own bodies (`fieldCondBodies`): duration 5, `onFieldStart` takes Fly, Bounce (with their End events, `queue.cancelMove` and
+  `twoturnmove`) and Magnet Rise from every Pokemon in play, `onModifyAccuracy` is x6840/4096 on a whole number, and `onDisableMove`, `onBeforeMove` and `onModifyMove` act on
+  the `gravity` flag. `isGrounded` already read it (base-b). Smack Down's `onStart` and `onRestart` now bring a Fly or Bounce user down as Showdown's do, and Iron Ball, Ingrain
+  and Gravity make it not apply; Magnet Rise's `onTry` reads Ingrain. Grav Apple is x1.5 under Gravity.
+- *OHKO moves.* `hitStepAccuracy` (battle-actions.ts 760-777): no ModifyAccuracy and no stage step; accuracy 30 (20 for Sheer Cold from a non-Ice user) plus the level gap;
+  a target of a higher level is `-immune [ohko]` with no draw; a semi-invulnerable target (reached by Lock-On or No Guard) keeps the move's accuracy. `getDamage` returns the
+  target's maximum HP before any damage callback or crit roll. Sturdy's `onTryHit` blocks them. The `ohko` clause of `executable` is gone for `ohko: true`.
+- *The Accuracy event's listeners.* No Guard (`onAnyInvulnerability`, priority 1, returns 0; `onAnyAccuracy` returns true), Lock-On (a volatile on the user whose state
+  names the locked target, `onSourceInvulnerability` priority 1 returns 0, `onSourceAccuracy` returns true), Minimize (`onAccuracy` true for a `minimize`-flag move,
+  `onSourceModifyDamage` x2) and Glaive Rush (`onAccuracy` true for every move, `onSourceModifyDamage` x2, `onBeforeMove` priority 100 removes it). A 0 result stops the event
+  and is not `false`, so a Lock-On user hits a Fly user.
+- *Focus Punch and Beak Blast.* Both have a `priorityChargeCallback` (9-base's `KPriorityChargeMove` action) that adds a one-turn volatile. Focus Punch's `onHit` records the
+  lost focus in the state (`esA`), its `onTryAddVolatile` refuses a flinch, and its `beforeMoveCallback` is a move callback that `runMove` calls after `BeforeMove` and before
+  the PP (battle-actions.ts 328-334): the new `EvBeforeMoveCallback`, an `EventId` like `EvBasePowerCallback`, not an event point. Beak Blast's `onHit` burns a contact attacker
+  and its `onAfterMove` removes the volatile.
+- *Protect-like moves.* Detect is Protect's volatile (`volatileStatus: 'protect'`, a row of `volatileRows`). Burning Bulwark has its own volatile.
+- *Disable* remembers the last move (`esA`, a dex index), counts one turn less when the holder has a move queued or is the one moving (Cursed Body), and fails without a last
+  move, on Struggle or with the move out of PP. Mental Herb cures it (`mentalHerbCures`).
+- *Charge, Aqua Ring, Ingrain, Defense Curl, Minimize, Fury Cutter, Echoed Voice, Ally Switch, Follow Me.* Charge, Defense Curl and Minimize are `[EBoost, EOwnVolatile]` on the
+  user (a new `executable` shape, from base-b's list); a capped boost with a volatile that cannot be added again is the failure (`onRestart: () => null`). Aqua Ring and
+  Ingrain heal `baseMaxhp / 16` with no source and the volatile as the effect (Big Root reads the id); Ingrain traps, refuses a drag and grounds. Fury Cutter's `basePowerCallback`
+  adds the volatile (state: the multiplier in `esA`). Echoed Voice's `onTryMove` adds the pseudo-weather; its multiplier is the state's `esB`, because the compare reads a
+  pseudo-weather's `esA` as `layers`. Ally Switch's `onPrepareHit` adds its volatile (a second use draws `randomChance(1, counter)`), its `onHit` is `NOT_FAIL`. Follow Me's `onTry`
+  (`activePerHalf > 1`) always fails in singles; its volatile's `onFoeRedirectTarget` is filtered like Counter's (`pokemon.ts` 850).
+
+**Behaviour that surprised.**
+- Burning Bulwark does not block a Status move: its `onTryHit` calls `checkMoveBypassesProtect(move, source, target, false)` and `blockStatus` false lets a Status move with the
+  `protect` flag through (battle.ts 1314-1316; King's Shield, Obstruct and Silk Trap are the same). Stun Spore and Metal Sound hit a Pokemon behind it. Found by the set.
+- Mental Herb's list (items.ts 3910-3926) names Disable; the engine's list left it out while Disable was no volatile.
+- Lock-On's `Source` handlers are collected from the event's source, the volatile's holder, and read the locked target from the state; the Pokemon that is hit is
+  `cTarget`.
+
+**State and the test table.** No state beyond the per-entry fields the design allows: every state is `esA`, `esB` or `esDuration` of its volatile (Disable's move, Lock-On's
+target as `actorCode`, Fury Cutter's and Ally Switch's counters, Focus Punch's lost focus, Echoed Voice's multiplier). `test/parity/Compare.hs` gained two rows of
+`volatileKeys` (Ally Switch's `counter`, Disable's `move`), the keys `record.js` already records for them, as 9c and 9d added theirs: the compare stays whole.
+
+**Properties** (`test/props`). `tenFPlayouts` (over `genTenFTeams`) with covers for Gravity, a semi-invulnerable turn, Aqua Ring or Ingrain, Disable, Lock-On, Glaive Rush and
+an OHKO choice; `volatileOk` holds each new volatile to its state (the charge volatiles pair with `twoturnmove`, the one-turn volatiles are gone at a move request, Disable
+names a move the holder knows, Fury Cutter's multiplier is 1, 2 or 4, Ally Switch's counter is a power of 3 up to 729, ...); no Pokemon is in Fly, Bounce or under Magnet Rise
+while Gravity is up; `slotAllowed` adds Gravity's and Disable's disabled slots to the offered-moves check; a trapped Pokemon may be an Ingrain holder; a charge's volatile is
+gone after its second turn for the seven new moves too. Exemptions, each narrow: an Air Balloon holder is grounded under Gravity or Ingrain (pokemon.ts 2170-2172), as
+under Smack Down; `groundedHolds` expects a Gravity or Ingrain Pokemon to be grounded whatever Magnet Rise says (the same lines); Bounce's `onSourceBasePower` may have no
+priority (it has subOrder 2 against the move's own 0, and draws nothing).
+
+**LATENT notes left.** LATENT(10e): Echoed Voice's `addPseudoWeather` has a null source in Showdown, which Room Service's `onAnyPseudoWeatherChange` would not hear; the engine
+passes the user. LATENT(10e): Electro Shot's `hasSheerForceBoost` is an inert key until Sheer Force is accepted. LATENT(10i): Dive's Cramorant forme change (Gulp Missile),
+and Anticipation and Forewarn read `move.ohko`. LATENT(10g): Torment belongs in Mental Herb's list between Encore and Disable. LATENT(10z): Disable's `isExternal` clause
+(Dancer, Instruct), Telekinesis and Sky Drop in Gravity and Smack Down.
