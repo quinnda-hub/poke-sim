@@ -454,7 +454,8 @@ executable r
       not (mrDamaging r) && mrHits r == OneHit && mrDrain r == Nothing && mrRecoil r == Nothing && null (mrSecondaries r) && mrDamage r == Nothing
         && not (damageStats r) && null (mrSelfBoost r) && null (mrSelf r) && null (mrOnHit r) && mrTarget r == TargetSelf
         && mrSideCondition r == Nothing && mrPseudoWeather r == Nothing && mrWeather r == Nothing && mrTerrain r == Nothing
-        && not (mrSelfSwitch r) && not (mrForceSwitch r) && not (mrThawsTarget r)
+        -- (slice 10x: Revival Blessing is the one slot-condition move with `selfSwitch: true`, whose request is the revive request)
+        && not (mrForceSwitch r) && not (mrThawsTarget r)
   | otherwise =
   (not (mrThawsTarget r) || mrDamaging r)
     && all (\s -> all targetEffect (secTarget s) && all boostOnly (secSelf s)) (mrSecondaries r)

@@ -135,13 +135,13 @@ choiceActions dx b kind lock p c = case (kind, c) of
   -- `move` action with `moveid: toID(lockedMove)` and returns, before the Terastallization and `priorityChargeCallback` code (no Tera, no
   -- priority charge). The move is found by id, whatever its slot (the request offered only `move 1`). `recharge` (mustrecharge, pokemon.ts
   -- 988-993) names no move slot: `acArg = -2`, which 'runMovePrio' runs as the `recharge` placeholder move (Showdown's num 0, 9d).
-  -- A locked move that is in no slot (Sleep Talk calling Outrage: `effectState.move` is the called move's id) has no slot to name: the choice is
-  -- refused, as the slice 9j set's Sleep Talk and Outrage battles show. SemiLockMove has no listener in Gen 9, so `getSemiLockedMove` is never set and is not run.
+  -- A locked move that is in no slot (Sleep Talk calling Outrage: `effectState.move` is the called move's id) is named by -(3 + its index) (slice 10x: after Copycat called Solar Beam
+  -- Showdown takes `move 1` for it, a trace of the slice 10x set shows; before, the choice was refused). SemiLockMove has no listener in Gen 9, so `getSemiLockedMove` is never set and is not run.
   (MoveRequest, Move _)
     | Just lk <- lock ->
         if lk == "recharge"
           then Just [mk KMove active 0 (-2)]
-          else (\i -> [mk KMove active 0 i]) <$> SV.findIndex ((== lk) . mvId . moveData dx . msMove) (monMoves (activeMon p b))
+          else (\i -> [mk KMove active 0 i]) <$> lockedSlot lk
   (MoveRequest, Move n)
     | mustStruggle b p -> Just [mk KMove active 0 (-1)]
     -- battle-queue.ts 242-247: `unshift` of a 'priorityChargeMove' action when the move has a `priorityChargeCallback` (Chilly
@@ -159,6 +159,9 @@ choiceActions dx b kind lock p c = case (kind, c) of
             in charge ++ [mk KTerastallize active 0 0 | not (monTerastallized (activeMon p b))] ++ rest)
       <$> choiceActions dx b kind lock p (Move n)
   (MoveRequest, Switch n) -> switchTo KSwitch n
+  -- slice 10x. side.ts 976-987 (`chooseSwitch` with the `revivalblessing` slot condition): the choice is the `revivalblessing` action, the user's and the fainted target's
+  (SwitchRequest, Switch n)
+    | monSwitchFlag (activeMon p b) == SwitchRevive -> switchTo KRevivalBlessing n
   (SwitchRequest, Switch n) -> switchTo KInstaSwitch n
   _ -> Nothing
   where
@@ -167,6 +170,11 @@ choiceActions dx b kind lock p c = case (kind, c) of
     mk k actor prio arg = Action
       { acKind = k, acOrder = 0, acPriority = prio, acSpeed = 0, acActor = actor, acArg = arg, acPranksterBoosted = False, acFractional = 0 }
     switchTo k n = (\o -> [mk k active 0 o]) <$> sSlots s U.!? (n - 1)
+    -- the slot of a locked move, or -(3 + index) for one that is in no slot (slice 10x: Copycat calling Solar Beam or Outrage, a Transform's copy; side.ts 683-698 names the
+    -- move by id, whatever the slots: 'runMovePrio' runs it with no PP, as a locked move)
+    lockedSlot lk = case SV.findIndex ((== lk) . mvId . moveData dx . msMove) (monMoves (activeMon p b)) of
+      Just i -> Just i
+      Nothing -> (\ix -> negate (3 + ix)) <$> M.lookup lk (dxMoveIx dx)
     charges n = case monMoves (activeMon p b) SV.!? (n - 1) of
       Just ms -> isJust (moveSpec (moveData dx (msMove ms)) POwn EvPriorityChargeCallback)
       Nothing -> False
@@ -262,13 +270,15 @@ endTurn dx = do
           , mtStatsLoweredThisTurn = mtStatsLoweredThisTurn tn && t == 1
           , mtHurtThisTurn = if t == 1 then mtHurtThisTurn tn else -1
           }) m {monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)}
+        -- (slice 10x: and no slot is hidden-disabled any more)
+        modify' (modifyMon a (modTurn (\tn -> tn {mtHidden = 0})))
         void (runEvent dx EvDisableMove a Nothing Nothing RNone)
         -- slice 9g. battle.ts 1709-1715, for each move slot after the DisableMove event: `this.singleEvent('DisableMove', activeMove, null, pokemon)` (no
         -- move of the engine has an onDisableMove) and `if (activeMove.flags['cantusetwice'] && pokemon.lastMove?.id === moveSlot.id)
         -- pokemon.disableMove(pokemon.lastMove.id)` (Gigaton Hammer): the slot of the move just used is disabled for the next turn.
         -- slice 10c. The same loop's `singleEvent('DisableMove', activeMove, null, pokemon)` is the move's own @onDisableMove@ ('moveOwnDisable'): Belch without a berry eaten and
         -- Stuff Cheeks without a berry held disable their slot (`pokemon.disableMove(id)`: `moveSlot.disabled = true`)
-        modify' $ modifyMon a $ \m -> m {monMoves = SV.map (\ms -> if mrCantUseTwice (mvRule (moveData dx (msMove ms))) && monLastMove m == msMove ms || moveOwnDisable dx m (moveData dx (msMove ms)) then ms {msDisabled = True} else ms) (monMoves m)}
+        modify' $ modifyMon a $ \m -> disableSlots (\ms -> mrCantUseTwice (mvRule (moveData dx (msMove ms))) && monLastMove m == msMove ms || moveOwnDisable dx m (moveData dx (msMove ms))) m
         -- battle.ts 1720-1727: from the newest entry back, an attacker that is still active has `thisTurn = false`, any other entry is dropped
         modify' $ \bb -> modifyMon a (modTurn (\tn -> tn {mtAttackedBy = SV.fromList [at {atThisTurn = False} | at <- SV.toList (mtAttackedBy tn), monActive (monOf bb (atSource at))]})) bb
         -- battle.ts 1742-1748: `pokemon.trapped = pokemon.maybeTrapped = false; this.runEvent('TrapPokemon', pokemon)`, then
@@ -396,6 +406,10 @@ runAction dx ac = do
     KRunSwitch -> do
       forM_ (acActor ac) (runSwitch dx)
       afterAction dx ac
+    -- slice 10x. battle.ts 2822-2838: `case 'revivalblessing'`, then the shared tail
+    KRevivalBlessing -> do
+      revivalBlessing dx ac
+      afterAction dx ac
     -- battle.ts 2781-2782: `case 'terastallize': this.actions.terastallize(action.pokemon)`, then the shared tail
     KTerastallize -> do
       forM_ (acActor ac) (terastallize dx)
@@ -410,6 +424,21 @@ runAction dx ac = do
       afterAction dx ac
 {-# INLINABLE runAction #-}
 
+-- | slice 10x. @case 'revivalblessing'@ (battle.ts 2822-2838): the user's side has one more Pokemon left; the target, a fainted member, is alive again with no
+-- status and half its maximum HP (`hp = 1`, then `sethp(maxhp / 2)`: the truncated half, at least 1); the slot condition goes. The `instaswitch` of 2824-2829 is queued
+-- for a target whose position is below the number of active slots, that is the user's own slot in singles; a fainted target is never there, so it is not run.
+-- The log lines (`-heal`) are not state.
+revivalBlessing :: MonadChance m => Dex -> Action -> Eng m ()
+revivalBlessing dx ac = case acActor ac of
+  Just (Actor p _) -> do
+    let target = Actor p (acArg ac)
+    modify' (modifySide p (\s -> s {sLeft = sLeft s + 1}))
+    modify' (modifyMon target (\m -> m
+      { monFainted = False, monFaintQueued = False, monStatus = StatusNone
+      , monHp = min (monMaxHp m) (max 1 (monMaxHp m `quot` 2)) }))
+    forM_ (fieldIds dx ["revivalblessing"]) (void . removeSlotCondition dx p)
+  Nothing -> pure ()
+
 -- | @actions.terastallize@ (battle-actions.ts 1990-2026), which draws nothing. An Ogerpon whose Tera type is not Fire, Grass,
 -- Rock or Water returns at once (no illusion is supported): nothing is set, the side keeps its Tera. Otherwise the Pokemon is
 -- terastallized and the side's @canTerastallize@ goes ('sTeraUsed'); an Ogerpon changes forme permanently
@@ -422,7 +451,15 @@ terastallize dx a@(Actor p _) = do
   let sp = speciesData dx (monSpecies m)
       ogerpon = spBaseSpecies sp == "Ogerpon"
       teraName = dxTypeNames dx V.! monTeraType m
-  unless (ogerpon && teraName `notElem` ["Fire", "Grass", "Rock", "Water"]) $ do
+  b <- get
+  let illusionMon = let o = monIllusion m in if o < 0 then Nothing else Just (monOf b (Actor p o))
+      illusionBase = maybe "" (spBaseSpecies . speciesData dx . monSpecies) illusionMon
+  -- battle-actions.ts 1991-1993: `pokemon.species.baseSpecies === 'Ogerpon' && !['Fire', 'Grass', 'Rock', 'Water'].includes(teraType) && (!pokemon.illusion ||
+  -- pokemon.illusion.species.baseSpecies === 'Ogerpon')` returns (slice 10x: the Illusion clause)
+  unless (ogerpon && teraName `notElem` ["Fire", "Grass", "Rock", "Water"] && (isNothing illusionMon || illusionBase == "Ogerpon")) $ do
+    -- battle-actions.ts 1997-1999 (slice 10x): `if (pokemon.illusion && ['Ogerpon', 'Terapagos'].includes(pokemon.illusion.species.baseSpecies)) singleEvent('End', Illusion, ...)`
+    when (illusionBase `elem` ["Ogerpon", "Terapagos"]) $
+      void (singleEvent dx EvEnd (EffectKey EffAbility (monAbility m)) (OwnMon a) Nothing Nothing RNone)
     modify' (modifySide p (\s -> s {sTeraUsed = True}) . modifyMon a (\x -> x {monTerastallized = True, monAddedType = noType {- battle-actions.ts 2007: `pokemon.addedType = ''` -}}))
     when ogerpon (formeChangeTera dx a)
     -- slice 10i. battle-actions.ts 2015-2023: `if (pokemon.species.name === 'Terapagos-Terastal') pokemon.formeChange('Terapagos-Stellar', null, true)` (permanent, no
@@ -565,13 +602,16 @@ switchRequests dx = mapM one [P1, P2]
       b <- get
       let s = sideOf p b
           flagged = sHasActive s && maybe False ((/= NoSwitch) . monSwitchFlag) (slotMon s 0)
-      if flagged && canSwitch b p == 0
+      -- slice 10x. battle.ts 2943-2951: a side that cannot switch but holds the `revivalblessing` slot condition keeps its flag (`reviveSwitch`), and the request is made
+      let reviving = flagged && monSwitchFlag (activeMon p b) == SwitchRevive
+      if flagged && canSwitch b p == 0 && not reviving
         then do
           modify' (modifyMon (activeActor p b) (\m -> m {monSwitchFlag = NoSwitch}))
           pure False
         else do
           -- runPursuitActivation: `this.battle.clearActiveMove()` (battle-actions.ts 65), then the Update
-          when (flagged && monHp (activeMon p b) > 0) (clearActiveMove >> eachEvent dx EvUpdate)
+          -- (slice 10x: not for the flag `'revivalblessing'`, battle.ts 2955)
+          when (flagged && not reviving && monHp (activeMon p b) > 0) (clearActiveMove >> eachEvent dx EvUpdate)
           pure flagged
 
 -- ---------------------------------------------------------------------------
@@ -619,9 +659,12 @@ switchIn dx how p target = do
         void (runEvent dx EvSwitchOut o Nothing Nothing RNone)
         -- singleEvent('End', oldActive.getAbility(), ...) and singleEvent('End', oldActive.getItem(), ...) (battle-actions.ts
         -- 142-143: Protosynthesis, Quark Drive and Unburden remove their volatile)
+        -- (slice 10x: `oldActive.beingCalledBack = true` (battle-actions.ts 92) keeps Illusion's `onEnd` from clearing the disguise: it is put back after the events)
+        illusionWas <- gets (monIllusion . (`monOf` o))
         endAbilityAndItem dx o
         -- slice 10g. clearVolatile (pokemon.ts 1548-1552): `removeLinkedVolatiles` for each linked volatile (trapped, trapper), before the volatiles go
         removeLinkedVolatiles o
+        modify' (modifyMon o (modTurn (\tn -> tn {mtIllusion = illusionWas})))
         -- queue.cancelAction(oldActive) (battle-actions.ts 124-127: a Pokemon forced out or switching by its own move cannot use its
         -- chosen move; the actions it still has queued go, except a runSwitch); oldActive.clearVolatile() (resets the stat stages, the volatiles, both switch flags (`includeSwitchFlags`, pokemon.ts 1530, 1558-1561: a U-turn user dragged out by Red Card keeps none) and the cached speed; the status, and toxic's stage, stay)
         -- (slice 9 base: `clearVolatile` also puts both move results back to undefined, empties `attackedBy`, sets `newlySwitched` and clears
@@ -649,6 +692,10 @@ switchIn dx how p target = do
     abilityOrder <- nextEffectOrder (abilityId dx (monAbility monT) /= "")
     itemOrder <- nextEffectOrder (monItem monT /= noItem)
     modify' (modifyMon tgt (\m -> m {monAbilityState = noEffectState {esOrder = abilityOrder}, monItemState = noEffectState {esOrder = itemOrder}}))
+    -- slice 10x. battle-actions.ts 187, `runEvent('BeforeSwitchIn', pokemon)`: Illusion's `onBeforeSwitchIn`, its only listener (ESCAPE HATCH: illusion's mask), unless the ability is
+    -- ignored (Neutralizing Gas, Gastro Acid): then the old disguise stays
+    bIll <- get
+    when (hasAbility dx bIll tgt "illusion") (modify' (illusionBeforeSwitchIn dx tgt))
     if how == HowDrag
       -- `if (isDrag) this.runSwitch(pokemon)` (battle-actions.ts 208-209), which also takes the runSwitch actions at the queue's head
       then runSwitch dx tgt
@@ -753,6 +800,9 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
     -- action's priority events read a move with no category and no type, which no supported handler reacts to.
     -- (slice 9h: the queue's `runEvent('FractionalPriority', ...)` (Quick Claw) runs for this action too, in 'Engine.Queue'.)
     _ | slot == -2 -> go target ((inUse b (dxStruggle dx)) {mvId = "recharge"}) (-1) Nothing
+    -- slice 10x. -(3 + index): the move Instruct queued for a Pokemon that has no slot of it (battle-actions.ts 336-342: `deductPP` finds no slot and returns 0, so `cant nopp`);
+    -- the move runs up to there (BeforeMove) and fails with no PP deducted, as a slot out of PP does
+    _ | slot <= -3 -> let ix = negate (slot + 3) in go target (inUse b (moveData dx ix)) ix Nothing
     _ -> pure ()
   where
     -- the move as the queue left it: its priority and its prankster flag
@@ -1233,6 +1283,7 @@ sideMove dx user target mv = do
         HitNotFail -> setMoveResult user MoveNull >> pure False
         HitFail -> pure False
         HitCallMove _ -> pure True -- slice 9b: only a move on the user has one
+        HitInstruct _ -> pure True -- slice 10x: only a status move on the foe has one
 
 -- | @moveHit@ -> @spreadMoveHit@ -> @runMoveEffects@ (battle-actions.ts 1430, 1175, 1330) of a side-targeted move:
 -- the damage is @undefined@ (basePower 0), so only the effect on the target's side runs.
@@ -1253,23 +1304,23 @@ moveHitSide dx user (Actor tp _) mv = do
   -- `if (move.target === 'all' && !isSelf) { if (moveData.onHitField) singleEvent('HitField', ...) }` (battle-actions.ts 1328-1331).
   -- (HitSide, 1332-1335, is for the moves with an onHitSide: none is supported.)
   r5 <- if mrOnHit rule == [EOwnHitField]
-    then (\h -> case h of HitOk -> DBool True; HitNotFail -> DNotFail; HitFail -> DBool False; HitCallMove _ -> DBool True) <$> moveFieldHit dx user mv
+    then (\h -> case h of HitOk -> DBool True; HitNotFail -> DNotFail; HitFail -> DBool False; HitCallMove _ -> DBool True; HitInstruct _ -> DBool True) <$> moveFieldHit dx user mv
     else pure DUndef
   -- slice 9c. battle-actions.ts 1332-1342: a move on `allyTeam` (not `foeSide` or `allySide`) takes the `else` branch: `singleEvent('Hit', moveData, {}, target, source, move)`,
   -- the move's own onHit (Heal Bell), with the user as its target; its result joins the others (`combineResults`: false fails the move)
   r6 <- if mrTarget rule == TargetAllyTeam && mrOnHit rule == [EOwnHit]
-    then (\h -> case h of HitOk -> DBool True; HitNotFail -> DNotFail; HitFail -> DBool False; HitCallMove _ -> DBool True) . fst <$> moveOwnHit dx user user mv
+    then (\h -> case h of HitOk -> DBool True; HitNotFail -> DNotFail; HitFail -> DBool False; HitCallMove _ -> DBool True; HitInstruct _ -> DBool True) . fst <$> moveOwnHit dx user user mv
     else pure DUndef
   -- slice 10 base. `else if ((move.target === 'foeSide' || move.target === 'allySide') && !isSelf) { if (moveData.onHitSide) singleEvent('HitSide', moveData, {},
   -- target.side, source, move) }` (battle-actions.ts 1332-1335), in the place of the field's: the move's own handler, its result joining the others
   r7 <- if EOwnHitSide `elem` mrOnHit rule && (mrTarget rule == TargetFoeSide || mrTarget rule == TargetAllySide)
-    then (\h -> case h of HitOk -> DBool True; HitNotFail -> DNotFail; HitFail -> DBool False; HitCallMove _ -> DBool True) <$> moveSideHit dx user mv
+    then (\h -> case h of HitOk -> DBool True; HitNotFail -> DNotFail; HitFail -> DBool False; HitCallMove _ -> DBool True; HitInstruct _ -> DBool True) <$> moveSideHit dx user mv
     else pure DUndef
   -- `if (moveData.selfSwitch) { if (canSwitch(source.side) ...) didSomething = true; else combineResults(didSomething, false) }`
   -- (1349-1353): with a switch target the move did something even if its weather was already up (Chilly Reception); then
   -- the flag step (1369-1372)
   can <- gets (\b -> canSwitch b (playerOfActor user) > 0)
-  when (mvSelfSwitch mv) (setSelfSwitchFlag user)
+  when (mvSelfSwitch mv) (setSelfSwitchFlag user False)
   -- `didSomething` is the effects' results combined (`combineResults`, 1619-1633), `undefined` meaning `true` (1357), and it is what the hit
   -- gives back: `damage[i] = this.combineResults(damage[i], didSomething)` with `damage[i]` undefined for a move with no damage (1209-1237, 1358).
   -- The order of the effects follows Showdown's (side condition, weather, terrain, pseudo-weather): a move has one of them.
@@ -1375,6 +1426,18 @@ statusMoveHit dx user tgt mv0 = do
       -- activeMove.pranksterBoosted`). It sets the move result itself (`useMove` 434-438), so the outer use keeps that result.
       -- (slice 9j: Sleep Talk never calls a charge move, `flags['charge']` in its filter; it can call a locked or recharge move: the called move sets the lock or the recharge itself)
       case r of
+        -- slice 10x. ESCAPE HATCH: instruct. `this.queue.prioritizeAction(this.queue.resolveAction({choice: 'move', pokemon: target, moveid: target.lastMove.id, targetLoc:
+        -- target.lastMoveTargetLoc}))` (data/moves.ts 9668-9673): the target's move action is made as the queue makes one (the Terastallization and charge
+        -- actions it would unshift do not apply: Instruct refuses charge moves; `FractionalPriority` runs, Quick Claw draws), its slot the target's first slot of the move (a
+        -- move in no slot, which a Transform leaves as the last move, is named by -(3 + index): 'runMovePrio' deducts no PP and fails it), and `prioritizeAction` makes it order 3
+        -- at the queue's head, ahead of every other action.
+        HitInstruct ix -> do
+          bNow <- get
+          let instructed = monOf bNow tgt
+              slot = maybe (negate (3 + ix)) id (SV.findIndex ((== ix) . msMove) (monMoves instructed))
+          ac <- resolveAction dx Action
+            { acKind = KMove, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just tgt, acArg = slot, acPranksterBoosted = False, acFractional = 0 }
+          modify' (\bb -> bb {bQueue = SV.cons ac {acOrder = 3} (bQueue bb)})
         HitCallMove ix -> do
           bNow <- get
           let foe = activeActor (other (playerOfActor user)) bNow
@@ -1441,7 +1504,7 @@ statusMoveHit dx user tgt mv0 = do
   -- before the hit loop's first Update. A move whose selfSwitch was deleted (Parting Shot with no drop) is an ordinary one.
   done <- if mvSelfSwitch mv && not blocked
     then do
-      setSelfSwitchFlag user
+      setSelfSwitchFlag user (mvId mv == "revivalblessing")
       can <- gets (\bb -> canSwitch bb (playerOfActor user) > 0)
       pure (can || done0)
     else pure done0
@@ -1468,10 +1531,11 @@ statusMoveHit dx user tgt mv0 = do
 -- hit, before the self drops, secondaries and @DamagingHit@: a user that a Rocky Helmet or Rough Skin then faints has its flag
 -- cleared by the faint (@faint@ sets `switchFlag = false`, pokemon.ts 1607: 'applyDamage'), and Life Orb's recoil does the same.
 {-# INLINABLE setSelfSwitchFlag #-}
-setSelfSwitchFlag :: Monad m => Actor -> Eng m ()
-setSelfSwitchFlag user = modify' $ \b ->
-  if monHp (monOf b user) > 0 && canSwitch b (playerOfActor user) > 0
-    then modifyMon user (\m -> m {monSwitchFlag = SwitchMove}) b
+-- slice 10x: `(this.battle.canSwitch(source.side) || move.id === 'revivalblessing')`; the flag is then `'revivalblessing'` ('SwitchRevive').
+setSelfSwitchFlag :: Monad m => Actor -> Bool -> Eng m ()
+setSelfSwitchFlag user revive = modify' $ \b ->
+  if monHp (monOf b user) > 0 && (revive || canSwitch b (playerOfActor user) > 0)
+    then modifyMon user (\m -> m {monSwitchFlag = if revive then SwitchRevive else SwitchMove}) b
     else b
 
 playerOfActor :: Actor -> Player
@@ -1838,7 +1902,7 @@ hitSubstituteDamage dx user target mv mv' dmg = do
   forM_ (mrDrain rule) $ \(n, d) -> battleHeal dx user (Just target) Nothing drainCause ((dealt * n + d - 1) `quot` d)
   moveAfterSubDamage dx user target mv' dealt
   -- runMoveEffects' selfSwitch steps (1349-1353, 1369-1372): see above
-  when (mvSelfSwitch mv') (setSelfSwitchFlag user)
+  when (mvSelfSwitch mv') (setSelfSwitchFlag user False)
   pure (Just 0, mv', True)
 
 -- | The rest of 'hitMove' for a hit on the Pokemon itself.
@@ -1894,7 +1958,7 @@ hitTargetRest dx user target mv mv' dealt = do
   -- (slice 10i: the move carries the hit's crit, which 'getDamage' put on the copy it returned: Anger Point reads `getMoveHitData(move).crit`)
   void (runEvent dx EvHit target (Just user) (Just moved {mvHitCrit = mvHitCrit mv'}) RNone)
   -- runMoveEffects' selfSwitch steps (1349-1353, 1369-1372): the hit landed, so the move did something (damage is a number)
-  when (mvSelfSwitch moved) (setSelfSwitchFlag user)
+  when (mvSelfSwitch moved) (setSelfSwitchFlag user False)
   pure (Just dealt, mv', False)
 
 -- | @getDamage@ (battle-actions.ts 1650-1779) of a move with no @damageCallback@ and no fixed @damage@: base power (its callback,

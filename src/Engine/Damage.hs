@@ -54,7 +54,7 @@ import Engine.Event (Body (..), CondId (..), EventId (..), HandlerSpec (..), Nat
 import Engine.Format (Format, trunc, truncBits)
 import Engine.Modifier (modify)
 import Engine.Rule (Hits (..), MoveRule (..), StatusId (..))
-import Engine.State (Actor (..), Battle (..), CondEntry (..), EffectState (..), Field (..), Mon (..), MonStatus (..), MoveInUse (..), Player (..), Side (..), Volatile (..), activeOrig, monOf, noItem, sideOf)
+import Engine.State (Actor (..), Battle (..), CondEntry (..), EffectState (..), Field (..), Mon (..), MonStatus (..), MoveInUse (..), Player (..), Side (..), Volatile (..), activeOrig, monOf, monTransformed, noItem, sideOf)
 
 -- | Denominator of the crit chance for a crit stage, or 'Nothing' when the move cannot crit
 -- (gen 7+ table @[0, 24, 8, 2, 1]@ indexed by the clamped @critRatio@).
@@ -240,7 +240,7 @@ isGrounded = isGroundedWith False
 -- dispatcher's ability gates ('Engine.Dispatch.skipped', @singleEvent@) consult.
 --
 -- 1. a Pokemon not in play (gen >= 5): ignored;
--- 2. LATENT: @notransform@ and @transformed@: Transform is not supported, so no Pokemon is transformed;
+-- 2. a transformed Pokemon whose ability has @notransform@ (slice 10x);
 -- 3. a @cantsuppress@ ability is never ignored from here on (Comatose, Disguise, Zen Mode; none is supported yet, the flag is read from the data);
 -- 4. Gastro Acid (@volatiles['gastroacid']@): ignored (slice 10h);
 -- 5. an Ability Shield holder, or a Neutralizing Gas holder, is not ignored (a gas does not suppress itself, so 'hasAbility' of the
@@ -255,6 +255,8 @@ ignoringAbility dx b a = ignoringAbilityMon dx b (monOf b a)
 ignoringAbilityMon :: Dex -> Battle -> Mon -> Bool
 ignoringAbilityMon dx b m
   | not (monActive m) = True
+  -- slice 10x. pokemon.ts 883: `if (this.getAbility().flags['notransform'] && this.transformed) return true`
+  | monTransformed m && maybe False (`cnHasFlag` "notransform") (dxAbilities dx V.!? monAbility m) = True
   | cantSuppress = False
   | gastro m = True -- pokemon.ts 886: `if (this.volatiles['gastroacid']) return true`
   | otherwise = any gas [Actor p (activeOrig s) | p <- [P1, P2], let s = sideOf p b, sHasActive s] && not (isGas m) && not (hasItemNamed dx b "abilityshield" m)
@@ -262,7 +264,8 @@ ignoringAbilityMon dx b m
     gastro x = not (SV.null (monVolatiles x)) && SV.any (\(Volatile i _) -> i == fromEnum CGastroAcid) (monVolatiles x)
     cantSuppress = maybe False cnCantSuppress (dxAbilities dx V.!? monAbility m)
     isGas x = abilityId dx (monAbility x) == "neutralizinggas"
-    gas o = let x = monOf b o in isGas x && not (monFainted x) && not (gastro x) && esA (monAbilityState x) /= 1
+    -- (slice 10x: pokemon.ts 892, `!pokemon.transformed`: a transformed gas holder suppresses nothing)
+    gas o = let x = monOf b o in isGas x && not (monFainted x) && not (gastro x) && esA (monAbilityState x) /= 1 && not (monTransformed x)
 
 -- Outside @runEvent@ Showdown asks @suppressingAbility@ in @Pokemon#isGrounded@ (Levitate: 'isGrounded', above), in
 -- @runEffectiveness@ (pokemon.ts 2241: Tera Shell), in Heal Bell's and Aromatherapy's @onHit@ (data/moves.ts 571, 8260) and in six

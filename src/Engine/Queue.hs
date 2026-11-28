@@ -35,6 +35,8 @@ orderOf k = case k of
   KBeforeTurn -> 4
   -- slice 9f. battle-queue.ts 179: beforeTurnMove: 5
   KBeforeTurnMove -> 5
+  -- slice 10x. battle-queue.ts 180: revivalblessing: 6
+  KRevivalBlessing -> 6
   KRunSwitch -> 101
   KSwitch -> 103
   KTerastallize -> 106
@@ -82,6 +84,8 @@ actionSpeedOf dx ac = do
 moveInSlot :: Dex -> Mon -> Int -> Maybe MoveData
 moveInSlot dx m slot
   | slot == -1 = Just (dxStruggle dx)
+  -- slice 10x: -(3 + index), a move that Instruct queues for a Pokemon with no slot of it ('Engine.Turn')
+  | slot <= -3 = Just (moveData dx (negate (slot + 3)))
   | slot < 0 = Nothing
   | otherwise = (\ms -> moveData dx (msMove ms)) <$> monMoves m SV.!? slot
 
@@ -93,6 +97,8 @@ resolveAction dx ac0 = do
   let ac1 = ac0 {acOrder = orderOf (acKind ac0)}
   case (acKind ac1, acActor ac1) of
     (k, Just a) | k == KSwitch || k == KInstaSwitch -> modify' (modifyMon a (\m -> m {monSwitchFlag = NoSwitch}))
+    -- slice 10x. side.ts 976-987 (`chooseSwitch`): `pokemon.switchFlag = false` when the revive choice is made
+    (KRevivalBlessing, Just a) -> modify' (modifyMon a (\m -> m {monSwitchFlag = NoSwitch}))
     _ -> pure ()
   -- battle-queue.ts 249 (@resolveAction@, for a @move@ choice and not midTurn): `action.fractionalPriority = this.battle.runEvent('FractionalPriority',
   -- action.pokemon, null, action.move, 0)`, after the Terastallization and priority-charge actions have been resolved (they are earlier in the

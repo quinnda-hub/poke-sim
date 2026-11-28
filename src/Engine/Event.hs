@@ -750,8 +750,7 @@ pendingCondIds =
   -- slice 10h: written (the bodies of both are 'nativeBody' entries; their @onCopy@ is filtered by name)
   -- slice 10i: none (Truant's volatile is bare and its bodies are written)
   -- slice 10k: none (CRagePowder, CShadowForce and CSkyAttack have their bodies)
-  -- slice 10x
-  , CImprison
+  -- slice 10x: Imprison's condition has its bodies now ('nativeBody'), and there is no other bare one
   ]
 
 -- | The condition with a key of @conditions.json@ (or a move's own volatile).
@@ -2383,6 +2382,29 @@ data NativeId
   -- ^ triattack @secondary.onHit@: a status sampled from brn, par and frz.
   | NTripleKickPower
   -- ^ triplekick @basePowerCallback@: `10 * move.hit`.
+  -- slice 10x
+  | NFusionPower
+  -- ^ fusionbolt and fusionflare @onBasePower@ (data/moves.ts 6368, 6387): doubled when the other one was the battle's last successful move this turn.
+  | NTransformHit
+  -- ^ ESCAPE HATCH: transform. @onHit(target, pokemon)@ (data/moves.ts 19844-19846): `return pokemon.transformInto(target)`.
+  | NImposterSwitchIn
+  -- ^ imposter @onSwitchIn@ (data/abilities.ts 2117-2126): `transformInto` the foe in front of the holder.
+  | NIllusionDamagingHit
+  -- ^ illusion @onDamagingHit@ (data/abilities.ts 2072-2076): a disguised holder's @End@.
+  | NIllusionEnd
+  -- ^ illusion @onEnd@ (2077-2088): the disguise goes (unless the holder is being called back: 'Engine.Turn.switchIn' keeps it across the switch-out's @End@).
+  | NIllusionFaint
+  -- ^ illusion @onFaint@ (2089-2091): `pokemon.illusion = null`.
+  | NImprisonDisable
+  -- ^ imprison @condition.onFoeDisableMove@ (data/moves.ts 9509-9515): every move of the imprisoner (but Struggle) is hidden-disabled on the foe.
+  | NImprisonBeforeMove
+  -- ^ imprison @condition.onFoeBeforeMove@ (9517-9522), priority 4: a foe's move that the imprisoner knows is @cant@ (false).
+  | NInstructHit
+  -- ^ ESCAPE HATCH: instruct. @onHit(target, source)@ (data/moves.ts 9655-9674): the target's last move goes to the front of the queue as a move action.
+  | NCopycatHit
+  -- ^ ESCAPE HATCH: copycat. @onHit@ (data/moves.ts 2861-2870): the battle's last move, used with @useMove@ unless it has @failcopycat@.
+  | NRevivalBlessingTryHit
+  -- ^ revivalblessing @onTryHit(source)@ (data/moves.ts 15125-15129): fails when no member of the user's side has fainted.
   deriving (Eq, Show)
 
 -- | slice 10a. The parameters of the shared natives above.
@@ -2657,7 +2679,12 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CPowerTrick, EvEnd) -> Just NPowerTrickEnd
   (CPowerTrick, EvRestart) -> Just NPowerTrickRestart
   (CGastroAcid, EvStart) -> Just NGastroAcidStart
+  -- slice 10x: imprison.condition.onStart (data/moves.ts 9506) only logs
+  (CImprison, EvStart) -> Just NLogOnly
   _ -> Nothing
+-- slice 10x. imprison.condition.onFoeDisableMove, onFoeBeforeMove (data/moves.ts 9509, 9517): the foe's events, handled by the imprisoner's volatile
+nativeBody CImprison PFoe EvDisableMove = Just (BNative NImprisonDisable)
+nativeBody CImprison PFoe EvBeforeMove = Just (BNative NImprisonBeforeMove)
 nativeBody _ _ _ = Nothing
 
 -- | The two Paradox abilities' volatiles share their bodies.
