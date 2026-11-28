@@ -97,7 +97,7 @@ import qualified Hedgehog.Range as Range
 import Engine
 import Engine.Chance (Sample)
 import Engine.Dex (Condition (..), Dex (..), MoveData (..), SpeciesData (..), abilityId, itemId, moveSpec, noType, speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
-import Engine.Rule (Effect (..), MoveFlag (..), MoveRule (..), Ohko (..), SelfDestruct (..), moveHasFlag, StatusId (..))
+import Engine.Rule (Effect (..), MoveFlag (..), MoveRule (..), Ohko (..), Secondary (..), SelfDestruct (..), moveHasFlag, StatusId (..))
 import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, ignoringItem, isGrounded, monTypes)
 import Engine.Choice (hardLocked)
 import Engine.Dispatch (mirrorBoostsOf, mirrorPack)
@@ -1818,10 +1818,16 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
             -- (slice 10k: and the foe's Spite takes 4 PP from the slot of the sleeper's last move, data/moves.ts 17646-17660; 'spiteBy')
           else Right ()
         let conf m = [esA st | Volatile k st <- SV.toList (monVolatiles m), k == fromEnum CConfusion]
+            addsConfusion mvd = EConfuse `elem` mrOnHit (mvRule mvd) || any (elem EConfuse . secTarget) (mrSecondaries (mvRule mvd))
+            confusedAgain = usedBy (otherP p) addsConfusion || usedBy p addsConfusion
         -- (a confusion that ends at its holder's BeforeMove can be added again by a later hit in the same step, with a new counter, so only the
         -- other bound holds: it goes down by at most one in a step, as its holder moves at most once)
         case (conf m0, conf m1) of
-          (k0 : _, k1 : _) | k1 < k0 - 1 -> Left (who ++ "the confusion counter went down by more than one")
+          -- (slice 10k: confusion that a Lum or Persim Berry cured, or a switch-out, can be put on again by a foe's confusion move later in the step, with a fresh
+          -- `random(2, 6)` counter (conditions.ts confusion onStart; battle-actions.ts 1294): Trick brings the berry in and Confuse Ray lands after it. So the bound is
+          -- for a step where no Pokemon of either side used a move that adds confusion (a move's `volatileStatus`, or a secondary's), a Magic Bounce holder's
+          -- reflection included)
+          (k0 : _, k1 : _) | k1 < k0 - 1, not confusedAgain -> Left (who ++ "the confusion counter went down by more than one")
           _ -> Right ()
       _ -> Right ()
     seen9b = mempty
