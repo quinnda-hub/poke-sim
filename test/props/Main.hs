@@ -43,9 +43,9 @@ import Engine.Queue (resolveAction)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
 import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, isGrounded, isImmune, moveTypeMod, typeIsNamed)
-import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condName, parseHandlerName, pendingCondIds, lockVolatiles, priorityScale)
+import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condByName, condName, parseHandlerName, pendingCondIds, lockVolatiles, priorityScale)
 import Engine.Format (trunc, truncBits)
-import Engine.Rule (BoostStat (..), DamageKind (..), MoveRule (..), RuleTarget (..), executable, moveRule)
+import Engine.Rule (BoostStat (..), DamageKind (..), Effect (..), MoveRule (..), Ohko (..), RuleTarget (..), Secondary (..), StatusId (..), VolRow (..), VolSite (..), executable, moveFlagName, moveHasFlag, moveRule, volatileRows)
 import Engine.State
 import Engine.Modifier (baseMod, chain, chainModify, finalModify, modify, modifyBy)
 import Engine.Stats (actionSpeed, boostedStat, finalSpeed, parSpe)
@@ -151,6 +151,13 @@ main = do
             withTests 1 (translation dex movesJson))
         , ("every condition the engine runs is supported: a body for each handler the export lists",
             withTests 1 (conditionsSupported dex conditionsJson abilitiesJson movesJson itemsJson))
+        -- slice 10 base
+        , ("slice 10 rules: a move's flags, singles target, ohko and ignoreAbility are the export's, and a rule that uses what no phase runs yet is never accepted",
+            withTests 1 (sliceTenRules dex movesJson))
+        , ("every constant handler (a non-function on<Event> key) of a supported ability or item is a handler of it, with a constant body",
+            withTests 1 (constantHandlers dex abilitiesJson itemsJson))
+        , ("every row of the volatile table names a condition and, for a move's key, the move has that volatileStatus at that site",
+            withTests 1 (volatileTable dex movesJson))
         , ("a field condition is supported exactly when it has bodies, one for each handler the export lists and no others",
             withTests 1 (fieldConditionsSupported dex))
         , ("an ability or item is supported exactly when it has bodies, one for each handler the export lists and no others",
@@ -862,6 +869,102 @@ translation dex movesJson = withTests 1 $ property $ do
     _ -> footnote (T.unpack name ++ ": not exactly one entry in moves.json") >> failure) (supportedMoves dex)
   where
     forceResult = either (length . T.unpack) (length . show)
+
+-- | slice 10 base. The rule vocabulary of the phases is translated from the export: the flags of 'MoveFlag' are the move's own (`flags[flag]`), a singles target is
+-- the one Showdown gives (`adjacentAlly` none, `adjacentAllyOrSelf` the user, `adjacentFoe` the foe), `ohko` and `ignoreAbility` are the export's and the move in
+-- use starts with the latter. And a rule that uses what no phase runs yet (an OHKO or ignore-ability move, a sleep status, no target) is not executable, so no move is
+-- accepted without a trace that has it.
+sliceTenRules :: Dex -> Value -> Property
+sliceTenRules dex movesJson = withTests 1 $ property $ do
+  entries <- case movesJson of
+    Object o -> pure (KM.toList o)
+    _ -> footnote "moves.json is not an object" >> failure
+  mapM_ (\(k, v) -> case (V.find ((== K.toText k) . mvId) (dxMoves dex), v) of
+    (Just m, Object o) | mvReject m == Nothing -> do
+      let r = mvRule m
+          flags = case KM.lookup "flags" o of
+            Just (Object fl) -> fl
+            _ -> KM.empty
+          truthyKey x = case x of
+            Just (Bool False) -> False
+            Just Null -> False
+            Nothing -> False
+            Just (Number n) -> n /= 0
+            Just (String t) -> not (T.null t)
+            Just _ -> True
+          name = T.unpack (K.toText k)
+      mapM_ (\f -> do
+        footnote (name ++ ": flag " ++ T.unpack (moveFlagName f))
+        moveHasFlag f r === truthyKey (KM.lookup (K.fromText (moveFlagName f)) flags)) [minBound .. maxBound]
+      footnote (name ++ ": target")
+      case KM.lookup "target" o of
+        Just (String "adjacentAlly") -> mrTarget r === TargetNone
+        Just (String "adjacentAllyOrSelf") -> mrTarget r === TargetSelf
+        Just (String "adjacentFoe") -> mrTarget r === TargetFoe
+        _ -> assert (mrTarget r /= TargetNone)
+      footnote (name ++ ": ohko and ignoreAbility")
+      (mrOhko r /= NoOhko) === truthyKey (KM.lookup "ohko" o)
+      mrIgnoreAbility r === truthyKey (KM.lookup "ignoreAbility" o)
+      mvIgnoreAbility m === mrIgnoreAbility r
+      footnote (name ++ ": a rule no phase runs is not accepted")
+      let gated = mrOhko r /= NoOhko || mrIgnoreAbility r || mrTarget r == TargetNone
+            || EStatus Slp `elem` mrOnHit r || any (elem (EStatus Slp) . secTarget) (mrSecondaries r)
+      assert (not (mvSupported m && gated))
+    _ -> success) entries
+
+-- | slice 10 base. A constant handler (@onCriticalHit: false@, @onNegateImmunity: false@, @onFractionalPriority: -0.1@, @onEat: false@, ...) is no function, so the
+-- export does not list it under @handlers@, but Showdown runs it ('Engine.Dex.effectFor'): it is a handler of the effect with the body 'BConst', and an entry whose table
+-- is @Just []@ cannot silently drop one. Checked for every supported ability and item.
+constantHandlers :: Dex -> Value -> Value -> Property
+constantHandlers dex abilitiesV itemsV = withTests 1 $ property $ do
+  let entries v = case v of
+        Object o -> KM.toList o
+        _ -> []
+      constantsOf e = case e of
+        Object o -> [ (K.toText k, pe) | (k, x) <- KM.toList o, isConstantValue x, Just pe <- [parseHandlerName (K.toText k)] ]
+        _ -> []
+      isConstantValue x = case x of
+        Bool _ -> True
+        Number _ -> True
+        String _ -> True
+        _ -> False
+      checkKind kind table es = mapM_ (\(k, e) -> case V.find ((== K.toText k) . cnId) table of
+        Just cn | cnSupported cn -> mapM_ (\(n, (p, ev)) -> do
+          footnote (kind ++ " " ++ T.unpack (K.toText k) ++ ": constant " ++ T.unpack n)
+          assert (not (null [() | (p', ev', spec) <- cnHandlers cn, p' == p, ev' == ev, isBody (hsBody spec)]))) (constantsOf e)
+        _ -> success) es
+      isBody b = case b of
+        Just _ -> True
+        Nothing -> False
+  checkKind "ability" (dxAbilities dex) (entries abilitiesV)
+  checkKind "item" (dxItems dex) (entries itemsV)
+  -- the property is not vacuous: Shell Armor, Lagging Tail's kin and the Eat-less berries exist in the export
+  assert (not (null (concat [constantsOf e | (_, e) <- entries abilitiesV ++ entries itemsV])))
+
+-- | slice 10 base. 'Engine.Rule.volatileRows' is the one table of the volatiles a move's keys add: each row names a condition, and a row for a move's key (@volatileStatus@,
+-- @self.volatileStatus@, a secondary's) is there because the move's export has that value at that site.
+volatileTable :: Dex -> Value -> Property
+volatileTable _ movesV = withTests 1 $ property $ do
+  mapM_ (\r -> do
+    footnote ("row " ++ show (vrMove r, vrSite r, vrStatus r) ++ " -> " ++ T.unpack (vrCond r))
+    assert (condByName (vrCond r) /= Nothing)
+    case (vrMove r, vrSite r, movesV) of
+      (Just m, site, Object o) | site /= VolHandler -> case KM.lookup (K.fromText m) o of
+        Just (Object mv) -> do
+          let top = KM.lookup "volatileStatus" mv
+              selfV = case KM.lookup "self" mv of
+                Just (Object sf) -> KM.lookup "volatileStatus" sf
+                _ -> Nothing
+              secs = case KM.lookup "secondaries" mv of
+                Just (Array xs) -> [x | Object sec <- V.toList xs, Just x <- [KM.lookup "volatileStatus" sec]]
+                _ -> []
+              want = String (vrStatus r)
+          assert (case site of
+            VolTop -> top == Just want
+            VolSelf -> selfV == Just want
+            _ -> want `elem` secs)
+        _ -> footnote "no such move" >> failure
+      _ -> success) volatileRows
 
 -- ---------------------------------------------------------------------------
 -- Arithmetic properties, each against a Rational reference written from the JavaScript expression
@@ -1732,7 +1835,7 @@ damageAbilities dex = property $ do
       clean m = m {monAbility = ix "noability", monAbilityState = noEffectState, monItem = noItem, monItemState = noEffectState, monStatus = StatusNone, monStatusState = noEffectState, monVolatiles = SV.empty}
       base = modifyMon target (\m -> (clean m) {monBoosts = boostsT}) (modifyMon user (\m -> (clean m) {monBoosts = boostsU}) b0)
       -- the damage of a state, with the move in use set as the move loop does
-      dmg st = fst (fst (runTape draws (evalStateT (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1))})))
+      dmg st = fst (fst (runTape draws (evalStateT (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1) False)})))
       with a name = modifyMon a (\m -> m {monAbility = ix name})
       -- the target at full HP, and one below it (when it has an HP to lose)
       full = modifyMon target (\m -> m {monHp = monMaxHp m})

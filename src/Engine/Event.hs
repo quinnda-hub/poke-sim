@@ -43,7 +43,7 @@ module Engine.Event
 
 import qualified Data.Text as T
 
-import Engine.Rule (BoostStat, Secondary)
+import Engine.Rule (BoostStat, Effect (..), MoveFlag, Secondary, VolRow (..), volatileRows)
 
 -- ---------------------------------------------------------------------------
 -- Events
@@ -746,16 +746,12 @@ condByName n = case [c | c <- [minBound .. maxBound], condName c == n] of
   (c : _) -> Just c
   [] -> Nothing
 
--- | slice 9c. The volatile a move adds by its own @volatileStatus@ (@EOwnVolatile@): the condition named for the move, except for the moves
--- whose @volatileStatus@ has another name (the binding moves add @partiallytrapped@, Psychic Noise's secondary adds @healblock@).
+-- | slice 9c. The volatile a move adds by its own @volatileStatus@ (@EOwnVolatile@, @EOwnSelfVolatile@): the condition of its row of 'Engine.Rule.volatileRows' (slice 10
+-- base: the binding moves add @partiallytrapped@, Psychic Noise's secondary adds @healblock@), else the condition named for the move.
 moveVolatile :: T.Text -> Maybe CondId
-moveVolatile moveId = case moveId of
-  "infestation" -> Just CPartiallyTrapped
-  "whirlpool" -> Just CPartiallyTrapped
-  "firespin" -> Just CPartiallyTrapped
-  "magmastorm" -> Just CPartiallyTrapped
-  "psychicnoise" -> Just CHealBlock
-  _ -> condByName moveId
+moveVolatile moveId = case [vrCond r | r <- volatileRows, vrMove r == Just moveId, vrEffect r `elem` [Just EOwnVolatile, Just EOwnSelfVolatile]] of
+  (c : _) -> condByName c
+  [] -> condByName moveId
 
 -- | What kind of effect holds a handler. Showdown's other kinds (slot conditions, the move itself) join when their
 -- holders exist in the state. A move is one for @onEffect@ events.
@@ -893,6 +889,25 @@ data MoveEdit
   -- slice 9j
   | MENoMultiAccuracy
   -- ^ @delete move.multiaccuracy@ (Loaded Dice)
+  -- slice 10 base. The edits of the abilities and items of slice 10 (each at its Showdown site; no handler returns one yet):
+  | MEAddSecondary !Secondary
+  -- ^ @move.secondaries.push({chance, volatileStatus: 'flinch'})@ (King's Rock, Razor Fang: items.ts 3226-3240, Stench): the move gets one more secondary, after its own.
+  | MEMultiplySecondaryChance !Int
+  -- ^ @secondary.chance *= n@ for each secondary that has one (Serene Grace, n = 2: abilities.ts 4163-4177). A secondary with no chance (always applies) is left.
+  -- LATENT(10e): `move.self.chance` (a self effect's chance, Diamond Storm's) is not in the rule.
+  | MEFixHits !Int
+  -- ^ @move.multihit = n@ (Skill Link: `move.multihit = move.multihit[1]` for a ranged count, so 5): the hit count is fixed, with no @sample@ draw.
+  | MEDeleteFlag !MoveFlag
+  -- ^ @delete move.flags[flag]@ for one of the flags of 'Engine.Rule.MoveFlag' ('MENoContact' and 'MENoProtect' are the two the rule has as fields).
+  | MENoProtect
+  -- ^ @delete move.flags['protect']@ (Unseen Fist, on a contact move: abilities.ts 5280)
+  | MEIgnoreImmunityType !Int
+  -- ^ @move.ignoreImmunity[type] = true@ for a type id (Scrappy, Mind's Eye: Fighting and Normal), unless the move's @ignoreImmunity@ is already @true@: 'Engine.Dex.mvIgnoreImmunityTypes'.
+  | METypeChangerBoosted !Int
+  -- ^ @move.typeChangerBoosted = this.effect@ (Aerilate, Galvanize, Pixilate, Refrigerate: abilities.ts 57-79): the ability index; with 'MESetType' it is the change.
+  | MESheerForce
+  -- ^ Sheer Force's @onModifyMove@ (abilities.ts 4204-4213) for a move with secondaries and no @hasSheerForceBoost@: @delete move.secondaries; delete move.self@
+  -- (and `selfBoost` for Clangorous Soulblaze), then @move.hasSheerForce = true@.
   deriving (Eq, Show)
 
 -- | Showdown's truthiness of a relay value: @false@ and 0 are falsy.

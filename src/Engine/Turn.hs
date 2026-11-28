@@ -220,7 +220,7 @@ turnLoop dx = do
 
 -- | @battle.setActiveMove@ (battle.ts 375-379): the move in use and its user.
 setActiveMove :: Monad m => Dex -> Actor -> MoveData -> Eng m ()
-setActiveMove dx user mv = modify' (\b -> b {bActiveMove = Just (MoveInUse user (mvIgnoreAbility mv) (M.findWithDefault (-1) (mvId mv) (dxMoveIx dx)))})
+setActiveMove dx user mv = modify' (\b -> b {bActiveMove = Just (MoveInUse user (mvIgnoreAbility mv) (M.findWithDefault (-1) (mvId mv) (dxMoveIx dx)) (mvHasSheerForce mv))})
 
 -- | @battle.clearActiveMove()@ (battle.ts 381-389) without @failed@: the move in use becomes @battle.lastMove@ (slice 10 base).
 clearActiveMove :: Monad m => Eng m ()
@@ -803,7 +803,7 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
           -- the active move leaves the chosen one. A move stopped before useMove (BeforeMove, the PP check) returns earlier and reaches neither.
           active <- gets bActiveMove
           let lastMv = case active of
-                Just (MoveInUse _ _ ix) | ix >= 0, ix /= M.findWithDefault (-1) (mvId mv) (dxMoveIx dx) -> moveData dx ix
+                Just (MoveInUse _ _ ix _) | ix >= 0, ix /= M.findWithDefault (-1) (mvId mv) (dxMoveIx dx) -> moveData dx ix
                 _ -> mv
           void (singleMoveEvent dx EvAfterMove user (Just target) lastMv)
           -- (slice 9g: the move's own onAfterMove has a body to run: Sparkling Aria's volatile and burn cure)
@@ -870,7 +870,9 @@ useMoveInner fmt dx fromPPless user target mv0 = do
   -- slice 9c. battle-actions.ts 504-506: `move = this.battle.runEvent('ModifyMove', ...)`; `if (!move || pokemon.fainted) return false`: a handler that returns false
   -- (Heal Block's and Throat Chop's `onModifyMove`, for a move that `BeforeMove` did not see: a called one) ends the use before Pressure and the hit steps
   stillThere <- gets (\bb -> not (monFainted (monOf bb user)))
-  if modifyRelay == RBool False || not stillThere then pure False else useMovePressure fmt dx fromPPless user target mv
+  -- slice 10 base. battle-actions.ts 529-532: `if (!target) { this.battle.attrLastMove('[notarget]'); this.battle.add('-fail', pokemon); return false }`, after the move is
+  -- announced and before Pressure and the hit steps: a move on `adjacentAlly` has no target in singles ('TargetNone'). No MoveFail event (the use returns before it).
+  if modifyRelay == RBool False || not stillThere || mrTarget (mvRule mv) == TargetNone then pure False else useMovePressure fmt dx fromPPless user target mv
 
 -- | The rest of 'useMoveInner' once the move is settled (slice 9c: split off so that a falsy @ModifyMove@ result can end the use).
 {-# INLINABLE useMovePressure #-}
@@ -895,6 +897,7 @@ useMovePressure fmt dx fromPPless user target mv = do
             TargetAllyTeam -> [user] -- slice 9c: `alliesAndSelf()` (pokemon.ts 812-826)
             TargetFoeSide -> []
             TargetAll -> [user, target]
+            TargetNone -> [] -- slice 10 base: `useMoveInner` already ended the use
   -- `if (!sourceEffect || callerMoveForPressure)` (540-541): a use called with a source effect that has no `pp` (Magic Bounce's nested use,
   -- 'bounceMove': `sourceEffect` is the running effect, 451) runs no DeductPP at all
   -- (slice 9b: a use called by a move with `pp`, Sleep Talk's, does run it: `callerMoveForPressure` is that move, and the PP comes off its slot)
@@ -993,6 +996,8 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
   TargetAllySide -> afterSecondarySelf user user (sideMove dx user user mv)
   TargetAllyTeam -> afterSecondarySelf user user (sideMove dx user user mv) -- slice 9c: tryMoveHit (battle-actions.ts 573: `allyTeam` goes through it as `allySide` does)
   TargetAll -> afterSecondarySelf user user (sideMove dx user user mv)
+  -- slice 10 base: `adjacentAlly` has no target in singles: 'useMoveInner' ends the use before this point
+  TargetNone -> pure False
   TargetFoe -> do
     b <- get
     let tm = monOf b target
@@ -1035,7 +1040,8 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
      if not tryHit then when (hitRelay == RText "" && not invulnerable) (setMoveResult user MoveNull) >> pure False else do
       -- hitStepTypeImmunity (before accuracy: an immune target consumes no draws); a move with
       -- ignoreImmunity (every status move but a few) skips it
-      immune <- if mrIgnoreImmunity rule then pure False else isImmuneEv dx target (mvType mv)
+      -- (slice 10 base: `move.ignoreImmunity` is `true` or an object by type, Scrappy's and Mind's Eye's edit 'mvIgnoreImmunityTypes'; pokemon.ts 2260-2264)
+      immune <- if mrIgnoreImmunity rule || mvType mv `elem` mvIgnoreImmunityTypes mv then pure False else isImmuneEv dx target (mvType mv)
       if immune then pure False else
        -- hitStepTryImmunity (battle-actions.ts 735): `gen >= 6 && move.flags['powder'] && target !== pokemon &&
        -- !this.dex.getImmunity('powder', target)`: Grass types are immune to a powder move (no draw)
@@ -1095,7 +1101,9 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
               -- raises it too, but no supported handler acts on one.
               -- (slice 9e: not for the delayed hit of a future move, which is `trySpreadMoveHit` called from the condition: `useMoveInner` is not run, and
               -- `futuremove.onEnd` makes the Life Orb call itself, 'Engine.Dispatch.futureMoveEnd'; the flag also guards `!move.flags['futuremove']` of 604)
-              when (moveResult && not (mrFutureMove rule)) (void (runEvent dx EvAfterMoveSecondarySelf user (Just target) (Just mv) RNone))
+              -- (slice 10 base: `!this.battle.suppressingSecondaries()`, battle-actions.ts 604)
+              supSelf <- gets (suppressingSecondaries dx)
+              when (moveResult && not (mrFutureMove rule) && not supSelf) (void (runEvent dx EvAfterMoveSecondarySelf user (Just target) (Just mv) RNone))
               pure moveResult
             else afterSecondarySelf user target (statusMove dx user target mv)
   where
@@ -1105,7 +1113,8 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
     -- on a sound one (Metal Sound, Roar, Parting Shot, Howl). The move result is `moveResult`.
     afterSecondarySelf u t run = do
       r <- run
-      when r (void (runEvent dx EvAfterMoveSecondarySelf u (Just t) (Just mv) RNone))
+      supSelf <- gets (suppressingSecondaries dx)
+      when (r && not supSelf) (void (runEvent dx EvAfterMoveSecondarySelf u (Just t) (Just mv) RNone))
       pure r
     -- ID-SPECIAL: battle-actions.ts hitStepAccuracy ~797 (and hitStepInvulnerabilityEvent ~693): in gen >= 8 Toxic
     -- used by a Poison-type skips the accuracy check (`accuracy = true`), so it draws nothing
@@ -1202,6 +1211,11 @@ moveHitSide dx user (Actor tp _) mv = do
   r6 <- if mrTarget rule == TargetAllyTeam && mrOnHit rule == [EOwnHit]
     then (\h -> case h of HitOk -> DBool True; HitNotFail -> DNotFail; HitFail -> DBool False; HitCallMove _ -> DBool True) . fst <$> moveOwnHit dx user user mv
     else pure DUndef
+  -- slice 10 base. `else if ((move.target === 'foeSide' || move.target === 'allySide') && !isSelf) { if (moveData.onHitSide) singleEvent('HitSide', moveData, {},
+  -- target.side, source, move) }` (battle-actions.ts 1332-1335), in the place of the field's: the move's own handler, its result joining the others
+  r7 <- if EOwnHitSide `elem` mrOnHit rule && (mrTarget rule == TargetFoeSide || mrTarget rule == TargetAllySide)
+    then (\h -> case h of HitOk -> DBool True; HitNotFail -> DNotFail; HitFail -> DBool False; HitCallMove _ -> DBool True) <$> moveSideHit dx user mv
+    else pure DUndef
   -- `if (moveData.selfSwitch) { if (canSwitch(source.side) ...) didSomething = true; else combineResults(didSomething, false) }`
   -- (1349-1353): with a switch target the move did something even if its weather was already up (Chilly Reception); then
   -- the flag step (1369-1372)
@@ -1210,7 +1224,7 @@ moveHitSide dx user (Actor tp _) mv = do
   -- `didSomething` is the effects' results combined (`combineResults`, 1619-1633), `undefined` meaning `true` (1357), and it is what the hit
   -- gives back: `damage[i] = this.combineResults(damage[i], didSomething)` with `damage[i]` undefined for a move with no damage (1209-1237, 1358).
   -- The order of the effects follows Showdown's (side condition, weather, terrain, pseudo-weather): a move has one of them.
-  let combined = foldl combineSide DUndef (concatMap maybeToList [r1, r3, r4, r2] ++ [r5, r6])
+  let combined = foldl combineSide DUndef (concatMap maybeToList [r1, r3, r4, r2] ++ [r5, r6, r7])
       done = if mvSelfSwitch mv then (if can then DBool True else combineSide combined (DBool False)) else combined
   pure (case done of
     DUndef -> HitOk
@@ -1553,7 +1567,9 @@ afterHits dx user target mv total lastSub lastDealt hitCount = do
   -- to a Substitute left a null there, so the array is empty and no handler (Eject Button, Red Card, frz) runs.
   -- slice 8d: the relay value is @move.totalDamage@ ('RInt'), which Berserk's @onAfterMoveSecondary@ reads from the move; Showdown's event has no
   -- relay value, and no other handler reads it.
-  unless lastSub (void (runEvent dx EvAfterMoveSecondary target (Just user) (Just mv) (RInt total)))
+  -- (slice 10 base: `if (!this.battle.suppressingSecondaries())` gates the whole of it, battle-actions.ts 1068)
+  supSec <- gets (suppressingSecondaries dx)
+  unless (lastSub || supSec) (void (runEvent dx EvAfterMoveSecondary target (Just user) (Just mv) (RInt total)))
 
 -- | The steps of @spreadMoveHit@ after the damage, run once per hit: @selfDrops@ (4), @secondaries@ (5), then
 -- the @DamagingHit@ event. They run even when the hit fainted the target (its faint is only queued), so the
@@ -1572,6 +1588,8 @@ hitEffects dx user target mv onSub dealt = do
     -- the user is the source and the move the effect
     ELockedMove -> void (addVolatileSrc dx user CLockedMove (Just user) (Just mv) moveCause)
     EMustRecharge -> void (addVolatileSrc dx user CMustRecharge (Just user) (Just mv) moveCause)
+    -- slice 10 base: the move's own volatile on the user (Glaive Rush, Uproar), the same step through 'moveVolatile'
+    EOwnSelfVolatile -> forM_ (moveVolatile (mvId mv)) (\c -> void (addVolatileSrc dx user c (Just user) (Just mv) moveCause))
     _ -> pure ()
   -- secondaries: for each, random(100); below the chance it hits the target (moveHit with isSecondary), then
   -- its `self` effects (selfDrops with isSecondary draws nothing)
@@ -1639,6 +1657,8 @@ applyEffect dx user mv a e = case e of
   ESecondaryHit -> moveSecondaryHit dx user a mv
   ELockedMove -> pure () -- run by 'hitEffects' (a self effect), never as a secondary
   EMustRecharge -> pure () -- run by 'hitEffects' (a self effect), never as a secondary
+  EOwnSelfVolatile -> pure () -- run by 'hitEffects' (a self effect), never as a secondary
+  EOwnHitSide -> pure () -- run by 'moveHitSide', never as a secondary
 
 -- | One @spreadMoveHit@ of a damaging move: crit roll, random factor, damage, drain. Returns the damage
 -- actually dealt (@move.totalDamage@ accumulates it).

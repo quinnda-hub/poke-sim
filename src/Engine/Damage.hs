@@ -23,6 +23,7 @@ module Engine.Damage
   , ignoringAbilityMon
   , suppressingAbility
   , hasAbility
+  , suppressingSecondaries -- slice 10 base
   , isSemiInvulnerable
   , typeIsNamed
   , typeMod
@@ -233,7 +234,15 @@ ignoringAbilityMon dx b m
 -- @onModifyMove@ sets ('Engine.Event.MEIgnoreAbility', applied by 'Engine.Turn.useMove').
 suppressingAbility :: Dex -> Battle -> Actor -> Bool
 suppressingAbility dx b a = case bActiveMove b of
-  Just (MoveInUse user ignore _) -> ignore && monActive (monOf b user) && user /= a && not (hasItemNamed dx b "abilityshield" (monOf b a))
+  Just (MoveInUse user ignore _ _) -> ignore && monActive (monOf b user) && user /= a && not (hasItemNamed dx b "abilityshield" (monOf b a))
+  Nothing -> False
+
+-- | @battle.suppressingSecondaries()@ (battle.ts 371-373): `this.activeMove?.hasSheerForce && this.activePokemon?.hasAbility('sheerforce')`, the move in use has had its
+-- secondaries negated by Sheer Force (@hasSheerForce@, set by the ability's @onModifyMove@) and its user (@activePokemon@) still has the ability (it counts: not ignored).
+-- Read at battle-actions.ts 604 (@AfterMoveSecondarySelf@) and 1068 (@AfterMoveSecondary@) and by Berserk and Anger Shell's @onDamage@. Slice 10 base: nothing sets @hasSheerForce@ yet.
+suppressingSecondaries :: Dex -> Battle -> Bool
+suppressingSecondaries dx b = case bActiveMove b of
+  Just (MoveInUse user _ _ sf) -> sf && hasAbility dx b user "sheerforce"
   Nothing -> False
 
 -- | @pokemon.hasAbility(ability)@ (pokemon.ts): false while 'ignoringAbility', otherwise the ability's id is @ability@. Every test of a

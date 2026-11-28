@@ -20,6 +20,15 @@ module Engine.Rule
   , BoostStat (..)
   , StatusId (..)
   , SelfDestruct (..) -- slice 9g
+  , Ohko (..) -- slice 10 base
+  , MoveFlag (..)
+  , moveFlagName
+  , moveHasFlag
+  , moveDeleteFlag
+  , VolSite (..)
+  , VolRow (..)
+  , volatileRows
+  , volatileRowFor
   , Reason
   , CondLookup
   , conditionField
@@ -29,6 +38,8 @@ module Engine.Rule
   ) where
 
 import Control.Monad (unless, when)
+import Data.Bits (bit, clearBit, testBit, (.|.))
+import Data.Word (Word32)
 import Data.Char (isAlphaNum)
 import Data.Aeson (Value (..))
 import qualified Data.Aeson.Key as K
@@ -56,6 +67,9 @@ data Hits
 data RuleTarget = TargetFoe | TargetSelf | TargetFoeSide | TargetAllySide | TargetAll
   | TargetAllyTeam
   -- ^ slice 9c: @allyTeam@ (Heal Bell). Showdown runs it through @tryMoveHit@ like a side move, but @runMoveEffects@ reaches its own @onHit@ (not @onHitSide@).
+  | TargetNone
+  -- ^ slice 10 base: @adjacentAlly@ (Aromatic Mist, Coaching, Dragon Cheer, Helping Hand). `getRandomTarget` returns null in singles (battle.ts 2519-2520), so
+  -- @useMoveInner@ announces the move, says `-fail` and returns false (battle-actions.ts 529-532): 'Engine.Turn.useMove' ends such a use. No move is accepted with it.
   deriving (Eq, Show)
 
 -- | Resolves the key of a field condition (@sideCondition@, @terrain@, @pseudoWeather@, @weather@ of a move) to its
@@ -79,6 +93,58 @@ data StatusId = Brn | Par | Psn | Tox | Frz
 -- hit steps, whether or not the move hits; @'ifHit'@ (Memento) faints it in @runMoveEffects@ once the hit reaches a target.
 data SelfDestruct = NoSelfDestruct | SelfDestructAlways | SelfDestructIfHit
   deriving (Eq, Show)
+
+-- | slice 10 base. @move.ohko@ (battle-actions.ts 760-774, 1665-1670): the move hits for the target's whole HP when its accuracy check passes. @true@ for Fissure,
+-- Guillotine and Horn Drill; Sheer Cold's is @'Ice'@, the type that is immune to it (and whose users have the lower accuracy: 30 for a non-Ice user).
+data Ohko = NoOhko | OhkoAny | OhkoImmuneType !T.Text
+  deriving (Eq, Show)
+
+-- | slice 10 base. The flags of a move that have a reader now that every legal Gen 9 ability, item and move is in scope (they were inert while the readers were
+-- rejected). The set is a bit set ('mrFlags'): a test is one @testBit@. @charge@ is 'mrCharge' (slice 9j), and the flags no reader needs (@mirror@, @noassist@,
+-- @failmefirst@, @snatch@, @nonsky@, @distance@, @allyanim@) stay inert: Mirror Move, Assist, Me First, Snatch and Sky Drop are Past moves.
+data MoveFlag
+  = FlGravity -- ^ Gravity disables such a move and fails it.
+  | FlFailCopycat -- ^ Copycat cannot call it.
+  | FlFailInstruct -- ^ Instruct cannot repeat it.
+  | FlRecharge -- ^ Instruct: a move that makes its user recharge.
+  | FlMinimize -- ^ Minimize's volatile makes it always hit and doubles its damage.
+  | FlPulse -- ^ Mega Launcher.
+  | FlBite -- ^ Strong Jaw.
+  | FlDance -- ^ Dancer.
+  | FlMetronome -- ^ Metronome can call it.
+  | FlNoSketch -- ^ Sketch cannot copy it.
+  | FlFailMimic -- ^ Mimic cannot copy it.
+  | FlNoParentalBond -- ^ Parental Bond (no legal holder; kept for exactness).
+  | FlWind -- ^ Wind Rider and Wind Power.
+  | FlPledgeCombo -- ^ The Pledge moves (Normal Gem and Lightning Rod / Storm Drain read it).
+  deriving (Eq, Show, Enum, Bounded)
+
+-- | The key of the flag in @flags@ of a move's export.
+moveFlagName :: MoveFlag -> T.Text
+moveFlagName f = case f of
+  FlGravity -> "gravity"
+  FlFailCopycat -> "failcopycat"
+  FlFailInstruct -> "failinstruct"
+  FlRecharge -> "recharge"
+  FlMinimize -> "minimize"
+  FlPulse -> "pulse"
+  FlBite -> "bite"
+  FlDance -> "dance"
+  FlMetronome -> "metronome"
+  FlNoSketch -> "nosketch"
+  FlFailMimic -> "failmimic"
+  FlNoParentalBond -> "noparentalbond"
+  FlWind -> "wind"
+  FlPledgeCombo -> "pledgecombo"
+
+-- | Whether the move has the flag (@move.flags[flag]@).
+moveHasFlag :: MoveFlag -> MoveRule -> Bool
+moveHasFlag f r = testBit (mrFlags r) (fromEnum f)
+{-# INLINE moveHasFlag #-}
+
+-- | @delete move.flags[flag]@ ('Engine.Event.MEDeleteFlag').
+moveDeleteFlag :: MoveFlag -> MoveRule -> MoveRule
+moveDeleteFlag f r = r {mrFlags = clearBit (mrFlags r) (fromEnum f)}
 
 -- | One effect of a move on a Pokemon.
 data Effect
@@ -114,6 +180,12 @@ data Effect
   -- @source.addVolatile('lockedmove', source, move)@ (battle-actions.ts 1383-1393, 1294).
   | EMustRecharge
   -- ^ @self.volatileStatus: 'mustrecharge'@ (Hyper Beam; slice 9d): the same, with the volatile @mustrecharge@.
+  -- slice 10 base
+  | EOwnSelfVolatile
+  -- ^ @self.volatileStatus@ naming the move's own volatile (Glaive Rush, Uproar): a self effect, @source.addVolatile(...)@ (battle-actions.ts 1383-1393, 1294).
+  | EOwnHitSide
+  -- ^ The move's own @onHitSide@ handler (a move on @foeSide@ or @allySide@): @singleEvent('HitSide', moveData, {}, target.side, source, move)@ in @runMoveEffects@
+  -- (battle-actions.ts 1332-1335), after the move's side, weather, terrain and pseudo-weather effects, where @onHitField@ is for a move on @all@.
   deriving (Eq, Show)
 
 -- | @move.damage@ (battle-actions.ts 1666-1670): the damage is fixed, and @getDamage@ returns it before the crit roll, the
@@ -256,6 +328,14 @@ data MoveRule = MoveRule
   -- slice 9i
   , mrPunch :: !Bool
   -- ^ @flags.punch@: Punching Glove's @onBasePower@ and @onModifyMove@ (data/items.ts). Iron Fist, the other reader, is not accepted.
+  -- slice 10 base
+  , mrFlags :: !Word32
+  -- ^ The 'MoveFlag's of the move, as a bit set.
+  , mrOhko :: !Ohko
+  -- ^ @move.ohko@. LATENT(10f): the hit steps do not read it; 'executable' refuses a move that has it.
+  , mrIgnoreAbility :: !Bool
+  -- ^ @move.ignoreAbility@ of the dex (Moongeist Beam, Sunsteel Strike, Photon Geyser): the move in use starts with it ('Engine.Dex.mvIgnoreAbility'), as an
+  -- ActiveMove copies it from the dex move. 'executable' refuses a move that has it until the phase that owns those moves has traces.
   }
   deriving (Eq, Show)
 
@@ -324,6 +404,10 @@ plainRule = MoveRule
   , mrSelfDestruct = NoSelfDestruct
   -- slice 9i
   , mrPunch = False
+  -- slice 10 base
+  , mrFlags = 0
+  , mrOhko = NoOhko
+  , mrIgnoreAbility = False
   }
 
 -- | The part of the vocabulary the engine can run in the current phase (phases 1 to 3: HP effects, stat stages
@@ -338,6 +422,9 @@ plainRule = MoveRule
 -- status move on @all@ with its own @onHitField@ alone (Court Change, Haze).
 executable :: MoveRule -> Bool
 executable r
+  -- slice 10 base. The rule vocabulary of the phases is translated before the engine runs it; a rule that uses it is not executable until the phase that owns those moves
+  -- has traces, and deletes its clause here: a move with `ohko` (10f), `ignoreAbility` (10k), a sleep status as its move's or a secondary's (10k), or no target in singles (10h).
+  | mrOhko r /= NoOhko || mrIgnoreAbility r || mrTarget r == TargetNone || usesSleep = False
   -- slice 9e: a status move on the user whose only effect is a slot condition (Wish, Healing Wish, Lunar Dance); Healing Wish and Lunar Dance also faint
   -- their user (@selfdestruct: 'ifHit'@). Nothing else may come with it: the cases below read no slot condition.
   | Just _ <- mrSlotCondition r =
@@ -386,6 +473,7 @@ executable r
               ([], [], TargetAll, Nothing, Nothing, Nothing, Just _) -> True
               _ -> False)
   where
+    usesSleep = EStatus Slp `elem` mrOnHit r || any (elem (EStatus Slp) . secTarget) (mrSecondaries r)
     boostOnly (EBoost _) = True
     boostOnly _ = False
     -- slice 9d: a damaging move's self effects are boosts, or the lock of Outrage or the recharge of Hyper Beam (alone)
@@ -404,6 +492,8 @@ executable r
       ESecondaryHit -> True
       ELockedMove -> False
       EMustRecharge -> False
+      EOwnHitSide -> False
+      EOwnSelfVolatile -> False
     -- the damage-formula fields only a damaging move can use
     damageStats m = mrOverrideOffensiveStat m /= Nothing || mrOverrideDefensiveStat m /= Nothing
       || mrOverrideOffensivePokemon m || mrIgnoreDefensive m || mrIgnoreEvasion m
@@ -437,6 +527,8 @@ ruleKeys =
   , "slotCondition"
   -- slice 9g
   , "willCrit", "hasCrashDamage", "mindBlownRecoil", "selfdestruct"
+  -- slice 10 base
+  , "ohko", "ignoreAbility"
   ]
 
 -- | Keys that are truthy on moves the engine accepts but cannot change the outcome, and why.
@@ -454,29 +546,15 @@ inertKeys =
 -- REVISIT each entry when the mechanic in its reason is added.
 inertFlags :: [(T.Text, T.Text)]
 inertFlags =
-  [ ("mirror", "read by Mirror Move, which is rejected")
-  , ("metronome", "read by Metronome, which is rejected")
+  [ ("mirror", "read by Mirror Move, a Past move")
   , ("punch", "read by Iron Fist and Punching Glove only")
-  , ("bite", "read by Strong Jaw only")
   , ("bullet", "read by Bulletproof only")
-  , ("pulse", "read by Mega Launcher only")
-  , ("wind", "read by Wind Rider and Wind Power only")
   , ("distance", "only matters for the target choice in triples")
   , ("allyanim", "animation hint")
-  , ("noassist", "read by Assist, which is rejected")
-  , ("failcopycat", "read by Copycat, which is rejected")
-  , ("failmefirst", "read by Me First, which is rejected")
-  , ("failinstruct", "read by Instruct, which is rejected")
-  , ("failmimic", "read by Mimic, which is rejected")
-  , ("nosketch", "read by Sketch, which is rejected")
-  , ("noparentalbond", "read by Parental Bond only")
-  , ("snatch", "read by Snatch, which is rejected")
-  , ("dance", "read by Dancer only")
-  , ("nonsky", "only blocks hitting a Pokemon held by Sky Drop, which is rejected")
-  , ("minimize", "only matters against a Pokemon that used Minimize, which is rejected")
-  , ("gravity", "only matters under Gravity, which is rejected")
-  -- slice 9d
-  , ("recharge", "read by Instruct (rejected) only")
+  , ("noassist", "read by Assist, a Past move")
+  , ("failmefirst", "read by Me First, a Past move")
+  , ("snatch", "read by Snatch, a Past move")
+  , ("nonsky", "only blocks hitting a Pokemon held by Sky Drop, a Past move")
   ]
 
 -- | The field of a move (@sideCondition@, @terrain@ or @pseudoWeather@) whose value is the move's own id: then the
@@ -487,7 +565,10 @@ inertFlags =
 conditionField :: T.Text -> KM.KeyMap Value -> Maybe T.Text
 conditionField moveId o = case [f | f <- ["sideCondition", "terrain", "pseudoWeather", "slotCondition" {- slice 9e: Wish's is 'Wish' -}], Just (String x) <- [KM.lookup (K.fromText f) o], T.toLower (T.filter isAlphaNum x) == moveId] of
   (f : _) -> Just f
-  [] -> Nothing
+  -- slice 10 base: a pseudo-weather that the move's own handler adds (Echoed Voice's @onTryMove@: `this.field.addPseudoWeather('echoedvoice')`, data/moves.ts 4409-4446) and
+  -- that has no key naming it: its @condition@ block is the field condition's all the same
+  [] | moveId `elem` ["echoedvoice"] -> Just "pseudoWeather"
+     | otherwise -> Nothing
 
 -- | Why a move with handlers, or an unknown key, is rejected is reported by the translation; this
 -- translates one move. The result is a rule only when every truthy key is accounted for.
@@ -512,17 +593,13 @@ moveRule condOf ownRejected (Object o) = do
       -- roost: `self.volatileStatus` is the move's own id, so the move's @condition@ block is that volatile's (found the way
       -- @dex.conditions.get@ finds a condition that data/conditions.ts does not define). 'Engine.Dex' checks the volatile is
       -- supported before it accepts the move.
-      ownVolatile = case KM.lookup "self" o of
-        Just (Object s) | Just (String v) <- KM.lookup "volatileStatus" s -> v == moveId && moveId == "roost"
-        -- chillyreception: its priorityChargeCallback adds the volatile named for the move, so the move's @condition@ block is
-        -- that volatile's ('Engine.Dex' checks it is supported)
-        -- slice 9d: phantomforce's @condition@ block is the volatile its @onTryMove@ adds (`attacker.addVolatile(effect.id)`, conditions.ts twoturnmove @onStart@)
-        -- slice 9f: counter and mirrorcoat: their `beforeTurnCallback` adds the volatile named for the move, so the move's @condition@ block is that volatile's
-        _ -> moveId == "chillyreception" || moveId == "phantomforce" || moveId `elem` ownVolatileMoves || moveId `elem` ["counter", "mirrorcoat"] -- slice 7a: the move's top-level volatileStatus is its own id
+      -- (slice 10 base: the move has a row of 'volatileRows' whose condition is its own id: its @condition@ block is that volatile's, found the way
+      -- @dex.conditions.get@ finds a condition that data/conditions.ts does not define)
+      ownVolatile = any (\r -> vrMove r == Just moveId && vrCond r == moveId) volatileRows
       hasCondField = conditionField moveId o /= Nothing || ownVolatile
   when (not (null conditionNames) && not hasCondField) $
     Left ("has handler code " <> showHandlers (Array (V.fromList (map String conditionNames))))
-  mapM_ (checkKey hasCondField) [(K.toText k, v) | (k, v) <- KM.toList o, truthy v, not (moveId `elem` ownVolatileMoves && K.toText k == "volatileStatus")]
+  mapM_ (checkKey hasCondField) [(K.toText k, v) | (k, v) <- KM.toList o, truthy v]
   flags <- case KM.lookup "flags" o of
     Just (Object fl) -> Right [K.toText k | (k, v) <- KM.toList fl, truthy v]
     _ -> Right []
@@ -550,6 +627,11 @@ moveRule condOf ownRejected (Object o) = do
       | t == "foeSide" -> Right TargetFoeSide
       | t == "allySide" -> Right TargetAllySide
       | t == "allyTeam" -> Right TargetAllyTeam -- slice 9c: Heal Bell
+      -- slice 10 base. `adjacentAlly` has no target in singles: `getRandomTarget` returns null (battle.ts 2519-2520), and `useMoveInner` fails the move (battle-actions.ts
+      -- 529-532). `adjacentAllyOrSelf` is the user (battle.ts 2511-2512: Acupressure), `adjacentFoe` the one foe (Doodle).
+      | t == "adjacentAlly" -> Right TargetNone
+      | t == "adjacentAllyOrSelf" -> Right TargetSelf
+      | t == "adjacentFoe" -> Right TargetFoe
       | t == "all" -> Right TargetAll
       | otherwise -> Left ("target " <> t)
     _ -> Left "no target"
@@ -567,7 +649,7 @@ moveRule condOf ownRejected (Object o) = do
     Just v -> (: []) . EStatus <$> statusOf v
   self <- case look "self" of
     Nothing -> Right []
-    Just (Object s) -> selfEffects "self" s
+    Just (Object s) -> selfEffects moveId "self" s
     Just v -> Left ("self " <> showV v)
   -- slice 9b: a secondary that has an @onHit@ of its own (the export lists @secondary.onHit@ and @secondaries.0.onHit@)
   secondaries <- secondariesOf moveId ("secondary.onHit" `elem` ownNames && "secondaries.0.onHit" `elem` ownNames) (look "secondary") (look "secondaries")
@@ -614,14 +696,12 @@ moveRule condOf ownRejected (Object o) = do
     Nothing -> Right False
     Just (Bool True) -> Right True
     Just v -> Left ("forceSwitch " <> showV v)
-  -- slice 7a: a top-level `volatileStatus` is translated only when it is the move's own id and one of the four (the volatile of
-  -- Protect, Spiky Shield, Baneful Bunker and Endure; 'Engine.Dex' checks its condition and the stall condition are supported).
-  -- Every other value (taunt, encore, substitute, ...) is a rejection.
+  -- A top-level `volatileStatus` is translated only through 'volatileRows' (slice 10 base: the one table, which holds what the hand lists of slices 7a to 9j held):
+  -- the move's own volatile (Protect, Spiky Shield, Baneful Bunker, Endure, ...), the binding moves' `partiallytrapped`, and `confusion` (Confuse Ray, Swagger,
+  -- Flatter, ...). 'Engine.Dex' checks the volatile's condition is supported before it accepts the move. Every other value is a rejection.
   ownVolatile7a <- case look "volatileStatus" of
     Nothing -> Right []
-    Just (String v) | v == moveId, v `elem` ownVolatileMoves -> Right [EOwnVolatile]
-    -- slice 9c: the binding moves add `partiallytrapped` ('Engine.Event.moveVolatile')
-    Just (String "partiallytrapped") | moveId `elem` ["infestation", "whirlpool", "firespin", "magmastorm"] -> Right [EOwnVolatile]
+    Just (String v) | Just r <- volatileRowFor moveId VolTop v, Just e <- vrEffect r -> Right [e]
     Just v -> Left ("volatileStatus " <> showV v)
   -- slice 9g
   selfDestruct <- case look "selfdestruct" of
@@ -629,6 +709,16 @@ moveRule condOf ownRejected (Object o) = do
     Just (String "always") -> Right SelfDestructAlways
     Just (String "ifHit") -> Right SelfDestructIfHit
     Just v -> Left ("selfdestruct " <> showV v)
+  -- slice 10 base. `ohko: true` (Fissure, Guillotine, Horn Drill) or the type that is immune to it (Sheer Cold: 'Ice'), and the dex's `ignoreAbility`
+  ohko <- case look "ohko" of
+    Nothing -> Right NoOhko
+    Just (Bool True) -> Right OhkoAny
+    Just (String t) -> Right (OhkoImmuneType t)
+    Just v -> Left ("ohko " <> showV v)
+  ignoreAbility <- case look "ignoreAbility" of
+    Nothing -> Right False
+    Just (Bool True) -> Right True
+    Just v -> Left ("ignoreAbility " <> showV v)
   willCrit <- case look "willCrit" of
     Nothing -> Right False
     Just (Bool True) -> Right True
@@ -637,7 +727,7 @@ moveRule condOf ownRejected (Object o) = do
     { mrDamaging = damaging
     , mrHits = hits
     , mrTarget = target
-    , mrOnHit = [EHeal a b | Just (a, b) <- [heal]] ++ boosts ++ status ++ ownVolatile7a ++ [EOwnHit | "onHit" `elem` ownNames] ++ [EOwnHitField | "onHitField" `elem` ownNames]
+    , mrOnHit = [EHeal a b | Just (a, b) <- [heal]] ++ boosts ++ status ++ ownVolatile7a ++ [EOwnHit | "onHit" `elem` ownNames] ++ [EOwnHitField | "onHitField" `elem` ownNames] ++ [EOwnHitSide | "onHitSide" `elem` ownNames]
     , mrSelf = self
     , mrSecondaries = secondaries
     , mrDrain = drain
@@ -696,6 +786,10 @@ moveRule condOf ownRejected (Object o) = do
     , mrSelfDestruct = selfDestruct
     -- slice 9i
     , mrPunch = "punch" `elem` flags
+    -- slice 10 base
+    , mrFlags = foldr (\f acc -> if moveFlagName f `elem` flags then acc .|. bit (fromEnum f) else acc) 0 [minBound .. maxBound]
+    , mrOhko = ohko
+    , mrIgnoreAbility = ignoreAbility
     }
   where
     -- a flag that is true or absent
@@ -724,13 +818,62 @@ moveRule condOf ownRejected (Object o) = do
       Just v -> Left (k <> " " <> showV v)
 moveRule _ _ _ = Left "move is not an object"
 
--- | The moves whose top-level @volatileStatus@ is their own id and is translated (slice 7a).
-ownVolatileMoves :: [T.Text]
-ownVolatileMoves = ["protect", "spikyshield", "banefulbunker", "endure", "encore", "taunt" {- slice 7c -}, "substitute" {- slice 7b -}, "attract" {- slice 9b -}
-  -- slice 9c: their volatiles' bodies are the moves' @condition@ blocks; Salt Cure adds its as a secondary, Throat Chop in its secondary onHit
-  -- slice 9h: fling's @condition@ block is the fling volatile; the move has no @volatileStatus@ key
-  , "fling"
-  , "leechseed", "destinybond", "magnetrise", "smackdown", "focusenergy", "stockpile", "curse", "saltcure", "throatchop"]
+-- | The site of a volatile in a move's data (slice 10 base).
+data VolSite
+  = VolTop -- ^ the move's @volatileStatus@
+  | VolSelf -- ^ the move's @self.volatileStatus@
+  | VolSecondary -- ^ a @secondary@'s @volatileStatus@
+  | VolHandler -- ^ added by a handler of the move itself (the move's @condition@ block is the volatile's); the row only says so
+  deriving (Eq, Show)
+
+-- | One row of 'volatileRows': a volatile a move's keys add.
+data VolRow = VolRow
+  { vrMove :: !(Maybe T.Text)
+  -- ^ The move's id, or 'Nothing' for a row that any move may use (@confusion@, @flinch@, @lockedmove@, @mustrecharge@).
+  , vrSite :: !VolSite
+  , vrStatus :: !T.Text
+  -- ^ The exported @volatileStatus@ value ("" for a handler's).
+  , vrEffect :: !(Maybe Effect)
+  -- ^ What the key translates to ('Nothing' for a handler's: the move's body adds it).
+  , vrCond :: !T.Text
+  -- ^ The key of the condition the move adds, whose support the move needs ('Engine.Dex'); the move's own @condition@ block when it is the move's id.
+  }
+  deriving (Eq, Show)
+
+-- | slice 10 base. The one table of the volatiles that a move's keys add, replacing the hand lists of Rule.hs and Dex.hs (@ownVolatileMoves@, the binding moves, the
+-- @roost@, @lockedmove@ and @mustrecharge@ self keys, the secondaries' @flinch@, @confusion@, @saltcure@, @healblock@ and @sparklingaria@, and the handler-added
+-- volatiles of Chilly Reception, Phantom Force, Counter and Mirror Coat). 'moveRule' translates a key only through a row, 'Engine.Dex' needs the row's condition to be
+-- supported, and 'Engine.Event.moveVolatile' reads the condition. A phase that makes a move add a volatile adds its row; a move that has a volatile key with no row is rejected.
+-- A row whose condition is pending ('Engine.Event.pendingCondIds') cannot make its move accepted before its phase writes the bodies.
+-- LATENT(10g): the binding moves with a supported condition (Sand Tomb, Thunder Cage, Wrap, Bind) are not rows: a row would accept them before a trace has them.
+volatileRows :: [VolRow]
+volatileRows = concat
+  [ [own m | m <- ["protect", "spikyshield", "banefulbunker", "endure", "encore", "taunt", "substitute", "attract", "leechseed", "destinybond", "magnetrise", "smackdown"
+                  , "focusenergy", "stockpile", "curse"]]
+  , [VolRow (Just m) VolTop "partiallytrapped" (Just EOwnVolatile) "partiallytrapped" | m <- ["infestation", "whirlpool", "firespin", "magmastorm"]]
+  , [VolRow (Just "roost") VolSelf "roost" (Just ERoost) "roost"]
+  , [VolRow Nothing VolSelf "lockedmove" (Just ELockedMove) "lockedmove", VolRow Nothing VolSelf "mustrecharge" (Just EMustRecharge) "mustrecharge"]
+  , [VolRow Nothing VolSecondary "flinch" (Just EFlinch) "flinch", VolRow Nothing VolSecondary "confusion" (Just EConfuse) "confusion"]
+  , [VolRow Nothing VolTop "confusion" (Just EConfuse) "confusion"]
+  , [VolRow (Just "saltcure") VolSecondary "saltcure" (Just EOwnVolatile) "saltcure", VolRow (Just "psychicnoise") VolSecondary "healblock" (Just EOwnVolatile) "healblock"
+    , VolRow (Just "sparklingaria") VolSecondary "sparklingaria" (Just EOwnVolatile) "sparklingaria"]
+  , [handler m | m <- ["chillyreception", "phantomforce", "counter", "mirrorcoat", "fling", "throatchop"]]
+  -- slice 10 base: the volatiles of the lanes' moves, pending their phases
+  , [own m | m <- ["aquaring", "burningbulwark", "charge", "defensecurl", "disable", "followme", "gastroacid", "imprison", "ingrain", "minimize", "noretreat", "powertrick"
+                  , "ragepowder", "silktrap", "tarshot", "torment", "yawn"]]
+  , [VolRow (Just m) VolSelf m (Just EOwnSelfVolatile) m | m <- ["glaiverush", "uproar"]]
+  , [VolRow (Just "syrupbomb") VolSecondary "syrupbomb" (Just EOwnVolatile) "syrupbomb"]
+  , [handler m | m <- ["beakblast", "bounce", "dig", "dive", "fly", "shadowforce", "focuspunch", "furycutter", "lockon", "perishsong", "rollout"]]
+  ]
+  where
+    own m = VolRow (Just m) VolTop m (Just EOwnVolatile) m
+    handler m = VolRow (Just m) VolHandler "" Nothing m
+
+-- | The row for a move's key at a site: the move's own, else a generic one.
+volatileRowFor :: T.Text -> VolSite -> T.Text -> Maybe VolRow
+volatileRowFor moveId site status = case [r | r <- volatileRows, vrSite r == site, vrStatus r == status, vrMove r == Just moveId] ++ [r | r <- volatileRows, vrSite r == site, vrStatus r == status, vrMove r == Nothing] of
+  (r : _) -> Just r
+  [] -> Nothing
 
 -- | A key of the move is accounted for. @condition@ is the block of the field condition that the move's
 -- @sideCondition@, @weather@, @terrain@ or @pseudoWeather@ names; it is translated into the condition table.
@@ -762,6 +905,7 @@ checkFlag f
   | f == "futuremove" = Right () -- translated: 'mrFutureMove' (slice 9e)
   | f == "cantusetwice" = Right () -- translated: 'mrCantUseTwice' (slice 9g)
   | f == "punch" = Right () -- translated: 'mrPunch' (slice 9i), ahead of the 'inertFlags' entry of the same name
+  | f `elem` map moveFlagName [minBound .. maxBound] = Right () -- translated: 'mrFlags' (slice 10 base)
   | Just _ <- lookup f inertFlags = Right ()
   | otherwise = Left ("not modelled: flag " <> f)
 
@@ -808,23 +952,23 @@ statusOf (String s) = case s of
   "psn" -> Right Psn
   "tox" -> Right Tox
   "frz" -> Right Frz
+  -- slice 10 base: a sleep move's status (Spore, Sing, Hypnosis, ...) and a secondary's (Relic Song). 'executable' refuses a rule with it: the engine's sleep path
+  -- (Rest's 'Engine.Dispatch.setStatusFx') has no move that inflicts it yet, and the Sleep Clause is off in gen9ou (`!Sleep Clause Mod`).
+  "slp" -> Right Slp
   _ -> Left ("status " <> s)
 statusOf v = Left ("status " <> showV v)
 
 -- | @move.self@ / @secondary.self@: only stat boosts are translated.
-selfEffects :: T.Text -> KM.KeyMap Value -> Either Reason [Effect]
-selfEffects what s = do
+selfEffects :: T.Text -> T.Text -> KM.KeyMap Value -> Either Reason [Effect]
+selfEffects moveId what s = do
   mapM_ (\(k, _) -> if k == "boosts" || (k == "volatileStatus" && what == "self") then Right () else Left ("not modelled: " <> what <> "." <> k))
     [(K.toText k, v) | (k, v) <- KM.toList s, truthy v]
   boosts <- case KM.lookup "boosts" s of
     Just v | truthy v -> (: []) . EBoost <$> boostTable v
     _ -> Right []
-  -- `self.volatileStatus: 'roost'` is the only volatile translated; its condition is checked by 'Engine.Dex'
+  -- `self.volatileStatus` is translated through 'volatileRows' ('Engine.Dex' checks its condition is supported): Roost's, Outrage's lock, Hyper Beam's recharge
   volatile <- case KM.lookup "volatileStatus" s of
-    Just (String "roost") -> Right [ERoost]
-    -- slice 9d: Outrage's lock and Hyper Beam's recharge (their conditions are checked by 'Engine.Dex')
-    Just (String "lockedmove") | what == "self" -> Right [ELockedMove]
-    Just (String "mustrecharge") | what == "self" -> Right [EMustRecharge]
+    Just (String v) | what == "self", Just r <- volatileRowFor moveId VolSelf v, Just e <- vrEffect r -> Right [e]
     Just v | truthy v -> Left ("self.volatileStatus " <> showV v)
     _ -> Right []
   pure (boosts ++ volatile)
@@ -861,19 +1005,14 @@ secondariesOf moveId ownHit single many = do
         Left "secondary with its own onHit and another effect"
       let onTarget = [ESecondaryHit | ownHit] ++ concat (concat [maybe [] (: []) boosts, maybe [] (: []) status, maybe [] (: []) flinched])
       onSelf <- case truthyLookup "self" s of
-        Just (Object x) -> selfEffects "secondary.self" x
+        Just (Object x) -> selfEffects moveId "secondary.self" x
         Just v -> Left ("secondary.self " <> showV v)
         Nothing -> Right []
       when (null onTarget && null onSelf) (Left "secondary without effect")
       pure (Secondary chance onTarget onSelf)
     one v = Left ("secondary " <> showV v)
-    flinch (String "flinch") = Right [EFlinch]
-    flinch (String "confusion") = Right [EConfuse] -- slice 9b
-    -- slice 9c: the move's own volatile as a secondary: Salt Cure's `saltcure`, Psychic Noise's `healblock` (an alias, 'Engine.Event.moveVolatile')
-    flinch (String "saltcure") | moveId == "saltcure" = Right [EOwnVolatile]
-    flinch (String "healblock") | moveId == "psychicnoise" = Right [EOwnVolatile]
-    -- slice 9g: Sparkling Aria's @volatileStatus: 'sparklingaria'@ is the move's own id (its condition is the bare one 'Engine.Dex' makes)
-    flinch (String "sparklingaria") = Right [EOwnVolatile]
+    -- a secondary's volatile, through 'volatileRows' (flinch, confusion, the move's own: Salt Cure's, Sparkling Aria's, Syrup Bomb's; Psychic Noise's `healblock`)
+    flinch (String v) | Just r <- volatileRowFor moveId VolSecondary v, Just e <- vrEffect r = Right [e]
     flinch v = Left ("secondary volatileStatus " <> showV v)
     truthyLookup k s = case KM.lookup (K.fromText k) s of
       Just v | truthy v -> Just v

@@ -37,6 +37,7 @@ module Engine.Dispatch
   , removeVolatile
   , moveTryMove -- slice 9d
   , moveFieldHit
+  , moveSideHit -- slice 10 base
   , basePowerCallback
   , damageCallback
   , movePriorityEvent
@@ -121,18 +122,18 @@ import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.List (foldl', sortBy)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
 import qualified Data.Vector as V
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
 import Engine.Chance
-import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeNamed, hitTypeMod, ignoringAbility, ignoringItem, ignoringItemFling, isGrounded, isImmuneNeg, isSemiInvulnerable, monTypes, suppressingAbility, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod)
+import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeNamed, hitTypeMod, ignoringAbility, ignoringItem, ignoringItemFling, isGrounded, isImmuneNeg, isSemiInvulnerable, monTypes, suppressingAbility, suppressingSecondaries, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod)
 import Engine.Dex
 import Engine.Event
 import Engine.Format (Format (fmtTrunc), TruncRule (..))
 import Engine.Modifier (baseMod, chainModify, modify)
-import Engine.Rule (BoostStat (..), Effect (..), Hits (..), MoveRule (..), RuleTarget (..), Secondary (..), StatusId (..))
+import Engine.Rule (BoostStat (..), Effect (..), Hits (..), MoveRule (..), RuleTarget (..), Secondary (..), StatusId (..), VolRow (..), VolSite (..), moveDeleteFlag, volatileRowFor)
 import Engine.State
 import Engine.Format (trunc, truncBits)
 import Engine.Stats (actionSpeed, boostedStat, parSpe)
@@ -417,7 +418,8 @@ eatItem dx a force msource msourceEffect = do
       ix = monItem m
       itemKey = EffectKey EffItem ix
       relay = RText (itemId dx ix)
-  if ix == noItem || monHp m <= 0 || not (monActive m)
+  -- pokemon.ts 1792: `(!this.hp && this.item !== 'jabocaberry' && this.item !== 'rowapberry') || !this.isActive` (slice 10 base: the two berries that eat at 0 HP)
+  if ix == noItem || (monHp m <= 0 && itemId dx ix `notElem` ["jabocaberry", "rowapberry"]) || not (monActive m)
     then pure False
     else case msourceEffect of
       Just (EffectKey EffItem i) | i /= ix, msource == Just a -> pure False
@@ -443,6 +445,14 @@ eatItem dx a force msource msourceEffect = do
             modify' (modifyMon a (modTurn (\t -> (promote t) {mtUsedItemThisTurn = True, mtLastItem = ix, mtAteBerry = True}) . \x -> x {monItem = noItem, monItemState = noEffectState}))
             void (runEvent dx EvAfterUseItem a Nothing Nothing relay)
             pure True
+
+-- | @item.onEat@ is truthy (data/items.ts): the berry has an @onEat@ function, or the constant true; the Eat-less berries (Belue, Blukberry, ... : `onEat: false`) have
+-- none. The handler is read from the item's table ('Engine.Dex.effectFor' gives a constant its 'BConst' body), so an item the engine does not run has none.
+itemHasOnEat :: Dex -> Int -> Bool
+itemHasOnEat dx ix = case effectOf dx (EffectKey EffItem ix) >>= \cn -> condSpec cn POwn EvEat >>= hsBody of
+  Just (BConst r) -> relayTruthy r
+  Just _ -> True
+  Nothing -> False
 
 -- | @pokemon.useItem(source, sourceEffect)@ (pokemon.ts 1833-1871) as far as the supported items reach. A fainted or
 -- inactive Pokemon, or one with no item, cannot; nor one an item tells to eat a different item than it holds.
@@ -2839,7 +2849,7 @@ runNative dx n c relay = do
     -- It zeroes the stages that stat and accuracy reads see; the boost events (ChangeBoost, TryBoost, AfterEachBoost: Intimidate,
     -- Defiant, Contrary) see the real ones (slice 8g's set checks it against each). Breakable, so Mold Breaker skips it.
     NUnawareModifyBoost -> case (relay, bActiveMove b0) of
-      (RBoosts table, Just (MoveInUse active _ _))
+      (RBoosts table, Just (MoveInUse active _ _ _))
         | pokemon /= holder ->
             let activeTarget = activeActor (other (playerOf active)) b0
                 zeroed =
@@ -2934,10 +2944,10 @@ runNative dx n c relay = do
       _ -> keep
     -- berserk.onDamage(damage, target, source, effect) (data/abilities.ts 140-148): `checkedBerserk = !(effect.effectType === "Move" &&
     -- !effect.multihit && !this.suppressingSecondaries())`, stored in the ability state's esA (1, 0; -1 before the first). It runs for every
-    -- damage the holder takes. LATENT: suppressingSecondaries is Sheer Force's, which is not supported.
+    -- damage the holder takes. (Slice 10 base: 'suppressingSecondaries' is read; nothing sets Sheer Force's mark yet.)
     NBerserkDamage -> do
       let singleMove = case (cEffect c, cMove c) of
-            (Just (EffectKey EffMove _), Just mv) -> mrHits (mvRule mv) == OneHit
+            (Just (EffectKey EffMove _), Just mv) -> mrHits (mvRule mv) == OneHit && not (suppressingSecondaries dx b0)
             _ -> False
       setState c (\st -> st {esA = if singleMove then 0 else 1})
       keep
@@ -4130,13 +4140,14 @@ moveOwnHit dx user target mv
   -- disable, healblock the target holds removes all six (pokemon.removeVolatile; Torment and Disable are not supported volatiles), and Attract's removal logs. No item
   -- is used up: the target need hold nothing. It returns nothing.
   | mvFlungItem mv >= 0, maybe False (maybe False flEffect . cnFling) (effectOf dx (EffectKey EffItem (mvFlungItem mv))) = do
-      modify' (modifyMon target mentalHerbCure)
+      flingEffect dx (mvFlungItem mv) target
       pure (HitOk, mv)
   | mvFlungItem mv >= 0 = do
       let ix = mvFlungItem mv
       ate <- relayTruthy <$> eatEvent dx (EffectKey EffItem ix) user target (Just user) mv
       when ate (void (runEventEff dx moveCause EvEatItem target (Just user) (Just mv) (RText (itemId dx ix))))
-      modify' (modifyMon target (modTurn (\tn -> tn {mtAteBerry = True})))
+      -- (slice 10 base: `if (item.onEat) foe.ateBerry = true`)
+      when (itemHasOnEat dx ix) (modify' (modifyMon target (modTurn (\tn -> tn {mtAteBerry = True}))))
       pure (HitOk, mv)
   | otherwise = moveOwnHitOwn dx user target mv
 
@@ -4353,9 +4364,11 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
           taken <- takeItem dx target (Just user)
           case taken of
             Took _ -> do
-              void (eatEvent dx (EffectKey EffItem ix) target user (Just user) mv)
-              void (runEventEff dx moveCause EvEatItem user (Just user) (Just mv) (RText (itemId dx ix)))
-              modify' (modifyMon user (modTurn (\tn -> tn {mtAteBerry = True})))
+              -- `if (this.singleEvent('Eat', ...)) runEvent('EatItem', ...)`, then `if (item.onEat) source.ateBerry = true` (slice 10 base: a berry whose @onEat@ is
+              -- the constant false, the Eat-less EV berries, is neither eaten for that event nor counted)
+              ate <- relayTruthy <$> eatEvent dx (EffectKey EffItem ix) target user (Just user) mv
+              when ate (void (runEventEff dx moveCause EvEatItem user (Just user) (Just mv) (RText (itemId dx ix))))
+              when (itemHasOnEat dx ix) (modify' (modifyMon user (modTurn (\tn -> tn {mtAteBerry = True}))))
             _ -> pure ()
         pure HitOk
       -- recycle.onHit(pokemon, source, move) (data/moves.ts 14831-14842): `if (pokemon.item || !pokemon.lastItem) return false`; then `pokemon.lastItem
@@ -4411,7 +4424,7 @@ resistBerryType n = lookup n
 -- | What Fling does with an item (@item.fling@, data/items.ts and sim/dex-items.ts 146-150), read from the export ('cnFling'): a berry is eaten by the target, an
 -- item with an @effect@ (Mental Herb) runs it as the move's @onHit@, an item with a @status@ adds it as a secondary of the move, any other only has its power.
 -- An item with no @fling@ cannot be flung. (slice 9j: the table that stood here was copied by hand; a property checks the export against it.)
-data FlingKind = FlingBerry | FlingPlain | FlingStatus !StatusId | FlingEffect
+data FlingKind = FlingBerry | FlingPlain | FlingStatus !StatusId | FlingVolatile !T.Text | FlingEffect
   deriving (Eq, Show)
 
 -- | The kind and the base power of an item's Fling, or 'Nothing' for an item that cannot be flung (`if (!item.fling) return false`). The volatile a @fling@ may add
@@ -4424,6 +4437,9 @@ flingOf dx ix = do
         | cnIsBerry cn = FlingBerry
         | flEffect fd = FlingEffect
         | Just st <- flStatus fd, Just sid <- lookup st [("brn", Brn), ("par", Par), ("psn", Psn), ("tox", Tox), ("frz", Frz), ("slp", Slp)] = FlingStatus sid
+        -- slice 10 base: `else if (item.fling.volatileStatus) move.secondaries.push({ volatileStatus: item.fling.volatileStatus })` (data/moves.ts 5772-5773):
+        -- King's Rock and Razor Fang's `flinch`
+        | Just v <- flVolatile fd = FlingVolatile v
         | otherwise = FlingPlain
   pure (kind, flPower fd)
 
@@ -4440,18 +4456,29 @@ flingPrepare dx user mv = do
   b <- get
   let ix = monItem (monOf b user)
   okTake <- if ix == noItem then pure True else itemTakeEvent dx user user user ix (Just mv)
-  case [(k, bp) | okTake, ix /= noItem, Just (k, bp) <- [flingOf dx ix]] of
+  -- `if (source.ignoringItem(true)) return false` (data/moves.ts 5739), first of all (slice 10 base: Klutz, Embargo and Magic Room are readable now)
+  let ignoring = ignoringItemFling dx b (monOf b user)
+  case [(k, bp) | not ignoring, okTake, ix /= noItem, Just (k, bp) <- [flingOf dx ix]] of
     ((kind, bp) : _) -> do
       void (addVolatile dx user CFling)
       let rule = mvRule mv
           rule' = case kind of
             FlingBerry -> rule {mrOnHit = [EOwnHit]}
             FlingStatus st -> rule {mrSecondaries = mrSecondaries rule ++ [Secondary 100 [EStatus st] []]}
+            -- slice 10 base: a secondary with the item's volatile and no chance (it still draws random(100) and always applies), through the table of volatiles a key adds
+            FlingVolatile v -> rule {mrSecondaries = mrSecondaries rule ++ [Secondary 100 (maybe [] (maybeToList . vrEffect) (volatileRowFor "fling" VolSecondary v)) []]}
             -- slice 9j. `else if (item.fling.effect) move.onHit = item.fling.effect` (data/moves.ts 5767-5768): Mental Herb's, the one effect an accepted item has
             FlingEffect -> rule {mrOnHit = [EOwnHit]}
             FlingPlain -> rule
       pure (Just mv {mvPower = bp, mvRule = rule', mvFlungItem = if kind `elem` [FlingBerry, FlingEffect] then ix else -1})
     [] -> pure Nothing
+
+-- | slice 10 base. @item.fling.effect@ (data/moves.ts 5767-5768: `move.onHit = item.fling.effect`) of a flung item, called with the target: dispatched by the item. Mental
+-- Herb's cures (items.ts 3910-3926). LATENT(10c): White Herb's (`onUpdate`'s reset of lowered stats, items.ts 6007-6020) has no accepted item yet.
+flingEffect :: Monad m => Dex -> Int -> Actor -> Eng m ()
+flingEffect dx ix target = case itemId dx ix of
+  "mentalherb" -> modify' (modifyMon target mentalHerbCure)
+  _ -> pure ()
 
 -- | The volatiles Mental Herb cures, for 'NMentalHerbUpdate' and a flung Mental Herb (items.ts 3910-3926: attract, taunt, encore, torment, disable, healblock; the
 -- two that are not supported volatiles are left out).
@@ -4722,7 +4749,7 @@ moveAfterSubDamage dx user target mv dmg = do
 -- | @singleEvent('AfterHit', moveData, {}, target, pokemon, move)@ (battle-actions.ts 1186) for one damaged target: the move's own
 -- @onAfterHit@, run after @DamagingHit@ and only while the user has HP (1184; the caller checks). Its event has the hit target as
 -- its target and the user as its source, so a side condition added without a source takes the target as its source (side.ts 418).
--- @hasSheerForce@ is never set (Sheer Force is not supported).
+-- @hasSheerForce@ (slice 10 base): Ceaseless Edge, Stone Axe, Rapid Spin and Mortal Spin do nothing for a move whose secondaries Sheer Force removed.
 -- LATENT: G-Max Steelsurge (a fifth hazard) is not modelled. (Slice 9c: Rapid Spin and Mortal Spin remove Leech Seed and partial trapping from the user.)
 moveAfterHit :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
 moveAfterHit dx user target mv = case moveSpec mv POwn EvAfterHit >>= hsBody of
@@ -4732,15 +4759,17 @@ moveAfterHit dx user target mv = case moveSpec mv POwn EvAfterHit >>= hsBody of
     -- (slice 9c: Leech Seed and partial trapping exist now: `if (pokemon.removeVolatile('leechseed'))` first, then the hazards, then
     -- `if (pokemon.volatiles['partiallytrapped']) pokemon.removeVolatile('partiallytrapped')`; the same behind `pokemon.hp` for @onAfterSubDamage@, which
     -- 'moveAfterSubDamage' checks once: the removals change no HP)
-    NHazardSweepAfterHit -> do
+    -- (slice 10 base: `if (!move.hasSheerForce)` guards all three of them, data/moves.ts 12333, 14708)
+    NHazardSweepAfterHit -> unless (mvHasSheerForce mv) $ do
       void (removeVolatileEnd dx user CLeechSeed)
       forM_ hazards (void . removeNamedSide dx (playerOf user))
       void (removeVolatileEnd dx user CPartiallyTrapped)
     -- icespinner: `this.field.clearTerrain()`
     NIceSpinnerAfterHit -> clearTerrain dx
     -- ceaselessedge, stoneaxe: `for (const side of source.side.foeSidesWithConditions()) side.addSideCondition(...)`
-    NCeaselessEdgeAfterHit -> foeHazard "spikes"
-    NStoneAxeAfterHit -> foeHazard "stealthrock"
+    -- (slice 10 base: `if (!move.hasSheerForce)`, data/moves.ts 2233-2240, 18086-18093)
+    NCeaselessEdgeAfterHit -> unless (mvHasSheerForce mv) (foeHazard "spikes")
+    NStoneAxeAfterHit -> unless (mvHasSheerForce mv) (foeHazard "stealthrock")
     -- knockoff.onAfterHit(target, source): `const item = target.takeItem()` (no source: the target is its own source)
     NKnockOffAfterHit -> void (takeItem dx target Nothing)
     -- thief.onAfterHit(target, source, move): a user holding an item (or a gem volatile: LATENT, gems are unsupported) returns;
@@ -4792,6 +4821,11 @@ moveFieldHit dx user mv = case moveSpec mv POwn EvHitField >>= hsBody of
                    . modifySide (other up) (\s -> s {sConds = SV.filter (not . swapped) theirs SV.++ out}))
         pure HitOk
   _ -> pure HitOk
+
+-- | slice 10 base. @singleEvent('HitSide', moveData, {}, target.side, source, move)@ (battle-actions.ts 1333) of a move on a side, in @runMoveEffects@ after the move's own side,
+-- weather, terrain and pseudo-weather effects. Its result is the move's: a handler that fails (Magnetic Flux with no Plus or Minus user) fails the move. No move has a body yet.
+moveSideHit :: MonadChance m => Dex -> Actor -> MoveData -> Eng m HitResult
+moveSideHit _ _ _ = pure HitOk -- LATENT(10g): the bodies (Quick Guard, Wide Guard, Crafty Shield, Mat Block, Magnetic Flux) run here
 
 -- | The conditions Court Change swaps (data/moves.ts 3045-3047).
 courtChangeConditions :: [T.Text]
@@ -4933,6 +4967,17 @@ applyMoveEdits es mv0 = foldl' edit mv0 es
       -- slice 9i: `delete move.flags['contact']` (Punching Glove)
       MENoContact -> m {mvRule = (mvRule m) {mrContact = False}}
       MENoMultiAccuracy -> m {mvRule = (mvRule m) {mrMultiAccuracy = False}} -- slice 9j
+      -- slice 10 base
+      MEAddSecondary sec -> m {mvRule = (mvRule m) {mrSecondaries = mrSecondaries (mvRule m) ++ [sec]}}
+      MEMultiplySecondaryChance n -> m {mvRule = (mvRule m) {mrSecondaries = [sec {secChance = secChance sec * n} | sec <- mrSecondaries (mvRule m)]}}
+      MEFixHits n -> m {mvRule = (mvRule m) {mrHits = FixedHits n}}
+      MEDeleteFlag f -> m {mvRule = moveDeleteFlag f (mvRule m)}
+      MENoProtect -> m {mvRule = (mvRule m) {mrProtect = False}}
+      -- `if (move.ignoreImmunity !== true) move.ignoreImmunity[type] = true`: a move that already ignores every immunity keeps it
+      MEIgnoreImmunityType t -> if mrIgnoreImmunity (mvRule m) then m else m {mvIgnoreImmunityTypes = t : mvIgnoreImmunityTypes m}
+      METypeChangerBoosted ab -> m {mvTypeChangerBoosted = ab}
+      -- `delete move.secondaries; delete move.self` (and `selfBoost` for Clangorous Soulblaze: the engine has no such move), then `hasSheerForce = true`
+      MESheerForce -> m {mvRule = (mvRule m) {mrSecondaries = [], mrSelf = []}, mvHasSheerForce = True}
 
 -- | The effect of a boost caused by the move in use ('boostMon').
 moveCause :: Maybe EffectKey
@@ -4979,7 +5024,8 @@ moveAfterMove _ user target mv = case moveSpec mv POwn EvAfterMove >>= hsBody of
     b <- get
     let ariaI = fromEnum CSparklingAria
         held a = isJust (effectState (monOf b a) (EffectKey EffVolatile ariaI))
-    if monFainted (monOf b user)
+    -- (slice 10 base: `if (source.fainted || !move.hitTargets || move.hasSheerForce)` clears them, data/moves.ts 17375)
+    if monFainted (monOf b user) || mvHasSheerForce mv
       then forM_ (getAllActive False b) (\a -> modify' (modifyMon a (removeVolatile ariaI)))
       else when (monActive (monOf b target) && monHp (monOf b target) > 0 && held target) $ do
         modify' (modifyMon target (removeVolatile ariaI))
