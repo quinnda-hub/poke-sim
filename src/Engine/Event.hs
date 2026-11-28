@@ -258,6 +258,10 @@ data EventId
   | EvChargeMove
   -- ^ @runEvent('ChargeMove', attacker, defender, move)@ in a charge move's @onTryMove@ (data/moves.ts 11760 and the like): Power Herb's
   -- @onChargeMove@ returns @false@ (it skips the charge turn).
+  -- slice 9e
+  | EvSwap
+  -- ^ @singleEvent('Swap', this.effect, this.effectState, target)@ from the @onSwitchIn@ of Healing Wish and Lunar Dance (data/moves.ts 8365, 10581):
+  -- the slot condition's own @onSwap@. (@runEvent('Swap')@ of @swapPosition@, battle.ts 1620-1621, is for doubles: no Ally Switch in singles.)
   deriving (Eq, Show, Enum, Bounded)
 
 -- | How @runEvent@ orders the handlers of an event (battle.ts 797-803).
@@ -395,6 +399,8 @@ eventName e = case e of
   EvInvulnerability -> "Invulnerability"
   EvChargeMove -> "ChargeMove"
   EvMoveAborted -> "MoveAborted"
+  -- slice 9e
+  EvSwap -> "Swap"
 
 -- | Which Pokemon a handler reacts to: the holder (@onX@), its allies (@onAllyX@), its foes (@onFoeX@), the
 -- source of the event (@onSourceX@) or anyone (@onAnyX@).
@@ -571,6 +577,10 @@ data EffectKind
   | -- | The effect of a drain heal (@effect: 'drain'@, battle.ts 2283): Showdown's @Condition@ with @effectType: 'Drain'@ (dex-conditions.ts 703).
     -- No state holds it; the key's id is unused. Slice 9 base.
     EffDrain
+  | -- | A slot condition (@side.slotConditions[0]@): Wish, Healing Wish, Lunar Dance, @futuremove@. Its id is an index into the @Dex@ field-condition
+    -- table; its state is in 'Engine.State.sSlotConds'. Its callbacks are the plain @on<Event>@ ones ('POwn'), collected through the Pokemon in the
+    -- slot (battle.ts 1152-1168). Slice 9e.
+    EffSlotCond
   deriving (Eq, Show)
 
 -- | The prefix of the callbacks an effect of this kind keeps for itself, as @singleEvent@ reads them: a side
@@ -643,6 +653,9 @@ data Relay = RNone | RBool !Bool | RInt !Int | RText !T.Text | RBoosts ![(BoostS
   | RNull
   -- ^ slice 9d: a handler's @return null@ where it differs from @return false@: 'BeforeMove' (mustrecharge) and 'EvTryMove' (the charge turn).
   -- Falsy, like @false@; the callers that write @moveThisTurnResult@ tell the two apart (battle-actions.ts 319, 434-438).
+  | RFutureMoveDue
+  -- ^ slice 9e, ESCAPE HATCH: futuremove. The @onResidual@ of a future move says its turn has come (`removeSlotCondition(..., 'futuremove')`): the removal runs its
+  -- @onEnd@, which calls @trySpreadMoveHit@, so 'Engine.Dispatch.fieldEvent' does it, with the hit that 'Engine.Turn' gives it (the dispatcher sits below the move pipeline).
   | RBounce
   -- ^ slice 8f, ESCAPE HATCH: magicbounce. A @TryHit@ or @TryHitSide@ result that is falsy (Showdown's @null@) because Magic Bounce asked for
   -- the move to be used again on its user: the caller ('Engine.Turn') runs that nested @useMove@, which the dispatcher cannot (it sits below
@@ -1266,6 +1279,34 @@ data NativeId
   -- ^ solarbeam, solarblade @onBasePower@ (17253-17259): halved in rain, sand, hail and snow.
   | NPowerHerbChargeMove
   -- ^ powerherb @onChargeMove@ (data/items.ts 4800-4806): the item is used and the charge turn skipped.
+  -- slice 9e
+  | NSlotRestart
+  -- ^ wish and futuremove @onRestart@: log a hint and return false, so a second use on a slot that already has the condition fails.
+  | NWishStart
+  -- ^ wish @condition.onStart(pokemon, source)@ (data/moves.ts 20933): @hp = source.maxhp / 2@ (the state's 'esA', the amount @heal@ truncates) and
+  -- @startingTurn = getOverflowedTurnCount()@ ('esB').
+  | NWishResidual
+  -- ^ wish @condition.onResidual@ (order 4): once the turn count has passed @startingTurn@, remove the condition (its @onEnd@ heals).
+  | NWishEnd
+  -- ^ wish @condition.onEnd@: the Pokemon in the slot, if it has not fainted, is healed by @hp@ through @battle.heal@.
+  | NHealingWishTryHit
+  -- ^ healingwish and lunardance @onTryHit(source)@ (data/moves.ts 8362, 10578): fails (NOT_FAIL, `-fail`) when the user's side cannot switch.
+  | NHealingWishSwitchIn
+  -- ^ healingwish and lunardance @condition.onSwitchIn(target)@: @singleEvent('Swap', ...)@ on the condition.
+  | NHealingWishSwap
+  -- ^ healingwish @condition.onSwap(target)@: a Pokemon with HP missing or a status is fully healed and cured, and the condition ends.
+  | NLunarDanceSwap
+  -- ^ lunardance @condition.onSwap(target)@: as Healing Wish's, and a Pokemon with any move short of PP counts and gets all its PP back.
+  | NFutureSightTry
+  -- ^ futuresight @onTry(source, target)@ (data/moves.ts 6405): adds the @futuremove@ slot condition to the target's slot and stores the user; a
+  -- success is NOT_FAIL (the move ends there, a success), a slot that already has one fails. Run where 'Engine.Turn.useMoveWith' runs the move's Try.
+  | NFutureMoveStart
+  -- ^ futuremove @onStart(target)@ (data/conditions.ts 381): @endingTurn = (turn - 1) + 2@ ('esA').
+  | NFutureMoveResidual
+  -- ^ futuremove @onResidual@ (order 3): once @getOverflowedTurnCount() >= endingTurn@ the turn has come: 'RFutureMoveDue' (ESCAPE HATCH: futuremove).
+  | NFutureMoveEnd
+  -- ^ futuremove @onEnd@: no body of its own. ESCAPE HATCH: futuremove. The delayed hit runs in 'Engine.Dispatch.removeSlotConditionWith', which has the
+  -- hit that 'Engine.Turn' supplies.
   deriving (Eq, Show)
 
 -- | The body of each handler the engine implements (written by hand: Showdown's handlers are code). A condition

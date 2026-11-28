@@ -453,6 +453,18 @@ fieldCondBodies name = case name of
     Just (terrain [(POwn, EvTryHit, BNative NPsychicTerrainTryHit), (POwn, EvBasePower, BNative NPsychicTerrainPower)])
   -- slice 9c. fairylock (data/moves.ts 5056): onFieldStart logs, onTrapPokemon traps; the countdown is the duration key
   "fairylock" -> Just [(PField, EvStart, BNative NLogOnly), (POwn, EvTrapPokemon, BNative NFairyLockTrap)]
+  -- slice 9e: the slot conditions (side.slotConditions; their callbacks are the plain on<Event> ones, collected through the Pokemon in the slot).
+  -- wish (data/moves.ts condition 20927): onStart stores the amount and the turn, onRestart fails, onResidual (order 4) ends it a turn later, onEnd heals
+  "wish" ->
+    Just [ (POwn, EvStart, BNative NWishStart), (POwn, EvRestart, BNative NSlotRestart), (POwn, EvResidual, BNative NWishResidual)
+         , (POwn, EvEnd, BNative NWishEnd) ]
+  -- healingwish, lunardance (8365, 10581): onSwitchIn runs the condition's onSwap
+  "healingwish" -> Just [(POwn, EvSwitchIn, BNative NHealingWishSwitchIn), (POwn, EvSwap, BNative NHealingWishSwap)]
+  "lunardance" -> Just [(POwn, EvSwitchIn, BNative NHealingWishSwitchIn), (POwn, EvSwap, BNative NLunarDanceSwap)]
+  -- futuremove (data/conditions.ts 379): the slot condition of Future Sight (order 3 residual)
+  "futuremove" ->
+    Just [ (POwn, EvStart, BNative NFutureMoveStart), (POwn, EvRestart, BNative NSlotRestart), (POwn, EvResidual, BNative NFutureMoveResidual)
+         , (POwn, EvEnd, BNative NFutureMoveEnd) ]
   _ -> Nothing
   where
     terrain own =
@@ -621,6 +633,10 @@ moveBodies name = case name of
   "solarblade" -> Just [(POwn, EvTryMove, BNative NSolarTryMove), (POwn, EvBasePower, BNative NSolarBasePower)]
   "meteorbeam" -> Just [(POwn, EvTryMove, BNative NMeteorBeamTryMove)]
   "phantomforce" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
+  -- slice 9e. futuresight (6397): onTry adds the futuremove slot condition; healingwish (8354), lunardance (10570): onTryHit fails without a switch target
+  "futuresight" -> Just [(POwn, EvTry, BNative NFutureSightTry)]
+  "healingwish" -> Just [(POwn, EvTryHit, BNative NHealingWishTryHit)]
+  "lunardance" -> Just [(POwn, EvTryHit, BNative NHealingWishTryHit)]
   _ -> Nothing
   where
     -- slice 7a: the handlers the four moves share

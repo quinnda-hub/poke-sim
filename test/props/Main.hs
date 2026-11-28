@@ -38,7 +38,7 @@ import System.Random.SplitMix (mkSMGen)
 import Engine
 import Engine.Chance (runSample, speedSortWith)
 import Engine.Dex (Condition (..), Dex (..), EvMask (..), MoveData (..), SpeciesData (..), abilityId, evBit, evMaskHas, moveSpec, prefixMask, dexCondLookup, itemId, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
-import Engine.Dispatch (HitResult (..), addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap)
+import Engine.Dispatch (HitResult (..), addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
 import Engine.Damage (hasAbility, hasTypeNamed, ignoringAbility, isGrounded, moveTypeMod, typeIsNamed)
@@ -86,7 +86,9 @@ main = do
             -- slice 9b
             , ("random playouts over the sleep teams", sleepPlayouts dex)
             -- slice 9d
-            , ("random playouts over the lock teams", lockPlayouts dex) ] ]
+            , ("random playouts over the lock teams", lockPlayouts dex)
+            -- slice 9e
+            , ("random playouts over the slot teams", slotPlayouts dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $
@@ -119,6 +121,15 @@ main = do
             stat (disguiseDamage dex))
         , ("the species gate: a battle-only forme is not a team member, nor one whose required item is unsupported nor Shaymin-Sky, and every other forme is",
             withTests 1 (speciesGate dex speciesJson))
+        -- slice 9e
+        , ("random playouts over teams heavy in Wish, Healing Wish, Lunar Dance and Future Sight, and in what meets them, keep the invariants, the slot conditions included",
+            stat (slotPlayouts dex))
+        , ("Wish: it lands at the first residual after its turn by half of the user's maximum HP, and never when the turn count wraps past it",
+            withTests (fromIntegral n) (wishTiming dex))
+        , ("Future Sight: the hit is made once, by the user that set it, at the first residual two turns on, on the Pokemon in the slot if it has not fainted, and never past turn 255",
+            withTests (fromIntegral n) (futureTiming dex))
+        , ("Healing Wish and Lunar Dance: a switch-in that needs it is fully healed and cured (PP too for Lunar Dance) and the condition ends; one that does not leaves it waiting",
+            withTests (fromIntegral n) (healingWishSwap dex))
         , ("every move translates to Right or Left and supported moves are executable",
             withTests 1 (translation dex movesJson))
         , ("every condition the engine runs is supported: a body for each handler the export lists",
@@ -1720,6 +1731,28 @@ formePlayouts dex = property $ do
         Finished _ -> success
         Awaiting {} -> footnote "playout ended without a result" >> failure
 
+-- slice 9e
+
+-- | 'playouts' over 'genSlotTeams': every state and step is checked as in 'pivotPlayouts', the slot-condition invariants of 'checkBattle' and
+-- 'checkStep' included, and the teams reach each thing the slot conditions do (the coverage statements fail the property if they stop doing so).
+slotPlayouts :: Dex -> Property
+slotPlayouts dex = property $ do
+  (t1, t2) <- forAll (genSlotTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playChecked dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      cover 20 "a slot condition was set" (seenSlotSet seen > 0)
+      cover 5 "a Wish landed on a Pokemon that had lost HP" (seenWishLanded seen > 0)
+      cover 3 "a Healing Wish or Lunar Dance was used up by a Pokemon that switched in" (seenSlotUsed seen > 0)
+      cover 1 "a Healing Wish or Lunar Dance waited through a switch-in that did not need it" (seenSlotWaited seen > 0)
+      cover 8 "a Future Sight came due" (seenFutureHit seen > 0)
+      cover 1 "a Future Sight came due from a user that had fainted" (seenFutureFromFainted seen > 0)
+      cover 0.5 "a Future Sight stood in the slot of a Pokemon that had fainted" (seenFutureEmptySlot seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
 -- | Disguise (data/abilities.ts 969-1011) on the target of a damage, through 'damageMon' and the Update event, against a Pokemon of the same
 -- species with no ability:
 --
@@ -1798,3 +1831,161 @@ speciesGate dex speciesJson = withTests 1 $ property $ do
   mapM_ (\k -> assert (k `Set.member` supported))
     ["ogerponwellspring", "ogerponcornerstone", "samurotthisui", "slowkinggalar", "landorustherian", "deoxysspeed", "weezinggalar", "tornadustherian", "hoopaunbound"
     , "ninetalesalola", "moltresgalar", "zapdosgalar", "goodrahisui", "rotomwash"]
+-- | A battle a few steps in with both active Pokemon in play with HP, for the slot-condition properties, with what could touch the slot conditions'
+-- targets taken away: no field, no side conditions, and no ability, item, volatile or status on any Pokemon.
+slotBattle :: Dex -> PropertyT IO (Maybe (Battle, Player))
+slotBattle dex = fmap (\(b0, who) -> (cleaned b0, who)) <$> reachedBattle dex
+  where
+    cleaned b0 =
+      let strip m = (withAbility dex "noability" m) {monStatus = if monFainted m then monStatus m else StatusNone, monStatusState = noEffectState}
+          side s = s {sConds = SV.empty, sSlotConds = SV.empty, sMons = SV.map strip (sMons s)}
+       in b0 {bField = noField, bP1 = side (bP1 b0), bP2 = side (bP2 b0)}
+
+-- | The slot condition with this id, as the state holds it for a side: the key of its state.
+slotKey :: Dex -> T.Text -> EffectKey
+slotKey dex name = EffectKey EffSlotCond (fromMaybe (-1) (M.lookup name (dxFieldIx dex)))
+
+slotStateOf :: Dex -> T.Text -> Player -> Battle -> Maybe EffectState
+slotStateOf dex name p b = case slotKey dex name of
+  EffectKey _ i -> case [st | CondEntry j st <- SV.toList (sSlotConds (sideOf p b)), j == i] of
+    st : _ -> Just st
+    [] -> Nothing
+
+-- | Put another living member of a side in its active slot (the slot condition stays where it is): as a switch-in does, without its events.
+swapOccupant :: Player -> Int -> Battle -> Battle
+swapOccupant p o b =
+  let old = activeOrig (sideOf p b)
+      slots = sSlots (sideOf p b)
+      slots' = case U.elemIndex o slots of
+        Just i | i /= 0 -> slots U.// [(0, o), (i, old)]
+        _ -> slots
+   in modifyMon (Actor p o) (\m -> m {monActive = True}) (modifyMon (Actor p old) (\m -> m {monActive = False}) (modifySide p (\s -> s {sSlots = slots'}) b))
+
+-- | Wish (data/moves.ts 20922-20959). Made on turn t0 by a user, it does nothing at that turn's residual, and lands at the residual of the first later turn
+-- t whose overflowed count @(t - 1) mod 256@ is greater than @(t0 - 1) mod 256@ (gen >= 8, @getOverflowedTurnCount@): healing the Pokemon in the slot (whoever
+-- it is by then) by half of the user's maximum HP, at least 1, up to its own maximum, and the condition is gone. Made on the 256th turn it never lands (the
+-- count wraps to 0). A second Wish on a slot that has one fails and changes nothing. No draw is made.
+wishTiming :: Dex -> Property
+wishTiming dex = property $ do
+  r <- slotBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      t0 <- forAll (Gen.frequency [(3, Gen.int (Range.linear 1 5)), (4, Gen.int (Range.linear 250 262)), (2, Gen.int (Range.linear 1 600))])
+      swapIn <- forAll Gen.bool
+      let user = activeActor who b0
+          bench = [o | (o, m) <- zip [0 ..] (SV.toList (sMons (sideOf who b0))), not (monActive m), monHp m > 0]
+          (b1, holder) = case (swapIn, bench) of
+            (True, o : _) -> (swapOccupant who o b0, Actor who o)
+            _ -> (b0, user)
+      hp0 <- forAll (Gen.int (Range.linear 1 (monMaxHp (monOf b1 holder))))
+      let key = slotKey dex "wish"
+          EffectKey _ wid = key
+          setUp = do
+            ok1 <- addSlotCondition dex who wid user
+            again1 <- addSlotCondition dex who wid user
+            pure (ok1, again1)
+          start = modifyMon holder (\m -> m {monHp = hp0}) b1 {bTurn = t0}
+          ((ok, again), bSet) = fst (runCounter (runStateT setUp start))
+          amount = max 1 (monMaxHp (monOf b0 user) `quot` 2)
+          residual b t = runCounter (runStateT (fieldEvent dex EvResidual Nothing) b {bTurn = t})
+          -- the turns after the Wish: when it is due, the first t with (t - 1) mod 256 > (t0 - 1) mod 256
+          due t = (t - 1) `mod` 256 > (t0 - 1) `mod` 256
+          go _ [] = success
+          go (b, landed) (t : ts) = do
+            let (((), b'), draws) = residual b t
+                landsNow = not landed && due t
+                hp = monHp (monOf b holder)
+                expectedHp = if landsNow then min (monMaxHp (monOf b holder)) (hp + amount) else hp
+            draws === 0
+            monHp (monOf b' holder) === expectedHp
+            (slotStateOf dex "wish" who b' == Nothing) === (landed || landsNow)
+            go (b', landed || landsNow) ts
+      ok === True
+      again === False
+      assert (slotStateOf dex "wish" who bSet /= Nothing)
+      go (bSet, False) [t0 .. t0 + 4]
+
+-- | Future Sight (data/moves.ts 6397-6430, data/conditions.ts 379-420). Set on turn t0 against a slot by a user on the other side, its @futuremove@ comes
+-- due at the first residual whose overflowed count reaches @t0 + 1@ (`endingTurn = (turn - 1) + 2`): two turns on, and never when @t0 + 1 >= 256@. The
+-- hit is then made exactly once, by the user that set it (whether in play or not), on the Pokemon in the slot, unless that Pokemon has fainted; the
+-- condition is gone afterwards either way. A second Future Sight on the slot fails and changes nothing. The hit itself (@trySpreadMoveHit@) is given
+-- to the Residual event as a stand-in that counts: the source's Attack stage and the target's Speed stage each go up by one.
+futureTiming :: Dex -> Property
+futureTiming dex = property $ do
+  r <- slotBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      t0 <- forAll (Gen.frequency [(3, Gen.int (Range.linear 1 5)), (4, Gen.int (Range.linear 250 262)), (2, Gen.int (Range.linear 1 600))])
+      faintedHolder <- forAll (Gen.frequency [(1, pure True), (4, pure False)])
+      benchUser <- forAll Gen.bool
+      let user0 = activeActor (other who) b0
+          benchedUsers = [o | (o, m) <- zip [0 ..] (SV.toList (sMons (sideOf (other who) b0))), not (monActive m), monHp m > 0]
+          (b1, user) = case (benchUser, benchedUsers) of
+            -- (a user that is benched or fainted by the time the hit is made: its stats are what the hit reads)
+            (True, o : _) -> (b0, Actor (other who) o)
+            _ -> (b0, user0)
+          holder = activeActor who b1
+          b2 = if faintedHolder then modifyMon holder (\m -> m {monFainted = True, monHp = 0, monActive = False}) b1 else b1
+          hit src tgt _ = modify' (modifyMon src (\m -> m {monBoosts = (monBoosts m) {bsAtk = bsAtk (monBoosts m) + 1}}) . modifyMon tgt (\m -> m {monBoosts = (monBoosts m) {bsSpe = bsSpe (monBoosts m) + 1}}))
+          setUp = do
+            ok1 <- futureSightTry dex user holder
+            again1 <- futureSightTry dex user holder
+            pure (ok1, again1)
+          ((ok, again), bSet) = fst (runCounter (runStateT setUp b2 {bTurn = t0}))
+          residual b t = runCounter (runStateT (fieldEventWith dex (Just hit) EvResidual Nothing) b {bTurn = t})
+          due t = (t - 1) `mod` 256 >= t0 + 1
+          go _ [] = success
+          go (b, done) (t : ts) = do
+            let (((), b'), draws) = residual b t
+                now = not done && due t
+                atkOf bb = bsAtk (monBoosts (monOf bb user))
+                speOf bb = bsSpe (monBoosts (monOf bb holder))
+                hitNow = now && not faintedHolder
+            draws === 0
+            atkOf b' - atkOf b === fromEnum hitNow
+            speOf b' - speOf b === fromEnum hitNow
+            (slotStateOf dex "futuremove" who b' == Nothing) === (done || now)
+            go (b', done || now) ts
+      ok === True
+      again === False
+      assert (slotStateOf dex "futuremove" who bSet /= Nothing)
+      go (bSet, False) [t0 .. t0 + 4]
+
+-- | Healing Wish and Lunar Dance (data/moves.ts 8354-8387, 10570-10603): when a Pokemon switches into a slot that holds one (the SwitchIn event for
+-- it), and has not fainted, a Pokemon below its maximum HP or with a status (or, for Lunar Dance, with a move short of PP) is healed to the maximum,
+-- cured, has its PP restored (Lunar Dance only), and the condition ends. A Pokemon that needs none of that leaves it waiting, and one that has fainted
+-- too. Nothing else changes, and no draw is made.
+healingWishSwap :: Dex -> Property
+healingWishSwap dex = property $ do
+  r <- slotBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      name <- forAll (Gen.element ["healingwish", "lunardance" :: T.Text])
+      let holder = activeActor who b0
+          m0 = monOf b0 holder
+      fainted <- forAll (Gen.frequency [(1, pure True), (6, pure False)])
+      hp <- forAll (Gen.frequency [(2, pure (monMaxHp m0)), (3, Gen.int (Range.linear 1 (monMaxHp m0)))])
+      status <- forAll (Gen.element [StatusNone, StatusNone, StatusBrn, StatusPar, StatusPsn, StatusTox, StatusFrz])
+      ppUsed <- forAll (Gen.list (Range.singleton (SV.length (monMoves m0))) (Gen.frequency [(3, pure 0), (2, Gen.int (Range.linear 0 8))]))
+      let moves' = SV.fromList [ms {msPP = max 0 (msMaxPP ms - used)} | (ms, used) <- zip (SV.toList (monMoves m0)) ppUsed]
+          shaped = modifyMon holder (\m -> if fainted then m {monFainted = True, monHp = 0, monMoves = moves'} else m {monHp = hp, monStatus = status, monMoves = moves'}) b0
+          m1 = monOf shaped holder
+          EffectKey _ cid = slotKey dex name
+          lunar = name == "lunardance"
+          needs = not fainted && (monHp m1 < monMaxHp m1 || monStatus m1 /= StatusNone || (lunar && any (\ms -> msPP ms < msMaxPP ms) (SV.toList (monMoves m1))))
+          run = do
+            _ <- addSlotCondition dex who cid holder
+            fieldEvent dex EvSwitchIn (Just [holder])
+          (((), b'), draws) = runCounter (runStateT run shaped)
+          m' = monOf b' holder
+      draws === 0
+      (slotStateOf dex name who b' == Nothing) === needs
+      if needs
+        then do
+          monHp m' === monMaxHp m1
+          monStatus m' === StatusNone
+          (if lunar then map msPP (SV.toList (monMoves m')) else map msPP (SV.toList (monMoves m1))) === (if lunar then map msMaxPP (SV.toList (monMoves m1)) else map msPP (SV.toList (monMoves m1)))
+        else m' === m1

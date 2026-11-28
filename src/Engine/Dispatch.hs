@@ -84,6 +84,12 @@ module Engine.Dispatch
   , applyMoveEdits
   , healMon
   , battleHeal
+  -- slice 9e
+  , FutureHit
+  , fieldEventWith
+  , futureSightTry
+  , addSlotCondition
+  , removeSlotCondition
   ) where
 
 import Control.Monad (forM, forM_, unless, void, when)
@@ -127,6 +133,8 @@ statusCond s = case s of
 -- | Where an effect's state lives: on a Pokemon, in a side's @sideConditions@, or in the @field@ (weather, terrain,
 -- pseudo-weather: the 'EffectKind' of the key says which).
 data Owner = OwnMon !Actor | OwnSide !Player | OwnField
+  | OwnSlot !Player
+  -- ^ slice 9e: a slot condition, in 'sSlotConds' of the side (the state's @target@ is the side, flagged @isSlotCondition@).
   deriving (Eq, Show)
 
 -- | The state of an effect a Pokemon currently has, or 'Nothing' when it does not (the status is another one, the
@@ -158,6 +166,7 @@ ownerState :: Battle -> Owner -> EffectKey -> Maybe EffectState
 ownerState b owner key@(EffectKey kind i) = case owner of
   OwnMon a -> effectState (monOf b a) key
   OwnSide p -> entryState (sConds (sideOf p b))
+  OwnSlot p -> entryState (sSlotConds (sideOf p b)) -- slice 9e
   OwnField -> case kind of
     EffWeather -> if fWeather f == i then Just (fWeatherState f) else Nothing
     EffTerrain -> if fTerrain f == i then Just (fTerrainState f) else Nothing
@@ -173,6 +182,7 @@ setOwnerState :: Owner -> EffectKey -> EffectState -> Battle -> Battle
 setOwnerState owner key@(EffectKey kind i) st b = case owner of
   OwnMon a -> modifyMon a (setEffectState key st) b
   OwnSide p -> modifySide p (\s -> s {sConds = setEntry (sConds s)}) b
+  OwnSlot p -> modifySide p (\s -> s {sSlotConds = setEntry (sSlotConds s)}) b -- slice 9e
   OwnField -> case kind of
     EffWeather -> b {bField = (bField b) {fWeatherState = st}}
     EffTerrain -> b {bField = (bField b) {fTerrainState = st}}
@@ -672,6 +682,99 @@ removeSideCondition dx p ci = do
 removeNamedSide :: MonadChance m => Dex -> Player -> T.Text -> Eng m Bool
 removeNamedSide dx p name = or <$> mapM (removeSideCondition dx p) (fieldIds dx [name])
 
+-- | @side.addSlotCondition(target, status, source, sourceEffect)@ (side.ts 466-488) of a field-condition id on a side's slot 0 (singles) by a source Pokemon. A
+-- condition the slot already has restarts through its @onRestart@ (Wish's and futuremove's return false: the move fails); otherwise its state is created
+-- (@initEffectState@ with the side as target, so the counter advances) with the condition's duration (none), @durationCallback@ (none) is skipped, and
+-- @Start@ runs on the Pokemon in the slot (`this.active[target]`); a falsy result deletes it again. The state's @id@, @source@, @sourceSlot@ and
+-- @isSlotCondition@ are implied (the condition's key, the side, and the side in singles); the keys a condition keeps are named at its native body.
+addSlotCondition :: MonadChance m => Dex -> Player -> Int -> Actor -> Eng m Bool
+addSlotCondition dx p ci source = do
+  b <- get
+  let key = EffectKey EffSlotCond ci
+      owner = OwnSlot p
+  case ownerState b owner key of
+    Just _ -> case effectOf dx key >>= \cn -> condSpec cn POwn EvRestart >>= hsBody of
+      Nothing -> pure False -- `if (!status.onRestart) return false`
+      Just body -> relayTruthy <$> singleBody dx EvRestart body key owner (activeActor p b) (Just source) Nothing RNone
+    Nothing -> do
+      let (order, b') = takeEffectOrder b
+          duration = maybe 0 cnDuration (effectOf dx key)
+      modify' (const (modifySide p (\s -> s {sSlotConds = SV.snoc (sSlotConds s) (CondEntry ci noEffectState {esOrder = order, esDuration = duration})}) b'))
+      r <- singleEvent dx EvStart key owner (Just source) Nothing RNone
+      if relayTruthy r
+        then pure True
+        else do
+          modify' (modifySide p (\s -> s {sSlotConds = SV.filter (\(CondEntry j _) -> j /= ci) (sSlotConds s)}))
+          pure False
+
+-- | @side.removeSlotCondition(target, status)@ (side.ts 503-510): a condition the slot has ends (@singleEvent('End')@ on the Pokemon in the slot, with the
+-- condition's state) and goes. Returns whether the slot had it.
+removeSlotCondition :: MonadChance m => Dex -> Player -> Int -> Eng m Bool
+removeSlotCondition dx = removeSlotConditionWith Nothing dx
+
+-- | 'removeSlotCondition' with the future move's hit, for @futuremove@'s @onEnd@ (see 'futureMoveEnd').
+removeSlotConditionWith :: MonadChance m => Maybe (FutureHit m) -> Dex -> Player -> Int -> Eng m Bool
+removeSlotConditionWith futureHit dx p ci = do
+  b <- get
+  let key = EffectKey EffSlotCond ci
+  case ownerState b (OwnSlot p) key of
+    Nothing -> pure False -- `if (!this.slotConditions[target][status.id]) return false`
+    Just st -> do
+      case effectOf dx key >>= \cn -> condSpec cn POwn EvEnd >>= hsBody of
+        -- ESCAPE HATCH: futuremove. The End of a future move is the delayed hit
+        Just (BNative NFutureMoveEnd) -> forM_ futureHit (\hit -> futureMoveEnd hit dx p st)
+        _ -> void (singleEvent dx EvEnd key (OwnSlot p) Nothing Nothing RNone)
+      modify' (modifySide p (\s -> s {sSlotConds = SV.filter (\(CondEntry j _) -> j /= ci) (sSlotConds s)}))
+      pure True
+
+-- | ESCAPE HATCH: futuremove (slice 9e). @futuremove.onEnd(target)@ (data/conditions.ts 397-418), the delayed hit of Future Sight: @target@ is the Pokemon in the
+-- slot. The stored move is Future Sight (the only future move on the whitelist: Doom Desire is Past; its id is not stored, which would take a third key) and
+-- the stored source is the state's 'esB' (@playerIx * 8 + orig@). The hit does not happen when the Pokemon in the slot has fainted or is the source. The hit
+-- move is a @new Move(data.moveData)@ of a plain object: the dex move with none of its callbacks ('bareEffect') and @ignoreImmunity: false@ (data/moves.ts 6416),
+-- with Infiltrator's @infiltrates@ and Normalize's Normal type set from the source's current ability (gen >= 6). 'Engine.Turn' runs @trySpreadMoveHit@ for it
+-- from the source, benched or fainted or not. Afterwards a source that is still in play and holds a Life Orb takes its recoil through the item's
+-- @AfterMoveSecondarySelf@ alone (the event is run on the item directly; @move@ of its handler is the item, which is no Status move), the active move is cleared and
+-- the win is checked.
+-- LATENT(9c): Destiny Bond's @onFaint@ and Grudge's skip a @futuremove@ move (data/moves.ts 3505, 7906): a Pokemon that this hit knocks out takes the user with it
+-- in neither case. LATENT(9f): Counter and Mirror Coat answer the last hit taken, which this one is (the user may be benched or fainted). LATENT(9i, 9a): Air
+-- Balloon, Focus Sash and Disguise meet the hit as they meet any other.
+futureMoveEnd :: MonadChance m => FutureHit m -> Dex -> Player -> EffectState -> Eng m ()
+futureMoveEnd hit dx p st = do
+  b <- get
+  let target = activeActor p b
+      tm = monOf b target
+      source = Actor (if esB st >= 8 then P2 else P1) (esB st `rem` 8)
+  unless (monFainted tm || target == source) $
+    forM_ (M.lookup "futuresight" (dxMoveIx dx)) $ \ix -> do
+      let m0 = moveData dx ix
+          normal = typeIdNamed dx "Normal"
+          hitMove = m0
+            { mvEffect = bareEffect (mvEffect m0)
+            , mvRule = (mvRule m0) {mrIgnoreImmunity = False}
+            , mvInfiltrates = hasAbility dx b source "infiltrator"
+            , mvType = if hasAbility dx b source "normalize" then fromMaybe (mvType m0) normal else mvType m0
+            }
+      hit source target hitMove
+      b2 <- get
+      let sm = monOf b2 source
+      when (monActive sm && hasItemNamed dx "lifeorb" sm) $
+        void (singleEvent dx EvAfterMoveSecondarySelf (EffectKey EffItem (monItem sm)) (OwnMon source) (Just target) (Just hitMove) RNone)
+      modify' (\bb -> bb {bActiveMove = Nothing}) -- `this.activeMove = null`
+      void (checkWin Nothing) -- `this.checkWin()`
+
+-- | @futuresight.onTry(source, target)@ (data/moves.ts 6405-6422), run where @trySpreadMoveHit@ runs the move's Try event: @target.side.addSlotCondition(target,
+-- 'futuremove')@ for the user (the event's target is the @source@ it defaults to), false when the slot has one already; then the user is stored in the new state
+-- ('esB'). Returns whether it was added: the caller's move then ends with NOT_FAIL, a success that does nothing else.
+futureSightTry :: MonadChance m => Dex -> Actor -> Actor -> Eng m Bool
+futureSightTry dx user (Actor tp _) = case fieldIds dx ["futuremove"] of
+  ci : _ -> do
+    added <- addSlotCondition dx tp ci user
+    when added $ do
+      let Actor up uo = user
+      modify' (\b -> maybe b (\st -> setOwnerState (OwnSlot tp) (EffectKey EffSlotCond ci) st {esB = playerIx up * 8 + uo} b) (ownerState b (OwnSlot tp) (EffectKey EffSlotCond ci)))
+    pure added
+  [] -> pure False
+
 -- | @field.removePseudoWeather@ (field.ts 223): a pseudo-weather the field has ends (@singleEvent('FieldEnd')@) and goes.
 -- It removes by id, and does nothing when it is absent.
 removePseudoWeather :: MonadChance m => Dex -> EffectKey -> Eng m ()
@@ -823,7 +926,10 @@ pokemonHandlers dx b byDuration pfx ev a = pokemonHandlersOnto dx b byDuration p
 pokemonHandlersOnto :: Dex -> Battle -> Bool -> Prefix -> EventId -> Actor -> [Handler] -> [Handler]
 pokemonHandlersOnto dx b byDuration pfx ev a rest =
   let !m = monOf b a
-      !a0 = if monItem m == noItem then rest else one rest (EffectKey EffItem (monItem m)) (monItemState m)
+      -- slice 9e: the slot conditions come last in the Pokemon's own handlers (battle.ts 1152-1168: after the status, the volatiles, the ability, the item and
+      -- the species), so the list is built from them back to the status
+      !a00 = slotHandlersOnto dx b byDuration pfx ev a rest
+      !a0 = if monItem m == noItem then a00 else one a00 (EffectKey EffItem (monItem m)) (monItemState m)
       !a1 = one a0 (EffectKey EffAbility (monAbility m)) (monAbilityState m)
       !a2 = SV.foldr' (\(Volatile i st) acc -> one acc (EffectKey EffVolatile i) st) a1 (monVolatiles m)
    in case statusCond (monStatus m) of
@@ -837,6 +943,26 @@ pokemonHandlersOnto dx b byDuration pfx ev a rest =
         , isJust (hsBody spec) || (byDuration && esDuration st /= 0) ->
             Handler key (OwnMon a) (Just a) spec (sortKey ev spec (monSpeedKey b ev a) st) (esDuration st) False (esOrder st) True : acc
       _ -> acc
+
+-- | slice 9e. The loop of @findPokemonEventHandlers@ over @side.slotConditions[pokemon.position]@ (battle.ts 1152-1168): the conditions of the slot the Pokemon is in.
+-- In singles that is slot 0, which the Pokemon at the head of 'sSlots' holds (a fainted one until it is replaced, a benched one never). Each is a handler of the
+-- Pokemon, keyed as @resolvePriority@ keys it (subOrder 3: a Condition whose state targets a Side and is a slot condition, 984-988), sorted at the Pokemon's speed,
+-- with an @end@ that removes the condition ('removeSlotCondition'). The state is collected as it is now: its @effectOrder@ is the one @SwitchIn@ sorts by.
+slotHandlersOnto :: Dex -> Battle -> Bool -> Prefix -> EventId -> Actor -> [Handler] -> [Handler]
+slotHandlersOnto dx b byDuration pfx ev a@(Actor p o) rest
+  | SV.null conds || activeOrig (sideOf p b) /= o = rest
+  | otherwise = SV.foldr' step rest conds
+  where
+    conds = sSlotConds (sideOf p b)
+    step (CondEntry i st) acc =
+      let key = EffectKey EffSlotCond i
+       in case effectOf dx key of
+            Just cn
+              | hasEntry cn pfx ev
+              , Just spec <- condSpec cn pfx ev
+              , isJust (hsBody spec) || (byDuration && esDuration st /= 0) ->
+                  Handler key (OwnSlot p) (Just a) spec (sortKey ev spec (monSpeedKey b ev a) st) (esDuration st) False (esOrder st) True : acc
+            _ -> acc
 
 -- | @resolvePriority@ (battle.ts 957-1032): order, priority and subOrder from the spec, the speed given, and for
 -- @SwitchIn@ the state's @effectOrder@ (the callback names ending in @SwitchIn@ and @RedirectTarget@; @RedirectTarget@
@@ -977,6 +1103,11 @@ eventHeard dx b ev target source = mon target || maybe False mon source || side 
             || SV.any (\(Volatile i _) -> has (EffectKey EffVolatile i)) (monVolatiles m)
             || has (EffectKey EffAbility (monAbility m))
             || (monItem m /= noItem && has (EffectKey EffItem (monItem m)))
+            || slotHeard a
+    -- slice 9e: the slot conditions of the slot the Pokemon is in ('slotHandlersOnto')
+    slotHeard (Actor p o) =
+      let s = sideOf p b
+       in not (SV.null (sSlotConds s)) && activeOrig s == o && SV.any (\(CondEntry i _) -> has (EffectKey EffSlotCond i)) (sSlotConds s)
     side p =
       let s = sideOf p b
        in (sHasActive s && mon (activeActor p b)) || SV.any (\(CondEntry i _) -> has (EffectKey EffSideCond i)) (sConds s)
@@ -1160,6 +1291,7 @@ holderOf :: Battle -> Owner -> Actor
 holderOf b owner = case owner of
   OwnMon a -> a
   OwnSide p -> activeActor p b
+  OwnSlot p -> activeActor p b -- slice 9e: `this.active[target]`, the Pokemon in the slot
   OwnField -> activeActor P1 b
 
 -- | The part of @singleEvent@ after finding the callback. @holder@ is the target the callback is called with: the
@@ -1224,7 +1356,17 @@ eachEvent dx ev = do
 -- @targets@ restricts the Pokemon whose own handlers run (@SwitchIn@: the switchers); @onAnySwitchIn@ handlers
 -- of every Pokemon in play are collected regardless.
 fieldEvent :: MonadChance m => Dex -> EventId -> Maybe [Actor] -> Eng m ()
-fieldEvent dx ev targets = do
+fieldEvent dx = fieldEventWith dx Nothing
+
+-- | slice 9e. The hit of a future move's @onEnd@ (@trySpreadMoveHit@ of the stored move from the stored source on the Pokemon in the slot), which the turn
+-- loop gives to the Residual event: the dispatcher sits below the move pipeline and cannot run it ('RFutureMoveDue').
+type FutureHit m = Actor -> Actor -> MoveData -> Eng m ()
+
+-- | 'fieldEvent' with the future move's hit. Slot conditions are collected with the Pokemon in the slot (@findPokemonEventHandlers@) and, as battle.ts 518-520 has it,
+-- a fainted holder's handlers are skipped unless the state is a slot condition's. A slot condition's state is not checked to be in place (537-560 test a
+-- Side target only when it is no slot condition), and it has no duration to count down.
+fieldEventWith :: MonadChance m => Dex -> Maybe (FutureHit m) -> EventId -> Maybe [Actor] -> Eng m ()
+fieldEventWith dx futureHit ev targets = do
   b <- get
   let byDuration = ev == EvResidual
       inTargets a = maybe True (a `elem`) targets
@@ -1254,7 +1396,8 @@ fieldEvent dx ev targets = do
       let key = hKey h
           owner = hOwner h
           -- `(handler.effectHolder as Pokemon).fainted`
-          fainted = maybe False (monFainted . monOf b) (hHolder h)
+          -- (slice 9e: `if (!(handler.state?.isSlotCondition)) continue`: a slot condition's handler runs for a fainted holder)
+          fainted = not (isSlotOwner owner) && maybe False (monFainted . monOf b) (hHolder h)
           current = ownerState b owner key
           -- battle.ts 535-560: the state object is still where it was. A side condition is compared by its
           -- effectOrder, unique to each creation; a Pokemon's effect by id. A field state is checked only once it has a
@@ -1272,6 +1415,7 @@ fieldEvent dx ev targets = do
           hasTarget = maybe (hHasTarget h) esHasTarget current
           inPlace = case (current, owner) of
             (Just st, OwnSide _) -> esOrder st == hStateOrder h
+            (_, OwnSlot _) -> True -- slice 9e: battle.ts 546: no in-place check for a slot condition
             (_, OwnField) | not hasTarget -> True
             (Just _, _) -> True
             (Nothing, _) -> False
@@ -1305,11 +1449,17 @@ fieldEvent dx ev targets = do
     -- Pokemon is called with that Pokemon)
     callback h = forM_ (hsBody (hSpec h)) $ \body -> do
       b <- get
-      void (singleBody dx ev body (hKey h) (hOwner h) (fromMaybe (holderOf b (hOwner h)) (hHolder h)) Nothing Nothing RNone)
+      r <- singleBody dx ev body (hKey h) (hOwner h) (fromMaybe (holderOf b (hOwner h)) (hHolder h)) Nothing Nothing RNone
+      -- ESCAPE HATCH: futuremove (slice 9e). futuremove's onResidual returned: `target.side.removeSlotCondition(getAtSlot(targetSlot), 'futuremove')`, whose
+      -- onEnd makes the hit
+      case (r, hOwner h, hKey h) of
+        (RFutureMoveDue, OwnSlot sp, EffectKey _ ci) -> void (removeSlotConditionWith futureHit dx sp ci)
+        _ -> pure ()
     after rest = do
       resolveFaints dx False True -- this.resolveFaints() (checkWin defaults to true)
       ended <- gets ((/= Ongoing) . bResult)
       unless ended (run rest)
+    isSlotOwner o = case o of OwnSlot _ -> True; _ -> False
     endEffect owner key = case (owner, key) of
       -- pokemon.clearStatus: `if (!this.hp || !this.status) return false`, then clears whatever status it has now
       (OwnMon holder, EffectKey EffStatus _) -> modify' (modifyMon holder (\x -> if monHp x > 0 then clearStatus x else x))
@@ -1318,6 +1468,7 @@ fieldEvent dx ev targets = do
       -- logs, so the plain removal they had is the same)
       (OwnMon holder, EffectKey EffVolatile i) -> forM_ [c | c <- [minBound .. maxBound], fromEnum c == i] (void . removeVolatileEnd dx holder)
       (OwnSide p, EffectKey EffSideCond i) -> void (removeSideCondition dx p i)
+      (OwnSlot p, EffectKey EffSlotCond i) -> void (removeSlotConditionWith futureHit dx p i) -- slice 9e (a slot condition has no duration: never reached)
       (OwnField, EffectKey EffWeather _) -> clearWeather dx
       (OwnField, EffectKey EffTerrain _) -> clearTerrain dx
       (OwnField, _) -> removePseudoWeather dx key
@@ -1652,12 +1803,12 @@ runNative dx n c relay = do
     -- status; setStatus('') runs no End event, and the sleep's Nightmare is not supported)
     NNaturalCureSwitchOut -> modify' (cureStatus holder) >> keep
     -- ejectbutton.onAfterMoveSecondary(target, source, move) (items.ts 1692-1716)
-    -- LATENT: `!move.flags.futuremove` is not checked, because no future move (Future Sight, Doom Desire) is accepted yet; add it with them
+    -- slice 9e: `!move.flags['futuremove']`: the hit of a Future Sight does not eject its target (the delayed hit runs this event too)
     NEjectButtonAfterMoveSecondary -> do
       b <- get
       case (cSource c, cMove c) of
         (Just src, Just mv)
-          | src /= holder, monHp m > 0, not (mvStatus mv)
+          | src /= holder, monHp m > 0, not (mvStatus mv), not (mrFutureMove (mvRule mv))
           , canSwitch b (playerOf holder) > 0
           , not (monForceSwitchFlag m)
           , not (switchForcedAny b) -> do
@@ -2586,13 +2737,14 @@ runNative dx n c relay = do
     -- '???' && source.getTypes().join() !== type) { if (!source.setType(type)) return; this.effectState.libero = true }`. The ability
     -- state's 'esA' is the flag (a fresh state at every switch-in). setType (pokemon.ts 2131-2151) refuses Stellar, a Terastallized
     -- Pokemon and Arceus and Silvally; it overwrites both types. getTypes().join() equals the type only for a single-typed Pokemon of it.
-    -- LATENT: `futuremove`, `snatch` and `callsMove` need moves the engine does not accept. Libero against a bounced move
+    -- slice 9e: `move.flags['futuremove']` returns (the delayed hit of Future Sight runs PrepareHit). LATENT: `snatch` and `callsMove` need moves the engine does not accept. Libero against a bounced move
     -- ('mvHasBounced' is set by Magic Bounce; slice 8g's set bounces moves of Libero and Protean users).
     NLiberoPrepareHit -> case cMove c of
       Just mv
         | esA (monAbilityState m) /= 1
         , not (mvHasBounced mv)
         , not (mrCallsMove (mvRule mv)) -- slice 9b: `move.callsMove` (Sleep Talk) returns
+        , not (mrFutureMove (mvRule mv))
         , mvType mv /= noType
         , let (t1, t2) = monTypes dx m
         , not (t2 == noType && t1 == mvType mv)
@@ -2831,6 +2983,54 @@ runNative dx n c relay = do
     NPowerHerbChargeMove -> do
       used <- useItem dx holder (Just (cKey c))
       if used then returning stop else keep
+    -- slice 9e: the slot conditions. A slot condition's state keeps its keys in 'esA' and 'esB' (a third would go to the lead): Wish's amount and starting turn,
+    -- futuremove's ending turn and source. `getOverflowedTurnCount()` is `trunc(turn - 1, 8)`, (turn - 1) mod 256 (gen >= 8, battle.ts 3377).
+    -- wish.condition.onRestart, futuremove.onRestart: `hint(...)`, `return false`
+    NSlotRestart -> returning stop
+    -- wish.condition.onStart(pokemon, source) (data/moves.ts 20933): `this.effectState.hp = source.maxhp / 2; this.effectState.startingTurn =
+    -- this.getOverflowedTurnCount()`. `battle.heal` turns an amount in (0, 1] into 1 and truncates the rest, so the stored amount is that: at least 1
+    -- (a source with a maximum of 1 has half an HP)
+    NWishStart -> do
+      let srcMax = maybe 1 (monMaxHp . monOf b0) (cSource c)
+      setState c (\st -> st {esA = max 1 (srcMax `quot` 2), esB = (bTurn b0 - 1) `mod` 256})
+      keep
+    -- wish.condition.onResidual(target) (order 4): `if (this.getOverflowedTurnCount() <= this.effectState.startingTurn) return;
+    -- target.side.removeSlotCondition(this.getAtSlot(this.effectState.sourceSlot), 'wish')`: the slot of the wisher is the holder's side's
+    NWishResidual -> do
+      case (cOwner c, cKey c, ownerState b0 (cOwner c) (cKey c)) of
+        (OwnSlot sp, EffectKey _ ci, Just st) | (bTurn b0 - 1) `mod` 256 > esB st -> void (removeSlotCondition dx sp ci)
+        _ -> pure ()
+      keep
+    -- wish.condition.onEnd(target): `if (target && !target.fainted) { const damage = this.heal(this.effectState.hp, target, target); ... }`. The effect is the
+    -- running condition and the source the Pokemon itself
+    -- LATENT(9c): Heal Block's @TryHeal@ listener reaches this heal through 'battleHeal' and blocks it (its `effect.id === 'zpower'` test is the only way past)
+    NWishEnd -> do
+      forM_ (ownerState b0 (cOwner c) (cKey c)) $ \st ->
+        unless (monFainted m) (void (battleHeal dx holder (Just holder) Nothing (Just (cKey c)) (esA st)))
+      keep
+    -- healingwish.onTryHit and lunardance.onTryHit are run by 'moveStatusTryHit'
+    NHealingWishTryHit -> keep
+    -- healingwish.condition.onSwitchIn(target), lunardance.condition.onSwitchIn: `this.singleEvent('Swap', this.effect, this.effectState, target)`
+    NHealingWishSwitchIn -> do
+      void (singleEvent dx EvSwap (cKey c) (cOwner c) Nothing Nothing RNone)
+      keep
+    -- healingwish.condition.onSwap(target): `if (!target.fainted && (target.hp < target.maxhp || target.status))`: `target.heal(target.maxhp)` (Pokemon.heal: no
+    -- TryHeal or Heal event, so Heal Block does not stop it), `target.clearStatus()`, then `target.side.removeSlotCondition(target, 'healingwish')`
+    -- LATENT(9b): `clearStatus` of a sleeping Pokemon also removes its @nightmare@ volatile (pokemon.ts 1776-1779): neither exists yet
+    NHealingWishSwap -> healingWishSwap False
+    -- lunardance.condition.onSwap(target): the same, and a move short of PP counts and is restored (`moveSlot.pp = moveSlot.maxpp`)
+    NLunarDanceSwap -> healingWishSwap True
+    -- futuresight.onTry is run where the move's Try is ('futureSightTry'); the handler is a marker
+    NFutureSightTry -> keep
+    -- futuremove.onStart(target): `this.effectState.targetSlot = target.getSlot()` (the holder's slot: implied) and `this.effectState.endingTurn =
+    -- (this.turn - 1) + 2`
+    NFutureMoveStart -> setState c (\st -> st {esA = bTurn b0 + 1}) >> keep
+    -- futuremove.onResidual(target) (order 3): `if (this.getOverflowedTurnCount() < this.effectState.endingTurn) return;` then the condition is removed and its
+    -- onEnd hits. ESCAPE HATCH: futuremove: 'fieldEventWith' removes it, with the hit.
+    NFutureMoveResidual -> case ownerState b0 (cOwner c) (cKey c) of
+      Just st | (bTurn b0 - 1) `mod` 256 >= esA st -> returning (Replace RFutureMoveDue)
+      _ -> keep
+    NFutureMoveEnd -> keep
     -- slice 9c: the volatile moves' bodies, in 'runNative9c'
     _ -> runNative9c dx n c relay
   where
@@ -2838,6 +3038,21 @@ runNative dx n c relay = do
     stateMoveId bb owner key pick = case ownerState bb owner key of
       Just st | pick st >= 0 -> mvId (moveData dx (pick st))
       _ -> ""
+    -- slice 9e: healingwish.condition.onSwap, lunardance.condition.onSwap
+    healingWishSwap withPP = do
+      b <- get
+      let holder' = cHolder c
+          mon = monOf b holder'
+          shortPP = withPP && any (\ms -> msPP ms < msMaxPP ms) (SV.toList (monMoves mon))
+      when (not (monFainted mon) && (monHp mon < monMaxHp mon || monStatus mon /= StatusNone || shortPP)) $ do
+        modify' (modifyMon holder' (\x ->
+          clearStatus x
+            { monHp = monMaxHp x
+            , monMoves = if withPP then SV.map (\ms -> ms {msPP = msMaxPP ms}) (monMoves x) else monMoves x }))
+        case cOwner c of
+          OwnSlot sp | EffectKey _ ci <- cKey c -> void (removeSlotCondition dx sp ci)
+          _ -> pure ()
+      pure (Res Keep (cMod c))
     -- the edits the earlier handlers of this event made to the move ('RMoveEdits')
     edits = case relay of RMoveEdits es -> es; _ -> []
     -- slice 8a: `source && target === source` of the TryBoost handlers: a boost the holder causes itself (Guard Dog's, Weak Armor's)
@@ -3716,6 +3931,9 @@ moveStatusTryHit dx user target mv = case moveSpec mv POwn EvTryHit >>= hsBody o
           else (not (EOwnVolatile `elem` mrOnHit rule && hasVolatileId CCurse (monOf b target)), mv))
   -- worryseed.onTryHit(target) (21070-21074): `if (target.getAbility().flags['cantsuppress']) return false` (the ability itself, whatever suppresses it)
   Just (BNative NWorrySeedTryHit) -> gets (\b -> (not (maybe False cnCantSuppress (dxAbilities dx V.!? monAbility (monOf b target))), mv))
+  -- slice 9e. healingwish.onTryHit(source), lunardance.onTryHit (data/moves.ts 8362, 10578): `if (!this.canSwitch(source.side)) { attrLastMove('[still]');
+  -- add('-fail', source); return this.NOT_FAIL }`
+  Just (BNative NHealingWishTryHit) -> gets (\b -> (canSwitch b (playerOf user) > 0, mv))
   _ -> pure (True, mv)
 
 -- | @singleEvent('AfterSubDamage', move, null, target, source, move, damage)@ then @runEvent('AfterSubDamage', target, source, move,

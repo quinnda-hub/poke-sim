@@ -365,7 +365,7 @@ runAction dx ac = do
     KResidual -> do
       clearActiveMove -- battle.ts 2854: `this.clearActiveMove(true)` before `updateSpeed`
       updateSpeedAll dx
-      fieldEvent dx EvResidual Nothing -- fieldEvent('Residual')
+      fieldEventWith dx (Just (futureHit fmt dx)) EvResidual Nothing -- fieldEvent('Residual') (slice 9e: with the hit of a future move that is due)
       afterAction dx ac
 {-# INLINABLE runAction #-}
 
@@ -857,7 +857,32 @@ useMovePressure fmt dx fromPPless user target mv = do
 -- `!!targets.length`); a move that was blocked with NOT_FAIL (Protect) writes `moveThisTurnResult = null` itself.
 {-# INLINABLE useMoveWith #-}
 useMoveWith :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m Bool
-useMoveWith fmt dx user target mv = case mrTarget rule of
+useMoveWith fmt dx user target mv
+  -- slice 9e: Future Sight's @onTry@ ends the move before any hit step ('futureSightMove')
+  | Just (BNative NFutureSightTry) <- moveSpec mv POwn EvTry >>= hsBody = futureSightMove dx user target
+  | otherwise = useMoveWith' fmt dx user target mv
+
+-- | slice 9e. @trySpreadMoveHit@ (battle-actions.ts 656-668) of Future Sight: `singleEvent('Try', move, null, pokemon, targets[0], move)` is the move's
+-- @onTry@, which adds the @futuremove@ slot condition to the target's slot and returns NOT_FAIL: a falsy value that is not @false@, so no @-fail@, and
+-- `return hitResult === NOT_FAIL` makes the move a success with no @PrepareHit@, no hit step and no @moveThisTurnResult@ of null. A slot that already has a
+-- future move fails the move (`return false`). There is no @monFainted@ test: `getMoveTargets` keeps a fainted target for a @futuremove@ move (pokemon.ts
+-- 859), so Future Sight can be set on a slot whose Pokemon has just fainted; the Pressure targets then have none in play ('useMoveInner').
+{-# INLINABLE futureSightMove #-}
+futureSightMove :: MonadChance m => Dex -> Actor -> Actor -> Eng m Bool
+futureSightMove = futureSightTry
+
+-- | slice 9e. The delayed hit of a future move: @this.actions.trySpreadMoveHit([target], data.source, hitMove, true)@ (data/conditions.ts 411): `notActive` makes it
+-- @setActiveMove(move, pokemon, targets[0])@ first; the move has no @onTry@ ('bareEffect'). Its result is not used.
+{-# INLINABLE futureHit #-}
+futureHit :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m ()
+futureHit fmt dx source target mv = do
+  setActiveMove source mv
+  void (useMoveWith' fmt dx source target mv)
+
+-- | 'useMoveWith' for a move that is not Future Sight's setup: the hit steps by the move's target.
+{-# INLINABLE useMoveWith' #-}
+useMoveWith' :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m Bool
+useMoveWith' fmt dx user target mv = case mrTarget rule of
   -- trySpreadMoveHit (battle-actions.ts 656): the move's own onTry first, on the user (Teleport fails when the side cannot switch)
   -- (slice 7a: then `singleEvent('PrepareHit', move, {}, targets[0], pokemon, move) && runEvent('PrepareHit', pokemon, targets[0], move)`
   -- (656-658): Protect and its kin fail here, on the stall draw or when the user moves last; a falsy result ends the move)
@@ -960,7 +985,9 @@ useMoveWith fmt dx user target mv = case mrTarget rule of
               -- useMoveInner: the move succeeded (`moveResult`), the user is queued to faint if it has no HP, then
               -- runEvent('AfterMoveSecondarySelf', pokemon, target, move): Life Orb's recoil. A status move
               -- raises it too, but no supported handler acts on one.
-              when moveResult (void (runEvent dx EvAfterMoveSecondarySelf user (Just target) (Just mv) RNone))
+              -- (slice 9e: not for the delayed hit of a future move, which is `trySpreadMoveHit` called from the condition: `useMoveInner` is not run, and
+              -- `futuremove.onEnd` makes the Life Orb call itself, 'Engine.Dispatch.futureMoveEnd'; the flag also guards `!move.flags['futuremove']` of 604)
+              when (moveResult && not (mrFutureMove rule)) (void (runEvent dx EvAfterMoveSecondarySelf user (Just target) (Just mv) RNone))
               pure moveResult
             else statusMove dx user target mv
   where
@@ -1184,6 +1211,15 @@ statusMoveHit dx user tgt mv0 = do
     [EStatus st] -> (\r -> (r, mv0)) <$> trySetStatusFx dx tgt st (Just user) moveCause
     -- runMoveEffects (battle-actions.ts 1319-1322): `if (moveData.forceSwitch) hitResult = !!canSwitch(target.side)`, the move's only
     -- effect (Roar, Whirlwind), so it did something only if the target's side can switch
+    -- slice 9e. runMoveEffects (battle-actions.ts 1303-1306): `target.side.addSlotCondition(target, moveData.slotCondition, source, move)` (Wish, Healing Wish,
+    -- Lunar Dance: the target is the user), its result the move's. Then `if (moveData.selfdestruct === 'ifHit' && damage[i] !== false) battle.faint(source,
+    -- source, move)` (1346): `damage[i]` is still undefined here (a status move's getDamage), so the user faints whether or not the condition was added; only a failed
+    -- onTryHit (above) saves it. The fail message of 1362 is skipped for a selfdestruct move (log only); the move still fails when the condition was not added.
+    [] | Just ci <- mrSlotCondition (mvRule mv0) -> do
+      added <- addSlotCondition dx (playerOfActor tgt) ci user
+      when (mrSelfdestructIfHit (mvRule mv0)) $
+        modify' (\bb -> applyDamage user (Just user) moveCause (monHp (monOf bb user)) bb)
+      pure (added, mv0)
     [] | mrForceSwitch (mvRule mv0) -> (\bb -> (canSwitch bb (playerOfActor tgt) > 0, mv0)) <$> get
     -- slice 9c: a move with no hit effect and a `self` boost (Curse for a user that is not a Ghost type: 'moveStatusTryHit'): runMoveEffects has nothing to do, so
     -- `didSomething` is undefined, which is true (battle-actions.ts 1357); the boosts are the self drop's, below
