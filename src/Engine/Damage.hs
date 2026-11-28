@@ -198,9 +198,10 @@ hasAbility dx b a name = not (ignoringAbility dx b a) && abilityId dx (monAbilit
 
 -- | @pokemon.isSemiInvulnerable()@ (pokemon.ts 2184): the @fly@, @bounce@, @dive@, @dig@, @phantomforce@, @shadowforce@
 -- and @skydrop@ volatiles.
--- LATENT: none of these volatiles exists in the state (their moves are unsupported), so this is always false.
+-- slice 9d: only @phantomforce@ is a supported volatile (its move is the only one of the list on the whitelist; Fly, Bounce, Dive and Dig and
+-- Shadow Force and Sky Drop are not accepted), so it is the one tested. LATENT(9d): add the others with their moves.
 isSemiInvulnerable :: Mon -> Bool
-isSemiInvulnerable _ = False
+isSemiInvulnerable m = SV.any (\(Volatile i _) -> i == fromEnum CPhantomForce) (monVolatiles m)
 
 -- | Whether a type id ('noType' included) is the type with this name.
 typeIsNamed :: Dex -> Int -> T.Text -> Bool

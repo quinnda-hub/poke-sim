@@ -33,6 +33,7 @@ module Engine.Dispatch
   , moveAfterSubDamage
   , monSubstituteHp
   , removeVolatile
+  , moveTryMove -- slice 9d
   , moveFieldHit
   , basePowerCallback
   , damageCallback
@@ -50,7 +51,7 @@ module Engine.Dispatch
   , setStatusFx
   , moveSecondaryHit
   -- slice 9c
-  , removeVolatileFx
+  , removeVolatileEnd
   , setAbility
   , skillSwap
   , useItem
@@ -243,10 +244,13 @@ addVolatileSrc dx a c msrc mmv eff = do
   where
     key = EffectKey EffVolatile (fromEnum c)
 
--- | slice 9c. @pokemon.removeVolatile(status)@ (pokemon.ts 2051-2063): false without HP or without the volatile, else its @End@ event (@singleEvent('End', status,
--- state, this)@: Stockpile gives its stages back) and the volatile goes. The plain 'removeVolatile' is Showdown's `delete pokemon.volatiles[...]`, which runs no event.
-removeVolatileFx :: MonadChance m => Dex -> Actor -> CondId -> Eng m Bool
-removeVolatileFx dx a c = do
+-- | slice 9d. @pokemon.removeVolatile(status)@ (pokemon.ts 2057-2068): false without HP or without the volatile; else @singleEvent('End', status,
+-- this.volatiles[status.id], this)@ with the state still in place, then the volatile goes. The plain 'removeVolatile' is the version for a volatile
+-- whose @End@ only logs (the engine's older volatiles); lockedmove's @onEnd@ adds @confusion@ and twoturnmove's removes the move's volatile, so those
+-- go through here ('Engine.Dispatch.runNative', and the @Residual@ end of 'fieldEvent').
+-- LATENT: @linkedPokemon@ (Fairy Lock, Leech Seed's links: not volatiles of this kind) is not modelled.
+removeVolatileEnd :: MonadChance m => Dex -> Actor -> CondId -> Eng m Bool
+removeVolatileEnd dx a c = do
   m <- gets (`monOf` a)
   if monHp m <= 0 || isNothing (effectState m key)
     then pure False
@@ -1310,7 +1314,9 @@ fieldEvent dx ev targets = do
       -- pokemon.clearStatus: `if (!this.hp || !this.status) return false`, then clears whatever status it has now
       (OwnMon holder, EffectKey EffStatus _) -> modify' (modifyMon holder (\x -> if monHp x > 0 then clearStatus x else x))
       -- pokemon.removeVolatile: `if (!this.hp) return false`, then by id (false when it is not there)
-      (OwnMon holder, EffectKey EffVolatile i) -> modify' (modifyMon holder (\x -> if monHp x > 0 then removeVolatile i x else x))
+      -- (slice 9d: through the @End@ event, which lockedmove's, twoturnmove's and the charge moves' volatiles run; the other volatiles' @End@ only
+      -- logs, so the plain removal they had is the same)
+      (OwnMon holder, EffectKey EffVolatile i) -> forM_ [c | c <- [minBound .. maxBound], fromEnum c == i] (void . removeVolatileEnd dx holder)
       (OwnSide p, EffectKey EffSideCond i) -> void (removeSideCondition dx p i)
       (OwnField, EffectKey EffWeather _) -> clearWeather dx
       (OwnField, EffectKey EffTerrain _) -> clearTerrain dx
@@ -2754,9 +2760,84 @@ runNative dx n c relay = do
             void (addVolatileSrc dx (cTarget c) CConfusion (Just src) Nothing (Just (cKey c)))
             keep
       _ -> keep
+    -- slice 9d. lockedmove (data/conditions.ts 253-286): the state keeps @trueDuration@ in 'esA' and the move's id (a Dex move index) in 'esB'
+    -- (the recorded @move@ key); its @duration@ is the state's.
+    -- onStart(target, source, effect): `this.effectState.trueDuration = this.random(2, 4); this.effectState.move = effect.id` (the move that adds it)
+    NLockedMoveStart -> do
+      t <- roll 2 4
+      let ix = maybe (-1) (\mv -> M.findWithDefault (-1) (mvId mv) (dxMoveIx dx)) (cMove c)
+      setState c (\st -> st {esA = t, esB = ix})
+      keep
+    -- onRestart(): `if (this.effectState.trueDuration >= 2) this.effectState.duration = 2`
+    NLockedMoveRestart -> setState c (\st -> if esA st >= 2 then st {esDuration = 2} else st) >> keep
+    -- onResidual(target): a sleeping holder `delete target.volatiles['lockedmove']` (no End: "don't lock, and bypass confusion for calming");
+    -- then `this.effectState.trueDuration--` (on the deleted state when it was deleted: nothing)
+    NLockedMoveResidual
+      | monStatus m == StatusSlp -> modify' (modifyMon holder (removeVolatile (fromEnum CLockedMove))) >> keep
+      | otherwise -> setState c (\st -> st {esA = esA st - 1}) >> keep
+    -- onAfterMove(pokemon): `if (this.effectState.duration === 1) pokemon.removeVolatile('lockedmove')`
+    NLockedMoveAfterMove -> do
+      d <- gets (\bb -> maybe 0 esDuration (ownerState bb (cOwner c) (cKey c)))
+      when (d == 1) (void (removeVolatileEnd dx holder CLockedMove))
+      keep
+    -- onEnd(target): `if (this.effectState.trueDuration > 1) return; target.addVolatile('confusion')`, with the lockedmove condition as the source
+    -- effect (confusion's onStart logs the fatigue and reads it).
+    -- LATENT(9b): confusion has no body until 9b adds it; the call runs once 'CConfusion' is supported (9b removes it from 'pendingCondIds'), and is
+    -- a no-op until then, where Showdown would add the volatile.
+    NLockedMoveEnd -> do
+      let td = maybe 0 esA (ownerState b0 (cOwner c) (cKey c))
+      when (td <= 1 && cnSupported (conditionOf dx CConfusion)) (void (addVolatileSrc dx holder CConfusion Nothing Nothing (Just (cKey c))))
+      keep
+    -- onLockMove(pokemon): `if (pokemon.volatiles['dynamax']) return; return this.effectState.move` (nothing is Dynamaxed)
+    NLockedMoveLockMove -> returning (Replace (RText (stateMoveId b0 (cOwner c) (cKey c) esB)))
+    -- mustrecharge.onBeforeMove(pokemon) (priority 11): `this.add('cant', pokemon, 'recharge'); pokemon.removeVolatile('mustrecharge');
+    -- pokemon.removeVolatile('truant'); return null`: the move is cancelled with null, not false.
+    -- LATENT: Truant is not supported (no `truant` volatile); the removal would be a no-op without it.
+    NMustRechargeBeforeMove -> do
+      void (removeVolatileEnd dx holder CMustRecharge)
+      returning (Replace RNull)
+    -- twoturnmove.onStart(attacker, defender, effect) (conditions.ts 291-313): `this.effectState.move = effect.id; attacker.addVolatile(effect.id)`
+    -- (the move's own volatile: source the event's, the defender; effect this condition), then `this.attrLastMove('[still]')` (log) and
+    -- `this.runEvent('PrepareHit', attacker, defender, effect)` (Libero and Protean: the charge turn changes the type).
+    -- LATENT: `attacker.volatiles[effect.id].targetLoc = moveTargetLoc` (the target location of the next turn's move) is not in the state:
+    -- singles has one target. The `effect.sourceEffect && target !== 'self'` branch (the move was called by another move) re-targets with
+    -- `sample(attacker.foes(true))` when the defender fainted; no supported caller calls a charge move (LATENT(9b): Sleep Talk and Meteor Beam,
+    -- which lacks `nosleeptalk`).
+    NTwoTurnMoveStart -> case cMove c of
+      Just mv -> do
+        setState c (\st -> st {esA = M.findWithDefault (-1) (mvId mv) (dxMoveIx dx)})
+        forM_ (condByName (mvId mv)) (\cid -> addVolatileSrc dx holder cid (cSource c) Nothing (Just (cKey c)))
+        void (runEvent dx EvPrepareHit holder (cSource c) (Just mv) RNone)
+        keep
+      Nothing -> keep
+    -- onEnd(target): `target.removeVolatile(this.effectState.move)`
+    NTwoTurnMoveEnd -> do
+      forM_ (condByName (stateMoveId b0 (cOwner c) (cKey c) esA)) (void . removeVolatileEnd dx holder)
+      keep
+    -- onLockMove(): `return this.effectState.move`
+    NTwoTurnMoveLockMove -> returning (Replace (RText (stateMoveId b0 (cOwner c) (cKey c) esA)))
+    -- onMoveAborted(pokemon): `pokemon.removeVolatile('twoturnmove')`
+    NTwoTurnMoveMoveAborted -> void (removeVolatileEnd dx holder CTwoTurnMove) >> keep
+    -- run by 'moveTryMove'
+    NSolarTryMove -> keep
+    NMeteorBeamTryMove -> keep
+    NPhantomForceTryMove -> keep
+    -- solarbeam, solarblade .onBasePower(basePower, pokemon, target): `if (weakWeathers.includes(pokemon.effectiveWeather())) return this.chainModify(0.5)`
+    NSolarBasePower
+      | weatherIs dx b0 holder ["raindance", "primordialsea", "sandstorm", "hail", "snowscape"] -> chained (1, 2)
+      | otherwise -> keep
+    -- powerherb.onChargeMove(pokemon, target, move): `if (pokemon.useItem()) { this.attrLastMove('[still]'); this.addMove('-anim', ...); return false }`:
+    -- a false result skips the charge turn
+    NPowerHerbChargeMove -> do
+      used <- useItem dx holder (Just (cKey c))
+      if used then returning stop else keep
     -- slice 9c: the volatile moves' bodies, in 'runNative9c'
     _ -> runNative9c dx n c relay
   where
+    -- slice 9d: the move an effect's state names (a Dex move index in the key of @pick@), as its id
+    stateMoveId bb owner key pick = case ownerState bb owner key of
+      Just st | pick st >= 0 -> mvId (moveData dx (pick st))
+      _ -> ""
     -- the edits the earlier handlers of this event made to the move ('RMoveEdits')
     edits = case relay of RMoveEdits es -> es; _ -> []
     -- slice 8a: `source && target === source` of the TryBoost handlers: a boost the holder causes itself (Guard Dog's, Weak Armor's)
@@ -2866,6 +2947,13 @@ runNative dx n c relay = do
     -- the punishment for contact (checkMoveMakesContact: the contact flag; Protective Pads is not accepted) runs, then NOT_FAIL
     protectBlock punish = case (cMove c, cSource c) of
       (Just mv, Just src) | mrProtect (mvRule mv) -> do
+        -- slice 9d. `const lockedmove = source.getVolatile('lockedmove'); if (lockedmove) { // Outrage counter is reset
+        -- if (source.volatiles['lockedmove'].duration === 2) delete source.volatiles['lockedmove'] }` (data/moves.ts 1015-1021, 13996-14002,
+        -- 17569-17575), before the contact punishment: the volatile goes with no End event (no confusion)
+        srcL <- gets (\bb -> effectState (monOf bb src) (EffectKey EffVolatile (fromEnum CLockedMove)))
+        case srcL of
+          Just st | esDuration st == 2 -> modify' (modifyMon src (removeVolatile (fromEnum CLockedMove)))
+          _ -> pure ()
         when (mrContact (mvRule mv)) $ do
           srcM <- gets (`monOf` src)
           forM_ punish (\f -> f src srcM)
@@ -2945,9 +3033,9 @@ runNative9c dx n c relay = do
     -- destinybond.onBeforeMove(pokemon, target, move) (3513-3517), priority -1: `if (move.id === 'destinybond') return;` else `pokemon.removeVolatile('destinybond')`
     NDestinyBondBeforeMove
       | isMove "destinybond" -> keep
-      | otherwise -> void (removeVolatileFx dx holder CDestinyBond) >> keep
+      | otherwise -> void (removeVolatileEnd dx holder CDestinyBond) >> keep
     -- destinybond.onMoveAborted (3518-3520): `pokemon.removeVolatile('destinybond')`
-    NDestinyBondMoveAborted -> void (removeVolatileFx dx holder CDestinyBond) >> keep
+    NDestinyBondMoveAborted -> void (removeVolatileEnd dx holder CDestinyBond) >> keep
     -- healblock.durationCallback(target, source, effect) (8287-8296): `effect?.name === "Psychic Noise"` is 2; a Persistent source 7 (LATENT: not on the whitelist); else 5
     NHealBlockDuration -> pure (Res (Replace (RInt (if isMove "psychicnoise" then 2 else 5))) (cMod c))
     -- healblock.onStart(pokemon, source) (8297-8300): `source.moveThisTurnResult = true`. `useMove` keeps a result that the move wrote itself (battle-actions.ts 436-438)
@@ -3486,6 +3574,39 @@ moveTry dx user target mv = case moveSpec mv POwn EvTry >>= hsBody of
   Just (BNative NStockpileTry) -> gets (\b -> maybe True ((< 3) . esA) (effectState (monOf b user) (EffectKey EffVolatile (fromEnum CStockpile))))
   _ -> pure True
 
+-- | @singleEvent('TryMove', move, null, pokemon, target, move)@ then @runEvent('TryMove', pokemon, target, move)@ (battle-actions.ts 539-546, in
+-- @useMoveInner@, after the Pressure PP): the move's own @onTryMove@ and then the other effects' (no supported effect listens). The result
+-- is the relay value: 'RNone' (Showdown's @true@, the move goes on) or a falsy one, which ends the use and is its result: 'RNull' for the
+-- charge turn (`return null`), so the use writes @moveThisTurnResult = null@.
+--
+-- The charge moves (data/moves.ts 11749 meteorbeam, 17228 solarbeam, 17264 solarblade, 13312 phantomforce): the second turn
+-- finds its own volatile (`attacker.removeVolatile(move.id)`, which ends the first turn's charge) and goes on to hit; the first turn announces
+-- `-prepare` (log), Meteor Beam raises Special Attack by one (`this.boost({spa: 1}, attacker, attacker, move)`), Solar Beam and Solar Blade
+-- under sun or desolate land go on to hit at once (`attrLastMove`, `addMove('-anim')`: logs, and no @ChargeMove@ event, so no Power Herb),
+-- and `runEvent('ChargeMove', attacker, defender, move)` lets Power Herb skip the charge by returning false (the move then hits the same turn);
+-- else `attacker.addVolatile('twoturnmove', defender)` and `return null`. No @-prepare@ log is kept (the engine has no log).
+moveTryMove :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m Relay
+moveTryMove dx user target mv = do
+  own <- case moveSpec mv POwn EvTryMove >>= hsBody of
+    Just (BNative n) | n `elem` [NSolarTryMove, NMeteorBeamTryMove, NPhantomForceTryMove] -> chargeTurn n
+    _ -> pure RNone
+  -- `if (tryMoveResult) tryMoveResult = this.battle.runEvent('TryMove', pokemon, target, move)`
+  if relayTruthy own then runEvent dx EvTryMove user (Just target) (Just mv) RNone else pure own
+  where
+    chargeTurn n = do
+      -- `if (attacker.removeVolatile(move.id)) return`
+      charged <- maybe (pure False) (removeVolatileEnd dx user) (condByName (mvId mv))
+      if charged then pure RNone else do
+        when (n == NMeteorBeamTryMove) (void (boostMon dx (Just user) (Just mv) moveCause user [(BSpa, 1)]))
+        b <- get
+        if n == NSolarTryMove && weatherIs dx b user ["sunnyday", "desolateland"]
+          then pure RNone
+          else do
+            go <- relayTruthy <$> runEvent dx EvChargeMove user (Just target) (Just mv) RNone
+            if not go then pure RNone else do
+              void (addVolatileSrc dx user CTwoTurnMove (Just target) (Just mv) moveCause)
+              pure RNull
+
 -- | @singleEvent('PrepareHit', move, {}, targets[0], pokemon, move)@ (battle-actions.ts 657) of a move on the user, whose handler can
 -- fail the move: the result is its truthiness. Protect, Spiky Shield, Baneful Bunker and Endure: `!!this.queue.willAct() &&
 -- this.runEvent('StallMove', pokemon)`. Nothing queued after the running action means the user moves last and the move fails with no
@@ -3499,7 +3620,7 @@ movePrepareHit dx user mv = case moveSpec mv POwn EvPrepareHit >>= hsBody of
       Just _ -> relayTruthy <$> runEvent dx EvStallMove user Nothing Nothing RNone
   -- slice 9c. destinybond.onPrepareHit(pokemon) (data/moves.ts 3495-3497): `return !pokemon.removeVolatile('destinybond')`: a user that has the volatile
   -- loses it, and the move fails (a falsy PrepareHit result, no draw)
-  Just (BNative NDestinyBondPrepareHit) -> not <$> removeVolatileFx dx user CDestinyBond
+  Just (BNative NDestinyBondPrepareHit) -> not <$> removeVolatileEnd dx user CDestinyBond
   _ -> pure True
 
 -- | The @priorityChargeMove@ action (battle.ts 2793-2798): `action.move.priorityChargeCallback.call(this, action.pokemon)`, a direct
@@ -3625,9 +3746,9 @@ moveAfterHit dx user target mv = case moveSpec mv POwn EvAfterHit >>= hsBody of
     -- `if (pokemon.volatiles['partiallytrapped']) pokemon.removeVolatile('partiallytrapped')`; the same behind `pokemon.hp` for @onAfterSubDamage@, which
     -- 'moveAfterSubDamage' checks once: the removals change no HP)
     NHazardSweepAfterHit -> do
-      void (removeVolatileFx dx user CLeechSeed)
+      void (removeVolatileEnd dx user CLeechSeed)
       forM_ hazards (void . removeNamedSide dx (playerOf user))
-      void (removeVolatileFx dx user CPartiallyTrapped)
+      void (removeVolatileEnd dx user CPartiallyTrapped)
     -- icespinner: `this.field.clearTerrain()`
     NIceSpinnerAfterHit -> clearTerrain dx
     -- ceaselessedge, stoneaxe: `for (const side of source.side.foeSidesWithConditions()) side.addSideCondition(...)`

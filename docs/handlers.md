@@ -2673,7 +2673,88 @@ use the same `setAbility` that 9a needs for Disguise's forme change; `formeChang
 
 ### 9d findings
 
-(9d writes this.)
+**What it adds.** Six whitelisted moves (Outrage, Hyper Beam, Meteor Beam, Solar Beam, Solar Blade, Phantom Force) and Power Herb: moves 233 to 239 of
+300, items 37 to 38 of 71. The rule vocabulary is general, so the engine also accepts twelve moves that are off the whitelist and share the
+mechanic: Petal Dance, Thrash and Raging Fury (`lockedmove`), Giga Impact, Blast Burn, Frenzy Plant, Hydro Cannon, Prismatic Laser, Roar of Time and
+Rock Wrecker (`mustrecharge`), and Feint and Hyperspace Hole (`breaksProtect`). Their sets of traces pass with the others (the set has all 18).
+
+**The locks.** `lockedmove`, `mustrecharge` and `twoturnmove` listen on the base's `LockMove` and are in `lockVolatiles`. State keys (at most two,
+as the design allows): `lockedmove` keeps `trueDuration` in `esA` and the move in `esB`; `twoturnmove` keeps the move in `esA`; `mustrecharge` and the
+charge moves' volatiles keep only a duration (phantomforce's is 2; `meteorbeam`, `solarbeam` and `solarblade` have none).
+`test/parity/Compare.hs` compares the recorded `move` key for the first two (see "Needs the lead" below).
+
+**Running Recharge** (`acArg = -2`), from `runMove` line by line (battle-actions.ts 269-320). `getActiveMove('recharge')` is the copy of
+`{name: 'recharge', exists: false}` (dex-moves.ts 666-669): priority 0, no type, no category, no flags. `runMove` does this with it: `activeMoveActions++`;
+`getTarget` (the foe, no draw); `OverrideAction` (Encore returns its move, which changes nothing it reads below: no state, no draw, so the event is not
+run); `setActiveMove`; `BeforeMove`, where mustrecharge (priority 11, the first handler of any BeforeMove) logs, removes itself and returns `null`, which
+ends the event with nothing else run; `MoveAborted`; `clearActiveMove`; and `moveThisTurnResult = null`. It writes `activeMoveActions` and
+`moveThisTurnResult` (null) only: no PP (`deductPP` comes after BeforeMove), no `lastMove` (`moveUsed` comes after it). The queue entry has priority 0
+(`Engine.Queue.moveInSlot`: a move with no category or type is read by no ModifyPriority handler). The engine runs the same path with Struggle's data
+under the id `recharge` as the placeholder move. A recharge turn whose BeforeMove passes cannot happen: the handler is the one volatile that locks.
+Sucker Punch against a recharging target fails (`target.volatiles['mustrecharge']`), as the base wrote it.
+
+**BeforeMove returns null.** Showdown tells `null` from `false` here: `moveThisTurnResult = willTryMove` (battle-actions.ts 319). A new relay value
+`RNull` (falsy) carries it; `runMovePrio` writes `MoveNull` for it and `MoveFalse` otherwise, and runs `MoveAborted` first. The `TryMove` result of a
+charge turn is `null` the same way (battle-actions.ts 434-438: `useMove` keeps what the use wrote).
+
+**Outrage.** `lockedmove.onStart` draws `random(2, 4)` (`roll 2 4`). The lock ends by the `AfterMove` at `duration === 1`, by the `End` at duration 0
+at the Residual (which now runs the volatile's `End` event: `removeVolatileEnd`, pokemon.ts 2057-2068), by sleep at the Residual (a plain delete with no
+`End`; no sleep is accepted until 9b) and by Protect's reset (`duration === 2`; moves.ts 1015, 13996, 17569: unreachable in singles, because a lock is
+restarted to 2 only by a hit that comes after the TryHit, but written). A miss does no self drop, so there is no restart and the lock ends at the
+next `AfterMove`. `onEnd` adds `confusion` when `trueDuration <= 1`.
+LATENT(9b): confusion has no body in this branch, so that call runs only when `CConfusion` is supported (`cnSupported`): 9b removes it from
+`pendingCondIds` and it goes live, with the lockedmove condition as the source effect (`cEffect`) that confusion's `onStart` reads. Until then a battle
+in which a lock ends by itself diverges from Showdown. The generator records such a battle again with the turn limit set just before the turn that made
+the confusion (read off the log, because a confused Pokemon that faints in the same turn is never seen confused at a decision point). A third of the
+set is cut that way. The lock's end and the confusion are verified by 9j's set.
+
+**The two-turn moves.** `TryMove` (`singleEvent` on the move, then `runEvent`) runs in `useMoveInner` after the Pressure PP and before the target checks
+(battle-actions.ts 539-546): a charge move charges against a target that has fainted. The move's `onTryMove`: the second turn finds its own volatile
+(`removeVolatile(move.id)`, which ends the charge) and goes on to hit; the first turn raises Special Attack by one for Meteor Beam, goes on to hit at once
+for Solar Beam and Solar Blade under sun or desolate land (and no `ChargeMove` event, so no Power Herb), runs `ChargeMove` (Power Herb uses itself and
+returns false: the move hits at once), and else adds `twoturnmove` (source the defender, effect the move) and returns null. `twoturnmove.onStart` adds the
+move's own volatile, then runs `PrepareHit` (Libero and Protean change type on the charge turn). It ends at the Residual of the second turn (duration 2),
+and its `onEnd` removes the move's volatile. `onMoveAborted` ends it when a BeforeMove handler (paralysis, flinch, Taunt, Choice lock) stops the second turn.
+Solar Beam's and Solar Blade's `onBasePower` halves them in rain, sand, hail and snow.
+LATENT: `volatiles[move].targetLoc` is not in the state (singles has one target); a charge move called by another move (the `effect.sourceEffect` branch)
+is LATENT(9b): Sleep Talk lacks the flag only for Meteor Beam.
+
+**Phantom Force.** Its volatile has `onInvulnerability: false`, a constant that the export does not list under `handlers` (like Shell Armor's
+`onCriticalHit`), so `Engine.Dex.effectFor` adds the name and `nativeBody` gives `BConst (RBool False)`; so for mustrecharge's `onLockMove: 'recharge'`.
+`Invulnerability` is step 0 of `trySpreadMoveHit` (battle-actions.ts 687-706, before TryHit, sorted left to right): a `false` result is a miss with no
+accuracy draw. A Poison-type Toxic user skips it. No Guard returns 0, which is no `false` (not supported). `isSemiInvulnerable` now reads the
+`phantomforce` volatile, so the terrain handlers, Magic Bounce, and `earthquake` and Dragon-move clauses that ask it are live. `breaksProtect` is a rule
+(`mrBreaksProtect`) and `hitStepBreakProtect` (820-846) runs after the accuracy check: it removes `protect`, `spikyshield` and `banefulbunker` (with
+their `End`), then deletes `stall` if one broke. Phantom Force has no `protect` flag, so it passes the Protect check by the flag and breaks the volatile
+afterwards. LATENT: Crafty Shield, Mat Block, Quick Guard and Wide Guard are not supported, so no side condition is removed.
+
+**Events added.** `Invulnerability`, `ChargeMove` and `LockMove` (base) are the design's. Beyond the design's list: `TryMove` (battle-actions.ts 539-546)
+and `MoveAborted` (313-314), each at its call site in order. `EvInvulnerability` sorts left to right.
+
+**Rules and vocabulary.** `Effect` gains `ELockedMove` and `EMustRecharge` (a damaging move's self effect, run by `hitEffects`: no chance draw, as
+`self.boosts` has none, and `selfDrops` runs for a hit on a Substitute too); `MoveRule` gains `mrBreaksProtect` (copied from 9a's e68f32f, identical:
+the lead merges the one field); `Relay` gains `RNull`. `addVolatileFull` passes a source and a move to `Start` and `Restart`; `removeVolatileEnd` is
+`pokemon.removeVolatile` with its `End`. The Residual end of a volatile now uses it for every volatile (the older ones' `End` only logs, so nothing changes).
+The flags `charge` and `recharge` are inert (Sleep Talk reads `charge`: LATENT(9b)).
+
+**Interactions on main.** Encore and Choice lock against a locked move: a hard lock is offered `move 1` alone, so neither disables a slot (the base),
+and the playout checks of 7c and 7f skip a hard-locked Pokemon for that reason. The recharge turn writes no PP, so an Encore that outlives it finds the
+same PP. A Choice item locks on the charge turn (`ModifyMove` runs) and BeforeMove of the second turn finds the same move.
+LATENT(9j): Phantom Force against Hurricane (9b), Smack Down (9c) and Air Balloon (9i); Power Herb is in; Sleep Talk calling a charge, locked or
+recharge move (9b); the binding moves and Fairy Lock against a lock (9c); Quick Claw against the recharge action (`FractionalPriority`, 9h).
+
+**Needs the lead.** (1) `test/parity/Compare.hs` is edited, two lines in `volatileKeys` (`lockedmove` and `twoturnmove` compare the recorded `move` key
+from `esB` and `esA`), as 7c did for `encore`: record.js keeps `move` for any volatile that has it, so without them every trace with a lock fails. It
+only adds a comparison. (2) The twelve extra moves above enter the pool; the long tier's coverage check needs the 9j set or any later one to list them.
+
+**Tests.** `Playout.checkBattle` holds each 9d volatile to its state (durations, the move it names, the pairing of `twoturnmove` with its move's
+volatile at a move request, a hard lock that traps) and the offered moves of a hard-locked Pokemon. `lockStepOk` (in `checkStep`): a recharging
+Pokemon spends no PP, keeps its last move and has a null move result; a locked move and a charge's second turn cost no PP; a charge is gone at the next
+move request. `genLockTeams` and `lockPlayouts` (both tiers; six covers, each with a true rate of 24 to 45 percent against a threshold of 4 to 8).
+The base's `trapAndLock` discards a Pokemon that is already trapped or hard-locked (the base had none).
+
+**Set.** `slice9d`, 1200 battles from `gen-slice9d.js`: 15 percent Outrage and kin, 13 recharge, 17 charge, 10 Phantom Force, 8 Choice item, 9 Encore or
+Taunt, 8 flinch, 20 random. About 35 percent are cut before a fatigue confusion.
 
 ### 9e findings
 

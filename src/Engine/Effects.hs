@@ -361,6 +361,8 @@ itemBodies ty fid name = case name of
   "souldew" -> Just [(POwn, EvBasePower, BNative NSoulDewPower)]
   -- lightball: onModifyAtk and onModifySpA (priority 1), a Pikachu holder -> chainModify(2)
   "lightball" -> Just [(POwn, EvModifyAtk, BNative NLightBallModify), (POwn, EvModifySpA, BNative NLightBallModify)]
+  -- slice 9d. powerherb (data/items.ts 4799-4810): onChargeMove uses the item and returns false, which skips the charge turn
+  "powerherb" -> Just [(POwn, EvChargeMove, BNative NPowerHerbChargeMove)]
   _ -> case lookup name typeItems of
     -- onBasePower, `move.type === T` -> chainModify([4915, 4096]) (data/items.ts; each body checked against the
     -- source: the plain type check and nothing else)
@@ -612,6 +614,13 @@ moveBodies name = case name of
   "healbell" -> Just [(POwn, EvHit, BNative NHealBellHit)]
   "skillswap" -> Just [(POwn, EvHit, BNative NSkillSwapHit)]
   "worryseed" -> Just [(POwn, EvTryImmunity, BNative NWorrySeedTryImmunity), (POwn, EvTryHit, BNative NWorrySeedTryHit), (POwn, EvHit, BNative NWorrySeedHit)]
+  -- slice 9d. solarbeam (data/moves.ts 17228), solarblade (17264): onTryMove (the charge turn, none in sun) and onBasePower (halved in rain, sand,
+  -- hail and snow); meteorbeam (11749): onTryMove with a Special Attack boost on the charge turn; phantomforce (13312): onTryMove (its volatile is
+  -- the semi-invulnerability, and its `breaksProtect` is a rule)
+  "solarbeam" -> Just [(POwn, EvTryMove, BNative NSolarTryMove), (POwn, EvBasePower, BNative NSolarBasePower)]
+  "solarblade" -> Just [(POwn, EvTryMove, BNative NSolarTryMove), (POwn, EvBasePower, BNative NSolarBasePower)]
+  "meteorbeam" -> Just [(POwn, EvTryMove, BNative NMeteorBeamTryMove)]
+  "phantomforce" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
   _ -> Nothing
   where
     -- slice 7a: the handlers the four moves share

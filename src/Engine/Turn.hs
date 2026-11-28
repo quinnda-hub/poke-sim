@@ -677,10 +677,23 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
         -- (`if (pranksterBoosted) baseMove.pranksterBoosted = pranksterBoosted`, 289)
         RText i | Just ix <- M.lookup i (dxMoveIx dx) -> go target ((moveData dx ix) {mvPriority = mvPriority chosen, mvPranksterBoosted = mvPranksterBoosted chosen}) ix (SV.findIndex ((== ix) . msMove) (monMoves um))
         _ -> go target chosen (msMove ms) (Just slot)
-    -- slot -2, the lock `recharge` ('choiceActions'): nothing queues it in the base, since no `LockMove` listener exists, and the case is
-    -- left unrun on purpose. Showdown has no `recharge` entry in moves.ts, so `runMove` would be given a nonexistent move (`getActiveMove`
-    -- of an unknown id: no flags, no effects, `exists: false`); 9d decides what it does (mustrecharge's own `onBeforeMove` ends the turn
-    -- before PP is read, so the move itself never gets used).
+    -- slice 9d. slot -2, the lock `recharge` ('choiceActions'). Showdown has no `recharge` entry in moves.ts, so `runMove('recharge', ...)` is given a
+    -- nonexistent move: `getActiveMove` of an unknown id is a copy of `{name: 'recharge', exists: false}` (dex-moves.ts 666-669), with priority 0 and no
+    -- type, category or flags. What `runMove` does with it, line by line (battle-actions.ts 269-320):
+    --   - `pokemon.activeMoveActions++` (above);
+    --   - `getTarget(pokemon, 'recharge', targetLoc)`: the foe in singles, no draw;
+    --   - `runEvent('OverrideAction', pokemon, target, baseMove)`: Encore returns its move, which only changes `baseMove` and the target, both unread
+    --     below (no state, no draw: Encore's `onOverrideAction` is the whole handler), so the event is not run;
+    --   - `setActiveMove(move, pokemon, target)` and `runEvent('BeforeMove', pokemon, target, move)`: mustrecharge's handler (priority 11, the first
+    --     of every BeforeMove handler there is) logs `cant ... recharge`, removes the volatile and returns null, which ends the event; nothing else
+    --     runs, so the nonexistent move is read by none;
+    --   - `runEvent('MoveAborted', pokemon, target, move)`, `clearActiveMove(true)` and `pokemon.moveThisTurnResult = willTryMove` (null).
+    -- It writes `activeMoveActions` and `moveThisTurnResult` (null) and nothing else: no PP (`deductPP` comes after BeforeMove), no `lastMove`
+    -- (`moveUsed` comes after it), no `lastSuccessfulMoveThisTurn`. A placeholder move (Struggle's data under the id `recharge`) stands for the
+    -- nonexistent one in the event; mustrecharge's handler reads none of its fields. The queue entry has priority 0 ('Engine.Queue.moveInSlot'): the
+    -- action's priority events read a move with no category and no type, which no supported handler reacts to.
+    -- LATENT(9h): the queue's `runEvent('FractionalPriority', ...)` (Quick Claw) runs for this action too.
+    _ | slot == -2 -> go target ((inUse b (dxStruggle dx)) {mvId = "recharge"}) (-1) Nothing
     _ -> pure ()
   where
     -- the move as the queue left it: its priority and its prankster flag
@@ -698,12 +711,13 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
       setActiveMove user mv
       beforeRelay <- runEvent dx EvBeforeMove user (Just eventTarget) (Just mv) RNone
       let proceed = relayTruthy beforeRelay
-      -- a move stopped here: `runEvent('MoveAborted', pokemon, target, move)` (slice 9c: Destiny Bond), `clearActiveMove(true)` (309), and
-      -- `pokemon.moveThisTurnResult = willTryMove` (319): false for the handlers that return false (par, frz, flinch, taunt, choicelock: every one
-      -- the engine has), null for the ones that return null (mustrecharge, Destiny Bond, Focus Punch: 9c and 9d)
-      -- LATENT(9d): a BeforeMove handler that returns null has no relay value here ('stop' is false): add one with the first such handler
-      -- (slice 9c: `this.battle.runEvent('MoveAborted', pokemon, target, move)` comes first, battle-actions.ts 307: Destiny Bond's handler removes the volatile)
-      unless proceed (void (runEvent dx EvMoveAborted user (Just eventTarget) (Just mv) RNone) >> clearActiveMove >> setMoveResult user MoveFalse)
+      -- a move stopped here: `runEvent('MoveAborted', pokemon, target, move)` (slice 9d: twoturnmove's `onMoveAborted` ends a charge, and Destiny Bond's, 9c),
+      -- `clearActiveMove(true)` (309), and `pokemon.moveThisTurnResult = willTryMove` (319): false for the handlers that return false (par, frz,
+      -- flinch, taunt, choicelock), null for the ones that return null (mustrecharge, Destiny Bond, Focus Punch: 'RNull', slice 9d)
+      unless proceed $ do
+        void (runEvent dx EvMoveAborted user (Just eventTarget) (Just mv) RNone)
+        clearActiveMove
+        setMoveResult user (if beforeRelay == RNull then MoveNull else MoveFalse)
       -- battle-actions.ts 328-333: `move.beforeMoveCallback` (Focus Punch) has no supported move
       when proceed $ do
         -- battle-actions.ts 336-352: `if (!externalMove) { const lockedMove = pokemon.getLockedMove(); if (!lockedMove) { if (!pokemon.deductPP(...) &&
@@ -828,7 +842,15 @@ useMovePressure fmt dx fromPPless user target mv = do
         slotOf = SV.findIndex (\ms -> mvId (moveData dx (msMove ms)) == payer) (monMoves (monOf b user))
     when (extraPP > 0) $ forM_ slotOf $ \i ->
       modify' (modifyMon user (\m -> m {monMoves = SV.imap (\j x -> if j == i && msPP x > 0 then x {msPP = max 0 (msPP x - extraPP)} else x) (monMoves m)}))
-  useMoveWith fmt dx user target mv
+  -- slice 9d. battle-actions.ts 539-546: `singleEvent('TryMove', move, null, pokemon, target, move)` then `runEvent('TryMove', pokemon, target, move)`, after
+  -- the Pressure PP and before the target checks and the hit steps (a charge move charges against a target that has fainted). A falsy result is
+  -- the use's result and ends it: `return tryMoveResult`, where `useMove` then writes `moveThisTurnResult = null` (null: the charge turn)
+  tried <- moveTryMove dx user target mv
+  if relayTruthy tried
+    then useMoveWith fmt dx user target mv
+    else do
+      when (tried == RNull) (setMoveResult user MoveNull)
+      pure False
 
 -- | 'useMoveInner' after the @ModifyType@ and @ModifyMove@ events: the rest of @useMoveInner@ and the hit steps, which read the
 -- move in use. The result is @useMoveInner@'s @moveResult@ (false where a step failed, as @trySpreadMoveHit@'s @moveResult@ is
@@ -875,16 +897,25 @@ useMoveWith fmt dx user target mv = case mrTarget rule of
      tried <- moveTry dx user target mv
      when tried (void (singleMoveEvent dx EvPrepareHit target (Just user) mv))
      prepared <- if tried then relayTruthy <$> runEvent dx EvPrepareHit user (Just target) (Just mv) RNone else pure False
-     hitRelay <- if prepared then runEvent dx EvTryHit target (Just user) (Just mv) RNone else pure (RBool False)
+     -- slice 9d. trySpreadMoveHit step 0, `hitStepInvulnerabilityEvent` (battle-actions.ts 687-706), before TryHit: `runEvent('Invulnerability', target,
+     -- pokemon, move)`; a result that is `false` makes the move miss (`-miss`, no accuracy draw). The `phantomforce` volatile returns false; No Guard
+     -- returns 0, which is no `false` (not supported). A Poison-type Toxic user skips it (gen >= 8), and Helping Hand and `commanding` are no
+     -- supported move or volatile. `atLeastOneFailure` is set, so `moveThisTurnResult` keeps the false that `useMove` writes.
+     -- (the user's types as they are now: Libero and Protean's PrepareHit may have changed them)
+     umInv <- gets (`monOf` user)
+     invulnerable <- if prepared && not (isToxic && hasTypeNamed dx "Poison" umInv)
+       then (== RBool False) <$> runEvent dx EvInvulnerability target (Just user) (Just mv) RNone
+       else pure False
+     hitRelay <- if prepared && not invulnerable then runEvent dx EvTryHit target (Just user) (Just mv) RNone else pure (RBool False)
      -- ESCAPE HATCH: magicbounce (slice 8f). The handler stopped the event with `null` after calling `useMove(newMove, target, { target: source })`
      -- inside it; the nested use runs here, after the event returned, which changes nothing it could observe (the event's handlers after a
      -- falsy result do not run). The failed hit then ends this move (`!moveResult`, no `-fail` for null).
      when (hitRelay == RBounce) (bounceMove dx target user mv)
-     let tryHit = relayTruthy hitRelay
+     let tryHit = relayTruthy hitRelay && not invulnerable
      -- trySpreadMoveHit (battle-actions.ts 682): `if (!moveResult && !atLeastOneFailure) pokemon.moveThisTurnResult = null`. The steps mark a
      -- failure with `false`; the TryHit step (716) keeps NOT_FAIL (`''`) as it is, which Protect and its kin return, so a move they block fails
      -- with no failure and writes null. (Every other falsy TryHit result becomes false: `hitResults[i] || false`.)
-     if not tryHit then when (hitRelay == RText "") (setMoveResult user MoveNull) >> pure False else
+     if not tryHit then when (hitRelay == RText "" && not invulnerable) (setMoveResult user MoveNull) >> pure False else
       -- hitStepTypeImmunity (before accuracy: an immune target consumes no draws); a move with
       -- ignoreImmunity (every status move but a few) skips it
       if not (mrIgnoreImmunity rule) && isImmune dx b target (mvType mv) then pure False else
@@ -1309,6 +1340,11 @@ hitEffects dx user target mv onSub = do
   -- multi-hit move draws every hit.
   forM_ (mrSelf rule) $ \e -> case e of
     EBoost bs -> roll 0 100 >> void (boostMon dx (Just user) (Just mv) moveCause user bs)
+    -- slice 9d. `self: {volatileStatus: ...}` with no boosts: `moveHit(source, source, move, moveData.self, isSecondary, true)` with no chance draw
+    -- (battle-actions.ts 1390-1392), whose runMoveEffects adds the volatile (`target.addVolatile(moveData.volatileStatus, source, move)`, 1294):
+    -- the user is the source and the move the effect
+    ELockedMove -> void (addVolatileSrc dx user CLockedMove (Just user) (Just mv) moveCause)
+    EMustRecharge -> void (addVolatileSrc dx user CMustRecharge (Just user) (Just mv) moveCause)
     _ -> pure ()
   -- secondaries: for each, random(100); below the chance it hits the target (moveHit with isSecondary), then
   -- its `self` effects (selfDrops with isSecondary draws nothing)
@@ -1373,6 +1409,8 @@ applyEffect dx user mv a e = case e of
   -- slice 9b. `target.addVolatile('confusion', source, move)` (runMoveEffects, battle-actions.ts 1294); the secondary's own onHit (1338)
   EConfuse -> void (addVolatileSrc dx a CConfusion (Just user) (Just mv) moveCause)
   ESecondaryHit -> moveSecondaryHit dx user a mv
+  ELockedMove -> pure () -- run by 'hitEffects' (a self effect), never as a secondary
+  EMustRecharge -> pure () -- run by 'hitEffects' (a self effect), never as a secondary
 
 -- | One @spreadMoveHit@ of a damaging move: crit roll, random factor, damage, drain. Returns the damage
 -- actually dealt (@move.totalDamage@ accumulates it).
