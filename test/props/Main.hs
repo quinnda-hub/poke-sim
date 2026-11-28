@@ -38,16 +38,17 @@ import System.Random.SplitMix (mkSMGen)
 import Engine
 import Engine.Chance (runSample, speedSortWith)
 import Engine.Dex (Condition (..), Dex (..), EvMask (..), MoveData (..), SpeciesData (..), abilityId, evBit, evMaskHas, moveSpec, prefixMask, dexCondLookup, itemId, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
-import Engine.Dispatch (HitResult (..), addSideCondition, basePowerCallback, damageMon, moveAfterHit, moveFieldHit, moveOwnHit, moveTry)
+import Engine.Dispatch (HitResult (..), addSideCondition, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveFieldHit, moveOwnHit, moveTry)
+import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
 import Engine.Damage (hasAbility, ignoringAbility, moveTypeMod, typeIsNamed)
-import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condName, parseHandlerName)
+import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condName, parseHandlerName, pendingCondIds)
 import Engine.Format (trunc, truncBits)
 import Engine.Rule (BoostStat (..), DamageKind (..), MoveRule (..), RuleTarget (..), executable, moveRule)
 import Engine.State
 import Engine.Modifier (baseMod, chain, chainModify, finalModify, modify, modifyBy)
 import Engine.Stats (actionSpeed, boostedStat, finalSpeed, parSpe)
-import Engine.Turn (getDamage, roundDiv, runMove, stagedAccuracy)
+import Engine.Turn (endlessBattleClause, getDamage, roundDiv, runMove, stagedAccuracy)
 import Playout
 
 main :: IO ()
@@ -88,6 +89,13 @@ main = do
         , ("Substitute: a successful use costs exactly a quarter of the maximum HP and leaves a substitute of that size; a failed one changes nothing",
             stat (substituteCost dex))
         , ("bad input is rejected without draws", withTests (fromIntegral n) (badInput dex))
+        -- slice 9 base
+        , ("a trapped Pokemon is offered the same moves and no switch, a hard-locked one move 1 alone, and a forced-switch request is neither",
+            withTests (fromIntegral n) (trapAndLock dex))
+        , ("battle.heal: with no TryHeal listener it restores up to the maximum HP of a Pokemon in play and changes nothing else, and draws nothing",
+            withTests (fromIntegral n) (healPath dex))
+        , ("Endless Battle Clause: nothing before turn 101, a tie after turn 1000, and from turn 101 it triggers exactly when every side is stale, one externally, and some side is trapped or has no live non-stale Pokemon to switch to",
+            withTests (fromIntegral n) (endlessClause dex))
         , ("every move translates to Right or Left and supported moves are executable",
             withTests 1 (translation dex movesJson))
         , ("every condition the engine runs is supported: a body for each handler the export lists",
@@ -507,7 +515,7 @@ conditionsSupported dex conditionsV abilitiesV movesV = withTests 1 $ property $
   mapM_ (\c -> do
     let cn = dxConditions dex V.! fromEnum c
     footnote (T.unpack (condName c) ++ " has a handler without a body")
-    assert (cnSupported cn)) [minBound .. maxBound :: CondId]
+    assert (cnSupported cn)) [c | c <- [minBound .. maxBound :: CondId], c `notElem` pendingCondIds]
   -- the duration of each condition is the export's: `duration` of its entry in conditions.json, or of the `condition`
   -- block of its ability in abilities.json or of its move in moves.json (flinch and roost have 1; the statuses and the
   -- abilities' volatiles have none)
@@ -530,8 +538,12 @@ conditionsSupported dex conditionsV abilitiesV movesV = withTests 1 $ property $
         CTaunt -> lookupKey "condition" (lookupKey "taunt" movesV)
         CSubstitute -> lookupKey "condition" (lookupKey "substitute" movesV) -- slice 7b
         CFlashFire -> abilityCondition "flashfire" -- slice 8b
+        -- slice 9 base: the move conditions that 'pendingCondIds' lists (the charge moves' volatiles of 9d have no data: duration 0)
+        _ | c `elem` [CMeteorBeam, CSolarBeam, CSolarBlade] -> Null
+          | Just mv <- lookup c slice9Moves -> lookupKey "condition" (lookupKey mv movesV)
         _ -> lookupKey (condName c) conditionsV
       abilityCondition name = lookupKey "condition" (lookupKey name abilitiesV)
+      slice9Moves = [(c, condName c) | c <- [CAttract, CHealBlock, CLeechSeed, CSaltCure, CCurse, CDestinyBond, CThroatChop, CSmackDown, CMagnetRise, CFocusEnergy, CStockpile, CPhantomForce, CCounter, CMirrorCoat]]
       lookupKey k v = case v of
         Object o -> fromMaybe Null (KM.lookup (K.fromText k) o)
         _ -> Null
@@ -913,7 +925,8 @@ itemMoves dex = property $ do
       booster bb a = itemOf bb a /= noItem && itemId dex (itemOf bb a) == "boosterenergy"
       holdsBoosterParadox bb a = isParadox bb a && booster bb a
       present bb = [itemOf bb a | a <- [user, target], itemOf bb a /= noItem]
-      sameButItem a bb = (monOf bb a) {monItem = 0, monItemState = noEffectState, monVolatiles = SV.empty}
+      -- (slice 9 base: an item taken or set also sets `pendingStaleness`)
+      sameButItem a bb = (monOf bb a) {monItem = 0, monItemState = noEffectState, monVolatiles = SV.empty, monPendingStaleness = StaleNone}
       hasUnburden bb a = abilityId dex (monAbility (monOf bb a)) == "unburden"
       unburdenOrder bb a = head ([esOrder st | Volatile i st <- SV.toList (monVolatiles (monOf bb a)), i == fromEnum CUnburden] ++ [-1])
       unburdenVolatile bb a = any (\(Volatile i _) -> i == fromEnum CUnburden) (SV.toList (monVolatiles (monOf bb a)))
@@ -1015,12 +1028,92 @@ magicBounceHolds dex = property $ do
               m' = monOf b' user
               landed = monStatus m' /= monStatus m0 || monBoosts m' /= monBoosts m0 || monVolatiles m' /= monVolatiles m0 || userSide b' /= userSide b0
                 || not (monActive m') || monHp m' /= monHp m0
-          monOf b' holder === monOf b0 holder
+          -- (slice 9 base: the bounced move is the holder's own use, which writes its `moveThisTurnResult`, battle-actions.ts 434-438)
+          (monOf b' holder) {monMoveThisTurnResult = MoveUndefined} === (monOf b0 holder) {monMoveThisTurnResult = MoveUndefined}
           holderSide b' === holderSide b0
           cover 20 "the bounced move changed the user or its side" landed
           -- (the move's PP is in the holder's Mon: a Pressure user must not take PP from the holder's slot of the bounced move)
           cover 3 "a Pressure user met a Magic Bounce holder that knows the bounced move" (hasAbility dex b0 user "pressure" && any ((== msMove ms) . msMove) (SV.toList (monMoves (monOf b0 holder))))
     _ -> success
+
+-- | A battle taken at random up to a decision point after some steps (slice 9 base).
+someBattle :: Dex -> PropertyT IO Battle
+someBattle dex = do
+  (t1, t2) <- forAll (genTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  steps <- forAll (Gen.int (Range.linear 1 60))
+  evalEither (fst (runSample (mkSMGen seed) (startBattle dex t1 t2 >>= advanceWhile dex steps (const True))))
+
+-- | Trapping and hard locks in the request (slice 9 base; pokemon.ts 1104-1170 and record.js's @legalChoices@). The base has no state that is
+-- trapped or locked, so the test sets them: a trapped Pokemon at a move request keeps its moves and loses its switches, and only it; a Pokemon
+-- holding a lock volatile is offered @move 1@ alone (no Tera, no switch); a forced-switch request is the same either way.
+trapAndLock :: Dex -> Property
+trapAndLock dex = property $ do
+  b0 <- someBattle dex
+  who <- forAll Gen.enumBounded
+  let a = activeActor who b0
+      isSwitch c = case c of Switch _ -> True; _ -> False
+      trapped = modifyMon a (\m -> m {monTrapped = True}) b0
+      locked = modifyMon a (\m -> m {monVolatiles = SV.snoc (monVolatiles m) (Volatile (fromEnum CLockedMove) noEffectState)}) b0
+  assert (not (monTrapped (monOf b0 a)) && not (hardLocked (monOf b0 a)))
+  case request b0 of
+    Awaiting MoveRequest True True -> do
+      legalChoices trapped who === filter (not . isSwitch) (legalChoices b0 who)
+      legalChoices trapped (other who) === legalChoices b0 (other who)
+      legalChoices locked who === [Move 1]
+      legalChoices locked (other who) === legalChoices b0 (other who)
+    Awaiting SwitchRequest _ _ -> do
+      legalChoices trapped who === legalChoices b0 who
+      legalChoices locked who === legalChoices b0 who
+    _ -> success
+
+-- | @battle.heal@ with no @TryHeal@ listener (slice 9 base; battle.ts 2277-2319): a Pokemon in play below its maximum HP restores
+-- @min amount (max - hp)@ and the call is true, a Pokemon that is not, or is at full HP, or a heal of 0 changes nothing and is false; the rest of the
+-- battle is untouched and nothing is drawn.
+healPath :: Dex -> Property
+healPath dex = property $ do
+  b00 <- someBattle dex
+  who <- forAll Gen.enumBounded
+  let a = activeActor who b00
+      m0 = monOf b00 a
+  hp <- forAll (Gen.int (Range.linear 0 (monMaxHp m0)))
+  amount <- forAll (Gen.int (Range.linear 0 (2 * monMaxHp m0)))
+  let b = modifyMon a (\x -> if monFainted x then x else x {monHp = hp}) b00
+      m = monOf b a
+      can = monHp m > 0 && monActive m && monHp m < monMaxHp m && amount > 0
+      expected = if can then modifyMon a (\x -> x {monHp = min (monMaxHp x) (monHp x + amount)}) b else b
+      (((ok, b'), draws)) = runCounter (runStateT (battleHeal dex a Nothing Nothing Nothing amount) b)
+  ok === can
+  b' === expected
+  draws === 0
+
+-- | The Endless Battle Clause (slice 9 base; battle.ts 1820-1918). The test gives it a turn, the per-side staleness and trapped flags
+-- and a random staleness on the Pokemon of both sides, and holds it to the rule: through turn 100 nothing happens; past turn 1000 it
+-- is a tie; between, it ends the battle exactly when all sides are stale, one externally, and a side cannot switch (trapped, or with no
+-- Pokemon that is neither fainted nor stale). A winner is only the foe of a side holding a restorative berry (none is accepted yet).
+endlessClause :: Dex -> Property
+endlessClause dex = property $ do
+  b0 <- someBattle dex
+  turn <- forAll (Gen.element [1, 100, 101, 300, 999, 1000, 1001])
+  trapped <- forAll (Gen.list (Range.singleton 2) Gen.bool)
+  stale <- forAll (Gen.list (Range.singleton 2) (Gen.element [StaleNone, StaleInternal, StaleExternal]))
+  marks <- forAll (Gen.list (Range.linear 0 12) (Gen.element [StaleNone, StaleInternal, StaleExternal]))
+  let withMarks = foldl (\bb (p, o, st) -> modifyMon (Actor p o) (\m -> m {monStaleness = st}) bb) b0
+        [(p, o, st) | ((p, o), st) <- zip [(p', o') | o' <- [0 .. 5], p' <- [P1, P2], o' < SV.length (sMons (sideOf p' b0))] marks]
+      b = withMarks {bTurn = turn, bResult = Ongoing}
+      sideMons p = SV.toList (sMons (sideOf p b))
+      canSwitch' (p, tr) = not tr && any (\m -> not (monFainted m) && monStaleness m == StaleNone && not (monVolatileStaleness m)) (sideMons p)
+      triggers = turn > 100 && turn <= 1000 && all (/= StaleNone) stale && StaleExternal `elem` stale && not (all canSwitch' (zip [P1, P2] trapped))
+      ended = turn > 1000 || triggers
+      (r, b') = runIdentity (runStateT (endlessBattleClause dex trapped stale) b)
+  r === ended
+  (bResult b' /= Ongoing) === ended
+  if turn > 1000 then bResult b' === Tied else success
+  case bResult b' of
+    Won _ -> assert (any hasBerry (sideMons P1 ++ sideMons P2))
+    _ -> success
+  where
+    hasBerry m = itemId dex (monItem m) `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry"]
 
 -- | Sucker Punch and Thunderclap (slice 7d). The move's @onTry@ reads only the target's queued @move@ actions (@queue.willMove@), so the
 -- result of 'moveTry' is the same whatever else the queue holds: the user's own actions, the target's switch or Terastallization, a
@@ -1324,7 +1417,8 @@ immunityAbilities dex = property $ do
           t1 = monOf b' target
           atk m = boostOf BAtk (monBoosts m)
           sameButHp x y = x {monHp = 0} == y {monHp = 0}
-          sameButHpAtk x y = x {monHp = 0, monBoosts = setBoostOf BAtk 0 (monBoosts x)} == y {monHp = 0, monBoosts = setBoostOf BAtk 0 (monBoosts y)}
+          -- (slice 9 base: a boost that lands also sets `statsRaisedThisTurn`)
+          sameButHpAtk x y = x {monHp = 0, monBoosts = setBoostOf BAtk 0 (monBoosts x), monStatsRaisedThisTurn = False} == y {monHp = 0, monBoosts = setBoostOf BAtk 0 (monBoosts y), monStatsRaisedThisTurn = False}
       footnote (T.unpack (mvId mv) ++ " into " ++ T.unpack ability ++ ", draws " ++ show draws)
       draws === []
       monHp (monOf b' user) === monHp (monOf b1 user)
