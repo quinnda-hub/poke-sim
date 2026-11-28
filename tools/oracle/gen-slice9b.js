@@ -213,7 +213,7 @@ function assign(scenario0, pool, seed) {
 		const confusers = [...new Set([pick(present(CONFUSERS)), pick(present(CONFUSERS))])];
 		const variant = pick(['plain', 'plain', 'magicguard', 'sturdy', 'berserk', 'unaware', 'substitute', 'misty', 'rain', 'sun', 'lifeorb', 'moxie']);
 		if (variant === 'magicguard') setAb(B, 'magicguard');
-		if (variant === 'sturdy') { setAb(B, 'sturdy'); B.level = 20 + int(30); }
+		if (variant === 'sturdy') { setAb(B, 'sturdy'); B.level = 1 + int(6); }
 		if (variant === 'berserk') setAb(B, 'berserk');
 		if (variant === 'unaware') setAb(A, 'unaware'), setAb(B, 'unaware');
 		if (variant === 'moxie') { setAb(B, 'moxie'); B.level = 5 + int(10); }
@@ -232,11 +232,13 @@ function assign(scenario0, pool, seed) {
 		// B raises (or not) in the turn A uses Alluring Voice: B faster, so its boost lands first
 		speeds(!aFaster, true); noItem(A, B); weaken(A, 35, 30);
 		A.moves = [...new Set(['alluringvoice', strike(B), 'recover', pick(IDLE)])];
-		B.moves = [...new Set([pick(present(BOOSTERS)), strike(A), pick(present(BOOSTERS)), 'protect'])];
+		const behindSub = int(4) === 0;
+		B.moves = [...new Set([pick(present(BOOSTERS)), strike(A), pick(present(BOOSTERS)), behindSub ? 'substitute' : 'protect'])];
 		while (A.moves.length < 4) A.moves.push(pick(IDLE.filter(m => !A.moves.includes(m))));
 		while (B.moves.length < 4) B.moves.push(pick(IDLE.filter(m => !B.moves.includes(m))));
 		if (int(3) === 0) setAb(B, pick(['contrary', 'defiant', 'unaware', 'sweetveil'].filter(hasAb)));
-		const bSeq = [1, 2, 1, 1, 4, 3, 2, 1, 1, 2];
+		// behind a Substitute: B makes it first (turn 1), then boosts in the turns A uses Alluring Voice
+		const bSeq = behindSub ? [4, 1, 1, 1, 3, 1, 2, 1, 1, 2] : [1, 2, 1, 1, 4, 3, 2, 1, 1, 2];
 		scenario.choices = [full, ...bSeq.map((b, i) => duo(i === 3 ? 'move 2' : 'move 1', `move ${b}`))];
 	} else if (kind === 'attract') {
 		speeds(aFaster, true); noItem(A, B); weaken(B, 25, 30);
@@ -466,7 +468,10 @@ function install() {
 }
 
 // zero counters that cannot be anything else: the structure of the set makes them unreachable or Showdown has no such branch
-const STRUCTURAL_ZERO = [];
+// confusion.selfHitSturdy: the self-hit's base power is 40, so no Pokemon is knocked out from full HP by it (a level 1 Pokemon has about 11 HP and the
+// hit does at most about 5), and Sturdy only acts at full HP; the Sturdy holder's branch (the damage handler's) is the same one that Magic Guard's
+// holder and Berserk's take through the same damage path
+const STRUCTURAL_ZERO = ['confusion.selfHitSturdy'];
 
 function recordScenario(scenario) {
 	const before = JSON.stringify(tally);

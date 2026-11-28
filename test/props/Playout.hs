@@ -11,6 +11,8 @@ module Playout
   -- slice 8f
   , genBounceTeams
   , bounceMoves
+  -- slice 9b
+  , genSleepTeams
   , playChecked
   , Seen (..)
   , advanceWhile
@@ -264,6 +266,57 @@ genBounceTeams dx = do
 choiceLocked :: Dex -> Mon -> Bool
 choiceLocked dx m = any (\(Volatile i _) -> i == fromEnum CChoiceLock) (SV.toList (monVolatiles m)) && itemId dx (monItem m) `elem` ["choiceband", "choicespecs", "choicescarf"]
 
+-- | slice 9b: teams of one to three Pokemon, mostly level 100, weighted toward sleep, confusion and attraction: Rest and Sleep Talk, the moves that
+-- confuse (Hurricane, Strange Steam, Alluring Voice, Dynamic Punch, Psybeam, Water Pulse) and the boosts Alluring Voice answers, Attract, the contact
+-- moves Cute Charm answers, the poisoning moves of Poison Puppeteer, Bad Dreams, Sweet Veil, Misty and Electric Terrain, Facade and Hex, with the genders
+-- set outright on most sets (Attract and Cute Charm need a man and a woman). Their events are rare in uniform random play.
+genSleepTeams :: Dex -> Gen (Team, Team)
+genSleepTeams dx = (,) <$> genTeam <*> genTeam
+  where
+    moves = supportedMoves dx
+    items = supportedItems dx
+    abilities = supportedAbilities dx
+    species = supportedSpecies dx
+    kit = [m | m <- [ "rest", "rest", "sleeptalk", "sleeptalk", "attract", "alluringvoice", "hurricane", "strangesteam", "dynamicpunch", "psybeam", "waterpulse"
+                    , "swordsdance", "nastyplot", "dragondance", "calmmind", "toxic", "willowisp", "malignantchain", "poisonjab", "banefulbunker", "facade", "hex"
+                    , "substitute", "mistyterrain", "electricterrain", "raindance", "tackle", "bodyslam", "closecombat", "knockoff", "earthquake", "recover", "protect" ]
+         , m `elem` moves]
+    sleepAbilities = [a | a <- ["cutecharm", "cutecharm", "poisonpuppeteer", "baddreams", "baddreams", "sweetveil", "naturalcure", "magicguard", "sturdy", "pressure", "prankster"
+                              , "synchronize", "poisonheal", "magicbounce", "libero", "unaware", "berserk"], a `elem` abilities]
+    sleepItems = [i | i <- ["leftovers", "lifeorb", "choicescarf", "choiceband", "rockyhelmet", "flameorb", "toxicorb", ""], i `elem` items]
+    sleepSpecies = [sp | sp <- ["clefable", "clefairy", "pecharunt", "darkrai", "gengar", "snorlax", "togekiss", "gyarados", "tornadus", "tauros"], sp `elem` species]
+    natures = M.keys (dxNatureIx dx)
+    teraTypes = [t | t <- V.toList (dxTypeNames dx), t `notElem` ["Stellar", "???"]]
+    pickMove = if null kit then Gen.element moves else Gen.frequency [(5, Gen.element kit), (2, Gen.element moves)]
+    pickAbility = Gen.frequency ([(3, Gen.element sleepAbilities) | not (null sleepAbilities)] ++ [(2, Gen.element abilities)])
+    pickItem = Gen.frequency ([(3, Gen.element sleepItems) | not (null sleepItems)] ++ [(2, Gen.element items)])
+    pickSpecies = Gen.frequency ([(2, Gen.element sleepSpecies) | not (null sleepSpecies)] ++ [(3, Gen.element species)])
+    genTeam = do
+      n <- Gen.int (Range.linear 1 3)
+      sets <- Gen.list (Range.singleton n) genSet
+      either (\e -> error ("genSleepTeams: parseTeam rejected a generated team: " ++ e)) pure (parseTeam dx (Array (V.fromList sets)))
+    genSet = do
+      sp <- pickSpecies
+      ms0 <- nub <$> Gen.list (Range.linear 2 4) pickMove
+      -- a role: Rest with Sleep Talk (a sleeper that can talk), Attract with an Attract-proof Cute Charm foe in mind, or none
+      role <- Gen.frequency [(4, pure (1 :: Int)), (2, pure 2), (4, pure 0)]
+      let roleMoves = case role of
+            1 -> [m | m <- ["rest", "sleeptalk"], m `elem` moves]
+            2 -> [m | m <- ["attract"], m `elem` moves]
+            _ -> []
+          ms = take 4 (nub (roleMoves ++ ms0))
+      nat <- Gen.element natures
+      lvl <- Gen.frequency [(3, pure 100), (1, Gen.int (Range.linear 1 100))]
+      evs <- Gen.list (Range.singleton 6) (Gen.int (Range.linear 0 252))
+      ab <- if role == 2 && "cutecharm" `elem` abilities then Gen.frequency [(1, pure "cutecharm"), (1, pickAbility)] else pickAbility
+      it <- pickItem
+      tera <- Gen.element teraTypes
+      gender <- Gen.element (["M", "F", "M", "F", ""] :: [T.Text])
+      pure (object
+        ([ "species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it
+         , "evs" .= object [K.fromText k .= v | (k, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] evs]
+         ] ++ ["gender" .= gender | not (T.null gender)]))
+
 -- | slice 7f: the disabling effects on a Pokemon's move slots (see 'checkBattle'): Encore (its encored move, when it knows it), Taunt, a live
 -- Choice lock (its locked moves) and an Assault Vest.
 disablers :: Dex -> Mon -> (Maybe Int, Bool, [Int], Bool)
@@ -376,6 +429,19 @@ data Seen = Seen
   -- ^ a side chose a reflectable status move into an unsuppressed Magic Bounce holder that did not switch
   , seenBreaker :: !Int
   -- ^ a Mold Breaker user chose a move against a Pokemon with a breakable ability that is not ignored
+  -- slice 9b
+  , seenAsleep :: !Int
+  -- ^ a Pokemon in play and asleep after the step
+  , seenWoke :: !Int
+  -- ^ a Pokemon in play, asleep before the step, awake and unfainted after it
+  , seenSleepTalk :: !Int
+  -- ^ a side whose active Pokemon was asleep chose a move slot that holds Sleep Talk
+  , seenConfused :: !Int
+  -- ^ a Pokemon in play with the confusion volatile after the step
+  , seenConfusionEnded :: !Int
+  -- ^ a Pokemon in play before and after the step with confusion before it and none after it
+  , seenAttracted :: !Int
+  -- ^ a Pokemon in play with the attract volatile after the step
   }
   deriving (Eq, Show)
 
@@ -423,6 +489,13 @@ instance Semigroup Seen where
       , seenGasLeft = f seenGasLeft
       , seenBounceTried = f seenBounceTried
       , seenBreaker = f seenBreaker
+      -- slice 9b
+      , seenAsleep = f seenAsleep
+      , seenWoke = f seenWoke
+      , seenSleepTalk = f seenSleepTalk
+      , seenConfused = f seenConfused
+      , seenConfusionEnded = f seenConfusionEnded
+      , seenAttracted = f seenAttracted
       }
     where
       f g = g x + g y
@@ -470,6 +543,13 @@ instance Monoid Seen where
       , seenGasLeft = 0
       , seenBounceTried = 0
       , seenBreaker = 0
+      -- slice 9b
+      , seenAsleep = 0
+      , seenWoke = 0
+      , seenSleepTalk = 0
+      , seenConfused = 0
+      , seenConfusionEnded = 0
+      , seenAttracted = 0
       }
 
 -- | Play with random legal choices, checking every state on the way, until the battle ends (or the cap).
@@ -515,7 +595,7 @@ playChecked dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
 -- could bring it back.
 -- Returns what the step went through.
 checkStep :: Dex -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
-checkStep dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen) <$>) $ pressureOk >> mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b'} <> suppressionSeen))
+checkStep dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b) <$>) $ pressureOk >> sleepOk9b >> mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b'} <> suppressionSeen))
   where
     -- slice 8f: what the step went through in suppression and reflection
     suppressionSeen =
@@ -541,6 +621,49 @@ checkStep dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen) <$>)
             , seenBounceTried = length (filter bounceTried [P1, P2])
             , seenBreaker = length (filter breaker [P1, P2])
             }
+    -- slice 9b: sleep, confusion and attraction across one step, for each Pokemon in play before and after it. While it stays asleep its counter never goes
+    -- up (only the BeforeMove of its own move changes it, by a decrement; Rest fails against a sleeper), and it loses PP in no slot but Sleep Talk's (every
+    -- other move is stopped before PP is deducted; the move Sleep Talk calls takes none, and a Pressure foe's extra PP comes off Sleep Talk's slot,
+    -- battle-actions.ts 336-352, 540-551). A confusion that stays goes down by at most one.
+    sleepOk9b = mapM_ asleepStep [(p, i) | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1]]
+    asleepStep (p, i) = case (sMons (sideOf p b) SV.!? i, sMons (sideOf p b') SV.!? i) of
+      (Just m0, Just m1) | monActive m0 && monActive m1 && not (monFainted m0) && not (monFainted m1) -> do
+        let who = show p ++ " member " ++ show i ++ ": "
+            sleepTalkSlots = [j | (j, ms) <- zip [0 :: Int ..] (SV.toList (monMoves m0)), mvId (dxMoves dx V.! msMove ms) == "sleeptalk"]
+            lost = [j | (j, ms, ms') <- zip3 [0 :: Int ..] (SV.toList (monMoves m0)) (SV.toList (monMoves m1)), msPP ms' < msPP ms]
+        -- (a sleeper whose counter reaches 0 wakes in its BeforeMove and then goes on with its move: a Rest puts it to sleep again with a new counter,
+        -- and the PP of Rest's slot is the one that went down; so a side that chose Rest is left out)
+        let chosenSlot = case chose p of
+              Just (Move j) -> Just (j - 1)
+              Just (MoveTera j) -> Just (j - 1)
+              _ -> Nothing
+            usedRest = case chosenSlot >>= \j -> monMoves m0 SV.!? j of
+              Just ms -> mvId (dxMoves dx V.! msMove ms) == "rest"
+              Nothing -> False
+        if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest
+          then do
+            if esA (monStatusState m1) > esA (monStatusState m0) || esA (monStatusState m1) < esA (monStatusState m0) - 2 || esB (monStatusState m1) /= esB (monStatusState m0)
+              then Left (who ++ "the sleep counter went up or down by more than a turn's step (Early Bird's two), or its start time changed, while it stayed asleep") else Right ()
+            if all (`elem` sleepTalkSlots) lost then Right () else Left (who ++ "a sleeper lost PP in a slot that is not Sleep Talk's: " ++ show lost)
+          else Right ()
+        let conf m = [esA st | Volatile k st <- SV.toList (monVolatiles m), k == fromEnum CConfusion]
+        -- (a confusion that ends at its holder's BeforeMove can be added again by a later hit in the same step, with a new counter, so only the
+        -- other bound holds: it goes down by at most one in a step, as its holder moves at most once)
+        case (conf m0, conf m1) of
+          (k0 : _, k1 : _) | k1 < k0 - 1 -> Left (who ++ "the confusion counter went down by more than one")
+          _ -> Right ()
+      _ -> Right ()
+    seen9b = mempty
+      { seenAsleep = length [() | p <- [P1, P2], m <- inPlayAfter p, monStatus m == StatusSlp]
+      , seenWoke = length [() | p <- [P1, P2], (m0, m1) <- pairs p, monActive m0, monActive m1, monStatus m0 == StatusSlp, monStatus m1 == StatusNone, not (monFainted m1)]
+      , seenSleepTalk = length [() | p <- [P1, P2], Just (Move j) <- [chose p], sHasActive (sideOf p b), let m = activeMon p b, monStatus m == StatusSlp
+                                  , Just ms <- [monMoves m SV.!? (j - 1)], mvId (dxMoves dx V.! msMove ms) == "sleeptalk"]
+      , seenConfused = length [() | p <- [P1, P2], m <- inPlayAfter p, any (\(Volatile k _) -> k == fromEnum CConfusion) (SV.toList (monVolatiles m))]
+      , seenConfusionEnded = length [() | p <- [P1, P2], (m0, m1) <- pairs p, monActive m0, monActive m1, not (monFainted m1), hasVol CConfusion m0, not (hasVol CConfusion m1)]
+      , seenAttracted = length [() | p <- [P1, P2], m <- inPlayAfter p, hasVol CAttract m]
+      }
+    inPlayAfter p = [activeMon p b' | sHasActive (sideOf p b'), not (monFainted (activeMon p b'))]
+    hasVol c m = any (\(Volatile k _) -> k == fromEnum c) (SV.toList (monVolatiles m))
     -- slice 7c: the step ended at a move request with an active Pokemon that has the volatile
     volatileAtRequest c = case request b' of
       Awaiting MoveRequest _ _ | or [fromEnum c `elem` [i | Volatile i _ <- SV.toList (monVolatiles (monOf b' (activeActor p b')))] | p <- [P1, P2], sHasActive (sideOf p b')] -> 1
@@ -936,7 +1059,17 @@ checkBattle dx b = do
         then bad "usedItemThisTurn, statsRaisedThisTurn or statsLoweredThisTurn at a move request past turn 1" else Right ()
       if moveRequest && inPlay && monTrapped m && not (hardLocked m) then bad "trapped with no lock at a move request" else Right ()
       if monStaleness m /= StaleNone || monVolatileStaleness m || monPendingStaleness m == StaleExternal then bad "a stale Pokemon" else Right ()
-      if monStatus m == StatusSlp || monActiveMoveActions m < 0 then bad "slp, or a negative activeMoveActions" else Right ()
+      if monActiveMoveActions m < 0 then bad "a negative activeMoveActions" else Right ()
+      -- slice 9b: sleep. Its status state holds the counter (esA, `time`) and the start time (esB, `startTime`): a sleeper has 1 <= time <= startTime
+      -- <= 4 (the start is random(2, 5) or Rest's fixed time, and a counter that reaches 0 wakes the Pokemon before it moves); a Pokemon with a
+      -- start time that is not asleep fainted asleep (the status is `fnt`, or `''` once replaced: those assignments leave the state alone), and
+      -- keeps the state it had
+      let sleepState = esB (monStatusState m) /= -1
+          sleepTimeOk = esA (monStatusState m) >= 1 && esA (monStatusState m) <= esB (monStatusState m) && esB (monStatusState m) <= 4
+      if monStatus m == StatusSlp && not (sleepState && sleepTimeOk) then bad ("asleep with the state " ++ show (monStatusState m)) else Right ()
+      if sleepState && monStatus m `notElem` [StatusSlp, StatusFainted, StatusNone] then bad ("a sleep state with the status " ++ show (monStatus m)) else Right ()
+      if sleepState && monStatus m /= StatusSlp && not (monFainted m) then bad "a sleep state on a Pokemon that is neither asleep nor fainted" else Right ()
+      if sleepState && monStatus m /= StatusSlp && not sleepTimeOk then bad ("a stale sleep state " ++ show (monStatusState m)) else Right ()
       -- Only while the battle goes on. Once it has ended, `resolveFaints` returns at once (`if (this.ended) return;`,
       -- battle.ts 2563), but the action's phazing loop still drags a Pokemon in (2866-2873), with no check of `ended`. A Pokemon
       -- dragged onto Stealth Rock after the last foe fainted (a Rocky Helmet against Dragon Tail) stays at 0 HP, not fainted,
@@ -983,12 +1116,23 @@ checkBattle dx b = do
             | i == fromEnum CSubstitute = monActive m && not (monFainted m) && monHp m > 0 && esDuration st == 0 && esA st >= 1 && esA st <= monMaxHp m `quot` 4
             -- slice 8b: flashfire has no duration and lives only on a holder of the ability (the ability's End removes it on a switch-out and a faint)
             | i == fromEnum CFlashFire = ability "flashfire" && esDuration st == 0
+            -- slice 9b. confusion: no duration, only an active Pokemon with HP has it (a switch-out and a faint clear it), and its counter is 1..5 (random(2, 6)
+            -- counted down; at 0 it ends before the move). attract: no duration, an active Pokemon with HP; its source is a Pokemon of the other side
+            -- (esA = side * 6 + position) of the other gender (a man and a woman, attract's onStart)
+            | i == fromEnum CConfusion = live && esDuration st == 0 && esA st >= 1 && esA st <= 5
+            | i == fromEnum CAttract = live && esDuration st == 0 && esA st >= 0 && esA st < 12 && attractSourceOk (esA st)
             | otherwise = False
           -- a live Pokemon flagged to switch out (a pivot's or an Eject Button's switch request) means the turn is not over
           -- (a battle that ends mid-turn, on Spiky Shield's damage for one, never reaches the Residual that removes them)
           finished = case request b of Finished _ -> True; _ -> False
           midTurnRequest = or [monSwitchFlag x /= NoSwitch && monHp x > 0 | p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' b))]
           sp = speciesData dx (monSpecies m)
+          live = monActive m && not (monFainted m) && monHp m > 0 -- slice 9b
+          attractSourceOk code =
+            let (sidePlayer, orig) = (if code >= 6 then P2 else P1, code `rem` 6)
+                srcs = sMons (sideOf sidePlayer b)
+             in sidePlayer /= p && orig < SV.length srcs
+                  && (let g = monGender (srcs SV.! orig) in (monGender m == GenderM && g == GenderF) || (monGender m == GenderF && g == GenderM))
           ability name = abilityId dx (monAbility m) == name
           boosterOk st = esB st == 0 || (esB st == 1 && (not (spParadox sp) || itemId dx (monItem m) /= "boosterenergy"))
           ids = [i | Volatile i _ <- SV.toList (monVolatiles m)]
@@ -1004,7 +1148,7 @@ checkBattle dx b = do
       if abilityId dx (monAbility m) == "berserk" && esA (monAbilityState m) `notElem` [-1, 0, 1]
         then bad ("Berserk's checkedBerserk is " ++ show (esA (monAbilityState m))) else Right ()
       if monStatus m == StatusTox && (stage < 0 || stage > 15) then bad ("badly poisoned with stage " ++ show stage) else Right ()
-      if monStatus m /= StatusTox && stage /= -1 && not (monFainted m && stage >= 0 && stage <= 15)
+      if monStatus m /= StatusTox && stage /= -1 && not sleepState && not (monFainted m && stage >= 0 && stage <= 15)
         then bad ("stage " ++ show stage ++ " with status " ++ show (monStatus m) ++ " on a live Pokemon") else Right ()
       -- the stored types are the species' own (nothing supported changes them); @getTypes()@ ('monTypes') is those, less Flying
       -- under a Roost (Normal when that leaves none), so a Roosted Pokemon never reports the Flying type

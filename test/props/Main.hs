@@ -82,7 +82,10 @@ main = do
             , ("Magic Guard, Sturdy and Poison Heal", damageGuards dex), ("the immunity abilities", immunityAbilities dex)
             , ("Shell Armor", shellArmor dex), ("random playouts over the ability teams", abilityPlayouts dex)
             -- slice 9a
-            , ("random playouts over the forme teams", formePlayouts dex), ("Disguise", disguiseDamage dex) ] ]
+            , ("random playouts over the forme teams", formePlayouts dex), ("Disguise", disguiseDamage dex)
+
+            -- slice 9b
+            , ("random playouts over the sleep teams", sleepPlayouts dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $
@@ -141,6 +144,9 @@ main = do
         -- slice 8f
         , ("Magic Bounce: a reflectable status move aimed at an unsuppressed holder changes nothing on the holder or its side, and does land on the user",
             stat (magicBounceHolds dex))
+        -- slice 9b
+        , ("random playouts over teams heavy in Rest, Sleep Talk, the moves that confuse, Attract, Cute Charm, Poison Puppeteer, Bad Dreams and Sweet Veil keep the invariants, the sleep counter, the confusion counter and the attraction's source included",
+            stat (sleepPlayouts dex))
         -- slice 7d
         , ("Sucker Punch and Thunderclap: other queued actions never change whether onTry passes, and a failed move makes no accuracy, crit or damage draw and changes no HP",
             stat (punchMoves dex))
@@ -254,6 +260,27 @@ pivotPlayouts dex = property $ do
       cover 8 "a Neutralizing Gas holder left play" (seenGasLeft seen > 0)
       cover 5 "a reflectable status move was chosen into an unsuppressed Magic Bounce holder" (seenBounceTried seen > 0)
       cover 3 "a Mold Breaker user chose a move against an unsuppressed breakable ability" (seenBreaker seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | slice 9b. 'playouts' over 'genSleepTeams': the invariants of 'checkBattle' (the sleep state, the confusion counter and the attraction's source among
+-- them) and 'checkStep' (a sleeper's counter never goes up and it loses PP only in Sleep Talk's slot; a confusion goes down by at most one a step)
+-- at every state and step. The covers keep the generator reaching what those invariants guard: a sleeper, one that wakes, one that picks Sleep
+-- Talk, a confused Pokemon, one that stops being confused, an attracted one.
+sleepPlayouts :: Dex -> Property
+sleepPlayouts dex = property $ do
+  (t1, t2) <- forAll (genSleepTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playChecked dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      cover 20 "a Pokemon was asleep after a step" (seenAsleep seen > 0)
+      cover 12 "a sleeper woke up" (seenWoke seen > 0)
+      cover 10 "a sleeper chose Sleep Talk" (seenSleepTalk seen > 0)
+      cover 8 "a Pokemon was confused after a step" (seenConfused seen > 0)
+      cover 4 "a confusion ended" (seenConfusionEnded seen > 0)
+      cover 10 "a Pokemon was attracted after a step" (seenAttracted seen > 0)
       case request b of
         Finished _ -> success
         Awaiting {} -> footnote "playout ended without a result" >> failure
@@ -620,7 +647,8 @@ movesSupported dex movesV = withTests 1 $ property $ do
     Object o -> pure (KM.toList o)
     _ -> footnote "moves.json is not an object" >> failure
   let ownNames v = case v of
-        Object o | Just (Array hs) <- KM.lookup "handlers" o -> [h | String h <- V.toList hs, not ("condition." `T.isPrefixOf` h)]
+        -- (slice 9b: `secondaries.0.onHit` is the export's second name for `secondary.onHit`: one handler)
+        Object o | Just (Array hs) <- KM.lookup "handlers" o -> [h | String h <- V.toList hs, not ("condition." `T.isPrefixOf` h), h /= "secondaries.0.onHit"]
         _ -> []
       byKey = sortOn (\(p, e) -> (fromEnum p, fromEnum e))
   mapM_ (\(k, v) -> do
