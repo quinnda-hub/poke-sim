@@ -3122,7 +3122,8 @@ checkBattle dx b = do
           -- battle knows a move that sets types; an added type needs Forest's Curse or Reflect Type (which copies one).
           knownMoves' = concat [[mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x)] | x <- concatMap (SV.toList . sMons) [bP1 b, bP2 b]]
           typeSetterIn = monActive m && not (monFainted m) && any (`elem` ["soak", "magicpowder", "conversion", "conversion2", "reflecttype", "doubleshock"]) knownMoves'
-          addedIn = monAddedType m == noType || (monActive m && not (monFainted m) && any (`elem` ["forestscurse", "reflecttype"]) knownMoves')
+          -- (slice 10x, stacking: a Transform copies the target's added type, pokemon.ts 1316-1317, and Copycat, Instruct, Mimic and Sketch run or copy the move: 'callerIn')
+          addedIn = monAddedType m == noType || monTransformed m || (monActive m && not (monFainted m) && (any (`elem` ["forestscurse", "reflecttype"]) knownMoves' || callerIn dx b))
           baseTypes = if liberoUsed || typeSetterIn then storedTypes else [t | t <- [spType1 sp, spType2 sp], t /= noType]
           -- (slice 10x: a Transform copies the target's stored types, which a Libero or Protean target had changed (pokemon.ts 1316-1317): a copy holds one stored type that is not its species')
           storedTypes = [t | t <- [monType1 m, monType2 m], t /= noType]
