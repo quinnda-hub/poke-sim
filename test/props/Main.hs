@@ -2721,7 +2721,7 @@ eatEffects dex = property $ do
   b0 <- someBattle dex
   who <- forAll Gen.enumBounded
   -- (the confusion berries, Leppa and the stage berries are weighted: a nature that dislikes the berry, a spent slot and Ripen are what they need)
-  berry <- forAll (Gen.frequency [ (3, Gen.element [i | i <- ["aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry"], i `elem` berryItems10c dex])
+  berry <- forAll (Gen.frequency [ (5, Gen.element [i | i <- ["aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry"], i `elem` berryItems10c dex])
                                  , (2, pure "leppaberry"), (2, Gen.element ["ganlonberry", "starfberry", "oranberry"]), (5, Gen.element (berryItems10c dex)) ])
   ab <- forAll (Gen.element ["noability", "ripen", "ripen", "cheekpouch", "cheekpouch", "unburden"])
   hpPct <- forAll (Gen.int (Range.linear 1 100))
@@ -2729,7 +2729,7 @@ eatEffects dex = property $ do
   confused <- forAll (Gen.frequency [(1, pure True), (3, pure False)])
   stage <- forAll (Gen.int (Range.linear (-6) 6))
   pp0 <- forAll (Gen.element [0, 0, 1, 5])
-  natureLikes <- forAll Gen.bool
+  natureLikes <- forAll (Gen.frequency [(3, pure True), (1, pure False)])
   natureAny <- forAll (Gen.int (Range.linear 0 (V.length (dxNatures dex) - 1)))
   let a@(Actor aSide aOrig) = activeActor who b0
       dislikedStat = lookup berry [("aguavberry", 3), ("figyberry", 0), ("iapapaberry", 1), ("magoberry", 4), ("wikiberry", 2)]

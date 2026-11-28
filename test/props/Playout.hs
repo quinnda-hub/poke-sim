@@ -1518,13 +1518,14 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     -- that loses 2 has a Pressure holder on the other side. The Pokemon that used the move was in play at the start of the step (a switch-in
     -- or a drag during it has no queued move, and a switch request ends the step), and it used one move: only one of its slots lost PP.
     -- (slice 10c: a Leppa Berry eaten in the step restores 10 PP (20 with Ripen) to one slot, capped at the maximum (items.ts 3370-3388): a gain of 1 to 20. Only a Pokemon that held
-    -- the berry at the start of the step, or whose foe in play did (Bug Bite and Pluck take it, Fling gives it), can gain: those gains are not drops)
+    -- the berry at the start of the step, or whose foe side did (a member of it in play takes it with Bug Bite or Pluck, or gives it by Fling, or switches in with it during the step
+    -- and is bitten), can gain: those gains are not drops)
     holdsLeppa m = monItem m /= noItem && itemId dx (monItem m) == "leppaberry"
     -- (a Cud Chew holder eats its remembered berry again two turns later, abilities.ts 742-766: the berry is in the ability state, not the item slot)
     chewsLeppa m0 = abilityId dx (monAbility m0) == "cudchew" && esA (monAbilityState m0) >= 0 && itemId dx (esA (monAbilityState m0)) == "leppaberry"
     -- (Recycle and Harvest hand the Pokemon its `lastItem` back, and the Update that follows may eat it)
     recallsLeppa m0 = monItem m0 == noItem && monLastItem m0 /= noItem && itemId dx (monLastItem m0) == "leppaberry"
-    leppaGain p m0 d = d < 0 && d >= -20 && (holdsLeppa m0 || chewsLeppa m0 || recallsLeppa m0 || (sHasActive (sideOf (otherP p) b) && holdsLeppa (activeMon (otherP p) b)))
+    leppaGain p m0 d = d < 0 && d >= -20 && (holdsLeppa m0 || chewsLeppa m0 || recallsLeppa m0 || any holdsLeppa (SV.toList (sMons (sideOf (otherP p) b))))
     ppDrops = [ (p, msPP ms - msPP ms')
               | p <- [P1, P2]
               , (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b')))

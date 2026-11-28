@@ -1014,6 +1014,7 @@ choiceItem statEvent =
 
 -- | slice 10c. Unnerve's handlers (abilities.ts 5260-5277: @onStart@ (switch-in priority 1), @onEnd@, @onFoeTryEatItem@). As One (Glastrier) and (Spectrier) (249, 273) run the
 -- same three; 10i's entries for them append @onSourceAfterFaint@ (Chilling Neigh and Grim Neigh) to this list. The state is the ability state's 'esA'.
+-- LATENT(10i): As One (Glastrier) and (Spectrier) are not accepted here; their table entries are @unnerveHandlers ++ [(PSource, EvAfterFaint, ...)]@, 10i's.
 unnerveHandlers :: [(Prefix, EventId, Body)]
 unnerveHandlers =
   [ (POwn, EvStart, BNative NUnnerveStart), (POwn, EvEnd, BNative NUnnerveEnd), (PFoe, EvTryEatItem, BNative NUnnerveFoeTryEatItem) ]
