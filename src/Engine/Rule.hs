@@ -53,6 +53,8 @@ data Hits
 -- The side and field targets take @tryMoveHit@ rather than the hit steps of @trySpreadMoveHit@ (battle-actions.ts
 -- 573): @foeSide@, @allySide@ and @all@.
 data RuleTarget = TargetFoe | TargetSelf | TargetFoeSide | TargetAllySide | TargetAll
+  | TargetAllyTeam
+  -- ^ slice 9c: @allyTeam@ (Heal Bell). Showdown runs it through @tryMoveHit@ like a side move, but @runMoveEffects@ reaches its own @onHit@ (not @onHitSide@).
   deriving (Eq, Show)
 
 -- | Resolves the key of a field condition (@sideCondition@, @terrain@, @pseudoWeather@, @weather@ of a move) to its
@@ -214,6 +216,9 @@ data MoveRule = MoveRule
   -- ^ @flags.nosleeptalk@: Sleep Talk's @onHit@ leaves the move out of the moves it can pick (data/moves.ts 16889).
   , mrCallsMove :: !Bool
   -- ^ @move.callsMove@ (Sleep Talk): Libero's and Protean's @onPrepareHit@ ignore it (data/abilities.ts 2319, 3498).
+  -- slice 9c
+  , mrHeal :: !Bool
+  -- ^ @flags.heal@ (Recover, the drain moves, Wish, ...): Heal Block disables such a move and stops it (data/moves.ts healblock @onDisableMove@, @onBeforeMove@, @onModifyMove@).
   }
   deriving (Eq, Show)
 
@@ -266,6 +271,8 @@ plainRule = MoveRule
   , mrSleepUsable = False
   , mrNoSleepTalk = False
   , mrCallsMove = False
+  -- slice 9c
+  , mrHeal = False
   }
 
 -- | The part of the vocabulary the engine can run in the current phase (phases 1 to 3: HP effects, stat stages
@@ -284,7 +291,7 @@ executable r =
     && all (\s -> all targetEffect (secTarget s) && all boostOnly (secSelf s)) (mrSecondaries r)
     && if mrDamaging r
       -- (Clear Smog: its onHit runs after the damage, in the same hit)
-      then all boostOnly (mrSelf r) && (null (mrOnHit r) || mrOnHit r == [EOwnHit]) && not (mrIgnoreImmunity r) && mrTarget r == TargetFoe && mrSideCondition r == Nothing
+      then all boostOnly (mrSelf r) && (null (mrOnHit r) || mrOnHit r == [EOwnHit] || mrOnHit r == [EOwnVolatile] {- slice 9c: Smack Down, the binding moves -}) && not (mrIgnoreImmunity r) && mrTarget r == TargetFoe && mrSideCondition r == Nothing
         && mrPseudoWeather r == Nothing && mrWeather r == Nothing && mrTerrain r == Nothing
       else mrHits r == OneHit && mrDrain r == Nothing && mrRecoil r == Nothing
         && null (mrSecondaries r) && mrDamage r == Nothing && not (damageStats r) && null (mrSelfBoost r)
@@ -296,6 +303,12 @@ executable r =
               ([], [EStatus _], TargetFoe, Nothing, Nothing, Nothing, Nothing) -> True
               -- slice 7a: the move's own volatile, then its onHit, on the user (Protect, Spiky Shield, Baneful Bunker, Endure)
               ([], [EOwnVolatile, EOwnHit], TargetSelf, Nothing, Nothing, Nothing, Nothing) -> True
+              -- slice 9c: the move's own volatile alone, on the user (Focus Energy, Magnet Rise, Stockpile, Destiny Bond); the move's own volatile
+              -- then its onHit, on the foe (Curse: Showdown's target is changed for a user that is not a Ghost); the move's own onHit alone, on the
+              -- user's team (Heal Bell: `allyTeam`)
+              ([], [EOwnVolatile], TargetSelf, Nothing, Nothing, Nothing, Nothing) -> True
+              ([], [EOwnVolatile, EOwnHit], TargetFoe, Nothing, Nothing, Nothing, Nothing) -> True
+              ([], [EOwnHit], TargetAllyTeam, Nothing, Nothing, Nothing, Nothing) -> True
               -- the move's own onHit alone, on the user or the foe
               ([], [EOwnHit], t, Nothing, Nothing, Nothing, Nothing) -> t == TargetFoe || t == TargetSelf
               -- slice 7c: encore, taunt: the move's own volatile on the foe and nothing else
@@ -320,7 +333,7 @@ executable r =
       EFlinch -> True
       EHeal _ _ -> False
       ERoost -> False
-      EOwnVolatile -> False
+      EOwnVolatile -> True -- slice 9c: a secondary that adds the move's own volatile (Psychic Noise, Salt Cure, Throat Chop)
       EOwnHit -> False
       EOwnHitField -> False
       -- slice 9b: a secondary's confusion, and its own onHit
@@ -459,6 +472,7 @@ moveRule condOf ownRejected (Object o) = do
       | t == "allies" -> Right TargetSelf
       | t == "foeSide" -> Right TargetFoeSide
       | t == "allySide" -> Right TargetAllySide
+      | t == "allyTeam" -> Right TargetAllyTeam -- slice 9c: Heal Bell
       | t == "all" -> Right TargetAll
       | otherwise -> Left ("target " <> t)
     _ -> Left "no target"
@@ -479,7 +493,7 @@ moveRule condOf ownRejected (Object o) = do
     Just (Object s) -> selfEffects "self" s
     Just v -> Left ("self " <> showV v)
   -- slice 9b: a secondary that has an @onHit@ of its own (the export lists @secondary.onHit@ and @secondaries.0.onHit@)
-  secondaries <- secondariesOf ("secondary.onHit" `elem` ownNames && "secondaries.0.onHit" `elem` ownNames) (look "secondary") (look "secondaries")
+  secondaries <- secondariesOf moveId ("secondary.onHit" `elem` ownNames && "secondaries.0.onHit" `elem` ownNames) (look "secondary") (look "secondaries")
   ignoreImm <- case look "ignoreImmunity" of
     Nothing -> Right False
     Just (Bool b) -> Right b
@@ -527,6 +541,8 @@ moveRule condOf ownRejected (Object o) = do
   ownVolatile7a <- case look "volatileStatus" of
     Nothing -> Right []
     Just (String v) | v == moveId, v `elem` ownVolatileMoves -> Right [EOwnVolatile]
+    -- slice 9c: the binding moves add `partiallytrapped` ('Engine.Event.moveVolatile')
+    Just (String "partiallytrapped") | moveId `elem` ["infestation", "whirlpool", "firespin", "magmastorm"] -> Right [EOwnVolatile]
     Just v -> Left ("volatileStatus " <> showV v)
   pure MoveRule
     { mrDamaging = damaging
@@ -575,6 +591,8 @@ moveRule condOf ownRejected (Object o) = do
     , mrSleepUsable = maybe False truthy (look "sleepUsable")
     , mrNoSleepTalk = "nosleeptalk" `elem` flags
     , mrCallsMove = maybe False truthy (look "callsMove")
+    -- slice 9c
+    , mrHeal = "heal" `elem` flags
     }
   where
     -- a flag that is true or absent
@@ -605,7 +623,9 @@ moveRule _ _ _ = Left "move is not an object"
 
 -- | The moves whose top-level @volatileStatus@ is their own id and is translated (slice 7a).
 ownVolatileMoves :: [T.Text]
-ownVolatileMoves = ["protect", "spikyshield", "banefulbunker", "endure", "encore", "taunt" {- slice 7c -}, "substitute" {- slice 7b -}, "attract" {- slice 9b -}]
+ownVolatileMoves = ["protect", "spikyshield", "banefulbunker", "endure", "encore", "taunt" {- slice 7c -}, "substitute" {- slice 7b -}, "attract" {- slice 9b -}
+  -- slice 9c: their volatiles' bodies are the moves' @condition@ blocks; Salt Cure adds its as a secondary, Throat Chop in its secondary onHit
+  , "leechseed", "destinybond", "magnetrise", "smackdown", "focusenergy", "stockpile", "curse", "saltcure", "throatchop"]
 
 -- | A key of the move is accounted for. @condition@ is the block of the field condition that the move's
 -- @sideCondition@, @weather@, @terrain@ or @pseudoWeather@ names; it is translated into the condition table.
@@ -632,6 +652,7 @@ checkFlag f
   | f == "mustpressure" = Right () -- translated: 'mrMustPressure' (slice 8e)
   | f == "reflectable" = Right () -- translated: 'mrReflectable' (slice 8f)
   | f == "nosleeptalk" = Right () -- translated: 'mrNoSleepTalk' (slice 9b), ahead of the 'inertFlags' entry of the same name
+  | f == "heal" = Right () -- translated: 'mrHeal' (slice 9c)
   | Just _ <- lookup f inertFlags = Right ()
   | otherwise = Left ("not modelled: flag " <> f)
 
@@ -698,8 +719,8 @@ selfEffects what s = do
 
 -- | @secondaries@, checked against its @secondary@ alias (Showdown's dex copies a lone @secondary@ into
 -- @secondaries@).
-secondariesOf :: Bool -> Maybe Value -> Maybe Value -> Either Reason [Secondary]
-secondariesOf ownHit single many = do
+secondariesOf :: T.Text -> Bool -> Maybe Value -> Maybe Value -> Either Reason [Secondary]
+secondariesOf moveId ownHit single many = do
   list <- case many of
     Nothing -> Right []
     Just (Array xs) -> Right (V.toList xs)
@@ -736,6 +757,9 @@ secondariesOf ownHit single many = do
     one v = Left ("secondary " <> showV v)
     flinch (String "flinch") = Right [EFlinch]
     flinch (String "confusion") = Right [EConfuse] -- slice 9b
+    -- slice 9c: the move's own volatile as a secondary: Salt Cure's `saltcure`, Psychic Noise's `healblock` (an alias, 'Engine.Event.moveVolatile')
+    flinch (String "saltcure") | moveId == "saltcure" = Right [EOwnVolatile]
+    flinch (String "healblock") | moveId == "psychicnoise" = Right [EOwnVolatile]
     flinch v = Left ("secondary volatileStatus " <> showV v)
     truthyLookup k s = case KM.lookup (K.fromText k) s of
       Just v | truthy v -> Just v

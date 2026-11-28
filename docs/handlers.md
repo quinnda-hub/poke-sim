@@ -2576,7 +2576,7 @@ Throat Chop (9c) can use it: they add a body under `moveBodies` and nothing else
 the source, the holder as the source, a Move as the effect: Baneful Bunker's contact poison passes the move `getActiveMove('Baneful Bunker')`
 (data/moves.ts 1021), so it counts, and `NBanefulBunkerTryHit` now gives the move cause (trace slice9b-487).
 
-**Attraction.** The volatile keeps its source in `esA` as side * 6 + position. `onStart` fails unless the genders are a man and a woman (the
+**Attraction.** The volatile keeps its source in `esA` as side * 8 + position ('actorCode'). `onStart` fails unless the genders are a man and a woman (the
 `Attract` event has no whitelisted listener: Destiny Knot is not on it), `onUpdate` removes it when the source has left play, `onBeforeMove`
 (priority 2) draws `randomChance(1, 2)`. The move's `onTryImmunity` is the same gender test and now takes the user (`moveTryImmunity`). Cute Charm
 draws on every contact hit (as Static) and adds the volatile with the holder as source. A Magic Bounce holder sends Attract back, which works with no code.
@@ -2607,7 +2607,69 @@ failure, stopped and free turns, removal by a switch, a bounce, Cute Charm; Pois
 
 ### 9c findings
 
-(9c writes this.)
+**What 9c adds.** Eighteen moves: Psychic Noise, Curse, Salt Cure, Destiny Bond, Infestation, Whirlpool, Fire Spin, Magma Storm, Leech Seed, Magnet Rise, Smack Down,
+Throat Chop, Focus Energy, Stockpile, Fairy Lock, Heal Bell, Skill Swap and Worry Seed (233 to 251 moves). The bodies of the eleven volatiles and `partiallytrapped`
+are `runNative9c` in `Engine.Dispatch`; the move bodies that run at a call site are in `moveTry`, `moveTryImmunity`, `movePrepareHit`, `moveStatusTryHit`,
+`moveOwnHit` and `singleMoveEvent`. Set slice9c: 1500 traces (see the commands at the end).
+
+**Rules.** No rule kind is added. `EOwnVolatile` now also stands for a damaging move's primary volatile (Smack Down, the binding moves: added in `hitTargetRest`, each
+hit, before the move's own onHit) and for a secondary's volatile (Psychic Noise, Salt Cure, Throat Chop: `applyEffect`). `Engine.Event.moveVolatile` names the condition: the
+move's own id, except the binding moves (`partiallytrapped`) and Psychic Noise (`healblock`). Throat Chop's secondary is `{chance: 100}` plus an `onHit` that is
+`target.addVolatile('throatchop')`, so the translation reads it as the same effect and `Engine.Dex.moveOf` leaves its two `secondary.onHit` handler names without a body.
+Two vocabulary entries are new and small: the target `TargetAllyTeam` (`allyTeam`, Heal Bell: `tryMoveHit` like a side move, but `runMoveEffects` reaches its own `onHit`,
+not `onHitSide`, battle-actions.ts 1332-1342) and the flag field `mrHeal` (`flags.heal`, which Heal Block reads; the drain moves have it too, so Heal Block stops them in
+`BeforeMove`). `Condition` gains `cnFailSkillSwap`.
+
+**Volatile state** (only 'esA', 'esB' and the duration): Leech Seed 'esA' is the source's side (`sourceSlot`; singles has one position); `partiallytrapped` 'esA' is the
+source (side * 8 + position), its divisor is always 8 (Binding Band and Grip Claw are not on the whitelist); Stockpile 'esA' is the layers and 'esB' is
+def * 4 + spd, the counts of the stages that moved (`effectState.def` and `spd`, negated), so it needs no third key. The others keep no state. `volatileKeys` in
+test/parity/Compare.hs gets one line for Stockpile's `layers` (record.js keeps it): see "For the lead".
+
+**Plumbing.** `addVolatileSrc` is `addVolatile` with the source, the move and the effect (pokemon.ts 1990-2040): they reach `TryAddVolatile`, `Restart`, `Start` and the new
+`durationCallback` step, which can draw (partiallytrapped's `random(5, 7)`, after the state exists and before `Start`). `removeVolatileFx` runs the `End` event (Stockpile's
+`onEnd` gives the stages back; nothing reaches it yet: Spit Up and Swallow are not on the whitelist). `setAbility` follows pokemon.ts 1930-1976 (the `cantsuppress` test,
+`SetAbility`, the old ability's `End`, a fresh state with the next `effectOrder`, `Start`; `baseAbility` stays, so a switch-out puts the old one back), and `skillSwap` battle.ts
+1325-1359 (`failskillswap`, both `SetAbility` events, both `End`s, then the exchange with fresh states, `volatileStaleness`, and the two `Start`s: Intimidate runs for its new
+holder). `isGrounded` reads Smack Down (grounded, first) and Magnet Rise (after the Flying type and Levitate). Rapid Spin and Mortal Spin now remove Leech Seed and the trap
+from the user (the LATENT of slice 4c).
+
+**Event points added beyond the design's list**, each at Showdown's call site: `SetAbility` (pokemon.ts 1942; battle.ts 1334, 1336), `Faint` (battle.ts 2599: `resolveFaints`
+runs it after the faint is counted and before the `End` events, gen >= 5) and `MoveAborted` (battle-actions.ts 307, when `BeforeMove` stops a move). `resolveFaints` now reads
+the faint queue as it runs (`while (this.faintQueue.length)`), so a faint queued by a `Faint` handler (Destiny Bond: `source.faint()`) is taken in the same call, forces the win
+check (battle.ts 2635-2639), and `AfterFaint` and the win check use the last entry taken. Also: a falsy `ModifyMove` result ends `useMoveInner` (battle-actions.ts 504-506; Heal
+Block's and Throat Chop's `onModifyMove`, reachable only by a called move, so only 9b's Sleep Talk), and `moveStatusTryHit` now takes the target and returns the move, because Curse's
+`onTryHit` edits it.
+
+**Surprises** (Showdown source):
+- Substitute's `onStart` deletes `partiallytrapped` (data/moves.ts 18342-18345), so a Substitute frees the Pokemon; the first recording found it.
+- `partiallytrapped.onResidual` ends the trap with no damage when the source has `activeTurns` 0 (conditions.ts 238): a turn-1 lead's Fire Spin ends at the first Residual.
+- A non-Ghost Curse is `move.target = 'self'` from `onModifyMove`, and `onTryHit` replaces its volatile and `onHit` with `self.boosts`, which `selfDrops` rolls `random(100)` for
+  (battle-actions.ts 1383-1388): a status move with a draw.
+- Heal Block stops the drain moves (they carry `flags.heal`) before they run, so `TryHeal` fails a drain only for a called move. A Psychic Noise on a blocked Pokemon neither renews
+  nor fails (`onRestart` returns), and Heal Block's `onStart` writes `source.moveThisTurnResult = true`, which `useMove` then keeps (battle-actions.ts 436-438).
+- Heal Bell's Soundproof and Good as Gold branch (data/moves.ts 8250-8256) cannot act in singles: the one active ally is the user, which is exempt, and a benched Pokemon has no
+  ability in play (`ignoringAbility`). Every benched Pokemon with HP and a status is cured.
+- Worry Seed's `onTryHit` (`cantsuppress`) cannot fail for an ability the engine accepts: Disguise is the only whitelisted one. Its `onTryImmunity` reads the raw `ability`.
+- `skillSwap` and `setAbility` give the new ability a fresh state with the next `effectOrder`, and a Libero or Protean holder keeps the type it took after the ability is
+  swapped away (types stay until the Pokemon leaves the field): the property suite's types and Dauntless Shield invariants allow it when Skill Swap or Worry Seed is in play.
+
+**Interactions with main** (the set meets each): Magic Bounce against Leech Seed and Worry Seed (`reflectable`), Substitute (Leech Seed, Worry Seed and Smack Down are stopped, Skill
+Swap, Curse, Throat Chop and Psychic Noise are `bypasssub`), Magic Guard against every residual here and Leech Seed's heal, Leftovers and Black Sludge under Heal Block, Levitate
+and Flying types against Smack Down and Magnet Rise (and Spikes, Stealth Rock and Toxic Spikes against a risen Pokemon), Neutralizing Gas and Intimidate through Skill Swap,
+Soundproof against the sound moves, Good as Gold against the status moves, and trapped switch requests (the binding moves, Fairy Lock, a Ghost type that is not trapped).
+
+**LATENT comments left:** `LATENT(9a)` Disguise at Worry Seed; `LATENT(9b)` Insomnia's handlers, Rest and Sleep Talk against Heal Block's `onModifyMove`; `LATENT(9d)` a locked or
+charging move under a trap, and Phantom Force and Fly against Smack Down; `LATENT(9e)` Wish against Heal Block, and a Future Sight hit against Destiny Bond; `LATENT(9g)` Explosion and
+Memento against Destiny Bond; `LATENT(9h)` Sitrus Berry against Heal Block; `LATENT(9i)` Mental Herb (its `conditions` list holds `healblock`), Throat Spray, Air Balloon and Iron Ball
+against Smack Down and Magnet Rise. Gravity, Ingrain, Telekinesis, Persistent, Grip Claw, Binding Band and the G-Max trapping are not supported (comments at their clauses).
+
+**For the lead.** (1) test/parity/Compare.hs `volatileKeys` has one new line, `"stockpile" -> [("layers", SInt (esA vs))]`: record.js records `layers` for the volatile, and without the line
+every Stockpile trace fails. It makes the compare stricter, not looser; the brief lists test/parity as read-only, so the line is yours to keep or to move. (2) Skill Swap and Worry Seed
+use the same `setAbility` that 9a needs for Disguise's forme change; `formeChangeTera` (Turn.hs) still has its own copy of the same steps, which 9a or 9j can replace.
+(3) The engine's pool and 9b: Worry Seed makes Insomnia a held ability, which is unsupported and so has no handlers (see LATENT(9b)).
+
+**Commands.** `cabal run -v0 engine-pool > local/traces/slice9c-pool.json`; `node tools/oracle/gen-slice9c.js local/record/slice9c 1500 local/traces/slice9c-pool.json`;
+`cabal run -v0 trace-pack -- pack local/record/slice9c local/traces/slice9c --jobs 1`.
 
 ### 9d findings
 

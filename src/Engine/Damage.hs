@@ -141,8 +141,16 @@ typeIdNamed dx name = V.findIndex (== name) (dxTypeNames dx)
 -- The terrains' bodies also read @isSemiInvulnerable()@ ('isSemiInvulnerable').
 -- Levitate: `this.hasAbility('levitate') && !this.battle.suppressingAbility(this)` (pokemon.ts 2185) returns null, not grounded. It goes
 -- through 'hasAbility', so Gastro Acid, Neutralizing Gas and Mold Breaker all reach it.
+-- slice 9c. The clauses in Showdown's order (pokemon.ts 2170-2182): Gravity, Ingrain, Smack Down (grounded), Iron Ball, then the Flying type, Levitate, Magnet Rise and
+-- Telekinesis (not grounded), else grounded (Air Balloon). Smack Down is a volatile here; Magnet Rise too (it comes after Levitate, which already makes the
+-- Pokemon not grounded, so its place cannot be told apart). LATENT: Gravity, Ingrain, Iron Ball, Telekinesis and Air Balloon (9i) are not supported.
 isGrounded :: Dex -> Battle -> Actor -> Bool
-isGrounded dx b a = not (hasTypeNamed dx "Flying" (monOf b a)) && not (hasAbility dx b a "levitate" && not (suppressingAbility dx b a))
+isGrounded dx b a =
+  holds CSmackDown
+    || (not (hasTypeNamed dx "Flying" m) && not (hasAbility dx b a "levitate" && not (suppressingAbility dx b a)) && not (holds CMagnetRise))
+  where
+    m = monOf b a
+    holds c = not (SV.null (monVolatiles m)) && SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
 
 -- | @pokemon.ignoringAbility()@ (pokemon.ts 879-895), clause by clause in its order. It is the one function that 'hasAbility' and the
 -- dispatcher's ability gates ('Engine.Dispatch.skipped', @singleEvent@) consult.

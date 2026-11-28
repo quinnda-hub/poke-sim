@@ -13,6 +13,8 @@ module Playout
   , bounceMoves
   -- slice 9b
   , genSleepTeams
+  -- slice 9c
+  , genVolatileTeams
   , playChecked
   , Seen (..)
   , advanceWhile
@@ -45,7 +47,7 @@ import Engine
 import Engine.Chance (Sample)
 import Engine.Dex (Condition (..), Dex (..), MoveData (..), SpeciesData (..), abilityId, itemId, noType, speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
 import Engine.Rule (Effect (..), MoveRule (..))
-import Engine.Damage (hasAbility, hasItemNamed, ignoringAbility, monTypes)
+import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, monTypes)
 import Engine.Choice (hardLocked)
 import Engine.Event (CondId (..))
 import Engine.State
@@ -261,6 +263,50 @@ genBounceTeams dx = do
           set = object ["species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it]
       either (\e -> error ("genBounceTeams: parseTeam rejected a generated team: " ++ e)) pure (parseTeam dx (Array (V.singleton set)))
 
+-- | slice 9c: teams of one to three Pokemon, mostly level 100, with the volatile moves of the phase (Psychic Noise, Curse, Salt Cure, Destiny Bond, the binding moves, Leech Seed,
+-- Magnet Rise, Smack Down, Throat Chop, Focus Energy, Stockpile, Fairy Lock, Heal Bell, Skill Swap, Worry Seed) on most sets, with the moves and items that meet them (recovery and
+-- drain moves, Leftovers, sound moves, Ground moves, Rapid Spin, Substitute, the hazards, statuses) and an ability that answers them (Levitate, Magic Guard, Soundproof, Good as
+-- Gold, Magic Bounce, Intimidate, Neutralizing Gas, Mold Breaker): a uniform draw over every move seldom reaches them.
+genVolatileTeams :: Dex -> Gen (Team, Team)
+genVolatileTeams dx = (,) <$> team <*> team
+  where
+    moves = supportedMoves dx
+    present ids = [m | m <- ids, m `elem` moves]
+    kit = present
+      [ "psychicnoise", "curse", "saltcure", "destinybond", "infestation", "whirlpool", "firespin", "magmastorm", "leechseed", "magnetrise", "smackdown", "throatchop", "focusenergy"
+      , "stockpile", "fairylock", "healbell", "skillswap", "worryseed" ]
+    meets = present
+      [ "recover", "roost", "gigadrain", "drainpunch", "hypervoice", "earthquake", "rapidspin", "mortalspin", "substitute", "stealthrock", "spikes", "toxic", "willowisp", "thunderwave"
+      , "protect", "uturn", "stoneedge", "taunt", "swordsdance" ]
+    abilities = supportedAbilities dx
+    items = supportedItems dx
+    answering = [a | a <- ["levitate", "magicguard", "soundproof", "goodasgold", "magicbounce", "intimidate", "neutralizinggas", "moldbreaker"], a `elem` abilities]
+    keepers = [i | i <- ["leftovers", "blacksludge", "choicescarf", "rockyhelmet", "ejectbutton", ""], i `elem` items]
+    team = do
+      n <- Gen.int (Range.linear 1 3)
+      sets <- Gen.list (Range.singleton n) set
+      either (\e -> error ("genVolatileTeams: parseTeam rejected a generated team: " ++ e)) pure (parseTeam dx (Array (V.fromList sets)))
+    set = do
+      sp <- Gen.element (supportedSpecies dx)
+      k1 <- Gen.element kit
+      k2 <- Gen.frequency [(1, Gen.element kit), (1, Gen.element meets), (1, Gen.element moves)]
+      rest <- Gen.list (Range.linear 0 2) (Gen.frequency [(2, Gen.element meets), (1, Gen.element moves)])
+      let ms = nub (k1 : k2 : rest)
+      nat <- Gen.element (M.keys (dxNatureIx dx))
+      lvl <- Gen.frequency [(3, pure 100), (1, Gen.int (Range.linear 1 100))]
+      evs <- Gen.list (Range.singleton 6) (Gen.int (Range.linear 0 252))
+      ab <- Gen.frequency ([(2, Gen.element answering) | not (null answering)] ++ [(3, Gen.element abilities)])
+      it <- Gen.frequency ([(2, Gen.element keepers) | not (null keepers)] ++ [(2, Gen.element items)])
+      tera <- Gen.element [t | t <- V.toList (dxTypeNames dx), t `notElem` ["Stellar", "???"]]
+      pure (object
+        [ "species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it
+        , "evs" .= object [K.fromText k .= v | (k, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] evs]
+        ])
+
+-- | slice 9c: whether some Pokemon of the battle knows Skill Swap or Worry Seed, the moves that change an ability in play.
+swapMovesIn :: Dex -> Battle -> Bool
+swapMovesIn dx b = or [mvId (dxMoves dx V.! msMove ms) `elem` ["skillswap", "worryseed"] | side <- [bP1 b, bP2 b], x <- SV.toList (sMons side), ms <- SV.toList (monMoves x)]
+
 -- | slice 7e: a Pokemon with a choicelock volatile and a Choice item (Showdown: the lock is live; a lock with no Choice item is stale and is
 -- dropped by the next BeforeMove or DisableMove event).
 choiceLocked :: Dex -> Mon -> Bool
@@ -332,7 +378,10 @@ disablers dx m =
 slotAllowed :: Dex -> Mon -> MoveSlot -> Bool
 slotAllowed dx m ms = msPP ms > 0 && maybe True (== msMove ms) encored && not (taunted && status && mvId mv /= "mefirst")
   && (null locks || msMove ms `elem` locks) && not (vest && status)
+  -- slice 9c: Heal Block disables the moves with the `heal` flag (healblock.onDisableMove), Throat Chop the sound moves (throatchop.onDisableMove)
+  && not (holds CHealBlock && mrHeal (mvRule mv)) && not (holds CThroatChop && mrSound (mvRule mv))
   where
+    holds c = any (\(Volatile i _) -> i == fromEnum c) (SV.toList (monVolatiles m))
     (encored, taunted, locks, vest) = disablers dx m
     mv = dxMoves dx V.! msMove ms
     status = mvStatus mv
@@ -442,6 +491,20 @@ data Seen = Seen
   -- ^ a Pokemon in play before and after the step with confusion before it and none after it
   , seenAttracted :: !Int
   -- ^ a Pokemon in play with the attract volatile after the step
+  -- slice 9c: a Pokemon in play after the step that holds the volatile
+  , seenHealBlock :: !Int
+  , seenLeechSeed :: !Int
+  , seenBound :: !Int
+  -- ^ partiallytrapped
+  , seenStockpile :: !Int
+  , seenRisen :: !Int
+  -- ^ magnetrise
+  , seenSmacked :: !Int
+  -- ^ smackdown
+  , seenTrappedAtRequest :: !Int
+  -- ^ a step that ends at a move request with an active Pokemon trapped and not hard-locked: a binding move or Fairy Lock
+  , seenDestinyFaint :: !Int
+  -- ^ a Pokemon with Destiny Bond that was in play with HP before the step and fainted in it, with the foe's Pokemon in play before the step fainted too
   }
   deriving (Eq, Show)
 
@@ -496,6 +559,15 @@ instance Semigroup Seen where
       , seenConfused = f seenConfused
       , seenConfusionEnded = f seenConfusionEnded
       , seenAttracted = f seenAttracted
+      -- slice 9c
+      , seenHealBlock = f seenHealBlock
+      , seenLeechSeed = f seenLeechSeed
+      , seenBound = f seenBound
+      , seenStockpile = f seenStockpile
+      , seenRisen = f seenRisen
+      , seenSmacked = f seenSmacked
+      , seenTrappedAtRequest = f seenTrappedAtRequest
+      , seenDestinyFaint = f seenDestinyFaint
       }
     where
       f g = g x + g y
@@ -550,6 +622,15 @@ instance Monoid Seen where
       , seenConfused = 0
       , seenConfusionEnded = 0
       , seenAttracted = 0
+      -- slice 9c
+      , seenHealBlock = 0
+      , seenLeechSeed = 0
+      , seenBound = 0
+      , seenStockpile = 0
+      , seenRisen = 0
+      , seenSmacked = 0
+      , seenTrappedAtRequest = 0
+      , seenDestinyFaint = 0
       }
 
 -- | Play with random legal choices, checking every state on the way, until the battle ends (or the cap).
@@ -595,7 +676,7 @@ playChecked dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
 -- could bring it back.
 -- Returns what the step went through.
 checkStep :: Dex -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
-checkStep dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b) <$>) $ pressureOk >> sleepOk9b >> mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b'} <> suppressionSeen))
+checkStep dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c) <$>) $ pressureOk >> sleepOk9b >> mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b'} <> suppressionSeen))
   where
     -- slice 8f: what the step went through in suppression and reflection
     suppressionSeen =
@@ -664,6 +745,22 @@ checkStep dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> se
       }
     inPlayAfter p = [activeMon p b' | sHasActive (sideOf p b'), not (monFainted (activeMon p b'))]
     hasVol c m = any (\(Volatile k _) -> k == fromEnum c) (SV.toList (monVolatiles m))
+    -- slice 9c: the volatiles of the volatile moves held by a Pokemon in play after the step, a trapped Pokemon at a move request, and Destiny Bond taking the foe's Pokemon
+    -- down in the step it fainted
+    seen9c = mempty
+      { seenHealBlock = heldAfter CHealBlock
+      , seenLeechSeed = heldAfter CLeechSeed
+      , seenBound = heldAfter CPartiallyTrapped
+      , seenStockpile = heldAfter CStockpile
+      , seenRisen = heldAfter CMagnetRise
+      , seenSmacked = heldAfter CSmackDown
+      , seenTrappedAtRequest = case request b' of
+          Awaiting MoveRequest _ _ -> length [() | p <- [P1, P2], sHasActive (sideOf p b'), let m = activeMon p b', monTrapped m, not (hardLocked m)]
+          _ -> 0
+      , seenDestinyFaint = length [() | p <- [P1, P2], (m0, m1) <- pairs p, monActive m0, monHp m0 > 0, hasVolatile CDestinyBond m0, monFainted m1, foeDown p]
+      }
+    heldAfter c = length [() | p <- [P1, P2], sHasActive (sideOf p b'), hasVolatile c (activeMon p b')]
+    hasVolatile c m = any (\(Volatile i _) -> i == fromEnum c) (SV.toList (monVolatiles m))
     -- slice 7c: the step ended at a move request with an active Pokemon that has the volatile
     volatileAtRequest c = case request b' of
       Awaiting MoveRequest _ _ | or [fromEnum c `elem` [i | Volatile i _ <- SV.toList (monVolatiles (monOf b' (activeActor p b')))] | p <- [P1, P2], sHasActive (sideOf p b')] -> 1
@@ -679,7 +776,11 @@ checkStep dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> se
               , (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)) ]
     ppDropsOfMon = [ (p, [msPP ms - msPP ms' | (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)), msPP ms /= msPP ms'], monActive m0)
                    | p <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b'))) ]
+    -- (slice 9c: Skill Swap and Worry Seed move Pressure between the Pokemon during a step: DeductPP reads the foe's Pressure when the move is used (battle-actions.ts 543-546),
+    -- after a faster Skill Swap (battle.ts 1325-1359) may have handed it over. So a holder at either end counts, and with a swap move known in play any holder anywhere at the start)
     foeHasPressure p = any (\m -> abilityIs "pressure" m) (SV.toList (sMons (sideOf (otherP p) b)))
+      || any (\m -> abilityIs "pressure" m) (SV.toList (sMons (sideOf (otherP p) b')))
+      || (swapMovesIn dx b && any (\q -> any (\m -> abilityIs "pressure" m) (SV.toList (sMons (sideOf q b)))) [P1, P2])
     pressureOk = case [(p, d) | (p, d) <- ppDrops, d < 0 || d > 2 || (d == 2 && not (foeHasPressure p))] of
       [] -> case [p | (p, ds, wasActive) <- ppDropsOfMon, not (null ds), not wasActive || length ds > 1] of
         [] -> Right ()
@@ -1040,7 +1141,11 @@ checkBattle dx b = do
           stages = [bsAtk bs, bsDef bs, bsSpa bs, bsSpd bs, bsSpe bs, bsAccuracy bs, bsEvasion bs]
       if any (\x -> x < -6 || x > 6) stages then bad ("stage outside -6..6: " ++ show stages) else Right ()
       -- slice 8a: only a Dauntless Shield holder has spent the boost
-      if monShieldBoost m && abilityId dx (monSetAbility m) /= "dauntlessshield" then bad "a Dauntless Shield boost on another ability" else Right ()
+      -- (slice 9c: Skill Swap can hand the ability to a Pokemon whose set has another, and it spends the boost there; nothing resets it)
+      -- (narrowed: the holder has the ability now, or a Skill Swap or Worry Seed is in play and some Pokemon has Dauntless Shield in its set (the ability can come and go by swaps,
+      -- and be swapped back to the original, which no single state tells apart))
+      if monShieldBoost m && abilityId dx (monSetAbility m) /= "dauntlessshield"
+           && not (abilityId dx (monAbility m) == "dauntlessshield" || (swapMovesIn dx b && any (\x -> abilityId dx (monSetAbility x) == "dauntlessshield") (concatMap (SV.toList . sMons) [bP1 b, bP2 b]))) then bad "a Dauntless Shield boost on another ability" else Right ()
       if monFainted m && monHp m /= 0 then bad "fainted with hp > 0" else Right ()
       -- slice 9 base: the per-turn state (docs/handlers.md, 9-base findings). `endTurn` (battle.ts 1690-1727) puts it in order for the Pokemon
       -- in play just before the move request: a request after it finds no Pokemon newly switched, no move result of this turn, every attacker of
@@ -1057,8 +1162,15 @@ checkBattle dx b = do
         then bad "newlySwitched, or a move result this turn, at a move request" else Right ()
       if moveRequest && inPlay && bTurn b >= 2 && (monUsedItemThisTurn m || monStatsRaisedThisTurn m || monStatsLoweredThisTurn m)
         then bad "usedItemThisTurn, statsRaisedThisTurn or statsLoweredThisTurn at a move request past turn 1" else Right ()
-      if moveRequest && inPlay && monTrapped m && not (hardLocked m) then bad "trapped with no lock at a move request" else Right ()
-      if monStaleness m /= StaleNone || monVolatileStaleness m || monPendingStaleness m == StaleExternal then bad "a stale Pokemon" else Right ()
+      -- (slice 9c: pokemon.trapped is what endTurn's TrapPokemon event and a hard lock left: a Pokemon that is not a Ghost type is trapped by a Fairy Lock in play and by
+      -- a partiallytrapped volatile whose source is in play, 'NFairyLockTrap' and 'NPartiallyTrappedTrap', and by nothing else)
+      let ghostM = hasTypeNamed dx "Ghost" m
+          fairyUp = any (\(CondEntry i _) -> Just i == M.lookup "fairylock" (dxFieldIx dx)) (SV.toList (fPseudo (bField b)))
+          partialUp = or [monActive (monOf b (Actor (if code >= 8 then P2 else P1) (code `rem` 8))) | Volatile i st <- SV.toList (monVolatiles m), i == fromEnum CPartiallyTrapped, let code = esA st]
+          trappedExpected = hardLocked m || (not ghostM && (fairyUp || partialUp))
+      if moveRequest && inPlay && monTrapped m /= trappedExpected then bad ("trapped " ++ show (monTrapped m) ++ " at a move request, but the lock and the traps in play give " ++ show trappedExpected) else Right ()
+      -- (slice 9c: Skill Swap makes its foe-side target externally stale (`volatileStaleness`), until it leaves the field)
+      if monStaleness m /= StaleNone || (monVolatileStaleness m && not (monActive m && not (monFainted m))) || monPendingStaleness m == StaleExternal then bad "a stale Pokemon" else Right ()
       if monActiveMoveActions m < 0 then bad "a negative activeMoveActions" else Right ()
       -- slice 9b: sleep. Its status state holds the counter (esA, `time`) and the start time (esB, `startTime`): a sleeper has 1 <= time <= startTime
       -- <= 4 (the start is random(2, 5) or Rest's fixed time, and a counter that reaches 0 wakes the Pokemon before it moves); a Pokemon with a
@@ -1118,10 +1230,22 @@ checkBattle dx b = do
             | i == fromEnum CFlashFire = ability "flashfire" && esDuration st == 0
             -- slice 9b. confusion: no duration, only an active Pokemon with HP has it (a switch-out and a faint clear it), and its counter is 1..5 (random(2, 6)
             -- counted down; at 0 it ends before the move). attract: no duration, an active Pokemon with HP; its source is a Pokemon of the other side
-            -- (esA = side * 6 + position) of the other gender (a man and a woman, attract's onStart)
+            -- (esA = side * 8 + position, 'Engine.Dispatch.actorCode') of the other gender (a man and a woman, attract's onStart)
             | i == fromEnum CConfusion = live && esDuration st == 0 && esA st >= 1 && esA st <= 5
-            | i == fromEnum CAttract = live && esDuration st == 0 && esA st >= 0 && esA st < 12 && attractSourceOk (esA st)
+            | i == fromEnum CAttract = live && esDuration st == 0 && esA st >= 0 && esA st < 16 && attractSourceOk (esA st)
+            -- slice 9c: the volatile moves. Each lives on an active Pokemon with HP; the ones with no countdown have duration 0. Heal Block lasts 5 turns (2 from Psychic
+            -- Noise), Throat Chop 2, Magnet Rise 5, partial trapping 5 or 6 (`random(5, 7)`), each counting down to 1 (0 ends it). Leech Seed's 'esA' is its source's side
+            -- (0 or 1), a partial trap's the source Pokemon's side and position (side * 8 + position), Stockpile's 'esA' its layers (1..3) and 'esB' the counts of the
+            -- stages that moved (def * 4 + spd, each at most the layers)
+            | i == fromEnum CHealBlock = inPlay' && esDuration st >= 1 && esDuration st <= 5
+            | i == fromEnum CLeechSeed = inPlay' && esDuration st == 0 && esA st `elem` [0, 1]
+            | i `elem` map fromEnum [CSaltCure, CCurse, CDestinyBond, CSmackDown, CFocusEnergy] = inPlay' && esDuration st == 0
+            | i == fromEnum CThroatChop = inPlay' && esDuration st >= 1 && esDuration st <= 2
+            | i == fromEnum CMagnetRise = inPlay' && esDuration st >= 1 && esDuration st <= 5
+            | i == fromEnum CStockpile = inPlay' && esDuration st == 0 && esA st >= 1 && esA st <= 3 && esB st `quot` 4 <= esA st && esB st `rem` 4 <= esA st
+            | i == fromEnum CPartiallyTrapped = inPlay' && esDuration st >= 1 && esDuration st <= 6 && (esA st `quot` 8) `elem` [0, 1] && esA st `rem` 8 < 6
             | otherwise = False
+          inPlay' = monActive m && not (monFainted m) && monHp m > 0
           -- a live Pokemon flagged to switch out (a pivot's or an Eject Button's switch request) means the turn is not over
           -- (a battle that ends mid-turn, on Spiky Shield's damage for one, never reaches the Residual that removes them)
           finished = case request b of Finished _ -> True; _ -> False
@@ -1129,7 +1253,7 @@ checkBattle dx b = do
           sp = speciesData dx (monSpecies m)
           live = monActive m && not (monFainted m) && monHp m > 0 -- slice 9b
           attractSourceOk code =
-            let (sidePlayer, orig) = (if code >= 6 then P2 else P1, code `rem` 6)
+            let (sidePlayer, orig) = (if code >= 8 then P2 else P1, code `rem` 8)
                 srcs = sMons (sideOf sidePlayer b)
              in sidePlayer /= p && orig < SV.length srcs
                   && (let g = monGender (srcs SV.! orig) in (monGender m == GenderM && g == GenderF) || (monGender m == GenderF && g == GenderM))
@@ -1154,7 +1278,10 @@ checkBattle dx b = do
       -- under a Roost (Normal when that leaves none), so a Roosted Pokemon never reports the Flying type
       -- slice 8e: a Libero or Protean holder in play that has used the ability (its ability state's esA is 1) holds the one type it took
       -- (setType); every other Pokemon's stored types are its species', and a Pokemon that leaves the field gets them back (clearVolatile)
-      let liberoUsed = monActive m && (ability "libero" || ability "protean") && esA (monAbilityState m) == 1
+      -- (slice 9c: the type a Libero or Protean holder took outlives the ability, which Skill Swap and Worry Seed can change: the types stay until the Pokemon leaves the field
+      -- (pokemon.ts setType, clearVolatile 1581). So with such a move in play a Pokemon in play with one stored type may hold one the ability gave it)
+      let swapMoves = swapMovesIn dx b
+          liberoUsed = monActive m && ((ability "libero" || ability "protean") && esA (monAbilityState m) == 1 || (swapMoves && length storedTypes == 1))
           baseTypes = if liberoUsed then storedTypes else [t | t <- [spType1 sp, spType2 sp], t /= noType]
           storedTypes = [t | t <- [monType1 m, monType2 m], t /= noType]
           (g1, g2) = monTypes dx m

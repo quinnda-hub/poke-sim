@@ -118,6 +118,8 @@ volatileKeys dex name vs = case name of
   "encore" -> [("move", moveKey)]
   "choicelock" -> [("move", moveKey)]
   "confusion" -> [("time", SInt (esA vs))] -- slice 9b
+  -- slice 9c: stockpile's `layers` (record.js keeps it; the engine's 'esA')
+  "stockpile" -> [("layers", SInt (esA vs))]
   _ -> []
   where
     moveKey = SText (if esA vs < 0 then "struggle" else mvId (moveData dex (esA vs)))

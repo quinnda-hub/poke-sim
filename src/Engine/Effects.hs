@@ -449,6 +449,8 @@ fieldCondBodies name = case name of
                   , (POwn, EvBasePower, BNative NMistyTerrainPower) ])
   "psychicterrain" ->
     Just (terrain [(POwn, EvTryHit, BNative NPsychicTerrainTryHit), (POwn, EvBasePower, BNative NPsychicTerrainPower)])
+  -- slice 9c. fairylock (data/moves.ts 5056): onFieldStart logs, onTrapPokemon traps; the countdown is the duration key
+  "fairylock" -> Just [(PField, EvStart, BNative NLogOnly), (POwn, EvTrapPokemon, BNative NFairyLockTrap)]
   _ -> Nothing
   where
     terrain own =
@@ -596,7 +598,20 @@ moveBodies name = case name of
   "rest" -> Just [(POwn, EvTry, BNative NRestTry), (POwn, EvHit, BNative NRestHit)]
   "sleeptalk" -> Just [(POwn, EvTry, BNative NSleepTalkTry), (POwn, EvHit, BNative NSleepTalkHit)]
   "alluringvoice" -> Just [(POwn, EvSecondaryHit, BNative NAlluringVoiceSecondaryHit)]
+  -- slice 9c. throatchop (19396): the secondary's onHit adds the move's volatile (`target.addVolatile('throatchop')`)
+  "throatchop" -> Just [(POwn, EvSecondaryHit, BNative NThroatChopSecondaryHit)]
   "attract" -> Just [(POwn, EvTryImmunity, BNative NAttractTryImmunity)]
+  -- slice 9c (data/moves.ts line in brackets). leechseed (10209): onTryImmunity keeps a Grass type out. curse (3269): onModifyMove, onTryHit and onHit
+  -- split the Ghost and the other path. destinybond (3485): onPrepareHit removes the volatile and fails the move when it was there. magnetrise (10860):
+  -- onTry. stockpile (17967): onTry. healbell (8246): onHit. skillswap (16594): onHit. worryseed (21063): onTryImmunity, onTryHit, onHit.
+  "leechseed" -> Just [(POwn, EvTryImmunity, BNative NLeechSeedTryImmunity)]
+  "curse" -> Just [(POwn, EvModifyMove, BNative NCurseModifyMove), (POwn, EvTryHit, BNative NCurseTryHit), (POwn, EvHit, BNative NCurseHit)]
+  "destinybond" -> Just [(POwn, EvPrepareHit, BNative NDestinyBondPrepareHit)]
+  "magnetrise" -> Just [(POwn, EvTry, BNative NMagnetRiseTry)]
+  "stockpile" -> Just [(POwn, EvTry, BNative NStockpileTry)]
+  "healbell" -> Just [(POwn, EvHit, BNative NHealBellHit)]
+  "skillswap" -> Just [(POwn, EvHit, BNative NSkillSwapHit)]
+  "worryseed" -> Just [(POwn, EvTryImmunity, BNative NWorrySeedTryImmunity), (POwn, EvTryHit, BNative NWorrySeedTryHit), (POwn, EvHit, BNative NWorrySeedHit)]
   _ -> Nothing
   where
     -- slice 7a: the handlers the four moves share
