@@ -2384,16 +2384,18 @@ checkBattle dx b = do
             -- Follow Me's volatile is never added in singles (its onTry fails the move).
             | i `elem` map fromEnum [CFly, CBounce, CDig, CDive] = lockDurationOk st && fromEnum CTwoTurnMove `elem` ids
             | i `elem` map fromEnum [CFreezeShock, CIceBurn, CElectroShot] = esDuration st == 0 && fromEnum CTwoTurnMove `elem` ids
-            | i `elem` map fromEnum [CAquaRing, CIngrain, CCharge, CDefenseCurl, CMinimize, CGlaiveRush] = inPlay' && esDuration st == 0
-            | i == fromEnum CBeakBlast = inPlay' && esDuration st == 1 && not moveRequest && knowsNamed "beakblast"
-            | i == fromEnum CFocusPunch = inPlay' && esDuration st == 1 && not moveRequest && knowsNamed "focuspunch" && esA st `elem` [-1, 1]
-            | i == fromEnum CBurningBulwark = inPlay' && esDuration st == 1 && (midTurnRequest || finished)
-            | i == fromEnum CDisable = inPlay' && esDuration st >= 1 && esDuration st <= 5 && knows m (esA st)
-            | i == fromEnum CFuryCutter = inPlay' && esDuration st >= 1 && esDuration st <= 2 && esA st `elem` [1, 2, 4] && knowsNamed "furycutter"
-            | i == fromEnum CLockOn = inPlay' && esDuration st >= 1 && esDuration st <= 2 && esA st >= 0 && esA st < 16
-            | i == fromEnum CAllySwitch = inPlay' && esDuration st >= 1 && esDuration st <= 2 && esA st `elem` [3, 9, 27, 81, 243, 729]
+            -- (livePlay: a battle that ends mid-turn leaves its last Pokemon at 0 HP and not fainted, battle.ts 2563: `resolveFaints` returns once it has ended)
+            | i `elem` map fromEnum [CAquaRing, CIngrain, CCharge, CDefenseCurl, CMinimize, CGlaiveRush] = livePlay && esDuration st == 0
+            | i == fromEnum CBeakBlast = livePlay && esDuration st == 1 && not moveRequest && knowsNamed "beakblast"
+            | i == fromEnum CFocusPunch = livePlay && esDuration st == 1 && not moveRequest && knowsNamed "focuspunch" && esA st `elem` [-1, 1]
+            | i == fromEnum CBurningBulwark = livePlay && esDuration st == 1 && (midTurnRequest || finished)
+            | i == fromEnum CDisable = livePlay && esDuration st >= 1 && esDuration st <= 5 && knows m (esA st)
+            | i == fromEnum CFuryCutter = livePlay && esDuration st >= 1 && esDuration st <= 2 && esA st `elem` [1, 2, 4] && knowsNamed "furycutter"
+            | i == fromEnum CLockOn = livePlay && esDuration st >= 1 && esDuration st <= 2 && esA st >= 0 && esA st < 16
+            | i == fromEnum CAllySwitch = livePlay && esDuration st >= 1 && esDuration st <= 2 && esA st `elem` [3, 9, 27, 81, 243, 729]
             | otherwise = False
           inPlay' = monActive m && not (monFainted m) && monHp m > 0
+          livePlay = inPlay' || (finished && monActive m && not (monFainted m)) -- slice 10f
           -- a live Pokemon flagged to switch out (a pivot's or an Eject Button's switch request) means the turn is not over
           -- (a battle that ends mid-turn, on Spiky Shield's damage for one, never reaches the Residual that removes them)
           finished = case request b of Finished _ -> True; _ -> False

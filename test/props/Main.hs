@@ -785,7 +785,7 @@ selfCostMoves dex = property $ do
           -- conditions.ts 379-420)
           slotPending = not (SV.null (sSlotConds (sideOf p b)))
           -- (slice 10f: Aqua Ring and Ingrain heal baseMaxhp / 16 at their Residual, moves.ts 480-483 and 9627-9629)
-          residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped, CAquaRing, CIngrain]) (SV.toList (monVolatiles m))
+          residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped, CAquaRing, CIngrain, CConfusion {- slice 10f: a confused user may hit itself instead of moving (conditions.ts confusion onBeforeMove, 33%), which a long run reached -}]) (SV.toList (monVolatiles m))
           foeBench = SV.toList (sMons (sideOf foe b))
           -- (a foe that switches in with Mirror Armor reflects a drop back at the holder: the Sticky Web on its side lowers the incoming Pokemon's Speed with the holder as the source,
           -- abilities.ts mirrorarmor `onTryBoost`, moves.ts stickyweb `onSwitchIn`)
@@ -1071,7 +1071,7 @@ substituteCost dex = property $ do
           -- the volatiles with a Residual that takes HP from the holder: the step compares the HP after the whole turn, like the items above
           -- (moves.ts 10209 leechseed, 3269 curse, 15636 saltcure; conditions.ts 233-234 partiallytrapped)
           -- (slice 10f: Aqua Ring and Ingrain heal baseMaxhp / 16 at their Residual, moves.ts 480-483 and 9627-9629)
-          residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped, CAquaRing, CIngrain]) (SV.toList (monVolatiles m))
+          residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped, CAquaRing, CIngrain, CConfusion {- slice 10f: a confused user may hit itself instead of moving (conditions.ts confusion onBeforeMove, 33%), which a long run reached -}]) (SV.toList (monVolatiles m))
           hasSub x = any (\(Volatile i _) -> i == fromEnum CSubstitute) (SV.toList (monVolatiles x))
           -- as for Belly Drum: a berry the cost can trigger eats in the same step (items.ts 5768, 5510, 3265); a slot condition on the holder's side acts in it (Wish, Healing Wish,
           -- Lunar Dance, Future Sight); a hard lock offers `move 1` for the move it forces, which is not the Substitute
@@ -2383,21 +2383,22 @@ immunityAbilities dex = property $ do
           sameButHpAtk x y = norm x == norm y
           norm x = modTurn (\t -> t {mtStatsRaisedThisTurn = False}) x {monHp = 0, monBoosts = setBoostOf BAtk 0 (monBoosts x)}
       footnote (T.unpack (mvId mv) ++ " into " ++ T.unpack ability ++ ", draws " ++ show draws)
-      draws === []
-      monHp (monOf b' user) === monHp (monOf b1 user)
+      -- (a Levitate holder that Gravity, Ingrain or Smack Down grounds is hit: the move draws and may hurt its user, pokemon.ts 2170-2173)
+      let grounded = ability == "levitate" && isGrounded dex b1 target
+      if grounded then success else draws === []
+      if grounded then success else monHp (monOf b' user) === monHp (monOf b1 user)
       case ability of
         "waterabsorb" -> assert (sameButHp t0 t1 && monHp t1 >= monHp t0)
         "sapsipper" -> assert (sameButHpAtk t0 t1 && monHp t1 == monHp t0 && atk t1 >= atk t0 && atk t1 <= atk t0 + 1)
-        -- (slice 10f: a Levitate holder that Gravity, Ingrain or Smack Down grounds takes a Ground move, pokemon.ts 2170-2173, which the played battle can have set up;
-        -- any other Levitate holder is untouched. Smack Down could always be in the reached battle, Gravity and Ingrain are in play now.)
-        "levitate" -> assert (isGrounded dex b1 target || t0 == t1)
+        -- (a Levitate holder that Gravity, Ingrain or Smack Down grounds takes a Ground move, pokemon.ts 2170-2173, which the played battle can have set up; any other is untouched)
+        "levitate" -> assert (grounded || t0 == t1)
         _ -> assert (t0 == t1)
       cover 5 "Good as Gold blocked a status move" (ability == "goodasgold")
       cover 5 "Water Absorb blocked a Water move" (ability == "waterabsorb")
       cover 5 "Sap Sipper blocked a Grass move" (ability == "sapsipper")
       cover 5 "Soundproof blocked a sound move" (ability == "soundproof")
       cover 5 "Bulletproof blocked a bullet move" (ability == "bulletproof")
-      cover 5 "Levitate blocked a Ground move" (ability == "levitate")
+      cover 5 "Levitate blocked a Ground move" (ability == "levitate" && not grounded)
 
 -- | Shell Armor cancels a critical hit after the roll (battle-actions.ts 1704-1706), so the draws are the same and the damage never greater.
 -- With every draw 0 the crit roll succeeds for a move that has one, so the Pokemon with no ability takes the critical hit.
