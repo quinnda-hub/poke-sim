@@ -2039,7 +2039,11 @@ someBattle dex = do
 trapAndLock :: Dex -> Property
 trapAndLock dex = property $ do
   b0 <- someBattle dex
-  who <- forAll Gen.enumBounded
+  -- slice 10g: the side is drawn among those whose active Pokemon is neither trapped nor hard-locked (see below); the trapping entries of the phase put one or both in the
+  -- discarded group often (Shadow Tag, Arena Trap, Magnet Pull and the trapped volatile), so drawing the side first and discarding gave up after 100 discards
+  let freeSides = [p | p <- [P1, P2], not (monTrapped (monOf b0 (activeActor p b0)) || hardLocked (monOf b0 (activeActor p b0)))]
+  if null freeSides then discard else pure ()
+  who <- forAll (Gen.element freeSides)
   let a = activeActor who b0
       isSwitch c = case c of Switch _ -> True; _ -> False
       trapped = modifyMon a (\m -> m {monTrapped = True}) b0
@@ -2722,13 +2726,16 @@ eatPath dex = property $ do
         else do
           monPendingStaleness m' === pending
           monStaleness m' === stale
-      if berry == "sitrusberry"
+      -- (slice 10g: the berry's own @onEat@ is `singleEvent('Eat', item, ...)`, which refuses the handler of an ignored item (battle.ts 614-617: only Start, TakeItem and
+      -- SetAbility are exempt; Magic Room in play, Klutz, Embargo), so none of the effects below happens then; the item is still eaten)
+      if ignoringItem dex b m then monHp m' === monHp m else do
+       if berry == "sitrusberry"
         then monHp m' === min (monMaxHp m) (monHp m + max 1 (monMaxHp m `quot` 4))
         else monHp m' === monHp m
-      if berry == "lumberry" then monStatus m' === StatusNone else if berry == "chestoberry" then monStatus m' === status else success
-      if berry == "keeberry" && stages then bsDef (monBoosts m') === 1 else success
-      if berry == "salacberry" && stages then bsSpe (monBoosts m') === 1 else success
-      if berry == "lansatberry" then assert (any (\(Volatile i _) -> i == fromEnum CFocusEnergy) (SV.toList (monVolatiles m'))) else success
+       if berry == "lumberry" then monStatus m' === StatusNone else if berry == "chestoberry" then monStatus m' === status else success
+       if berry == "keeberry" && stages then bsDef (monBoosts m') === 1 else success
+       if berry == "salacberry" && stages then bsSpe (monBoosts m') === 1 else success
+       if berry == "lansatberry" then assert (any (\(Volatile i _) -> i == fromEnum CFocusEnergy) (SV.toList (monVolatiles m'))) else success
       if ab == "unburden" && hasAbility dex b a "unburden"
         then assert (any (\(Volatile i _) -> i == fromEnum CUnburden) (SV.toList (monVolatiles m')))
         else success

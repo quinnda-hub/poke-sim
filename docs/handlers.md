@@ -3994,6 +3994,30 @@ and Anticipation and Forewarn read `move.ohko`. LATENT(10g): Torment belongs in 
 Perish Song, Yawn, Torment, Uproar, Rollout, Syrup Bomb, Tar Shot, Silk Trap, Mist, Safeguard, Quick Guard, Wide Guard, Magnetic Flux, Magic Room and Wonder Room. The bodies
 are in `Engine.Dispatch.runNative10g` and the call sites it names; the handler tables are in `Engine.Effects` and `Engine.Event.nativeBody`, each under a `slice 10g` comment.
 
+**The set** (`tools/oracle/gen-slice10g.js`, 1,200 battles from the pool of this branch, 986 scripted, the rest plain random play with the entries sprinkled on the sets; 2 reached
+the 300-turn cap). 15 kinds of scripted opening; a scripted choice that Showdown rejects (a switch while trapped, a move Torment disables) is repaired in place with the next
+candidate, as in 9j. Parity: 1,200 of 1,200 traces, 108,625 decision points, 217,218 draws. Tally from Showdown's own methods and log lines (`stderr` of the generator; events, not
+battles):
+
+| Family | Counts |
+|---|---|
+| Trapping abilities | `tryTrap(true)` by Shadow Tag 7,897, Arena Trap 6,926, Magnet Pull 1,598 |
+| Linked trap | Mean Look 674 (49 refused by a Ghost), Spirit Shackle 492, No Retreat's own `trapped` 419, links removed at a switch-out or faint 1,166 |
+| Perish Song | started 1,262, counts shown 2,489, faints at 0: 368, blocked by Soundproof or Good as Gold 13 |
+| Yawn | started 777, slept 485, blocked by Safeguard 31, by a terrain 64 |
+| Torment | started 942, moves disabled 3,073, Struggle under Torment 72 |
+| Uproar | started 827, ended 681, sleep refused 68, sleepers woken 41 |
+| Rollout | volatile added 841, a third use 1,093, a fifth 263 |
+| Guards | Quick Guard blocked 98, Wide Guard 146, Silk Trap's Speed drop 171, Feint 450 |
+| Mist, Safeguard | Mist blocked a drop 284, Safeguard blocked a status 87, up 929 and 750 times |
+| Rooms | Magic Room 939 (4,561 turns with an item ignored), Wonder Room 869 with 188 Psyshock, Psystrike, Secret Sword, Body Press or Foul Play (32 Body Press hints) |
+| Weather | Air Lock 3,372, Cloud Nine 3,272, residual weather suppressed 2,029; Dry Skin healed 862, hurt 904, a Fire move at a holder 296 |
+| Wind Rider | boosted by Tailwind 242, by a wind move 141, immune with no boost 5 |
+| Tar Shot, Syrup Bomb | Tar Shot 691 (refused by a Terastallized target 210), a Fire move at a Tar Shot target 72; Syrup Bomb 757, Speed drops 1,221 |
+| Magnetic Flux, Klutz | Flux used 1,345 (every use failed: Plus and Minus are 10a's); Klutz holder turns with an item 7,876 |
+
+Wind Power is on teams but its trigger never happens (see below), and Magnetic Flux never succeeds. The set found one engine divergence (below).
+
 **The trapped / trapper link.** No new state: the link is the `esB` of the volatile, the `actorCode` of the Pokemon it is linked to (`-1` for none). `addVolatileLinked` is
 `addVolatile(status, source, sourceEffect, linkedStatus)` (pokemon.ts 1993-2045): the victim gets `trapped`, the source gets `trapper` unless it has it, each pointing at the
 other. `removeLinkedVolatiles` runs where `clearVolatile` runs (the switch-out in `Engine.Turn`, the faint in `resolveFaints`), before the volatiles go: the partner's side of
@@ -4035,6 +4059,10 @@ Body Press; its `onModifyMove` has a no-op body for the sort. Protosynthesis's b
 **Wind Rider, Wind Power.** Both read `SideConditionStart` (base-b), whose handler list is the target side's active Pokemon's. Wind Rider boosts Attack on a Tailwind of its own
 side and blocks a wind move (breakable). Wind Power adds the `charge` volatile: LATENT(10f), the volatile's bodies and its countdown are 10f's, so the set never meets a wind
 move or Tailwind on a team that holds Wind Power.
+
+**What the set found.** Confusion's self-hit reads `calculateStat('def')`, which Wonder Room swaps: the engine read the stored Defense (a one-point difference in the damage
+of a Pokemon hit while confused under Wonder Room; trace 637). The property suite's older invariants found the rest (above): the Choice lock, Mental Herb and the three
+exemptions.
 
 **Tar Shot.** The volatile's `onEffectiveness` (priority -2) is read by `moveTypeMod` from the target's volatile, after the move's own handler; the property that no condition
 listens to `Effectiveness` exempts it (data/moves.ts 18964).
