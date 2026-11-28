@@ -485,6 +485,21 @@ abilityBodies ty wx name = case name of
   "queenlymajesty" -> Just [(PFoe, EvTryMove, BNative NPriorityBlockTryMove)]
   -- rockhead (3907): onDamage
   "rockhead" -> Just [(POwn, EvDamage, BNative NRockHeadDamage)]
+  -- slice 10e (data/abilities.ts). The move edits: serenegrace (4129) onModifyMove (priority -2); sheerforce (4203) onModifyMove and onBasePower (priority 21);
+  -- skilllink (4298) onModifyMove; stench (4603) onModifyMove (priority -1, King's Rock's and Razor Fang's body too); strongjaw (4662) onBasePower (priority 19);
+  -- unseenfist (5278) onModifyMove; scrappy (4080) onModifyMove (priority -5) and onTryBoost (Inner Focus's body); mindseye (2620) onTryBoost (Keen Eye's body) and
+  -- onModifyMove (priority -5)
+  "serenegrace" -> Just [(POwn, EvModifyMove, BNative NSereneGraceModifyMove)]
+  "sheerforce" -> Just [(POwn, EvModifyMove, BNative NSheerForceModifyMove), (POwn, EvBasePower, BNative NSheerForceBasePower)]
+  "skilllink" -> Just [(POwn, EvModifyMove, BNative NSkillLinkModifyMove)]
+  "stench" -> Just [(POwn, EvModifyMove, BNative NFlinchModifyMove)]
+  "strongjaw" -> Just [(POwn, EvBasePower, BNative NStrongJawBasePower)]
+  "unseenfist" -> Just [(POwn, EvModifyMove, BNative NUnseenFistModifyMove)]
+  "scrappy" -> Just [(POwn, EvModifyMove, BNative NScrappyModifyMove), (POwn, EvTryBoost, BNative NInnerFocusTryBoost)]
+  "mindseye" -> Just [(POwn, EvTryBoost, BNative NKeenEyeTryBoost), (POwn, EvModifyMove, BNative NMindsEyeModifyMove)]
+  -- galvanize (1598) and pixilate (3297): onModifyType (priority -1) and onBasePower (priority 23), one body each for the two
+  "galvanize" -> Just [(POwn, EvModifyType, BNative NTypeChangerModifyType), (POwn, EvBasePower, BNative NTypeChangerBasePower)]
+  "pixilate" -> Just [(POwn, EvModifyType, BNative NTypeChangerModifyType), (POwn, EvBasePower, BNative NTypeChangerBasePower)]
   _ -> Nothing
   where
     speed ws = do
@@ -701,6 +716,34 @@ itemBodies ty fid name = case name of
   -- 'Engine.Dex.effectFor' would make both from the export, as it does for any constant; they are written here so that the table lists every handler the effect runs
   "ringtarget" -> Just [(POwn, EvNegateImmunity, BConst (RBool False))]
   "laggingtail" -> Just [(POwn, EvFractionalPriority, BConst (RInt (negate 1)))]
+  -- slice 10e (data/items.ts). absorbbulb (58), luminousmoss (3579), cellbattery (756), snowball (5864): onDamagingHit, one body for the four
+  "absorbbulb" -> Just [(POwn, EvDamagingHit, BNative NTypeHitUseItem)]
+  "luminousmoss" -> Just [(POwn, EvDamagingHit, BNative NTypeHitUseItem)]
+  "cellbattery" -> Just [(POwn, EvDamagingHit, BNative NTypeHitUseItem)]
+  "snowball" -> Just [(POwn, EvDamagingHit, BNative NTypeHitUseItem)]
+  -- adrenalineorb (111): onAfterBoost; bigroot (482): onTryHeal (priority 1); destinyknot (1402): onAttract (priority -100); focusband (2265): onDamage (priority -40)
+  "adrenalineorb" -> Just [(POwn, EvAfterBoost, BNative NAdrenalineOrbAfterBoost)]
+  "bigroot" -> Just [(POwn, EvTryHeal, BNative NBigRootTryHeal)]
+  "destinyknot" -> Just [(POwn, EvAttract, BNative NDestinyKnotAttract)]
+  "focusband" -> Just [(POwn, EvDamage, BNative NFocusBandDamage)]
+  -- bindingband (498) and gripclaw (2662): no handlers ("implemented in statuses": partiallytrapped's onStart and durationCallback read them);
+  -- blunderpolicy (624): none ("Item activation located in scripts.js": the miss branch of hitStepAccuracy, 'Engine.Turn.useMoveHit')
+  "bindingband" -> Just []
+  "gripclaw" -> Just []
+  "blunderpolicy" -> Just []
+  -- kingsrock (3221) and razorfang (5125): onModifyMove (priority -1), stench's body
+  "kingsrock" -> Just [(POwn, EvModifyMove, BNative NFlinchModifyMove)]
+  "razorfang" -> Just [(POwn, EvModifyMove, BNative NFlinchModifyMove)]
+  -- normalgem (4342): onSourceTryPrimaryHit; roomservice (5334): onStart (its SwitchIn, priority -1) and onAnyPseudoWeatherChange; shellbell (5674):
+  -- onAfterMoveSecondarySelf (priority -1)
+  "normalgem" -> Just [(PSource, EvTryPrimaryHit, BNative NNormalGemTryPrimaryHit)]
+  "roomservice" -> Just [(POwn, EvStart, BNative NRoomServiceStart), (PAny, EvPseudoWeatherChange, BNative NRoomServiceStart)]
+  "shellbell" -> Just [(POwn, EvAfterMoveSecondarySelf, BNative NShellBellAfterMoveSecondarySelf)]
+  -- whiteherb (7682): onStart, onAnySwitchIn (priority -2), onAnyAfterMove, onResidual (order 29) are one body; onUse resets the lowered stages
+  -- (onAnyAfterMega never fires in Gen 9: 'Engine.Dex' drops it, as for Eject Pack and Mirror Herb)
+  "whiteherb" ->
+    Just [ (POwn, EvStart, BNative NWhiteHerbTrigger), (PAny, EvSwitchIn, BNative NWhiteHerbTrigger), (PAny, EvAfterMove, BNative NWhiteHerbTrigger)
+         , (POwn, EvResidual, BNative NWhiteHerbTrigger), (POwn, EvUse, BNative NWhiteHerbUse) ]
   _ -> case lookup name typeItems of
     -- onBasePower, `move.type === T` -> chainModify([4915, 4096]) (data/items.ts; each body checked against the
     -- source: the plain type check and nothing else)

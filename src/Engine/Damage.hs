@@ -381,7 +381,8 @@ disguiseGuards dx b target mv =
   abilityId dx (monAbility m) == "disguise"
     && spId (speciesData dx (monSpecies m)) `elem` ["mimikyu", "mimikyutotem"]
     && hasAbility dx b target "disguise" && not (suppressingAbility dx b target)
-    && not hitSub && (mrIgnoreImmunity (mvRule mv) || not (isImmune dx b target (mvType mv)))
+    -- (slice 10e: `source.ignoreImmunity[type]` of Scrappy's and Mind's Eye's edit counts as the move's own, pokemon.ts 2262)
+    && not hitSub && (mrIgnoreImmunity (mvRule mv) || mvType mv `elem` mvIgnoreImmunityTypes mv || not (isImmune dx b target (mvType mv)))
   where
     m = monOf b target
     hitSub = any (\(Volatile i _) -> i == fromEnum CSubstitute) (monVolatiles m) && not (mrBypassSub (mvRule mv)) && not (mvInfiltrates mv)

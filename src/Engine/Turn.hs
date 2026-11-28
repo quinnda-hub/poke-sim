@@ -1083,13 +1083,22 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
              case accEv of
                RInt a -> randomChance a 100
                _ -> pure True
-         if not hits then pure False else do
+         if not hits then do
+           -- hitStepAccuracy (battle-actions.ts 814-816), after `-miss`: `if (!move.ohko && pokemon.hasItem('blunderpolicy') && pokemon.useItem()) this.battle.boost({ spe: 2 },
+           -- pokemon)` (slice 10e). Only this first-hit accuracy step: the multi-accuracy miss of a later hit (1000-1001) has no such line. The boost has no source and no
+           -- effect (the running effect is the empty one of the top level, which no handler tests), so Contrary reverses it and a foe's Mirror Herb copies it.
+           bMiss <- get
+           when (mrOhko rule == NoOhko && hasItemNamed dx bMiss "blunderpolicy" (monOf bMiss user)) $ do
+             used <- useItem dx user Nothing
+             when used (void (boostMon dx Nothing Nothing Nothing user [(BSpe, 2)]))
+           pure False
+         else do
           -- slice 9a. hitStepBreakProtect (battle-actions.ts 822-845, step 5, after the accuracy step): `move.breaksProtect` (Hyperspace Fury; a
           -- move with the `protect` flag was already blocked by the protect volatile's TryHit, so this reaches only a move that bypasses it)
           when (mrBreaksProtect rule) (breakProtect target)
           if mrDamaging rule
             then do
-              moveResult <- hitLoop fmt dx user target mv
+              (moveResult, totalDamage) <- hitLoop fmt dx user target mv
               -- useMoveInner (battle-actions.ts 588): `if (move.selfBoost && moveResult) this.moveHit(pokemon, pokemon, move,
               -- move.selfBoost, false, true)`, once, after the whole hit loop (trySpreadMoveHit returned): the boosts go
               -- through battle.boost with isSelf (no draw, no Update). The move succeeded: the first hit always lands
@@ -1105,7 +1114,8 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
               -- `futuremove.onEnd` makes the Life Orb call itself, 'Engine.Dispatch.futureMoveEnd'; the flag also guards `!move.flags['futuremove']` of 604)
               -- (slice 10 base: `!this.battle.suppressingSecondaries()`, battle-actions.ts 604)
               supSelf <- gets (suppressingSecondaries dx)
-              when (moveResult && not (mrFutureMove rule) && not supSelf) (void (runEvent dx EvAfterMoveSecondarySelf user (Just target) (Just mv) RNone))
+              -- (slice 10e: the move the event sees carries `move.totalDamage`, Shell Bell's)
+              when (moveResult && not (mrFutureMove rule) && not supSelf) (void (runEvent dx EvAfterMoveSecondarySelf user (Just target) (Just mv {mvTotalDamage = totalDamage}) RNone))
               pure moveResult
             else afterSecondarySelf user target (statusMove dx user target mv)
   where
@@ -1410,7 +1420,7 @@ playerOfActor (Actor p _) = p
 -- | @hitStepMoveHitLoop@ (battle-actions.ts): the hit count, then one @spreadMoveHit@ per hit with an
 -- @Update@ event after each, then the faint resolution, recoil and the closing @Update@.
 {-# INLINABLE hitLoop #-}
-hitLoop :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m Bool
+hitLoop :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Bool, Int)
 hitLoop fmt dx user target mv = do
   let rule = mvRule mv
   -- targetHits: multihit n is fixed; [2, 5] is battle.sample([2 x7, 3 x7, 4 x3, 5 x3]), one random(20) draw
@@ -1436,7 +1446,8 @@ hitLoop fmt dx user target mv = do
   (total, lastSub, firstFailed, lastDealt, hitCount) <- hits asleep0 targetHits (1 :: Int) 0 False 0 mv
   -- slice 8c. `if (hit === 1) return damage.fill(false)` (battle-actions.ts 1037): a first hit whose damage event failed ends the move
   -- here, with no faint resolution, recoil or Update, and the move has failed (`moveResult` false)
-  if firstFailed then pure False else afterHits dx user target mv total lastSub lastDealt hitCount >> pure True
+  -- (slice 10e: the loop's @move.totalDamage@ goes back to the caller, whose AfterMoveSecondarySelf reads it)
+  if firstFailed then pure (False, total) else afterHits dx user target mv total lastSub lastDealt hitCount >> pure (True, total)
   where
     -- the loop `for (hit = 1; hit <= targetHits; hit++)`; returns move.totalDamage
     -- the copy of the move threads through the hits: a Stellar boost spent on one hit stays on it ('mvStellarBoosted')
