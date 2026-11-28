@@ -3,13 +3,12 @@
 This describes the new engine core under `src/Engine/` and the decisions behind
 it.
 
-Status: slices 0, 1 and 2 (2a and 2b) are built and replay 2,300 recorded
-Showdown battles with identical draws and state. Decisions 1 to 5 and 7 are
-implemented. Rules as data (decision 6) cover moves, and the first abilities
-and items run on the event dispatcher (docs/handlers.md), with data rules where
-they fit and native handlers where they don't. The usage
-whitelist (decision 8) is generated, but teams are not yet checked against it.
-See [roadmap.md](roadmap.md).
+Status: slices 0 to 9 are built. The engine accepts everything on the Gen 9 OU
+usage whitelist and replays 37,200 recorded Showdown battles with identical
+draws and state (decision 8). Every decision below is implemented except the
+Enumerate interpreter (decision 2) and the per-player view (decision 5), which
+wait for search. Slice 10, which widens the engine to all of Gen 9 singles, is in
+progress. See [roadmap.md](roadmap.md).
 
 ## Goals, in order
 
@@ -79,8 +78,10 @@ a side that is not being asked gives one. A silent no-op would let a search loop
 forever on the same position.
 
 Teams can only be built through `parseTeam`, which rejects anything the engine
-cannot simulate exactly: moves and species outside the tested pool, any ability
-or item, and levels outside 1 to 100. A set the engine accepts is a set it matches Showdown on.
+cannot simulate exactly: moves, species, abilities and items outside the tested
+pool, and levels outside 1 to 100. A set the engine accepts is a set it matches
+Showdown on. The pool is whatever the engine's tables mark as supported
+(`engine-pool` prints it); the usage whitelist does not gate it.
 
 ### 5. Showdown's ordering, not Showdown's machinery
 
@@ -88,13 +89,19 @@ To match Showdown's draws, the turn loop has to perform the same sorts at the
 same points. Speed ties cost a draw wherever Showdown sorts, including event
 points that have nothing attached. So the engine keeps an action queue with
 Showdown's sort key and named event points (`Update`, `BeforeTurn`, `SwitchIn`,
-`Residual`), each commented with the Showdown function it mirrors.
+`Residual`, and the many more that moves, abilities and items listen to), each
+commented with the Showdown function it mirrors.
 
 What it does not copy is how Showdown dispatches: looking up handler functions
 by string name across the Pokémon, its status, ability, item, side and field,
 then building and sorting a list. Parity needs the same order, not the same
-mechanism. Handlers can be resolved to integer-indexed tables when a battle
-starts.
+mechanism. Handlers are resolved to integer-indexed tables when the `Dex` is
+built. Each effect carries a mask of the events it handles, one 128-bit mask
+(two `Word64` words, `EvMask`) overall and one per handler prefix. The
+dispatcher skips an effect with no entry for the event, and skips an event no
+effect in play listens to, because an event with no handlers sorts and draws
+nothing. The speed sort in `eachEvent` is kept even then, because exact speed
+ties draw. `EventId` has fewer than 128 constructors, and a property checks it.
 
 Showdown also makes draws that cannot affect the outcome, such as the accuracy
 roll for a 100%-accurate move. They cost nanoseconds when sampling. Search that
@@ -112,19 +119,24 @@ interface.
 
 ### 6. Rules as data
 
-Moves, abilities and items are to be described by values of a closed rule type
-(trigger, condition, effect) that the engine interprets. Rules contain no
-functions, so they can be listed, compared and counted.
+Moves, abilities and items are described by values of a closed rule type
+(trigger, condition, effect) that the engine interprets, plus named Haskell
+handlers where a rule does not fit. Rules contain no functions, so they can be
+listed, compared and counted.
 
-- A rule kind is added only when a mechanic on the usage whitelist needs it.
-- One-off mechanics get a named escape hatch written directly in Haskell. The
-  number of escape hatches shows whether the vocabulary is working.
+- A rule kind is added only when at least three effects need it. At slice 9 the
+  handler rule vocabulary is `RChainModify` and `RUseItem`, with the conditions
+  `CMoveType`, `CHolderHpAtMost`, `CWeather` and `CTerrain`
+  (`src/Engine/Event.hs`; the justifying table is in `src/Engine/Effects.hs`).
+- Everything else is a named handler, a `NativeId` constructor with its body in
+  `Engine.Dispatch`. There are about 420 of them at slice 9. Their number shows
+  how far the rule vocabulary reaches: most of Showdown's effects are one-off.
 - Rule data generates test scenarios, never expected results. Showdown supplies
   the expected result. Generating both from one source would let a wrong rule
   agree with itself.
 
-Moves are built this way since slice 1 (`src/Engine/Rule.hs`). A `MoveRule`
-is organised by the slot of Showdown's move pipeline each part runs in:
+Moves are described by a `MoveRule` since slice 1 (`src/Engine/Rule.hs`), organised
+by the slot of Showdown's move pipeline each part runs in:
 
 - the hit count;
 - the target;
@@ -135,24 +147,25 @@ is organised by the slot of Showdown's move pipeline each part runs in:
 - recoil;
 - freezing and thawing.
 
-Its slots are what the architecture calls triggers, for moves. Abilities and
-items will add triggers that are not move slots.
+Its slots are what the architecture calls triggers, for moves. A move's own
+handlers (`onHit`, `basePowerCallback` and the rest) are effects with bodies, on
+the same support rule as abilities and items.
 
 A move is accepted only when its whole exported entry is accounted for. Every
 field is translated or listed as inert with a reason. Any other field, and any
-handler code, rejects the move. `executable` separates what the vocabulary can
-describe from what the engine can run yet.
+handler without a body, rejects the move. An ability or item is accepted only
+when the export lists no handler for it without a body. `executable` separates
+what the vocabulary can describe from what the engine can run yet.
 
 The trace generator takes its pool from the engine (`engine-pool`). That is the
 "rule data generates test scenarios" half. The expected results still come only
 from Showdown.
 
-Abilities and items are not built yet. The design for them is in
-[handlers.md](handlers.md). Showdown dispatches them through sorted events, so
-the engine uses one generic dispatcher that mirrors Showdown's collection and
-sort, including the draws its tie shuffles make. Handler bodies are either data
-rules or named Haskell handlers. A new rule kind needs at least three
-whitelisted users.
+Showdown dispatches abilities, items, statuses, volatiles, side and slot
+conditions, weather, terrain and the move's own callbacks through sorted events,
+so the engine uses one generic dispatcher that mirrors Showdown's collection and
+sort, including the draws its tie shuffles make. The design and its history, slice
+by slice, are in [handlers.md](handlers.md).
 
 ### 7. Format differences are parameters
 
@@ -162,15 +175,19 @@ their own data tables, damage formula and ordering rules. There is no
 generation-agnostic framework and none is planned until a second generation is
 actually needed.
 
-### 8. Scope by usage
+### 8. Scope: the whole of Gen 9 singles
 
-"100% accurate" is bounded by a whitelist of species, moves, abilities and
-items taken from the monthly Gen 9 OU usage statistics. Inside the whitelist,
-zero divergences are tolerated. Outside it, teams are rejected.
+The owner's decision (2026-11-27) is full Gen 9 singles: everything legal in
+Showdown's Gen 9 dex, meaning `isNonstandard` is empty, with Ubers and the OU
+bans included. Inside the scope, zero divergences are tolerated. Outside it,
+teams are rejected. Doubles is out of scope: doubles-only effects run their
+singles behaviour, which is often nothing. The reference stays Showdown 0.11.11,
+commit `c7fa6f1`, format `gen9ou`.
 
-The whitelist is `data/usage/gen9ou.json`, generated by
-`tools/usage/gen-whitelist.js` from Smogon's chaos statistics for `gen9ou` at
-the 1695 rating cutoff:
+**Why a whitelist came first.** The first plan bounded the work by the monthly
+Gen 9 OU usage statistics, so that the effort went where real battles are. The
+whitelist is `data/usage/gen9ou.json`, generated by `tools/usage/gen-whitelist.js`
+from Smogon's chaos statistics for `gen9ou` at the 1695 rating cutoff:
 
 - A species is included at a weighted usage of 0.5% or more.
 - A move, item, ability or Tera type is included when it is on at least 1% of a
@@ -181,18 +198,27 @@ the 1695 rating cutoff:
 - The file covers the latest month only. Regenerating it prints what was added
   and dropped, and git keeps the earlier months.
 
-`whitelist-report` checks the whitelist against what the engine accepts
-(`supportedSpecies`, `supportedMoves`). It lists the gaps in usage order with
-Showdown's handler names, which makes it the to-do list for mechanics. Teams
-are not yet rejected for being outside the whitelist, because the slice 0
-traces use species from outside it.
+It is 102 species, 300 moves, 85 abilities, 71 items and 19 Tera types, and it
+was the first 80% of the work, finished with slice 9. The engine accepts all of it
+(`whitelist-report`: 102/102 species, 300/300 moves, 85/85 abilities, 71/71 items,
+19/19 Tera types), and in all 507 moves, 876 species, 98 abilities and 80 items.
+
+**What is left.** At the end of slice 9 the gap to the full dex was 20 species,
+213 abilities (37 of them have no legal Gen 9 holder and stay rejected), 170
+items and 178 moves. Slice 10 covers it. A broad campaign of random legal teams
+across the whole dex (10,000 to 20,000 battles) then runs before parity is
+declared.
+
+`whitelist-report` lists the whitelist's gaps in usage order with Showdown's
+handler names; with the whitelist covered it is now a monthly check. Teams are
+not rejected for being outside the whitelist: the supported pool is the gate.
 
 ### 9. The engine monad
 
-Designed 2026-11-26; the representation is chosen by benchmark (below).
+Designed 2026-11-26; the representation was chosen by benchmark (below).
 
 Engine code runs in `Eng m`, a state monad over the battle on top of a chance
-monad `m`. Today it is `type Eng m = StateT Battle m`. With the engine
+monad `m`. It is `type Eng m = StateT Battle m`, defined in `Engine.Dispatch`. With the engine
 specialised to `Sample`, profiling puts much of what is left in its binds:
 every bind that is not inlined allocates a lazy `(a, Battle)` pair, and 55%
 of all allocation is thunks.
@@ -212,16 +238,12 @@ interpreter. If keeping `m` a parameter turns out to cost real speed, the
 fallback is a fused monad plus prefix-replay enumeration. That narrows this
 document's promise, so it is the owner's decision when it arises.
 
-**Shape.**
-- A new module, `Engine.Monad`, owns `Eng`. It exports `Eng`, `runEng`,
-  `execEng` and `evalEng`, the state operations `get`, `gets`, `put` and
-  `modify'` under the names the engine uses now, and
-  `instance MonadChance m => MonadChance (Eng m)`.
-- Every Functor, Applicative and Monad method is `INLINE`.
-- `Eng` is a newtype, so nothing outside `Engine.Monad` can depend on its
-  representation.
-- The engine modules change only their imports. The tests that run single
-  handlers change `runStateT` and `evalStateT` to `runEng` and `evalEng`.
+**Shape (not built, since `StateT` stays).** A new module, `Engine.Monad`, would
+own `Eng` and export `Eng`, `runEng`, `execEng` and `evalEng`, the state
+operations under the names the engine uses now, and
+`instance MonadChance m => MonadChance (Eng m)`. Every method would be `INLINE`,
+and `Eng` a newtype, so nothing outside the module could depend on its
+representation.
 
 **Candidates**, both able to branch over `m`:
 1. Strict result: `newtype Eng m a = Eng (Battle -> m (Res a))` with
@@ -255,7 +277,8 @@ with identical draw counts. Interleaved on one core of blueberry:
 Once the engine is specialised, GHC already compiles `StateT`'s binds well,
 so the representation is not where the time goes. It also means keeping `m`
 a parameter costs no measurable speed here, so the fallback above is not
-needed. Handler collection, about 65% of allocation, is the next target.
+needed. Handler collection, about 65% of allocation then, was the next target;
+it was cut by about 31% in a later change (roadmap, benchmark log).
 
 ## Data
 
