@@ -224,6 +224,15 @@ data MoveRule = MoveRule
   -- slice 9c
   , mrHeal :: !Bool
   -- ^ @flags.heal@ (Recover, the drain moves, Wish, ...): Heal Block disables such a move and stops it (data/moves.ts healblock @onDisableMove@, @onBeforeMove@, @onModifyMove@).
+  -- slice 9e
+  , mrSlotCondition :: !(Maybe Int)
+  -- ^ @move.slotCondition@ (Wish, Healing Wish, Lunar Dance): @side.addSlotCondition(target, ...)@ in @runMoveEffects@ (battle-actions.ts 1304), after the side
+  -- condition and before the weather. The condition is an index into 'Engine.Dex.dxFieldConds'.
+  , mrSelfdestructIfHit :: !Bool
+  -- ^ @move.selfdestruct === 'ifHit'@ (Healing Wish, Lunar Dance): @runMoveEffects@ faints the user once the hit's effects ran (battle-actions.ts 1346-1348), whether or
+  -- not they did anything. The @'always'@ moves (Explosion, Memento) are 9g's and stay rejected.
+  , mrFutureMove :: !Bool
+  -- ^ @flags.futuremove@ (Future Sight): Libero, Protean and Eject Button skip it, and @useMoveInner@ runs no @AfterMoveSecondarySelf@ for it (battle-actions.ts 604).
   }
   deriving (Eq, Show)
 
@@ -278,6 +287,10 @@ plainRule = MoveRule
   , mrCallsMove = False
   -- slice 9c
   , mrHeal = False
+  -- slice 9e
+  , mrSlotCondition = Nothing
+  , mrSelfdestructIfHit = False
+  , mrFutureMove = False
   }
 
 -- | The part of the vocabulary the engine can run in the current phase (phases 1 to 3: HP effects, stat stages
@@ -291,12 +304,22 @@ plainRule = MoveRule
 -- status move on @all@ with that and nothing else. Slice 4c adds a damaging move with its own @onHit@ alone (Clear Smog) and a
 -- status move on @all@ with its own @onHitField@ alone (Court Change, Haze).
 executable :: MoveRule -> Bool
-executable r =
+executable r
+  -- slice 9e: a status move on the user whose only effect is a slot condition (Wish, Healing Wish, Lunar Dance); Healing Wish and Lunar Dance also faint
+  -- their user (@selfdestruct: 'ifHit'@). Nothing else may come with it: the cases below read no slot condition.
+  | Just _ <- mrSlotCondition r =
+      not (mrDamaging r) && mrHits r == OneHit && mrDrain r == Nothing && mrRecoil r == Nothing && null (mrSecondaries r) && mrDamage r == Nothing
+        && not (damageStats r) && null (mrSelfBoost r) && null (mrSelf r) && null (mrOnHit r) && mrTarget r == TargetSelf
+        && mrSideCondition r == Nothing && mrPseudoWeather r == Nothing && mrWeather r == Nothing && mrTerrain r == Nothing
+        && not (mrSelfSwitch r) && not (mrForceSwitch r) && not (mrThawsTarget r)
+  -- a selfdestruct 'ifHit' with no slot condition has no path yet (9g)
+  | mrSelfdestructIfHit r = False
+  | otherwise =
   (not (mrThawsTarget r) || mrDamaging r)
     && all (\s -> all targetEffect (secTarget s) && all boostOnly (secSelf s)) (mrSecondaries r)
     && if mrDamaging r
       -- (Clear Smog: its onHit runs after the damage, in the same hit)
-      then all selfOk (mrSelf r) && (null (mrOnHit r) || mrOnHit r == [EOwnHit] || mrOnHit r == [EOwnVolatile] {- slice 9c: Smack Down, the binding moves -}) && not (mrIgnoreImmunity r) && mrTarget r == TargetFoe && mrSideCondition r == Nothing
+      then all selfOk (mrSelf r) && (null (mrOnHit r) || mrOnHit r == [EOwnHit] || mrOnHit r == [EOwnVolatile] {- slice 9c: Smack Down, the binding moves -}) && (not (mrIgnoreImmunity r) || mrFutureMove r {- slice 9e: Future Sight's setup turn has no immunity step; its delayed hit is built with ignoreImmunity false -}) && mrTarget r == TargetFoe && mrSideCondition r == Nothing
         && mrPseudoWeather r == Nothing && mrWeather r == Nothing && mrTerrain r == Nothing
       else mrHits r == OneHit && mrDrain r == Nothing && mrRecoil r == Nothing
         && null (mrSecondaries r) && mrDamage r == Nothing && not (damageStats r) && null (mrSelfBoost r)
@@ -376,6 +399,8 @@ ruleKeys =
   , "breaksProtect"
   -- slice 9b
   , "sleepUsable", "callsMove"
+  -- slice 9e
+  , "slotCondition", "selfdestruct"
   ]
 
 -- | Keys that are truthy on moves the engine accepts but cannot change the outcome, and why.
@@ -424,7 +449,7 @@ inertFlags =
 -- @conditions.json@. A move's @condition@ block and @condition.*@ handlers belong to the field condition only
 -- then; shared with "Engine.Dex" so the table and the translation agree.
 conditionField :: T.Text -> KM.KeyMap Value -> Maybe T.Text
-conditionField moveId o = case [f | f <- ["sideCondition", "terrain", "pseudoWeather"], Just (String x) <- [KM.lookup (K.fromText f) o], x == moveId] of
+conditionField moveId o = case [f | f <- ["sideCondition", "terrain", "pseudoWeather", "slotCondition" {- slice 9e: Wish's is 'Wish' -}], Just (String x) <- [KM.lookup (K.fromText f) o], T.toLower (T.filter isAlphaNum x) == moveId] of
   (f : _) -> Just f
   [] -> Nothing
 
@@ -515,6 +540,13 @@ moveRule condOf ownRejected (Object o) = do
   weather <- condition "weather"
   terrain <- condition "terrain"
   pseudo <- condition "pseudoWeather"
+  -- slice 9e: `slotCondition` is the move's own condition (Wish's value is 'Wish', 'toKey' reads it); `selfdestruct` only as 'ifHit'
+  slot <- condition "slotCondition"
+  selfdestruct <- case look "selfdestruct" of
+    Nothing -> Right False
+    Just (String "ifHit") -> Right True
+    -- LATENT(9g): `selfdestruct: 'always'` (Explosion, Memento, Misty Explosion) faints the user before the move's hit (battle-actions.ts 568)
+    Just v -> Left ("selfdestruct " <> showV v)
   dmg <- case look "damage" of
     Nothing -> Right Nothing
     Just (String "level") -> Right (Just DamageLevel)
@@ -606,6 +638,10 @@ moveRule condOf ownRejected (Object o) = do
     , mrCallsMove = maybe False truthy (look "callsMove")
     -- slice 9c
     , mrHeal = "heal" `elem` flags
+    -- slice 9e
+    , mrSlotCondition = slot
+    , mrSelfdestructIfHit = selfdestruct
+    , mrFutureMove = "futuremove" `elem` flags
     }
   where
     -- a flag that is true or absent
@@ -666,6 +702,7 @@ checkFlag f
   | f == "reflectable" = Right () -- translated: 'mrReflectable' (slice 8f)
   | f == "nosleeptalk" = Right () -- translated: 'mrNoSleepTalk' (slice 9b), ahead of the 'inertFlags' entry of the same name
   | f == "heal" = Right () -- translated: 'mrHeal' (slice 9c)
+  | f == "futuremove" = Right () -- translated: 'mrFutureMove' (slice 9e)
   | Just _ <- lookup f inertFlags = Right ()
   | otherwise = Left ("not modelled: flag " <> f)
 

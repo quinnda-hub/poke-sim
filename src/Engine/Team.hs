@@ -164,6 +164,8 @@ buildSide fmt dx (Team team) = do
     , sTotalFainted = 0
     -- slice 9 base
     , sSetItems = U.fromList (map ssItem team)
+    -- slice 9e
+    , sSlotConds = SV.empty
     }
 
 {-# INLINABLE buildMon #-}

@@ -16,6 +16,8 @@ module Playout
   , genSleepTeams
   -- slice 9c
   , genVolatileTeams
+  -- slice 9e
+  , genSlotTeams
   , playChecked
   , Seen (..)
   , advanceWhile
@@ -344,6 +346,38 @@ genVolatileTeams dx = (,) <$> team <*> team
 -- | slice 9c: whether some Pokemon of the battle knows Skill Swap or Worry Seed, the moves that change an ability in play.
 swapMovesIn :: Dex -> Battle -> Bool
 swapMovesIn dx b = or [mvId (dxMoves dx V.! msMove ms) `elem` ["skillswap", "worryseed"] | side <- [bP1 b, bP2 b], x <- SV.toList (sMons side), ms <- SV.toList (monMoves x)]
+-- | slice 9e: teams of 2 to 6 with the slot-condition moves (Wish, Healing Wish, Lunar Dance, Future Sight) on most sets, and the moves and items that meet
+-- them: Stealth Rock, Spikes and the status moves (a switch-in that needs Healing Wish), the pivots and Roar-like moves (more switch-ins), Substitute
+-- and Protect (a Future Sight that lands on them), Life Orb, Leftovers, Rocky Helmet and Eject Button, Shedinja (1 HP: it faints to a Life Orb or a
+-- Rocky Helmet), and levels that let a faint come early (a user that fainted or switched out before its Future Sight lands, a holder that faints
+-- before a Wish does). A separate generator, so that the other teams' shares are unchanged.
+genSlotTeams :: Dex -> Gen (Team, Team)
+genSlotTeams dx = (,) <$> genTeam <*> genTeam
+  where
+    moves = supportedMoves dx
+    abilities = supportedAbilities dx
+    items = supportedItems dx
+    has xs = [x | x <- xs, x `elem` moves]
+    slotMoves = has ["wish", "healingwish", "lunardance", "futuresight"]
+    kit = has [ "stealthrock", "spikes", "toxicspikes", "toxic", "willowisp", "thunderwave", "substitute", "protect", "uturn", "voltswitch", "flipturn", "roar", "whirlwind"
+              , "dragontail", "recover", "tackle", "earthquake", "psychic", "shadowball", "closecombat", "knockoff", "suckerpunch", "quickattack" ]
+    pickMove = if null slotMoves then Gen.element moves else Gen.frequency [(5, Gen.element slotMoves), (4, Gen.element kit), (3, Gen.element moves)]
+    pickItem = Gen.frequency [(3, Gen.element (filter (`elem` items) ["lifeorb", "leftovers", "rockyhelmet", "ejectbutton", "blacksludge", "heavydutyboots", ""])), (2, Gen.element items)]
+    pickSpecies = Gen.frequency ([(1, pure "shedinja") | "shedinja" `elem` supportedSpecies dx] ++ [(12, Gen.element (supportedSpecies dx))])
+    teraTypes = [t | t <- V.toList (dxTypeNames dx), t `notElem` ["Stellar", "???"]]
+    genTeam = do
+      n <- Gen.int (Range.linear 2 6)
+      sets <- Gen.list (Range.singleton n) genSet
+      either (\e -> error ("genSlotTeams: parseTeam rejected a generated team: " ++ e)) pure (parseTeam dx (Array (V.fromList sets)))
+    genSet = do
+      sp <- pickSpecies
+      ms <- nub <$> Gen.list (Range.linear 1 4) pickMove
+      nat <- Gen.element (M.keys (dxNatureIx dx))
+      lvl <- Gen.frequency [(3, pure 100), (2, Gen.int (Range.linear 1 100)), (2, Gen.int (Range.linear 1 15))]
+      ab <- Gen.element abilities
+      it <- pickItem
+      tera <- Gen.element teraTypes
+      pure (object ["species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it])
 
 -- | slice 7e: a Pokemon with a choicelock volatile and a Choice item (Showdown: the lock is live; a lock with no Choice item is stale and is
 -- dropped by the next BeforeMove or DisableMove event).
@@ -556,6 +590,21 @@ data Seen = Seen
   -- ^ the same with @twoturnmove@ (its second turn, or an abort)
   , seenLockedRan :: !Int
   -- ^ the same with @lockedmove@
+  -- slice 9e
+  , seenSlotSet :: !Int
+  -- ^ a slot condition that was not in a slot before the step and is there after it
+  , seenWishLanded :: !Int
+  -- ^ a Wish that was in a slot before the step and is gone after it, with the slot's Pokemon in play at both ends and its HP higher after
+  , seenSlotWaited :: !Int
+  -- ^ a Healing Wish or Lunar Dance in a slot before and after a step in which the Pokemon in the slot changed (one that did not need it came in)
+  , seenSlotUsed :: !Int
+  -- ^ a Healing Wish or Lunar Dance that was in a slot before the step and is gone after it
+  , seenFutureHit :: !Int
+  -- ^ a futuremove that was in a slot before the step and is gone after it
+  , seenFutureFromFainted :: !Int
+  -- ^ the same where the user that set the future move had fainted before the step
+  , seenFutureEmptySlot :: !Int
+  -- ^ a futuremove in a slot whose Pokemon has fainted at the end of a step
   }
   deriving (Eq, Show)
 
@@ -626,6 +675,14 @@ instance Semigroup Seen where
       , seenRechargeRan = f seenRechargeRan
       , seenChargeRan = f seenChargeRan
       , seenLockedRan = f seenLockedRan
+      -- slice 9e
+      , seenSlotSet = f seenSlotSet
+      , seenWishLanded = f seenWishLanded
+      , seenSlotWaited = f seenSlotWaited
+      , seenSlotUsed = f seenSlotUsed
+      , seenFutureHit = f seenFutureHit
+      , seenFutureFromFainted = f seenFutureFromFainted
+      , seenFutureEmptySlot = f seenFutureEmptySlot
       }
     where
       f g = g x + g y
@@ -696,6 +753,14 @@ instance Monoid Seen where
       , seenRechargeRan = 0
       , seenChargeRan = 0
       , seenLockedRan = 0
+      -- slice 9e
+      , seenSlotSet = 0
+      , seenWishLanded = 0
+      , seenSlotWaited = 0
+      , seenSlotUsed = 0
+      , seenFutureHit = 0
+      , seenFutureFromFainted = 0
+      , seenFutureEmptySlot = 0
       }
 
 -- | Play with random legal choices, checking every state on the way, until the battle ends (or the cap).
@@ -788,8 +853,46 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
 
 -- | The rest of 'checkStep'.
 checkStep9 :: Dex -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
-checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c) <$>) $ pressureOk >> sleepOk9b >> mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
+checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c) <$>) $ pressureOk >> sleepOk9b >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
   where
+    -- slice 9e. Slot conditions across a step (side.slotConditions[0], collected through the Pokemon in the slot, battle.ts 1152-1168). A Healing Wish or
+    -- Lunar Dance goes only where a Pokemon switches in (its onSwitchIn runs its onSwap), so the Pokemon in the slot is another one after the step, unless a
+    -- drag later in the step brought the first back (a forcing move or a Red Card in play); a Wish or a Future Sight goes only at a Residual, so the turn
+    -- counter went up across the step (or the step ended before endTurn, at a switch request or the end of the battle). What the step went through is counted for the playouts' coverage statements.
+    slotName i = maybe "" cnId (dxFieldConds dx V.!? i)
+    slotIds bb p = [slotName i | CondEntry i _ <- SV.toList (sSlotConds (sideOf p bb))]
+    occupant bb p = if sHasActive (sideOf p bb) then Just (activeActor p bb) else Nothing
+    mayDragBack = forcing || any (itemIs "redcard") inPlay
+    slotStep = mconcat <$> mapM slotSide [P1, P2]
+    slotSide p = do
+      let before = slotIds b p
+          after = slotIds b' p
+          gone = [n | n <- before, n `notElem` after]
+          new = [n | n <- after, n `notElem` before]
+          swapped = occupant b p /= occupant b' p
+          -- (a Residual that ends in a switch request, or in the end of the battle, stops before endTurn: the turn counter has not advanced yet)
+          turned = bTurn b' /= bTurn b || (case request b' of Awaiting MoveRequest _ _ -> False; _ -> True)
+          who = show p ++ " slot condition "
+          occ0 = fmap (monOf b) (occupant b p)
+          occ1 = fmap (monOf b') (occupant b' p)
+          futureSource bb = case [st | CondEntry i st <- SV.toList (sSlotConds (sideOf p bb)), slotName i == "futuremove"] of
+            st : _ -> Just (Actor (if esB st >= 8 then P2 else P1) (esB st `rem` 8))
+            [] -> Nothing
+      mapM_ (\n ->
+        if n `elem` ["healingwish", "lunardance"] && not swapped && not mayDragBack
+          then Left (who ++ show n ++ " went while the Pokemon in the slot stayed")
+          else if n `elem` ["wish", "futuremove"] && not turned
+            then Left (who ++ show n ++ " went in a step that did not end the turn")
+            else Right ()) gone
+      pure mempty
+        { seenSlotSet = length new
+        , seenWishLanded = fromEnum ("wish" `elem` gone && maybe False (\(m0, m1) -> monActive m1 && monHp m0 > 0 && monHp m1 > monHp m0) ((,) <$> occ0 <*> occ1))
+        , seenSlotWaited = length [() | n <- after, n `elem` before, n `elem` ["healingwish", "lunardance"], swapped]
+        , seenSlotUsed = length [() | n <- gone, n `elem` ["healingwish", "lunardance"]]
+        , seenFutureHit = length [() | "futuremove" <- gone]
+        , seenFutureFromFainted = fromEnum ("futuremove" `elem` gone && maybe False (monFainted . monOf b) (futureSource b))
+        , seenFutureEmptySlot = fromEnum ("futuremove" `elem` after && maybe False monFainted occ1)
+        }
     -- slice 8f: what the step went through in suppression and reflection
     suppressionSeen =
       let gasHolders bb = [Actor p (activeOrig (sideOf p bb)) | p <- [P1, P2], sHasActive (sideOf p bb), let m = activeMon p bb, not (monFainted m), abilityId dx (monAbility m) == "neutralizinggas"]
@@ -893,8 +996,11 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     foeHasPressure p = any (\m -> abilityIs "pressure" m) (SV.toList (sMons (sideOf (otherP p) b)))
       || any (\m -> abilityIs "pressure" m) (SV.toList (sMons (sideOf (otherP p) b')))
       || (swapMovesIn dx b && any (\q -> any (\m -> abilityIs "pressure" m) (SV.toList (sMons (sideOf q b)))) [P1, P2])
-    pressureOk = case [(p, d) | (p, d) <- ppDrops, d < 0 || d > 2 || (d == 2 && not (foeHasPressure p))] of
-      [] -> case [p | (p, ds, wasActive) <- ppDropsOfMon, not (null ds), not wasActive || length ds > 1] of
+    -- slice 9e: Lunar Dance restores the PP of every move of the Pokemon that switches into its slot (data/moves.ts 10586-10589), a Pokemon that was on the bench
+    -- at the start of the step: so a side whose slot held one at the start may see PP rise on a bench member
+    lunarWaiting p = any (\(CondEntry i _) -> maybe "" cnId (dxFieldConds dx V.!? i) == "lunardance") (SV.toList (sSlotConds (sideOf p b)))
+    pressureOk = case [(p, d) | (p, d) <- ppDrops, (d < 0 && not (lunarWaiting p)) || d > 2 || (d == 2 && not (foeHasPressure p))] of
+      [] -> case [p | (p, ds, wasActive) <- ppDropsOfMon, not (null ds), not (lunarWaiting p && not wasActive), not wasActive || length ds > 1] of
         [] -> Right ()
         p : _ -> Left (show p ++ ": a Pokemon that was not in play at the start of the step, or that used one move, lost PP in more than one slot or at all")
       (p, d) : _ -> Left (show p ++ ": a move slot lost " ++ show d ++ " PP in one step (more than 2, a gain, or 2 with no Pressure holder on the other side)")
@@ -1047,10 +1153,15 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
           else Right ()
     side' p = if p == P1 then bP1 b' else bP2 b'
     side0 p = if p == P1 then bP1 b else bP2 b
+    -- slice 9e: the member i of side p set a future move that stands in the other side's slot at the start of the step
+    futureFrom p i = or [ esB st == playerIx p * 8 + i
+                        | CondEntry j st <- SV.toList (sSlotConds (sideOf (otherP p) b)), maybe "" cnId (dxFieldConds dx V.!? j) == "futuremove" ]
     one (p, i) = case (sMons (side0 p) SV.!? i, sMons (side' p) SV.!? i) of
       (Just m0, Just m1)
         | monStellarBoosted m0 .&. complement (monStellarBoosted m1) /= 0 -> Left (show p ++ " member " ++ show i ++ " lost a boosted type")
-        | not (monActive m0) && not (monActive m1) && monStellarBoosted m0 /= monStellarBoosted m1 ->
+        -- (slice 9e: the hit of a Future Sight is made by its user whether or not it is in play, and a Stellar user spends its boost on it: battle-actions.ts
+        -- 1836-1840, `pokemon.stellarBoostedTypes.push(type)` in modifyDamage. So a bench member whose Future Sight stood in the foe's slot at the start may change it)
+        | not (monActive m0) && not (monActive m1) && monStellarBoosted m0 /= monStellarBoosted m1 && not (futureFrom p i) ->
             Left (show p ++ " member " ++ show i ++ " changed its boosted types on the bench")
       _ -> Right ()
 
@@ -1088,12 +1199,44 @@ checkBattle dx b = do
     Nothing -> Right ()
     Just mu -> Left ("a move in use at a decision point: " ++ show mu)
   -- slice 8d: the faint queue is resolved by the action tail, so it is empty at every decision point
-  if SV.null (bFaintQueue b) then Right () else Left ("a faint queue at a decision point: " ++ show (bFaintQueue b))
+  -- (slice 9e: battle.ts 2571, `if (this.ended) return`: once the battle has ended nothing resolves the queue, so a faint that the hit which ended it queued stays:
+  -- a Future Sight that knocks out the last Pokemon of a side, whose user's Life Orb then knocks that user out too)
+  if SV.null (bFaintQueue b) || bResult b /= Ongoing then Right () else Left ("a faint queue at a decision point: " ++ show (bFaintQueue b))
   conditions
   choiceLocks
   disableRules
   suppression
+  slotConditions
   where
+    -- slice 9e. Slot conditions at a decision point. An id appears once in a slot (Showdown's @slotConditions[0]@ is keyed by id), in insertion order, so the
+    -- @effectOrder@s are increasing and behind the battle's counter. Only the four of the slice exist, none with a duration. A Healing Wish or a Lunar Dance
+    -- waits only after its user fainted (the move's @selfdestruct: 'ifHit'@), so the side has lost a Pokemon. A Wish's state holds a positive amount and the turn
+    -- (mod 256) it was made in; it is gone at the first Residual after that turn, so at a decision point the turn counter is that turn or the next, unless it was
+    -- made on the 256th turn, whose value 255 the counter never exceeds again (it never resolves). A future move's state holds the turn it comes due on, one more
+    -- than the turn it was set in (`(turn - 1) + 2`), and the user, who is on the other side; it is gone at the first Residual whose overflowed turn count
+    -- reaches that, so at a decision point the turn counter is at most one past it, unless it is 256 or more (set from the 255th turn: it never resolves).
+    slotConditions = mapM_ slotCondOf [(P1, bP1 b), (P2, bP2 b)]
+    slotCondOf (p, s) = do
+      let es = SV.toList (sSlotConds s)
+          who = show p ++ " slot condition "
+          name i = maybe "" cnId (dxFieldConds dx V.!? i)
+          turn = bTurn b
+      if length (nub [i | CondEntry i _ <- es]) == length es then Right () else Left (who ++ "appears twice")
+      let orders = [esOrder st | CondEntry _ st <- es]
+      if and (zipWith (<) orders (drop 1 orders)) && all (< max 1 (bEffectOrder b)) orders then Right () else Left (who ++ "effect orders " ++ show orders)
+      mapM_ (\(CondEntry i st) -> do
+        let n = name i
+        if n `elem` ["wish", "healingwish", "lunardance", "futuremove"] then Right () else Left (who ++ show n ++ " is not a slot condition")
+        if esDuration st == 0 then Right () else Left (who ++ show n ++ " has a duration")
+        if n `elem` ["healingwish", "lunardance"] && sLeft s >= SV.length (sMons s) then Left (who ++ show n ++ " waits but nobody on the side has fainted") else Right ()
+        if n == "wish"
+          then if esA st >= 1 && esB st >= 0 && esB st < 256 && (esB st == 255 || (turn - 1) `mod` 256 `elem` [esB st, (esB st + 1) `mod` 256])
+                 then Right () else Left (who ++ "wish with amount " ++ show (esA st) ++ " from turn " ++ show (esB st) ++ " at turn " ++ show turn)
+          else Right ()
+        if n == "futuremove"
+          then if esA st >= 2 && (esA st >= 256 || turn <= esA st + 1) && esB st >= 0 && esB st < 16 && (esB st `quot` 8) /= playerIx p && (esB st `rem` 8) < 6
+                 then Right () else Left (who ++ "future move due at turn " ++ show (esA st) ++ " with user " ++ show (esB st) ++ " at turn " ++ show turn)
+          else Right ()) es
     -- slice 8f. Ability suppression (pokemon.ts 879-895) at a decision point. Nothing else can suppress an ability (Gastro Acid and
     -- Transform are not supported): a Pokemon not in play always is ignored, and one in play is ignored exactly when an unfainted
     -- Pokemon in play other than itself has Neutralizing Gas, unless its own ability is `cantsuppress`, it holds an Ability Shield, or it

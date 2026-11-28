@@ -423,6 +423,12 @@ data Side = Side
   , sSetItems :: !(U.Vector Int)
   -- ^ @toID(pokemon.set.item)@ of each member, indexed by orig ('noItem' for none): the item the set started with, which never changes. The Endless
   -- Battle Clause's berry-cycling test reads it (battle.ts 1889).
+  -- slice 9e
+  , sSlotConds :: !(SV.Vector CondEntry)
+  -- ^ @side.slotConditions[0]@ (side.ts 466-512) in insertion order: Wish, Healing Wish, Lunar Dance and the @futuremove@ of Future Sight. The
+  -- condition id is an index into 'Engine.Dex.dxFieldConds' (one id space with the side and field conditions; the 'Engine.Event.EffectKind' says which
+  -- holder). A slot condition stays in its slot whoever stands in it: a switch-out does not clear it. Singles has one slot, so a vector of the
+  -- slot's conditions is the whole of @slotConditions@.
   }
   deriving (Eq, Show)
 

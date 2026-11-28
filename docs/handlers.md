@@ -2758,7 +2758,68 @@ Taunt, 8 flinch, 20 random. About 35 percent are cut before a fatigue confusion.
 
 ### 9e findings
 
-(9e writes this.)
+**What it adds.** Slot conditions, `sSlotConds` on `Side` (singles has one slot, so it is the vector of `slotConditions[0]`), with `EffSlotCond` and
+`OwnSlot`, and four moves: Wish, Healing Wish, Lunar Dance and Future Sight. The condition ids share the field-condition table (`dxFieldConds`): the
+three moves' `condition` blocks (the key `slotCondition`, whose value `'Wish'` is read as `toID`) and `futuremove` from `conditions.json`. Their
+handlers are the plain `on<Event>` ones; `Engine.Dispatch.addSlotCondition` and `removeSlotCondition` follow side.ts 466-512. The new event is `Swap`
+(only `singleEvent('Swap')` from `onSwitchIn`: `swapPosition` is doubles). `MoveRule` gained `mrSlotCondition`, `mrSelfdestructIfHit` and
+`mrFutureMove` (the `futuremove` flag): fields of the translation, not a rule kind. Report for the lead: 9g's `selfdestruct: 'always'` meets
+`mrSelfdestructIfHit` in `Rule.hs` and `statusMoveHit`; the two should become one field when the phases merge.
+
+**Collection.** `slotHandlersOnto` adds a slot's conditions to a Pokemon's own handlers, last (after status, volatiles, ability and item, as battle.ts
+1152-1168 has it), for the Pokemon at the head of `sSlots` only: the active one, or the fainted one that has not been replaced. Their sort key is
+`resolvePriority`'s: subOrder 3 (battle.ts 984-988, below hazards' 4 and abilities' 7), the holder's speed, and for `SwitchIn` the state's
+`effectOrder`, which `addSlotCondition` takes from the counter. `eventHeard` knows them. `fieldEvent` differs for them in two places: a fainted holder's
+slot condition still runs (battle.ts 518-520), and there is no in-place check (546: `!handler.state.isSlotCondition`). A slot condition has no duration.
+
+**The state keys** (two slots, so nothing is stored that the engine can derive):
+- Wish: `esA` the amount (`source.maxhp / 2`, which `battle.heal` truncates, and makes 1 when it is at most 1: so `max 1 (maxhp quot 2)`), `esB`
+  `startingTurn`. The source is only logged, and the slot is the holder's.
+- futuremove: `esA` `endingTurn` (`(turn - 1) + 2`, not truncated), `esB` the user (`playerIx * 8 + orig`). `move` is Future Sight (Doom Desire is
+  Past), `targetSlot` the holder's slot.
+
+**Turn arithmetic.** `getOverflowedTurnCount()` is `(turn - 1) mod 256`. Wish lands at the first residual where it exceeds `startingTurn`: the turn
+after its use, but never for one made on turn 256 (the count wraps to 0). Future Sight's residual returns while the count is below `endingTurn`, which
+is not wrapped: from turn 255 it never comes due. The generator's `overflow` kind plays 250 turns of switches to reach this.
+
+**Healing Wish and Lunar Dance.** `onSwitchIn` runs `singleEvent('Swap')`, whose `onSwap` heals a Pokemon that is below its maximum HP or has a
+status (Lunar Dance: or has a move short of PP), with `target.heal(maxhp)` (no `TryHeal`, so Heal Block does not stop it: the base's note for 9e) and
+`clearStatus()`, and ends the condition; otherwise it waits, for any later switch-in. It runs before hazards and abilities (subOrder), and for a fainted
+holder it does nothing. The user faints by `selfdestruct: 'ifHit'`, which `runMoveEffects` (battle-actions.ts 1346) tests with `damage[i]` still
+undefined: so the user faints even when the condition could not be added (a second Healing Wish on a slot that waits), and only a failed `onTryHit` (no
+one to switch to: NOT_FAIL, handled in `moveStatusTryHit`) saves it.
+
+**Future Sight: the delayed hit is the fourth escape hatch (`-- ESCAPE HATCH: futuremove`).** It cannot be an ordinary handler: `futuremove.onEnd`
+runs `trySpreadMoveHit`, which lives in `Engine.Turn`, above the dispatcher. `futuremove.onResidual` returns the relay `RFutureMoveDue`;
+`Dispatch.fieldEventWith` sees it and removes the condition with the hit that `Turn.runAction` passes in (`futureHit`), and `futureMoveEnd` does the
+rest of `onEnd`: no hit when the holder has fainted (or is the user), the move built as `new Move(data.moveData)` (the dex move with no callbacks,
+`bareEffect`, and `ignoreImmunity: false`, so a Dark target is immune), Infiltrator's and Normalize's changes from the user's current ability, the hit
+itself (`useMoveWith'`, Showdown's `trySpreadMoveHit` from `Try` on: the user may be benched or fainted), a Life Orb call on the item alone while the user
+is in play, then `activeMove = null` and `checkWin`. The setup turn is `futureSightMove`: `onTry` returns NOT_FAIL, so the move succeeds with no
+`PrepareHit`, accuracy, damage or `moveThisTurnResult` of null, and a slot that has one fails it. Surprises: `getMoveTargets` keeps a fainted target for a
+`futuremove` move (pokemon.ts 859), so Future Sight is set on a slot whose Pokemon has just fainted; `useMoveInner` runs no
+`AfterMoveSecondarySelf` for it (battle-actions.ts 604), and the delayed hit is not `useMoveInner` either, so the engine's own call is skipped
+for `mrFutureMove` and the Life Orb call is the condition's; Libero, Protean and Eject Button skip the flag (their LATENT notes are resolved).
+A Residual that knocks out the holder ends the step at the switch request, before `endTurn`; a hit that ends the battle leaves any faint it queued
+(the user's Life Orb) unresolved, as `resolveFaints` returns once the battle has ended (battle.ts 2571).
+
+**Properties.** `slotPlayouts` (over `genSlotTeams`) with the slot invariants of `checkBattle` (an id once, the orders increasing, only the four, the
+Wish and future-move state bounds, a waiting Healing Wish only after a faint) and of `checkStep` (a Healing Wish or Lunar Dance goes only when the
+Pokemon in the slot changed, a Wish or Future Sight only when the turn went on or the step stopped before `endTurn`); `wishTiming`, `futureTiming` and
+`healingWishSwap`, which set the conditions up directly and hold them to the rules above over turns across 255 and 256, a fainted holder, a benched
+user and a replacement. Two existing checks needed a reason to give way: Lunar Dance raises a bench member's PP (data/moves.ts 10586-10589), and a
+benched Stellar user spends its boost on a Future Sight (battle-actions.ts 1836-1840).
+
+**Set.** `slice9e`, 1000 battles, recorded from the engine-pool of this branch: 30% random play and the rest scripted openings (see the header of
+`tools/oracle/gen-slice9e.js`), each Showdown branch counted from Showdown's own events: Wish healing, landing on a replacement, finding a fainted holder
+or a full one; Healing Wish and Lunar Dance used up, waiting, failing for lack of a switch, restoring PP and curing a status; Future Sight from an
+active, a benched and a fainted user, on a replacement, on a fainted slot, into a Substitute and a Dark type, with a Life Orb recoil, ending the battle,
+and the two that never resolve.
+
+**Left for later** (comments `LATENT(9x)` at the code): Heal Block against Wish (9c: `TryHeal` already reaches it), Destiny Bond and Grudge against
+`futuremove` (9c: moves.ts 3505, 7906), Counter and Mirror Coat against the delayed hit from a benched or fainted user (9f), Healing Wish curing sleep
+and `nightmare` (9b), `selfdestruct: 'always'` (9g), and the hit's interactions with Air Balloon, Focus Sash and Disguise (9i, 9a), which go through
+the ordinary hit.
 
 ### 9f findings
 

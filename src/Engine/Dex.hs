@@ -12,6 +12,8 @@ module Engine.Dex
   , Condition (..)
   , conditionOf
   , condSpec
+  -- slice 9e
+  , bareEffect
   , EvMask (..)
   , evMaskHas
   , evBit
@@ -282,6 +284,7 @@ effectOf dx (EffectKey kind i) = case kind of
   EffMove -> Nothing -- a move's effect is 'mvEffect' of the move in use
   EffRecoil -> Nothing
   EffDrain -> Nothing -- slice 9 base
+  EffSlotCond -> dxFieldConds dx V.!? i -- slice 9e: slot conditions share the field-condition table
 {-# INLINE effectOf #-}
 
 -- | A move's own handler for a prefix and event, if the engine has one (docs/handlers.md, "A move's own handlers").
@@ -304,6 +307,11 @@ supportedAbilities dx = [cnId a | a <- V.toList (dxAbilities dx), cnSupported a]
 -- | Ids of the items 'Engine.Team.parseTeam' accepts, including @""@ (no item).
 supportedItems :: Dex -> [T.Text]
 supportedItems dx = "" : [cnId a | a <- V.toList (dxItems dx), cnSupported a]
+
+-- | slice 9e: the effect with no handlers at all. Future Sight's delayed hit is a @new Move(data.moveData)@ built from a plain object (data/conditions.ts 408),
+-- which has none of the move's callbacks (no @onTry@): the dex move with its effect stripped is that move.
+bareEffect :: Condition -> Condition
+bareEffect cn = cn {cnHandlers = [], cnEvents = eventBits [], cnEventsBy = prefixBits []}
 
 -- | The handler of a condition for a prefix and event (@on<Prefix><Event>@), if the engine has one.
 condSpec :: Condition -> Prefix -> EventId -> Maybe HandlerSpec
@@ -567,12 +575,16 @@ fieldConditions conditionsV moveEntries = do
     [ (k, order, own, Object (KM.insert "handlers" (Array (V.fromList [String (T.drop 10 h) | String h <- hs, "condition." `T.isPrefixOf` h])) c))
     | (k, Object m) <- moveEntries
     , Just key <- [conditionField k m] -- the move defines the condition (the same test as the translation's)
-    , (key', order, own) <- [("sideCondition", 4 :: Int, PSide), ("terrain", 0, PField), ("pseudoWeather", 2, PField)]
+    , (key', order, own) <- [("sideCondition", 4 :: Int, PSide), ("terrain", 0, PField), ("pseudoWeather", 2, PField), ("slotCondition", 3, POwn) {- slice 9e -}]
     , key' == key
     , Just (Object c) <- [KM.lookup "condition" m]
     , let hs = case KM.lookup "handlers" m of Just (Array xs) -> V.toList xs; _ -> []
     ]
-  pure (weathers ++ fromMoves)
+  -- slice 9e: Future Sight's slot condition is an entry of conditions.json (data/conditions.ts 379), not a move's block. A slot condition's default subOrder
+  -- is 3 (battle.ts resolvePriority 984-988: `state.target instanceof Side && state.isSlotCondition`), and its callbacks are the plain @on<Event>@ ones.
+  slotFromConds <- traverse (\(k, v) -> (,) k <$> effectFor k 3 POwn False v (fieldCondBodies k))
+    [(k, v) | (k, v) <- condEntries, k == "futuremove"]
+  pure (weathers ++ fromMoves ++ slotFromConds)
 
 -- | An effect from its export entry and its hand-written bodies ('Nothing': the engine does not implement it).
 -- Its handlers are the exported handler names that the engine knows ('parseHandlerName') and has a body for;
@@ -767,6 +779,8 @@ moveOf tix condLookup conds v = do
         Nothing | ident `elem` ["meteorbeam", "solarbeam", "solarblade", "phantomforce"]
                 , (cn : _) <- [cn | cn <- twoturn : [conds V.! fromEnum c | Just c <- [condByName ident]], not (cnSupported cn)] ->
                   Just ("condition twoturnmove or " <> ident <> " is not supported: " <> fromMaybe "" (cnReject cn))
+        -- slice 9e: Future Sight's onTry adds the futuremove slot condition, so the move is supported when the condition is
+        Nothing | ident == "futuresight", Left why <- condLookup "futuremove" -> Just why
         -- slice 7a: a move that adds its own volatile (the protect family) also adds stall, so both conditions must be supported
         Nothing | EOwnVolatile `elem` mrOnHit rule, (c : _) <- [c | c <- [minBound .. maxBound], condName c == ident]
                 , (cn : _) <- [cn | cn <- [conds V.! fromEnum c, conds V.! fromEnum CStall], not (cnSupported cn)] ->
