@@ -113,6 +113,8 @@ function legalChoices(side, opts) {
 			out.push(`move ${i + 1}`);
 			if (opts.tera && active.canTerastallize) out.push(`move ${i + 1} terastallize`);
 		});
+		// chooseSwitch reads no move's disable, only the trap (side.ts 926-1000)
+		if (!active.trapped && !(mon && mon.trapped)) out.push(...switches);
 		return out;
 	}
 	active.moves.forEach((m, i) => {
