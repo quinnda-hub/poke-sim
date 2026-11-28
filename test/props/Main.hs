@@ -784,7 +784,8 @@ selfCostMoves dex = property $ do
           -- a slot condition of the holder's side acts in the same step: Wish heals, Healing Wish and Lunar Dance heal and cure, Future Sight hits (moves.ts 20922, 8354, 10570,
           -- conditions.ts 379-420)
           slotPending = not (SV.null (sSlotConds (sideOf p b)))
-          residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped]) (SV.toList (monVolatiles m))
+          -- (slice 10f: Aqua Ring and Ingrain heal baseMaxhp / 16 at their Residual, moves.ts 480-483 and 9627-9629)
+          residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped, CAquaRing, CIngrain]) (SV.toList (monVolatiles m))
           foeBench = SV.toList (sMons (sideOf foe b))
           -- (a foe that switches in with Mirror Armor reflects a drop back at the holder: the Sticky Web on its side lowers the incoming Pokemon's Speed with the holder as the source,
           -- abilities.ts mirrorarmor `onTryBoost`, moves.ts stickyweb `onSwitchIn`)
@@ -1069,7 +1070,8 @@ substituteCost dex = property $ do
           triggersBerry = berryMayEat dex m (monMaxHp m `quot` 4)
           -- the volatiles with a Residual that takes HP from the holder: the step compares the HP after the whole turn, like the items above
           -- (moves.ts 10209 leechseed, 3269 curse, 15636 saltcure; conditions.ts 233-234 partiallytrapped)
-          residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped]) (SV.toList (monVolatiles m))
+          -- (slice 10f: Aqua Ring and Ingrain heal baseMaxhp / 16 at their Residual, moves.ts 480-483 and 9627-9629)
+          residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped, CAquaRing, CIngrain]) (SV.toList (monVolatiles m))
           hasSub x = any (\(Volatile i _) -> i == fromEnum CSubstitute) (SV.toList (monVolatiles x))
           -- as for Belly Drum: a berry the cost can trigger eats in the same step (items.ts 5768, 5510, 3265); a slot condition on the holder's side acts in it (Wish, Healing Wish,
           -- Lunar Dance, Future Sight); a hard lock offers `move 1` for the move it forces, which is not the Substitute
@@ -2196,7 +2198,7 @@ damageAbilities dex = property $ do
       let overlord k = modifyMon user (\m -> m {monAbility = ix "supremeoverlord", monAbilityState = noEffectState {esA = k}}) base
           byCount = map (dmg . overlord) [1 .. 5]
       dmg (overlord (-1)) === dmg base
-      assert (and (zipWith (<=) byCount (drop 1 byCount)) && all (>= dmg base) byCount)
+      assert ((and (zipWith (<=) byCount (drop 1 byCount)) && all (>= dmg base) byCount) || wraps (dmg base))
       cover 5 "Supreme Overlord raised the damage" (last byCount > dmg base)
       -- Vessel of Ruin: a Special hit on a holder is lowered; a Physical hit is not; a holder that attacks, or two holders, change nothing
       only (not physical) atMost base target "vesselofruin"
@@ -2386,6 +2388,9 @@ immunityAbilities dex = property $ do
       case ability of
         "waterabsorb" -> assert (sameButHp t0 t1 && monHp t1 >= monHp t0)
         "sapsipper" -> assert (sameButHpAtk t0 t1 && monHp t1 == monHp t0 && atk t1 >= atk t0 && atk t1 <= atk t0 + 1)
+        -- (slice 10f: a Levitate holder that Gravity, Ingrain or Smack Down grounds takes a Ground move, pokemon.ts 2170-2173, which the played battle can have set up;
+        -- any other Levitate holder is untouched. Smack Down could always be in the reached battle, Gravity and Ingrain are in play now.)
+        "levitate" -> assert (isGrounded dex b1 target || t0 == t1)
         _ -> assert (t0 == t1)
       cover 5 "Good as Gold blocked a status move" (ability == "goodasgold")
       cover 5 "Water Absorb blocked a Water move" (ability == "waterabsorb")

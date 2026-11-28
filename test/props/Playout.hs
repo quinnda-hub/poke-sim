@@ -1775,6 +1775,8 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         let ejected = not stealing && wasOn && itemIs "ejectbutton" m0 && monItem m1 == noItem
             -- (slice 8a: a Guard Dog attacker is not forced out: its DragOut returns null, while the Red Card is still used up)
             guardDogFoe = sHasActive (sideOf foe b) && (abilityIs "guarddog" (monOf b (Actor foe foeBefore)) || abilityIs "suctioncups" (monOf b (Actor foe foeBefore))) -- (slice 10a: Suction Cups' onDragOut is null too, abilities.ts 4693-4703)
+            -- (slice 10f: Ingrain's `onDragOut` returns null (data/moves.ts 9634-9637), so a Red Card's `DragOut` does not move an attacker that holds it)
+            ingrainFoe = sHasActive (sideOf foe b) && any (\(Volatile vi _) -> vi == fromEnum CIngrain) (SV.toList (monVolatiles (monOf b (Actor foe foeBefore))))
             -- A Future Sight set on the holder's slot lands in this step's Residual, and its source is the Pokemon in the user's slot then (conditions.ts 397-418), which may
             -- be one that switched in during the step, not the one active at its start. The Red Card forces that one out (items.ts redcard onAfterMoveSecondary, the drag in
             -- the action tail, battle.ts runAction), and the drag can bring the start-of-step Pokemon back in. So in the step where a futuremove lands the tracked foe is not the attacker.
@@ -1792,7 +1794,7 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
             packedStillIn = monActive m1 && monHp m1 > 0 && monSwitchFlag m1 /= SwitchForced && not draggedBack
         if ejected && not ((monActive m1 && monSwitchFlag m1 == SwitchForced && monHp m1 > 0) || monFainted m1)
           then Left (who ++ "Eject Button used up, but its holder is neither flagged to switch nor fainted" ++ dbgStep) else Right ()
-        if carded && foeAfter && not guardDogFoe && not futureLanding then Left (who ++ "Red Card used up, but the attacker was not forced out") else Right ()
+        if carded && foeAfter && not guardDogFoe && not ingrainFoe && not futureLanding then Left (who ++ "Red Card used up, but the attacker was not forced out") else Right ()
         if packed && packedStillIn then Left (who ++ "Eject Pack used up, but its holder is neither flagged to switch, nor benched, nor fainted") else Right ()
         -- slice 8a: pokemon.shieldBoost is set once and never reset (not by a switch-out nor by a faint)
         if monShieldBoost m0 && not (monShieldBoost m1) then Left (who ++ "lost its Dauntless Shield boost") else Right ()

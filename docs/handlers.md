@@ -3972,9 +3972,15 @@ target as `actorCode`, Fury Cutter's and Ally Switch's counters, Focus Punch's l
 an OHKO choice; `volatileOk` holds each new volatile to its state (the charge volatiles pair with `twoturnmove`, the one-turn volatiles are gone at a move request, Disable
 names a move the holder knows, Fury Cutter's multiplier is 1, 2 or 4, Ally Switch's counter is a power of 3 up to 729, ...); no Pokemon is in Fly, Bounce or under Magnet Rise
 while Gravity is up; `slotAllowed` adds Gravity's and Disable's disabled slots to the offered-moves check; a trapped Pokemon may be an Ingrain holder; a charge's volatile is
-gone after its second turn for the seven new moves too. Exemptions, each narrow: an Air Balloon holder is grounded under Gravity or Ingrain (pokemon.ts 2170-2172), as
-under Smack Down; `groundedHolds` expects a Gravity or Ingrain Pokemon to be grounded whatever Magnet Rise says (the same lines); Bounce's `onSourceBasePower` may have no
-priority (it has subOrder 2 against the move's own 0, and draws nothing).
+gone after its second turn for the seven new moves too. Exemptions, each narrow and each found by a long run of the suite: an Air Balloon holder is grounded under Gravity
+or Ingrain (pokemon.ts 2170-2172), as under Smack Down; `groundedHolds` expects a Gravity or Ingrain Pokemon to be grounded whatever Magnet Rise says (the same lines); a Levitate
+holder that Gravity, Ingrain or Smack Down grounds takes a Ground move (`immunityAbilities`; the same lines); Aqua Ring and Ingrain heal at their Residual (moves.ts 480-483,
+9627-9629), so the Belly Drum, Clangorous Soul and Substitute properties skip their holders as they skip Leech Seed's; a Red Card does not move an attacker that holds Ingrain
+(its `onDragOut` returns null, moves.ts 9634-9637); Bounce's `onSourceBasePower` may have no priority (it has subOrder 2 against the move's own 0, and draws nothing).
+Two long-run failures were not about 10f and are settled in the properties: the damage-ability property let a raising ability end below the damage without it when the
+product passes 16 bits (`tr(baseDamage, 16)`, battle-actions.ts 1899, 1917: a level-1 target at -6 Defense hit by a boosted Power Whip), and the Knock Off property took
+Thief's receiver for Knock Off's (`target.takeItem()`, data/moves.ts 9983, has no source: the holder is its own, pokemon.ts `takeItem`), which mattered for a plate held by a
+non-Arceus facing an Arceus.
 
 **LATENT notes left.** LATENT(10e): Echoed Voice's `addPseudoWeather` has a null source in Showdown, which Room Service's `onAnyPseudoWeatherChange` would not hear; the engine
 passes the user. LATENT(10e): Electro Shot's `hasSheerForceBoost` is an inert key until Sheer Force is accepted. LATENT(10i): Dive's Cramorant forme change (Gulp Missile),
