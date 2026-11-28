@@ -125,7 +125,11 @@ main = do
             -- slice 10h
             , ("random playouts over the rewrite teams", rewritePlayouts dex)
             -- slice 10i
-            , ("random playouts over the teams of slice 10i", tenIPlayouts dex) ] ]
+            , ("random playouts over the teams of slice 10i", tenIPlayouts dex)
+            , ("random playouts over the item teams", itemPlayouts dex)
+            -- slice 10j
+            , ("random playouts over the 10j teams", tenJPlayouts dex), ("Fillet Away", filletAwayCost dex), ("moves with no target in singles", noTargetMoves dex)
+            , ("False Swipe", falseSwipeLeaves dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $ sel $
@@ -344,6 +348,14 @@ main = do
             withTests (fromIntegral n) (slotMovesHold dex))
         , ("Role Play, Entrainment, Doodle, Simple Beam, Gastro Acid, Trace and Lingering Aroma copy or set an ability exactly where their checks allow, leave the base ability alone, and Trace draws once",
             withTests (fromIntegral n) (abilityMovesHold dex))
+        -- slice 10j
+        , ("random playouts over small teams heavy in the one-off moves of slice 10j (the callbacks, Fake Out, Dark Void, Doom Desire, the confusing moves and the moves with no target in singles) keep the invariants",
+            stat (tenJPlayouts dex))
+        , ("Fillet Away: a use costs floor(maxhp / 2) and raises Attack, Special Attack and Speed by 2, or, where Showdown's checks fail, changes nothing",
+            stat (filletAwayCost dex))
+        , ("Aromatic Mist, Coaching, Dragon Cheer and Helping Hand have no target in singles: the user spends one PP (no Pressure) and nothing else changes",
+            stat (noTargetMoves dex))
+        , ("False Swipe leaves its target at 1 HP or more", stat (falseSwipeLeaves dex))
         ] ++ allCases
     , checkSequential $ Group "arithmetic (against JavaScript semantics)" $ sel
         [ ("roundDiv is Math.round(n / d)", withTests (fromIntegral n) propRoundDiv)
@@ -1428,6 +1440,130 @@ editPlayouts dex = property $ do
         Finished _ -> success
         Awaiting {} -> footnote "playout ended without a result" >> failure
 
+-- | slice 10j. The moves of the phase that a team is weighted toward ('genOneOffTeamsWith'), for the playouts and the isolated-step properties below.
+tenJKit :: [T.Text]
+tenJKit =
+  [ "afteryou", "aromaticmist", "assurance", "bind", "celebrate", "chloroblast", "coaching", "collisioncourse", "comeuppance", "confuseray", "covet", "crushgrip", "darkvoid"
+  , "diamondstorm", "direclaw", "doomdesire", "dragoncheer", "dragonenergy", "dreameater", "eeriespell", "electrodrift", "fakeout", "falseswipe", "fellstinger", "filletaway"
+  , "finalgambit", "firepledge", "flail", "flatter", "floralhealing", "grasspledge", "gyroball", "happyhour", "hardpress", "healpulse", "heatcrash", "helpinghand", "hypnosis"
+  , "infernalparade", "judgment", "lashout" ]
+
+-- | slice 10j. 'playouts' over 'genOneOffTeamsWith' 'tenJKit': the invariants of 'checkBattle' and 'checkStep' at every state and step of battles that use the moves of
+-- the phase. The cover keeps the generator putting them on the teams.
+tenJPlayouts :: Dex -> Property
+tenJPlayouts dex = property $ do
+  (t1, t2) <- forAll (genOneOffTeamsWith tenJKit dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playChecked dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, _) -> do
+      cover 30 "a team holds a move of the phase" (any (\t -> any (\m -> any (\ms -> mvId (dxMoves dex V.! msMove ms) `elem` tenJKit) (SV.toList (monMoves m))) (SV.toList (sMons t))) [sideOf P1 b, sideOf P2 b])
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | slice 10j. A use of a move of the kit in isolation: a decision point where @p@ is offered one of the moves, the foe is offered a switch (so that nothing else hits the user),
+-- and nothing else changes the user's HP or stages in the step (no status, no residual item or volatile, no weather or terrain, no Speed Boost, no Intimidate or Neutralizing Gas
+-- on the foe's bench, no slot condition). 'Nothing' unless the state is one.
+isolatedUse :: Dex -> [T.Text] -> Battle -> Maybe (Player, Choice, Choice, T.Text)
+isolatedUse dex kit b = case request b of
+  Awaiting MoveRequest True True
+    | (p, c, sw, mid) : _ <- [(q, c', sw', mid') | q <- [P1, P2], let foe = other q, c'@(Move j) <- legalChoices b q, let m = monOf b (activeActor q b)
+                                                 , Just ms <- [monMoves m SV.!? (j - 1)], not (msDisabled ms), msPP ms > 0, let mid' = mvId (dxMoves dex V.! msMove ms), mid' `elem` kit
+                                                 , not (hardLocked m), monStatus m == StatusNone
+                                                 , not (itemId dex (monItem m) `elem` ["leftovers", "blacksludge", "flameorb", "toxicorb", "stickybarb", "sitrusberry", "salacberry", "lansatberry"])
+                                                 , not (any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped]) (SV.toList (monVolatiles m)))
+                                                 , SV.null (sSlotConds (sideOf q b)), abilityId dex (monAbility m) /= "speedboost"
+                                                 , not (any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "neutralizinggas"]) (SV.toList (sMons (sideOf foe b))))
+                                                 , fWeather (bField b) == noCond, fTerrain (bField b) == noCond
+                                                 , sw'@(Switch _) <- take 1 [x | x@(Switch _) <- legalChoices b foe]]
+    -> Just (p, c, sw, mid)
+  _ -> Nothing
+
+-- | slice 10j. Fillet Away (data/moves.ts 5280): it fails at half HP or less (`hp <= maxhp / 2`) or with a maximum of 1 (onTry), and when no stat can move (`!this.boost()`: onTryHit
+-- returns null); else it raises Attack, Special Attack and Speed by 2 (Contrary: lowers them by 2) and costs `directDamage(maxhp / 2)` (floored, at least 1).
+filletAwayCost :: Dex -> Property
+filletAwayCost dex = property $ do
+  (t1, t2) <- forAll (genOneOffTeamsWith ["filletaway", "filletaway", "recover", "tackle", "substitute"] dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  k <- forAll (Gen.int (Range.linear 0 12))
+  b <- evalEither (fst (runSample (mkSMGen seed) (startBattle dex t1 t2 >>= advanceWhile dex k (const True))))
+  case isolatedUse dex ["filletaway"] b of
+    Just (p, c, sw, _) -> do
+      let a = activeActor p b
+          m = monOf b a
+          cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
+      b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
+      let m' = monOf b' (activeActor p b')
+          contrary = hasAbility dex b a "contrary"
+          move s v = if contrary then max (-6) (s - v) else min 6 (s + v)
+          before = [boostOf st (monBoosts m) | st <- [BAtk, BSpa, BSpe]]
+          after = [boostOf st (monBoosts m') | st <- [BAtk, BSpa, BSpe]]
+          raised = map (`move` 2) before
+          works = 2 * monHp m > monMaxHp m && monMaxHp m /= 1 && raised /= before
+          quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
+      cover 5 "Fillet Away was tried in isolation" True
+      if quiet b' && monActive m' && monHp m' > 0 && monStatus m' == StatusNone && abilityId dex (monAbility m') == abilityId dex (monAbility m)
+        then
+          if works
+            then (monHp m' === monHp m - max 1 (monMaxHp m `quot` 2)) >> (after === raised)
+            else (monHp m' === monHp m) >> (after === before)
+        else success
+    Nothing -> success
+
+-- | slice 10j. `adjacentAlly` moves have no target in singles (Aromatic Mist, Coaching, Dragon Cheer and Helping Hand: `getRandomTarget` returns null, battle-actions.ts 529-532): the
+-- move spends its PP (once: Pressure is asked of a target, and there is none) and fails, and nothing of the user's changes (its stages, HP, status, volatiles).
+noTargetMoves :: Dex -> Property
+noTargetMoves dex = property $ do
+  (t1, t2) <- forAll (genOneOffTeamsWith ["aromaticmist", "coaching", "dragoncheer", "helpinghand", "aromaticmist", "coaching", "dragoncheer", "helpinghand", "tackle"] dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  k <- forAll (Gen.int (Range.linear 0 12))
+  b <- evalEither (fst (runSample (mkSMGen seed) (startBattle dex t1 t2 >>= advanceWhile dex k (const True))))
+  case isolatedUse dex ["aromaticmist", "coaching", "dragoncheer", "helpinghand"] b of
+    Just (p, c@(Move j), sw, _) -> do
+      let m = monOf b (activeActor p b)
+          cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
+      b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
+      let m' = monOf b' (activeActor p b')
+          ppOf x = [msPP ms | Just ms <- [monMoves x SV.!? (j - 1)]]
+          quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
+      cover 5 "a move with no target was tried in isolation" True
+      -- (the Pokemon that moved is still the one in play: a Pokemon that is not asked for a move cannot have used it)
+      if quiet b' && monActive m' && monSpecies m' == monSpecies m && length (ppOf m') == 1
+        then do
+          ppOf m' === map (subtract 1) (ppOf m)
+          monHp m' === monHp m
+          monBoosts m' === monBoosts m
+          monStatus m' === monStatus m
+          -- (a Choice item's @onModifyMove@ adds the choicelock volatile while the move's ModifyMove event runs, before the no-target failure: battle-actions.ts 495, 529-532; items.ts 971-1040)
+          -- (a volatile with a duration, Taunt's or Encore's, counts it down in the step's residual and may end in it: battle.ts @endTurn@ / @residualEvent@, so only the ones with none are held)
+          let volatileIds x = [i | Volatile i st <- SV.toList (monVolatiles x), i /= fromEnum CChoiceLock, esDuration st == 0]
+          volatileIds m' === volatileIds m
+        else success
+    _ -> success
+
+-- | slice 10j. False Swipe (data/moves.ts 5145: `onDamage` returns `target.hp - 1` for a damage of the target's HP or more): the Pokemon it hits is left with 1 HP or more by it.
+-- The foe is the one that switches in, so that nothing else but the replacement's entry (hazards, weather, status) can hurt it: with none of them in the step, the
+-- replacement has HP at the end of it unless it was at 0 (Showdown never switches in a fainted Pokemon).
+falseSwipeLeaves :: Dex -> Property
+falseSwipeLeaves dex = property $ do
+  (t1, t2) <- forAll (genOneOffTeamsWith ["falseswipe", "falseswipe", "tackle", "closecombat", "earthquake"] dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  k <- forAll (Gen.int (Range.linear 0 12))
+  b <- evalEither (fst (runSample (mkSMGen seed) (startBattle dex t1 t2 >>= advanceWhile dex k (const True))))
+  case isolatedUse dex ["falseswipe"] b of
+    Just (p, c, sw, _) | SV.null (sConds (sideOf (other p) b)), SV.null (sConds (sideOf p b)) -> do
+      let foe = other p
+          cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
+      b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
+      let n' = monOf b' (activeActor foe b')
+      cover 5 "False Swipe was tried in isolation" True
+      -- (a replacement that holds a Focus Sash, a Substitute or an ability that blocks the move is simply not hit: the check is only that it is alive)
+      if fTerrain (bField b') == noCond && fWeather (bField b') == noCond && monStatus n' == StatusNone && monActive n'
+        then assert (monHp n' >= 1)
+        else success
+    _ -> success
+
 -- | slice 9i. A Mirror Herb's item state is a packed table of stat totals in the order the stats were added ('mirrorPack', 'mirrorBoostsOf'):
 -- reading back what was packed gives the table, for any distinct stats with totals that a battle can reach (1 to 63), and an empty table is the
 -- absent key (-1, -1).
@@ -1597,8 +1733,8 @@ sliceTenRules dex movesJson = withTests 1 $ property $ do
       footnote (name ++ ": a rule no phase runs is not accepted")
       -- (slice 10f: the clause for `ohko: true` is gone: Fissure, Guillotine and Horn Drill are accepted, with their traces. Sheer Cold's `ohko: 'Ice'` too: the OHKO path is 10f's)
       -- (slice 10i: a secondary's sleep is executable: Relic Song, the one legal move with it)
-      let gated = mrIgnoreAbility r || mrTarget r == TargetNone
-            || EStatus Slp `elem` mrOnHit r
+      -- (slice 10j: a sleep status as the move's own and no target in singles are run now; 'Engine.Dex' keeps the other sleep moves, 10k's, out)
+      let gated = mrIgnoreAbility r || (mrTarget r == TargetNone && mrDamaging r)
       assert (not (mvSupported m && gated))
     _ -> success) entries
 
@@ -1885,14 +2021,18 @@ movesSupported dex movesV = withTests 1 $ property $ do
   entries <- case movesV of
     Object o -> pure (KM.toList o)
     _ -> footnote "moves.json is not an object" >> failure
-  let ownNames v = case v of
+  let ownNames nm v = case v of
         -- (slice 9b: `secondaries.0.onHit` is the export's second name for `secondary.onHit`: one handler)
-        Object o | Just (Array hs) <- KM.lookup "handlers" o -> [h | String h <- V.toList hs, not ("condition." `T.isPrefixOf` h), h /= "secondaries.0.onHit"]
+        -- (slice 10j: the handlers that singles never reaches, filtered by name in 'Engine.Dex.effectFor': comeuppance.onModifyTarget, whose slot is the foe's (battle-actions.ts 480);
+        -- helpinghand.onTryHit, which needs a target that `adjacentAlly` never finds (529-532); happyhour.onTryHit, never run for a move on `allySide` (1102-1103))
+        Object o | Just (Array hs) <- KM.lookup "handlers" o ->
+          [ h | String h <- V.toList hs, not ("condition." `T.isPrefixOf` h), h /= "secondaries.0.onHit"
+              , not ((nm == "comeuppance" && h == "onModifyTarget") || (nm `elem` ["helpinghand", "happyhour"] && h == "onTryHit")) ]
         _ -> []
       byKey = sortOn (\(p, e) -> (fromEnum p, fromEnum e))
   mapM_ (\(k, v) -> do
     let name = K.toText k
-        names = ownNames v
+        names = ownNames name v
         listed = byKey [pe | n <- names, Just pe <- [parseHandlerName n]]
     case V.find ((== name) . mvId) (dxMoves dex) of
       Nothing -> footnote (T.unpack name ++ " is not in the dex") >> failure
@@ -3824,6 +3964,8 @@ futureTiming dex = property $ do
       t0 <- forAll (Gen.frequency [(3, Gen.int (Range.linear 1 5)), (4, Gen.int (Range.linear 250 262)), (2, Gen.int (Range.linear 1 600))])
       faintedHolder <- forAll (Gen.frequency [(1, pure True), (4, pure False)])
       benchUser <- forAll Gen.bool
+      -- slice 10j: Doom Desire (data/moves.ts 3852) sets the same condition with its own move: the hit that comes due is the move that was set
+      fm <- forAll (Gen.element ["futuresight", "doomdesire" :: T.Text])
       let user0 = activeActor (other who) b0
           benchedUsers = [o | (o, m) <- zip [0 ..] (SV.toList (sMons (sideOf (other who) b0))), not (monActive m), monHp m > 0]
           (b1, user) = case (benchUser, benchedUsers) of
@@ -3832,10 +3974,12 @@ futureTiming dex = property $ do
             _ -> (b0, user0)
           holder = activeActor who b1
           b2 = if faintedHolder then modifyMon holder (\m -> m {monFainted = True, monHp = 0, monActive = False}) b1 else b1
-          hit src tgt _ = modify' (modifyMon src (\m -> m {monBoosts = (monBoosts m) {bsAtk = bsAtk (monBoosts m) + 1}}) . modifyMon tgt (\m -> m {monBoosts = (monBoosts m) {bsSpe = bsSpe (monBoosts m) + 1}}))
+          -- (the stand-in raises the source's Attack by 2 for Doom Desire, 1 for Future Sight)
+          hit src tgt hm = modify' (modifyMon src (\m -> m {monBoosts = (monBoosts m) {bsAtk = bsAtk (monBoosts m) + (if mvId hm == "doomdesire" then 2 else 1)}}) . modifyMon tgt (\m -> m {monBoosts = (monBoosts m) {bsSpe = bsSpe (monBoosts m) + 1}}))
+          setMove = dxMoves dex V.! M.findWithDefault 0 fm (dxMoveIx dex)
           setUp = do
-            ok1 <- futureSightTry dex user holder
-            again1 <- futureSightTry dex user holder
+            ok1 <- futureSightTry dex user holder setMove
+            again1 <- futureSightTry dex user holder setMove
             pure (ok1, again1)
           ((ok, again), bSet) = fst (runCounter (runStateT setUp b2 {bTurn = t0}))
           residual b t = runCounter (runStateT (fieldEventWith dex (Just hit) EvResidual Nothing) b {bTurn = t})
@@ -3848,7 +3992,7 @@ futureTiming dex = property $ do
                 speOf bb = bsSpe (monBoosts (monOf bb holder))
                 hitNow = now && not faintedHolder
             draws === 0
-            atkOf b' - atkOf b === fromEnum hitNow
+            atkOf b' - atkOf b === (if hitNow then (if fm == "doomdesire" then 2 else 1) else 0)
             speOf b' - speOf b === fromEnum hitNow
             (slotStateOf dex "futuremove" who b' == Nothing) === (done || now)
             go (b', done || now) ts

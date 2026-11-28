@@ -952,7 +952,7 @@ useMovePressure fmt dx fromPPless user target mv = do
 useMoveWith :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m Bool
 useMoveWith fmt dx user target mv
   -- slice 9e: Future Sight's @onTry@ ends the move before any hit step ('futureSightMove')
-  | Just (BNative NFutureSightTry) <- moveSpec mv POwn EvTry >>= hsBody = futureSightMove dx user target
+  | Just (BNative NFutureSightTry) <- moveSpec mv POwn EvTry >>= hsBody = futureSightMove dx user target mv
   | otherwise = useMoveWith' fmt dx user target mv
 
 -- | slice 9e. @trySpreadMoveHit@ (battle-actions.ts 656-668) of Future Sight: `singleEvent('Try', move, null, pokemon, targets[0], move)` is the move's
@@ -961,7 +961,7 @@ useMoveWith fmt dx user target mv
 -- future move fails the move (`return false`). There is no @monFainted@ test: `getMoveTargets` keeps a fainted target for a @futuremove@ move (pokemon.ts
 -- 859), so Future Sight can be set on a slot whose Pokemon has just fainted; the Pressure targets then have none in play ('useMoveInner').
 {-# INLINABLE futureSightMove #-}
-futureSightMove :: MonadChance m => Dex -> Actor -> Actor -> Eng m Bool
+futureSightMove :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
 futureSightMove = futureSightTry
 
 -- | slice 9e. The delayed hit of a future move: @this.actions.trySpreadMoveHit([target], data.source, hitMove, true)@ (data/conditions.ts 411): `notActive` makes it
@@ -1142,8 +1142,10 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
               -- (slice 10 base: `!this.battle.suppressingSecondaries()`, battle-actions.ts 604)
               supSelf <- gets (suppressingSecondaries dx)
               -- (slice 10e: the move the event sees carries `move.totalDamage`, Shell Bell's)
-              -- (slice 10i: `this.battle.singleEvent('AfterMoveSecondarySelf', move, null, pokemon, target, move)` runs the move's own handler first: Relic Song)
-              when (moveResult && not (mrFutureMove rule) && not supSelf) (moveAfterSecondarySelf dx user mv {mvTotalDamage = totalDamage} >> void (runEvent dx EvAfterMoveSecondarySelf user (Just target) (Just mv {mvTotalDamage = totalDamage}) RNone))
+              -- (slice 10i and 10j: `singleEvent('AfterMoveSecondarySelf', move, null, pokemon, target, move)` comes first, battle-actions.ts 605: the move's own, Relic Song's or Fell Stinger's)
+              when (moveResult && not (mrFutureMove rule) && not supSelf) $ do
+                moveAfterSecondarySelf dx user target mv {mvTotalDamage = totalDamage}
+                void (runEvent dx EvAfterMoveSecondarySelf user (Just target) (Just mv {mvTotalDamage = totalDamage}) RNone)
               pure moveResult
             else afterSecondarySelf user target (statusMove dx user target mv)
   where
@@ -1154,7 +1156,9 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
     afterSecondarySelf u t run = do
       r <- run
       supSelf <- gets (suppressingSecondaries dx)
-      when (r && not supSelf) (moveAfterSecondarySelf dx u mv >> void (runEvent dx EvAfterMoveSecondarySelf u (Just t) (Just mv) RNone))
+      when (r && not supSelf) $ do
+        moveAfterSecondarySelf dx u t mv -- slice 10j: the move's own event first (battle-actions.ts 605)
+        void (runEvent dx EvAfterMoveSecondarySelf u (Just t) (Just mv) RNone)
       pure r
     -- ID-SPECIAL: battle-actions.ts hitStepAccuracy ~797 (and hitStepInvulnerabilityEvent ~693): in gen >= 8 Toxic
     -- used by a Poison-type skips the accuracy check (`accuracy = true`), so it draws nothing
@@ -1352,6 +1356,14 @@ statusMoveHit dx user tgt mv0 = do
       raised <- boostMon dx (Just user) (Just mv0) moveCause tgt bs
       added <- maybe (pure False) (\c -> addVolatileSrc dx tgt c (Just user) (Just mv0) moveCause) (moveVolatile (mvId mv0))
       pure (raised || added, mv0)
+    -- slice 10j. runMoveEffects (battle-actions.ts 1252-1295): `moveData.boosts` first, `didSomething = combineResults(undefined, hitResult)`, then
+    -- `hitResult = target.addVolatile(moveData.volatileStatus, source, move)`, combined: one success is enough (a Substitute stopped the move earlier). Flatter: Special
+    -- Attack +1 and confusion; Confuse Ray: confusion alone, whose failure fails the move.
+    [EConfuse] -> (\r -> (r, mv0)) <$> addVolatileSrc dx tgt CConfusion (Just user) (Just mv0) moveCause
+    [EBoost bs, EConfuse] -> do
+      raised <- boostMon dx (Just user) (Just mv0) moveCause tgt bs
+      confused <- addVolatileSrc dx tgt CConfusion (Just user) (Just mv0) moveCause
+      pure (raised || confused, mv0)
     -- the move's own onHit (singleEvent('Hit'), battle-actions.ts 1338): its result decides whether the hit did
     -- something. A heal that fails with NOT_FAIL still counts as a hit (see 'HitResult'), a false return fails the move
     -- (the move in use comes back: Parting Shot's body deletes its selfSwitch)
@@ -1406,6 +1418,8 @@ statusMoveHit dx user tgt mv0 = do
     -- slice 9c: a move with no hit effect and a `self` boost (Curse for a user that is not a Ghost type: 'moveStatusTryHit'): runMoveEffects has nothing to do, so
     -- `didSomething` is undefined, which is true (battle-actions.ts 1357); the boosts are the self drop's, below
     [] | not (null (mrSelf (mvRule mv0))) -> pure (True, mv0)
+    -- slice 10j: a move on the user with no effect of its own (Celebrate: onTryHit only logs): `didSomething` is undefined, which is true (battle-actions.ts 1357)
+    [] | mrTarget (mvRule mv0) == TargetSelf, not (mvSelfSwitch mv0) -> pure (True, mv0)
     _ -> pure (False, mv0) -- not executable ('Engine.Rule.executable' admits one effect)
   -- slice 9g. runMoveEffects (battle-actions.ts 1346-1348), after the target's effects and before the selfSwitch step: `if (moveData.selfdestruct ===
   -- 'ifHit' && damage[i] !== false) this.battle.faint(source, source, move)` (Memento). It sits in the loop over the targets but outside `if (target)`; a
@@ -1598,6 +1612,9 @@ afterHits dx user target mv total lastSub lastDealt hitCount = do
     -- slice 9g. `move.mindBlownRecoil` (Steel Beam): `recoilDamage = Math.round(pokemon.maxhp / 2)` whatever the damage dealt, `this.battle.damage(recoilDamage,
     -- pokemon, pokemon, this.dex.conditions.get(move.name))` (battle-actions.ts 1442, 1451): the effect is no Move and no recoil ('EffCrash')
     _ | mrMindBlownRecoil rule, total > 0 -> void (damageMon dx user (Just user) Nothing crashCause (max 1 (roundDiv (monMaxHp um) 2)))
+    -- slice 10j. `move.chloroblastRecoil` (Chloroblast): the same amount, but `move.mindBlownRecoil ? this.dex.conditions.get(move.name) : 'recoil'` (battle-actions.ts 1442,
+    -- 1451) makes the effect `recoil`: Rock Head blocks it and Magic Guard does not read it as a Move
+    _ | mrChloroblastRecoil rule, total > 0 -> void (damageMon dx user (Just user) Nothing (Just (EffectKey EffRecoil 0)) (max 1 (roundDiv (monMaxHp um) 2)))
     _ -> pure ()
   -- slice 9 base. hitStepMoveHitLoop (battle-actions.ts 1055-1062), after the recoil: `for (const [i, target] of targetsCopy.entries()) { if (target
   -- && pokemon !== target) target.gotAttacked(move, moveDamage[i], pokemon) }` (pokemon.ts 941-950). `targetsCopy` holds the target unless the last hit
@@ -1637,7 +1654,10 @@ hitEffects dx user target mv onSub dealt = do
   -- to the user. move.selfDropped stops a repeat only for a single hit (`if (!move.multihit)`), so a
   -- multi-hit move draws every hit.
   forM_ (mrSelf rule) $ \e -> case e of
-    EBoost bs -> roll 0 100 >> void (boostMon dx (Just user) (Just mv) moveCause user bs)
+    -- (slice 10j: `typeof moveData.self.chance === 'undefined' || secondaryRoll < moveData.self.chance`, battle-actions.ts 1387-1389: Diamond Storm's 50)
+    EBoost bs -> do
+      r <- roll 0 100
+      when (maybe True (r <) (mrSelfChance rule)) (void (boostMon dx (Just user) (Just mv) moveCause user bs))
     -- slice 9d. `self: {volatileStatus: ...}` with no boosts: `moveHit(source, source, move, moveData.self, isSecondary, true)` with no chance draw
     -- (battle-actions.ts 1390-1392), whose runMoveEffects adds the volatile (`target.addVolatile(moveData.volatileStatus, source, move)`, 1294):
     -- the user is the source and the move the effect
@@ -1805,6 +1825,8 @@ hitSubstituteDamage dx user target mv mv' dmg = do
   -- slice 9g. applyRecoilDamage's `move.mindBlownRecoil` (Steel Beam): `Math.round(pokemon.maxhp / 2)` of a hit that dealt damage, whatever the amount
   when (dealt > 0 && mrMindBlownRecoil rule) $
     void (damageMon dx user (Just user) Nothing crashCause (max 1 (roundDiv (monMaxHp um) 2)))
+  when (dealt > 0 && mrChloroblastRecoil rule) $ -- slice 10j: Chloroblast's, the effect `recoil`
+    void (damageMon dx user (Just user) Nothing (Just (EffectKey EffRecoil 0)) (max 1 (roundDiv (monMaxHp um) 2)))
   -- `if (move.drain) this.heal(Math.ceil(damage * move.drain[0] / move.drain[1]), source, target, 'drain')`
   -- (slice 9 base: through 'battleHeal': target the user, source the target, effect 'drain')
   forM_ (mrDrain rule) $ \(n, d) -> battleHeal dx user (Just target) Nothing drainCause ((dealt * n + d - 1) `quot` d)

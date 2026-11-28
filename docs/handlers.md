@@ -4226,3 +4226,40 @@ parallel; 10c's Unnerve has the same three bodies, so at integration the As Ones
 - LATENT(10z): Mold Breaker against Sticky Hold, Flower Veil, Ice Face and Tera Shell (the first three are gated by `breakable`; Tera Shell's `suppressingAbility` test is in
   `teraShellActive`), and Neutralizing Gas against Truant's and Slow Start's restart (the restart runs `Start`, which resets Slow Start's counter).
 - Costar and Curious Medicine have no ally to touch in singles: they are bodies that only keep, and their trigger has no log line, so the tally cannot show it.
+
+
+### 10j findings
+
+Slice 10j accepts 41 moves (the rows of `assignment.tsv` marked 10j) and records them in the set `slice10j` (1187 traces).
+
+**The bodies.** Each is a `NativeId` in the `-- slice 10j` block of Event.hs, a `moveBodies` entry in Effects.hs and a case where the move's own handler is run.
+- Base power callbacks (`basePowerCallback`): Assurance (`hurtThisTurn` above 0, which is the HP the target had after its last damage, so a hit that kills gives 0), Crush Grip and Hard Press (one formula, 120 and 100), Flail, Gyro Ball (the target's Speed is read first, both through `getStatSpe`), Heat Crash (Heavy Slam's body), Dragon Energy (Eruption's), Infernal Parade (Hex's, which now also asks for Comatose).
+- `onBasePower`: Collision Course and Electro Drift (one native: `hitTypeMod` above 0, `chainModify([5461, 4096])`) and Lash Out.
+- `damageCallback`: Comeuppance (`3 * damage / 2`, 1 when the damage was 0) and Final Gambit (the user's HP, and `faintMon` with no source or effect, as `pokemon.faint()` queues it).
+- `onDamage` of the move: False Swipe, through the Damage event's `onEffect` (the move's handler is collected first, priority -20).
+- `onTry`: Fake Out (First Impression's native), Dark Void (the user's `baseSpecies` is Darkrai, or `move.hasBounced`), Comeuppance, Fillet Away.
+- `onHit`: After You (always false in singles, after the hit steps), Fillet Away (Clangorous Soul's `onTryHit` applies the boosts), Floral Healing, Heal Pulse.
+- `onTryImmunity`: Dream Eater. `onModifyType`: Judgment. Secondary `onHit`: Dire Claw (one `random(3)`, then `trySetStatus`) and Eerie Spell (`deductPP` of the target's last move, 3).
+- `onAfterMoveSecondarySelf` of the move itself: Fell Stinger. This is the move's own `singleEvent` (battle-actions.ts 605), run before the `runEvent` on the Pokemon in play. It is new at the two sites in `Turn.hs`, not a new event point.
+- Covet is Thief's body. Doom Desire is Future Sight's `onTry`: the slot state's `esB` holds `playerIx * 8 + orig`, plus 16 for Doom Desire, which says which move comes due (the condition's `data.move`). A property and the two invariants in `Playout.hs` read it.
+- Keys and shapes: `bind` has a row in `volatileRows`; `chloroblastRecoil` is `mrChloroblastRecoil`; `self.chance` is `mrSelfChance`; Confuse Ray `[EConfuse]`, Flatter `[EBoost, EConfuse]` (the move did something if either did, battle-actions.ts 1252-1295), Hypnosis and Dark Void `[EStatus Slp]`, Celebrate a self move with no effect, Happy Hour an ally-side move with no effect. `executable` lost its clauses for a sleep status of the move and for `TargetNone`; a sleep secondary stays refused (10i, Relic Song).
+
+**Doubles-only moves.** Aromatic Mist, Coaching, Dragon Cheer and Helping Hand have `adjacentAlly`, which is no target in singles: they spend 1 PP (no Pressure) and fail. Their volatile key and their `condition` block are not translated (nothing can run them). Helping Hand's and Happy Hour's `onTryHit` are filtered by name in `effectFor`, with their `moveBodies` entry `Just []` (Showdown runs neither: `adjacentAlly` fails first, and a move on `allySide` runs `TryHitSide`, battle-actions.ts 1102-1103). Comeuppance's `onModifyTarget` is filtered too: the slot it reads is the foe's, which is the target. The pledges have real bodies for what singles runs (`basePowerCallback` returns `basePower`, `onPrepareHit` finds no ally's pledge in the queue, `onModifyMove` sees no `sourceEffect`) and their `condition` blocks are not translated.
+
+**Things that surprised me.**
+- Floral Healing and Heal Pulse set `target.staleness = 'external'` for a foe (moves.ts 5841, 8422). The Endless Battle Clause (`Engine.Turn.endlessBattleClause`) then ended 4 of the first 1187 traces in a tie at turn 100 or later. The engine sets `mtStaleness` for a heal that worked on the foe. A Magic Bounce holder sends both back, and the user's own side is then stale.
+- Chloroblast's recoil is `Math.round(maxhp / 2)` with the effect `recoil`, not the move's: `mindBlownRecoil ? conditions.get(move.name) : 'recoil'` (battle-actions.ts 1451). Rock Head blocks it, Magic Guard does not read it as a Move.
+- A bounced Dark Void goes through for a non-Darkrai Magic Bounce holder. The set has it (`bounced.darkvoid`).
+- Eerie Spell can take 5 PP from one slot in a step (its own use, a Pressure and 3), or hit two slots. `Playout.hs`'s PP invariant allows exactly that for a side whose foe's Eerie Spell lost PP.
+- A move's `on<Event>Priority` key (False Swipe's `onDamagePriority: -20`) is the handler's metadata, not a key to translate: `moveRule` leaves it out of `checkKey` when the move has the handler.
+
+**Decision for the lead: Comeuppance and a Substitute.** Comeuppance returns `damage * 1.5`, a half-integer, from `getDamage`. A Substitute subtracts that raw value (moves.ts 18311-18400: `substitute.onTryPrimaryHit`), so its HP can become a half-integer. The state holds the Substitute's HP as an `Int` (`esA`), and `test/parity/Compare.hs` compares it as `SInt`. The engine takes the floor, so it is wrong for such a hit. `gen-slice10j.js` finds the case (it wraps `useMove` and checks the foe's Substitute against `lastDamagedBy.damage * 1.5`), records the battle again with another policy seed, and leaves the seed out after 8 tries (13 of 1200). The set does hold 22 Comeuppance uses against a Substitute with an integer HP. Recommendation: leave it as it is. Nothing a trace can compare is lost, and a fractional `esA` would change the trace format.
+
+**LATENT.**
+- `LATENT(10b)`: Judgment's `cnPlate` (an item's `onPlate`, a new field of `Condition`) is read, but no Plate is accepted, so the set has Judgment only as Normal. 10b adds the `arceus` condition's reader of the same field: expect a merge on it.
+- `LATENT(10e)`: Serene Grace doubles `move.self.chance` (Diamond Storm), which `MEMultiplySecondaryChance` does not reach.
+- `LATENT(10f)`: Heat Crash's `minimize` flag.
+- Sheer Force and Diamond Storm's `self`: `mvHasSheerForce` deletes `self` in the base's edit; `mrSelfChance` goes with it.
+- `Engine.Dex` keeps Spore, Sleep Powder, Sing, Supersonic, Sweet Kiss, Teeter Dance and Swagger out (`slice 10k records it`): the shapes this phase makes executable would accept them, and no trace of this set holds them. 10k deletes that clause.
+
+**Tests.** New: `tenJPlayouts` (playouts over teams heavy in the phase's moves, with the invariants of `checkBattle` and `checkStep`), `filletAwayCost` (the cost and boosts, or nothing), `noTargetMoves` (one PP, nothing else changes; the volatiles with no duration, minus the Choice lock that `onModifyMove` adds before the failure), `falseSwipeLeaves` (the replacement the foe switches in keeps 1 HP or more). Changed: the Future Sight timing property now also sets Doom Desire and checks which move came due; `sliceTenRules` no longer refuses a sleep status of the move or `TargetNone`; `movesSupported` knows the three filtered handlers. Invariants relaxed, each for exactly its case: the PP loss (Eerie Spell above), the stale Pokemon (Floral Healing and Heal Pulse above), the sleep counter (a sleeper that woke at its move and was put to sleep again later in the step by a foe that knows Hypnosis, Dark Void or Dire Claw), and the futuremove state's user code (below 32 now).

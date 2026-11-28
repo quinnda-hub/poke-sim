@@ -1292,12 +1292,59 @@ moveBodies name = case name of
   -- slice 10i. aurawheel (775): onTry and onModifyType; relicsong (14939): onAfterMoveSecondarySelf
   "aurawheel" -> Just [(POwn, EvTry, BNative NAuraWheelTry), (POwn, EvModifyType, BNative NAuraWheelType)]
   "relicsong" -> Just [(POwn, EvAfterMoveSecondarySelf, BNative NRelicSongAfterMoveSecondarySelf)]
+  -- slice 10j (data/moves.ts line in brackets; the lane notes are local/research/slice10/laneC0.md)
+  -- the base power callbacks: assurance (643), crushgrip (3247), hardpress (8143), flail (5535), gyroball (8053), heatcrash (8482: heavyslam's two bodies), dragonenergy
+  -- (4139: eruption's), infernalparade (9548: hex's)
+  "assurance" -> Just [(POwn, EvBasePowerCallback, BNative NAssurancePower)]
+  "crushgrip" -> Just [(POwn, EvBasePowerCallback, BNative NCrushGripPower)]
+  "hardpress" -> Just [(POwn, EvBasePowerCallback, BNative NHardPressPower)]
+  "flail" -> Just [(POwn, EvBasePowerCallback, BNative NFlailPower)]
+  "gyroball" -> Just [(POwn, EvBasePowerCallback, BNative NGyroBallPower)]
+  -- LATENT(10f): Heat Crash's `minimize` flag (it hits a Minimize user for double, battle-actions.ts modifyDamage) is read by whoever makes Minimize accepted
+  "heatcrash" -> Just [(POwn, EvBasePowerCallback, BNative NHeavySlamPower), (POwn, EvTryHit, BNative NDynamaxTryHit)]
+  "dragonenergy" -> Just [(POwn, EvBasePowerCallback, BNative NEruptionPower)]
+  "infernalparade" -> Just [(POwn, EvBasePowerCallback, BNative NHexPower)]
+  -- the onBasePower handlers: collisioncourse (2628), electrodrift (4616), lashout (10055)
+  "collisioncourse" -> Just [(POwn, EvBasePower, BNative NSuperEffectivePower)]
+  "electrodrift" -> Just [(POwn, EvBasePower, BNative NSuperEffectivePower)]
+  "lashout" -> Just [(POwn, EvBasePower, BNative NLashOutPower)]
+  -- fakeout (5093): onTry is firstimpression's; afteryou (195): onHit; celebrate (2250): onTryHit only logs; darkvoid (3358): onTry; comeuppance (2684): damageCallback and onTry
+  -- (its onModifyTarget is filtered in 'Engine.Dex.effectFor'); covet (3102): onAfterHit is thief's; finalgambit (5307): damageCallback; fellstinger (5208):
+  -- onAfterMoveSecondarySelf; falseswipe (5145): onDamage
+  "fakeout" -> Just [(POwn, EvTry, BNative NFirstImpressionTry)]
+  "afteryou" -> Just [(POwn, EvHit, BNative NAfterYouHit)]
+  "celebrate" -> Just [(POwn, EvTryHit, BNative NLogOnly)]
+  "darkvoid" -> Just [(POwn, EvTry, BNative NDarkVoidTry)]
+  "comeuppance" -> Just [(POwn, EvDamageCallback, BNative NComeuppanceDamage), (POwn, EvTry, BNative NComeuppanceTry)]
+  "covet" -> Just [(POwn, EvAfterHit, BNative NThiefAfterHit)]
+  "finalgambit" -> Just [(POwn, EvDamageCallback, BNative NFinalGambitDamage)]
+  "fellstinger" -> Just [(POwn, EvAfterMoveSecondarySelf, BNative NFellStingerAfterMoveSecondarySelf)]
+  "falseswipe" -> Just [(POwn, EvDamage, BNative NFalseSwipeDamage)]
+  -- filletaway (5280): onTry, onTryHit (clangoroussoul's), onHit; floralhealing (5824), healpulse (8405): onHit; judgment (9825): onModifyType; dreameater (4256): onTryImmunity;
+  -- eeriespell (4464), direclaw (3632): the secondary's onHit
+  "filletaway" -> Just [(POwn, EvTry, BNative NFilletAwayTry), (POwn, EvTryHit, BNative NClangorousTryHit), (POwn, EvHit, BNative NFilletAwayHit)]
+  "floralhealing" -> Just [(POwn, EvHit, BNative NFloralHealingHit)]
+  "healpulse" -> Just [(POwn, EvHit, BNative NHealPulseHit)]
+  "judgment" -> Just [(POwn, EvModifyType, BNative NJudgmentType)]
+  "dreameater" -> Just [(POwn, EvTryImmunity, BNative NDreamEaterTryImmunity)]
+  "eeriespell" -> Just [(POwn, EvSecondaryHit, BNative NEerieSpellSecondaryHit)]
+  "direclaw" -> Just [(POwn, EvSecondaryHit, BNative NDireClawSecondaryHit)]
+  -- doomdesire (3852): onTry is futuresight's (the native reads the move's id)
+  "doomdesire" -> Just [(POwn, EvTry, BNative NFutureSightTry)]
+  -- helpinghand (8579), happyhour (8109): the onTryHit that singles never runs ('Engine.Dex.effectFor' filters it by name), so no body
+  "helpinghand" -> Just []
+  "happyhour" -> Just []
+  -- firepledge (5385), grasspledge (7584): basePowerCallback, onPrepareHit and onModifyMove run in singles and find nothing to combine with
+  "firepledge" -> Just pledgeMove
+  "grasspledge" -> Just pledgeMove
   _ -> Nothing
   where
     -- slice 9f: the handlers counter and mirrorcoat share
     counterMove =
       [ (POwn, EvBeforeTurnCallback, BNative NCounterBeforeTurn), (POwn, EvDamageCallback, BNative NCounterDamage)
       , (POwn, EvTry, BNative NCounterTry) ]
+    -- slice 10j: the handlers the two pledge moves share
+    pledgeMove = [(POwn, EvBasePowerCallback, BNative NPledgeBasePower), (POwn, EvPrepareHit, BNative NPledgeNoop), (POwn, EvModifyMove, BNative NPledgeNoop)]
     -- slice 7a: the handlers the four moves share
     stallingMove = [(POwn, EvPrepareHit, BNative NStallPrepareHit), (POwn, EvHit, BNative NStallHit)]
 
