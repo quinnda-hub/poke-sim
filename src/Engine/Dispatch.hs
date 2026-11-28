@@ -2720,7 +2720,7 @@ runNative dx n c relay = do
     -- attract.condition.onUpdate(pokemon) (734-741): `if (this.effectState.source && !this.effectState.source.isActive && pokemon.volatiles['attract'])`
     -- the volatile goes (removeVolatile: the Pokemon has HP while Update runs for it)
     NAttractUpdate -> do
-      let src = actorOfCode (maybe 0 esA (effectState m (cKey c)))
+      let src = codeActor (maybe 0 esA (effectState m (cKey c)))
       unless (monActive (monOf b0 src)) (modify' (modifyMon holder (\x -> if monHp x > 0 then removeVolatile (fromEnum CAttract) x else x)))
       keep
     -- attract.condition.onBeforeMove(pokemon, target, move) (priority 2; 742-748): `-activate`, then `randomChance(1, 2)`: `cant` and false
@@ -2767,9 +2767,6 @@ runNative dx n c relay = do
       _ -> False
     -- vesselofruin: `move.ruinedSpA` names the holder; the slot is the side and the original position
     ruinSlot (Actor p o) = playerIx p * 6 + o
-    -- slice 9b: the state's way to keep a Pokemon (attract's source): the same side and position code
-    actorCode = ruinSlot
-    actorOfCode k = Actor (if k >= 6 then P2 else P1) (k `rem` 6)
     oppositeGenders g1 g2 = (g1 == GenderM && g2 == GenderF) || (g1 == GenderF && g2 == GenderM)
     -- flamebody, static: a contact move and a 3 in 10 draw, then the attacker's status (effect: the ability, source: the holder)
     contactStatus st = case (cMove c, cSource c) of

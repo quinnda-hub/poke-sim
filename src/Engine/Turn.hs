@@ -795,7 +795,7 @@ useMoveInner fmt dx fromPPless user target mv0 = do
 
 -- | The rest of 'useMoveInner' once the move is settled (slice 9c: split off so that a falsy @ModifyMove@ result can end the use).
 {-# INLINABLE useMovePressure #-}
-useMovePressure :: MonadChance m => Format -> Dex -> Bool -> Actor -> Actor -> MoveData -> Eng m Bool
+useMovePressure :: MonadChance m => Format -> Dex -> PPSource -> Actor -> Actor -> MoveData -> Eng m Bool
 useMovePressure fmt dx fromPPless user target mv = do
   -- useMoveInner (battle-actions.ts 540-551): the Pressure targets of the move pay for it, after the move is announced and before
   -- its `TryMove` and the hit steps. `runEvent('DeductPP', source, pokemon, move)` runs once per Pressure target and its numbers are
@@ -1027,7 +1027,7 @@ moveHitSide dx user (Actor tp _) mv = do
   -- slice 9c. battle-actions.ts 1332-1342: a move on `allyTeam` (not `foeSide` or `allySide`) takes the `else` branch: `singleEvent('Hit', moveData, {}, target, source, move)`,
   -- the move's own onHit (Heal Bell), with the user as its target; its result joins the others (`combineResults`: false fails the move)
   r6 <- if mrTarget rule == TargetAllyTeam && mrOnHit rule == [EOwnHit]
-    then (\h -> case h of HitOk -> DBool True; HitNotFail -> DNotFail; HitFail -> DBool False) . fst <$> moveOwnHit dx user user mv
+    then (\h -> case h of HitOk -> DBool True; HitNotFail -> DNotFail; HitFail -> DBool False; HitCallMove _ -> DBool True) . fst <$> moveOwnHit dx user user mv
     else pure DUndef
   -- `if (moveData.selfSwitch) { if (canSwitch(source.side) ...) didSomething = true; else combineResults(didSomething, false) }`
   -- (1349-1353): with a switch target the move did something even if its weather was already up (Chilly Reception); then

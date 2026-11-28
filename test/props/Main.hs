@@ -422,7 +422,7 @@ healBellHolds dex = property $ do
       Actor up _ = user
       n = SV.length (sMons (sideOf up b0))
       b1 = foldl (\bb (o, st) -> modifyMon (Actor up o) (\x -> x {monStatus = if monFainted x then monStatus x else st}) bb) b0 (zip [0 .. n - 1] statuses)
-      Just mv = V.find ((== "healbell") . mvId) (dxMoves dex)
+      mv = fromMaybe (error "healbell is not in the dex") (V.find ((== "healbell") . mvId) (dxMoves dex))
       (((res, _), b')) = fst (runCounter (runStateT (moveOwnHit dex user user mv) b1))
       before o = monOf b1 (Actor up o)
       after o = monOf b' (Actor up o)

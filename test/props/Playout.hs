@@ -622,6 +622,15 @@ instance Monoid Seen where
       , seenConfused = 0
       , seenConfusionEnded = 0
       , seenAttracted = 0
+      -- slice 9c
+      , seenHealBlock = 0
+      , seenLeechSeed = 0
+      , seenBound = 0
+      , seenStockpile = 0
+      , seenRisen = 0
+      , seenSmacked = 0
+      , seenTrappedAtRequest = 0
+      , seenDestinyFaint = 0
       }
 
 -- | Play with random legal choices, checking every state on the way, until the battle ends (or the cap).
@@ -667,8 +676,7 @@ playChecked dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
 -- could bring it back.
 -- Returns what the step went through.
 checkStep :: Dex -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
-checkStep dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b) <$>) $ pressureOk >> sleepOk9b >> mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b'} <> suppressionSeen))
-checkStep dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9c) <$>) $ pressureOk >> mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b'} <> suppressionSeen))
+checkStep dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c) <$>) $ pressureOk >> sleepOk9b >> mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b'} <> suppressionSeen))
   where
     -- slice 8f: what the step went through in suppression and reflection
     suppressionSeen =
@@ -1222,9 +1230,9 @@ checkBattle dx b = do
             | i == fromEnum CFlashFire = ability "flashfire" && esDuration st == 0
             -- slice 9b. confusion: no duration, only an active Pokemon with HP has it (a switch-out and a faint clear it), and its counter is 1..5 (random(2, 6)
             -- counted down; at 0 it ends before the move). attract: no duration, an active Pokemon with HP; its source is a Pokemon of the other side
-            -- (esA = side * 6 + position) of the other gender (a man and a woman, attract's onStart)
+            -- (esA = side * 8 + position, 'Engine.Dispatch.actorCode') of the other gender (a man and a woman, attract's onStart)
             | i == fromEnum CConfusion = live && esDuration st == 0 && esA st >= 1 && esA st <= 5
-            | i == fromEnum CAttract = live && esDuration st == 0 && esA st >= 0 && esA st < 12 && attractSourceOk (esA st)
+            | i == fromEnum CAttract = live && esDuration st == 0 && esA st >= 0 && esA st < 16 && attractSourceOk (esA st)
             -- slice 9c: the volatile moves. Each lives on an active Pokemon with HP; the ones with no countdown have duration 0. Heal Block lasts 5 turns (2 from Psychic
             -- Noise), Throat Chop 2, Magnet Rise 5, partial trapping 5 or 6 (`random(5, 7)`), each counting down to 1 (0 ends it). Leech Seed's 'esA' is its source's side
             -- (0 or 1), a partial trap's the source Pokemon's side and position (side * 8 + position), Stockpile's 'esA' its layers (1..3) and 'esB' the counts of the
@@ -1245,7 +1253,7 @@ checkBattle dx b = do
           sp = speciesData dx (monSpecies m)
           live = monActive m && not (monFainted m) && monHp m > 0 -- slice 9b
           attractSourceOk code =
-            let (sidePlayer, orig) = (if code >= 6 then P2 else P1, code `rem` 6)
+            let (sidePlayer, orig) = (if code >= 8 then P2 else P1, code `rem` 8)
                 srcs = sMons (sideOf sidePlayer b)
              in sidePlayer /= p && orig < SV.length srcs
                   && (let g = monGender (srcs SV.! orig) in (monGender m == GenderM && g == GenderF) || (monGender m == GenderF && g == GenderM))

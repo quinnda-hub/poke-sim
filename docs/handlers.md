@@ -2576,7 +2576,7 @@ Throat Chop (9c) can use it: they add a body under `moveBodies` and nothing else
 the source, the holder as the source, a Move as the effect: Baneful Bunker's contact poison passes the move `getActiveMove('Baneful Bunker')`
 (data/moves.ts 1021), so it counts, and `NBanefulBunkerTryHit` now gives the move cause (trace slice9b-487).
 
-**Attraction.** The volatile keeps its source in `esA` as side * 6 + position. `onStart` fails unless the genders are a man and a woman (the
+**Attraction.** The volatile keeps its source in `esA` as side * 8 + position ('actorCode'). `onStart` fails unless the genders are a man and a woman (the
 `Attract` event has no whitelisted listener: Destiny Knot is not on it), `onUpdate` removes it when the source has left play, `onBeforeMove`
 (priority 2) draws `randomChance(1, 2)`. The move's `onTryImmunity` is the same gender test and now takes the user (`moveTryImmunity`). Cute Charm
 draws on every contact hit (as Static) and adds the volatile with the holder as source. A Magic Bounce holder sends Attract back, which works with no code.
