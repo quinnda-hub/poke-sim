@@ -3161,6 +3161,12 @@ healingWishSwap dex = property $ do
 clean10d :: Dex -> Mon -> Mon
 clean10d dex m = (withAbility dex "noability" m) {monStatus = StatusNone, monStatusState = noEffectState, monTerastallized = False}
 
+-- | A battle with no weather, terrain, pseudo-weather, side condition or slot condition: nothing else has a Residual handler that could tie with the one under test (a tie
+-- draws `random(s, e)` in the sort, battle.ts 795-801).
+quietField10d :: Battle -> Battle
+quietField10d b = modifySide P1 clear (modifySide P2 clear b {bField = noField})
+  where clear sd = sd {sConds = SV.empty, sSlotConds = SV.empty}
+
 -- | Earth Eater (a Ground move), Lightning Rod and Motor Drive (an Electric move) stop a move at @TryHit@ (data/abilities.ts 1133, 2344, 2736), before
 -- the accuracy roll and every effect: the target is unchanged except for the HP Earth Eater heals, the Special Attack Lightning Rod raises and the
 -- Speed Motor Drive raises (by one stage at most); the user loses no HP; no draw is made.
@@ -3356,7 +3362,7 @@ moody10d dex = property $ do
           foe = activeActor (other who) b0
           stats = [BAtk, BDef, BSpa, BSpd, BSpe]
           bs0 = foldl (\bs (s, v) -> setBoostOf s v bs) (monBoosts (monOf b0 holder)) (zip stats vals)
-          quiet = b0 {bQueue = SV.empty, bField = noField}
+          quiet = quietField10d (b0 {bQueue = SV.empty})
           b1 = modifyMon foe (clean10d dex) (modifyMon holder (\m -> (withAbility dex "moody" (clean10d dex m)) {monBoosts = bs0}) quiet)
           (((), b'), draws) = runTape seeds (runStateT (fieldEvent dex EvResidual Nothing) b1)
           after = monBoosts (monOf b' holder)
@@ -3395,7 +3401,7 @@ pickup10d dex = property $ do
       holds <- forAll Gen.bool
       let holder = activeActor who b0
           foe = activeActor (other who) b0
-          quiet = b0 {bQueue = SV.empty, bField = noField}
+          quiet = quietField10d (b0 {bQueue = SV.empty})
           withItem m = if holds then m {monItem = case candidates of (i : _) -> i; [] -> noItem} else m {monItem = noItem}
           b1 = modifyMon foe (\m -> modTurn (\t -> t {mtLastItem = lastIt, mtUsedItemThisTurn = used}) (clean10d dex m))
                  (modifyMon holder (\m -> withItem ((withAbility dex "pickup" (clean10d dex m)) {monItem = noItem})) quiet)

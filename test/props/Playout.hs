@@ -2089,11 +2089,11 @@ checkBattle dx b = do
       if sleepState && monStatus m `notElem` [StatusSlp, StatusFainted, StatusNone] then bad ("a sleep state with the status " ++ show (monStatus m)) else Right ()
       -- (the one exception is Rest on a Pokemon holding a Lum Berry: setStatus runs `AfterSetStatus`, the berry eats and cures the sleep (items.ts 3563-3566, pokemon.ts
       -- 1768; Recycle can have put the Lum back in hand, which clears `lastItem`), and only then does rest.onHit set `statusState.time = 3; startTime = 3` (moves.ts 14988-14994), on the fresh state of a Pokemon with no status)
-      -- (slice 10d: a foe's Pickup (abilities.ts 3263-3279: `randomTarget.lastItem = ''`) takes the berry out of `lastItem` at the Residual, so the foe then holds the Lum Berry)
-      let lumTaken = monLastItem m == noItem && or [ itemId dx (monItem x) == "lumberry" && abilityId dx (monAbility x) == "pickup"
-                                                    | p' <- [P1, P2], p' /= p, x <- SV.toList (sMons (sideOf p' b)), monActive x ]
+      -- (slice 10d: a foe's Pickup (abilities.ts 3263-3279: `randomTarget.lastItem = ''`) takes the berry out of `lastItem` at the Residual; the foe may then hold it or have
+      -- used it already, so only the ability is tested)
+      let lumTaken = monLastItem m == noItem && or [ abilityId dx (monAbility x) == "pickup" | p' <- [P1, P2], p' /= p, x <- SV.toList (sMons (sideOf p' b)), monActive x ]
           restThenLum = monStatus m == StatusNone && esA (monStatusState m) == 3 && esB (monStatusState m) == 3 && (itemId dx (monLastItem m) == "lumberry" || itemId dx (monItem m) == "lumberry" || lumTaken)
-      if sleepState && monStatus m /= StatusSlp && not (monFainted m) && not restThenLum then bad "a sleep state on a Pokemon that is neither asleep nor fainted" else Right ()
+      if sleepState && monStatus m /= StatusSlp && not (monFainted m) && not restThenLum then bad ("a sleep state on a Pokemon that is neither asleep nor fainted: " ++ show (monStatus m, monStatusState m, itemId dx (monItem m), itemId dx (monLastItem m), abilityId dx (monAbility m))) else Right ()
       if sleepState && monStatus m /= StatusSlp && not sleepTimeOk then bad ("a stale sleep state " ++ show (monStatusState m)) else Right ()
       -- Only while the battle goes on. Once it has ended, `resolveFaints` returns at once (`if (this.ended) return;`,
       -- battle.ts 2563), but the action's phazing loop still drags a Pokemon in (2866-2873), with no check of `ended`. A Pokemon
@@ -2202,7 +2202,10 @@ checkBattle dx b = do
                   && (let g = monGender (srcs SV.! orig) in (monGender m == GenderM && g == GenderF) || (monGender m == GenderF && g == GenderM))
           ability name = abilityId dx (monAbility m) == name
           -- slice 10d: some Pokemon of the battle has the ability, now or from its set (a Skill Swap moves it, never out of the battle)
-          anyHolder name = or [abilityId dx (monAbility x) == name || abilityId dx (monBaseAbility x) == name | p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' b))]
+          -- (an Ogerpon that Terastallized had the ability replaced by its forme's Embody Aspect, permanently (pokemon.ts formeChange, the ability part), and keeps the
+          -- volatile it added before)
+          anyHolder name = or [ abilityId dx (monAbility x) == name || abilityId dx (monBaseAbility x) == name || "embodyaspect" `T.isPrefixOf` abilityId dx (monAbility x)
+                              | p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' b)) ]
           knowsNamed name = any (\ms -> mvId (dxMoves dx V.! msMove ms) == name) (SV.toList (monMoves m)) -- slice 9f
           hasVolatile' c' = any (\(Volatile i _) -> i == fromEnum c') (SV.toList (monVolatiles m)) -- slice 10c
           isBerryItem' ix = maybe False cnIsBerry (dxItems dx V.!? ix) -- slice 10c
