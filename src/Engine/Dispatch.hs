@@ -3565,18 +3565,19 @@ runNative dx n c relay = do
     -- tabletsofruin.onAnyModifyAtk(atk, source, target, move) (4874), swordofruin.onAnyModifyDef(def, target, source, move) (4821), beadsofruin.onAnyModifySpD (384), as
     -- vesselofruin's (see 'NVesselOfRuinSpA'): the event's target is the Pokemon whose stat it is. `if (target.hasAbility('X')) return` (Tablets: `source.hasAbility`: the
     -- same Pokemon); `if (!move.ruinedX?.hasAbility('X')) move.ruinedX = abilityHolder` (Tablets: `if (!move.ruinedAtk)`); `if (move.ruinedX !== abilityHolder) return`;
-    -- chainModify(0.75). In singles the other Pokemon is the only possible holder, so the mark is the holder or unset and it is only read (as Vessel's).
-    -- Foul Play and Body Press still run ModifyAtk and ModifyDef on the user (battle-actions.ts 1766). LATENT: with more than one foe the first holder's mark would be written.
+    -- chainModify(0.75). No mark is read or written (unlike Vessel of Ruin's): in singles a use is lowered by at most one holder. Each handler returns early when the Pokemon it
+    -- would lower holds the ability itself, so with the two actives both holding X neither lowers the other's stat, and with one holder only that holder's handler reaches the
+    -- line. Only a benched attacker lets both actives count, and only a delayed hit (Future Sight, Doom Desire) has one, which reaches the special attack alone (Vessel's mark).
+    -- Foul Play and Body Press still run ModifyAtk and ModifyDef on the user (battle-actions.ts 1766).
     NRuinModify stat -> case cMove c of
-      Just mv
+      Just _
         | hasAbility dx b0 (cTarget c) ruinName -> keep
-        | mark /= -1 && mark /= ruinSlot holder -> keep
         | otherwise -> chained (3, 4)
         where
-          (ruinName, mark) = case stat of
-            RuinAtk -> ("tabletsofruin", mvRuinedAtk mv)
-            RuinDef -> ("swordofruin", mvRuinedDef mv)
-            RuinSpD -> ("beadsofruin", mvRuinedSpD mv)
+          ruinName = case stat of
+            RuinAtk -> "tabletsofruin"
+            RuinDef -> "swordofruin"
+            RuinSpD -> "beadsofruin"
       Nothing -> keep
     -- A handler that Showdown runs in singles and that returns before any write or draw there; the handler still takes part in the sort.
     -- commander (604) onStart, onUpdate and onAnySwitchIn (priority -2): `if (this.gameType !== 'doubles') return` (onUpdate; the other two only call it);
