@@ -6,14 +6,15 @@
 // About 14% of the battles are plain random play with the nine entries sprinkled on the sets (and Ditto, Zoroark and the Ogerpon and Terapagos formes among the
 // species); the rest are scripted openings of one kind each (a pair of choices per decision point; the random policy takes over when the script ends, and a
 // script Showdown rejects is repaired with the next candidate, or cut to its longest accepted prefix):
-//   revive       Revival Blessing on most of both teams, in weak teams that lose members early (the revive request, with and without a bench; both sides at once)
+//   revive       Revival Blessing on most of both teams, in weak teams that lose members early (the revive request, with and without a bench; a slow user whose foe
+//                explodes first, so that the foe's faint is flagged only after the revive)
 //   transform    Transform by a Ditto (or another user) into a boosted foe, a foe with a Substitute, another Ditto, a Terastallized Ogerpon or Terapagos, an
 //                Illusion holder; then the copied moves, a switch-out (the revert), a Tera of the copy and a copied ability that starts (Intimidate)
 //   imposter     Imposter on a lead and on a switch-in (against a Substitute, a boosted foe, a fainted foe, an Illusion holder, another Imposter)
 //   illusion     Illusion on Zoroark and Zoroark-Hisui with the last unfainted party member as the mask (an Ogerpon at the end of the party with a Tera,
 //                Neutralizing Gas, a hit that ends it, a faint) against Transform and Imposter users
-//   imprison     Imprison against a foe that shares moves (every move shared: Struggle), against Encore (the forced move is `cant`) and with a scripted choice
-//                of an imprisoned move (Showdown refuses it; the repair takes another)
+//   imprison     Imprison against a foe that shares moves (the faster Imprison makes the foe's chosen shared move `cant`), with Pressure on the foe, and with a scripted
+//                choice of an imprisoned move (Showdown refuses it; the repair takes another)
 //   copycat      Copycat after every kind of last move (none yet, a move with failcopycat, Protect, a charge move, a status move, Struggle)
 //   instruct     Instruct on a Quick Claw holder, a Choice item holder, a move out of PP (Revival Blessing), a charge move, a recharge move, Protect, Encore, Struggle
 //   fusion       Fusion Bolt and Fusion Flare on both sides in both orders, after a miss, a Protect, and through Copycat and Instruct
@@ -135,8 +136,10 @@ function assign(scenario0, pool, seed) {
 	];
 	let kind = 'random', acc = 0;
 	const roll = int(100);
+	const forced = process.env.SLICE10X_KIND;
 	const total = kinds.reduce((n, [, w]) => n + w, 0);
 	for (const [k, w] of kinds) { acc += w * 100 / total; if (roll < acc) { kind = k; break; } }
+	if (forced) kind = forced;
 	lastKind = kind;
 	const noteTeams = () => { for (const side of [0, 1]) for (const s of scenario.teams[side]) { for (const m of s.moves) teamMoves.add(m); teamAbilities.add(dex.abilities.get(s.ability).id); teamSpecies.add(dex.species.get(s.species).id); } };
 	if (kind === 'random') { noteTeams(); return scenario; }
@@ -193,6 +196,15 @@ function assign(scenario0, pool, seed) {
 		set(H, 'revivalblessing', strike(), strike(), idle());
 		set(O, strikeAt(H), strikeAt(H), strike(), v === 3 ? 'revivalblessing' : idle());
 		scenario.choices = [full()];
+		if (v === 2 && has('explosion')) {
+			// a slow Blessing user and a fast foe that explodes first: the foe's faint is flagged at the end of the turn (checkFainted waits for the last action), after the revive
+			duel(false, 100, 100);
+			species(H, 'blissey'); steady(H, 100, 0); H.evs.hp = 252;
+			set(H, 'revivalblessing', strike(), idle(), idle());
+			set(O, 'explosion', strikeAt(H), strike(), idle());
+			weak(benchH(1), 5);
+			scenario.choices = [full(), hc('switch 2', 'move 2'), hc('switch 2', 'move 2'), hc('move 1', 'move 1'), hc('switch 2', 'switch 2')];
+		}
 	} else if (kind === 'transform') {
 		const v = int(8);
 		duel(v === 0 || int(2) === 0, 100, 100);
@@ -307,11 +319,11 @@ function assign(scenario0, pool, seed) {
 			set(O, ...H.moves.filter(m => m !== 'imprison'), has('encore') ? 'encore' : idle());
 			set(H, 'imprison', ...O.moves.slice(0, 3));
 			scenario.choices = [full(), hc('move 1', 'move 4'), hc('move 2', 'move 1'), hc('move 3', 'move 1'), hc('move 3', 'move 2'), hc('move 3', 'move 3')];
-		} else if (v === 1 && has('encore')) {
-			// the foe uses a shared move (turn 1), the user Encores it (turn 2), then Imprisons (turn 3): the forced move is `cant`
-			set(O, shared[0], strike(), idle(), strike());
-			set(H, has('encore') ? 'encore' : idle(), 'imprison', shared[0], strike());
-			scenario.choices = [full(), hc('move 4', 'move 1'), hc('move 1', 'move 1'), hc('move 2', 'move 1'), hc('move 3', 'move 1'), hc('move 3', 'move 1')];
+		} else if (v === 1) {
+			// the foe has Pressure (Imprison's `mustpressure` drains its PP) and its first move is the user's: the faster Imprison makes that move `cant` in turn 1
+			set(O, shared[0], shared[1], strike(), idle());
+			if (hasAb('pressure')) ab(O, 'pressure');
+			scenario.choices = [full(), hc('move 1', 'move 1'), hc('move 2', 'move 3'), hc('move 3', 'move 2'), hc('move 3', 'move 1')];
 		} else if (v === 2) {
 			// the script picks an imprisoned move (Showdown refuses it, the recorder takes the next candidate)
 			set(O, shared[0], shared[1], strike(), idle());
@@ -358,10 +370,14 @@ function assign(scenario0, pool, seed) {
 	return scenario;
 }
 
-// The first step at which a side with a live bench has every move slot disabled and a legal list with no switch (see the main loop), or -1.
+// The first step at which a side with a live bench has every move slot disabled and a legal list with no switch (see the main loop), or at which a scripted choice is not
+// in the legal list, or -1.
 function allDisabledQuirk(trace) {
 	for (let k = 0; k < trace.steps.length; k++) {
 		const st = trace.steps[k];
+		// a scripted choice that is not in the recorded legal list (Showdown ignores `terastallize` for a locked move, which the list leaves out): the parity test replays
+		// only legal choices, so such a step is not kept either
+		for (let i = 0; i < 2; i++) if (st.chosen[i] !== null && st.legal[i].length > 0 && st.legal[i][0] !== 'team' && !st.legal[i].includes(st.chosen[i])) return k;
 		for (let i = 0; i < 2; i++) {
 			const side = st.state.sides[i];
 			const legal = st.legal[i];
@@ -382,12 +398,12 @@ function oAbilityPool(hasAb) { return ['intimidate', 'neutralizinggas', 'disguis
 let tally = null;
 function newTally() {
 	return {
-		revive: { used: 0, requests: 0, withNoBench: 0, failedNoFainted: 0, bothSides: 0 },
+		revive: { used: 0, requests: 0, withNoBench: 0, failedNoFainted: 0 },
 		transform: { moveOk: 0, impostorOk: 0, failed: 0, failedSubstitute: 0, failedIllusion: 0, failedTransformed: 0, failedTera: 0, intoBoosted: 0, copiedAbilityStarted: 0, copyTeraBarred: 0, reverted: 0, dittoVsDitto: 0 },
-		illusion: { masked: 0, brokenByHit: 0, brokenByTera: 0, brokenByGas: 0, noMaskTera: 0, faintedMasked: 0, transformVsMask: 0 },
-		imprison: { used: 0, cant: 0, cantViaEncore: 0, struggleAfter: 0, rejectedScript: 0 },
+		illusion: { masked: 0, brokenByHit: 0, brokenByTera: 0, brokenByGas: 0, noMaskTera: 0, faintedMasked: 0, switchedOutMasked: 0, transformVsMask: 0 },
+		imprison: { used: 0, cant: 0, rejectedScript: 0 },
 		copycat: { used: 0, called: 0, noLastMove: 0, failcopycat: 0 },
-		instruct: { used: 0, queued: 0, quickClaw: 0, failed: 0, outOfPP: 0, chargeRefused: 0 },
+		instruct: { used: 0, queued: 0, quickClaw: 0, noLastMove: 0, failinstruct: 0, outOfPP: 0, chargeRefused: 0, onTransformed: 0 },
 		fusion: { bolt: 0, flare: 0, doubled: 0, viaCopycat: 0, viaInstruct: 0 },
 	};
 }
@@ -428,25 +444,40 @@ function install() {
 	Battle.prototype.add = function (...args) {
 		const t = c();
 		if (t) {
-			const [kind, , a2, a3] = args;
+			const [kind, , a2] = args;
 			if (kind === '-heal' && args.some(a => a === '[from] move: Revival Blessing')) t.revive.used++;
 			if (kind === 'cant' && a2 === 'move: Imprison') {
 				t.imprison.cant++;
-				const mon = args[1];
-				if (mon && mon.volatiles && mon.volatiles.encore) t.imprison.cantViaEncore++;
 			}
-			if (kind === '-end' && a2 === 'Illusion') {
-				const mon = args[1];
-				const be = this.event && this.event.id;
-				if (be === 'DamagingHit') t.illusion.brokenByHit++;
-				else if (this.effect && this.effect.id === 'neutralizinggas') t.illusion.brokenByGas++;
-				else if (be === undefined || be === null) t.illusion.brokenByTera++;
-				void mon;
-			}
-			if (kind === '-singleturn' && a3 === 'move: Instruct') t.instruct.queued++;
-			if (kind === 'replace') t.illusion.masked += 0;
+			if (kind === '-singleturn' && a2 === 'move: Instruct') t.instruct.queued++;
 		}
 		return add.apply(this, args);
+	};
+	// Illusion: the disguise made, ended (by a hit, a Terastallization, Neutralizing Gas), kept across a switch-out, cleared by a faint
+	const runEvent = Battle.prototype.runEvent;
+	Battle.prototype.runEvent = function (eventid, target, ...rest) {
+		const t = c();
+		const wasMasked = t && eventid === 'Faint' && target && target.illusion;
+		const r = runEvent.call(this, eventid, target, ...rest);
+		if (t && eventid === 'BeforeSwitchIn' && target && target.ability === 'illusion') {
+			if (target.illusion) t.illusion.masked++;
+			else if (target.terastallized && target.side.pokemon.slice(1).some(p => !p.fainted && ['Ogerpon', 'Terapagos'].includes(p.species.baseSpecies))) t.illusion.noMaskTera++;
+		}
+		if (wasMasked) t.illusion.faintedMasked++;
+		return r;
+	};
+	const singleEvent = Battle.prototype.singleEvent;
+	Battle.prototype.singleEvent = function (...args) {
+		const [eventid, effect, , target, , sourceEffect] = args;
+		const t = c();
+		if (t && eventid === 'End' && effect && effect.id === 'illusion' && target && target.illusion) {
+			const stack = new Error().stack;
+			if (sourceEffect === 'neutralizinggas') t.illusion.brokenByGas++;
+			else if (/terastallize/.test(stack)) t.illusion.brokenByTera++;
+			else if (this.event && this.event.id === 'DamagingHit') t.illusion.brokenByHit++;
+			else if (/switchIn/.test(stack)) t.illusion.switchedOutMasked++;
+		}
+		return singleEvent.apply(this, args);
 	};
 	const useMove = BattleActions.prototype.useMove;
 	BattleActions.prototype.useMove = function (move, pokemon, options) {
@@ -460,7 +491,18 @@ function install() {
 			if (id === 'imprison') t.imprison.used++;
 			if (id === 'copycat') { t.copycat.used++; const lm = this.battle.lastMove; if (!lm) t.copycat.noLastMove++; else if (lm.flags.failcopycat) t.copycat.failcopycat++; }
 			if (via === 'copycat') t.copycat.called++;
-			if (id === 'instruct') t.instruct.used++;
+			if (id === 'instruct') {
+				t.instruct.used++;
+				const foe = pokemon.side.foe.active[0], lm = foe && foe.lastMove;
+				if (!lm) t.instruct.noLastMove++;
+				else {
+					const slot = foe.getMoveData(lm.id);
+					if (lm.flags.failinstruct) t.instruct.failinstruct++;
+					if (lm.flags.charge || lm.flags.recharge) t.instruct.chargeRefused++;
+					if (slot && slot.pp <= 0) t.instruct.outOfPP++;
+					if (foe.transformed) t.instruct.onTransformed++;
+				}
+			}
 			if (id === 'fusionbolt' || id === 'fusionflare') {
 				if (id === 'fusionbolt') t.fusion.bolt++; else t.fusion.flare++;
 				const partner = id === 'fusionbolt' ? 'fusionflare' : 'fusionbolt';
@@ -469,18 +511,6 @@ function install() {
 			}
 		}
 		return useMove.call(this, move, pokemon, options);
-	};
-	const runMove = BattleActions.prototype.runMove;
-	BattleActions.prototype.runMove = function (moveOrMoveName, pokemon, targetLoc, options) {
-		const t = c();
-		if (t && !(options && options.externalMove)) {
-			const id = typeof moveOrMoveName === 'string' ? moveOrMoveName : moveOrMoveName.id;
-			if (this.battle.queue.list.length === 0 || true) {
-				// an Instruct action is a `move` action of order 3
-				if (pokemon.volatiles && this.battle.activeAction === undefined) void id;
-			}
-		}
-		return runMove.call(this, moveOrMoveName, pokemon, targetLoc, options);
 	};
 	const prio = Battle.prototype.runAction;
 	Battle.prototype.runAction = function (action) {
@@ -493,20 +523,6 @@ function install() {
 		if (t && action.choice === 'revivalblessing') t.revive.requests++;
 		return prio.call(this, action);
 	};
-	const sw = Battle.prototype.makeRequest;
-	Battle.prototype.makeRequest = function (type) {
-		const t = c();
-		const r = sw.call(this, type);
-		if (t && type === 'switch') {
-			const rv = this.sides.filter(s => s.active.some(p => p && s.slotConditions[p.position] && s.slotConditions[p.position].revivalblessing));
-			if (rv.length === 2) t.revive.bothSides++;
-		}
-		return r;
-	};
-	const fail = Pokemon.prototype.getMoveData;
-	void fail;
-	const faint = Battle.prototype.faint ? null : null;
-	void faint;
 }
 function pokemon_hasQuickClaw(p) { return !!p && p.item === 'quickclaw'; }
 
@@ -570,7 +586,7 @@ if (require.main === module) {
 		fs.writeFileSync(path.join(outDir, `slice10x-${k}.json`), JSON.stringify(pool[k]));
 	}
 	tally = newTally();
-	install();
+	if (!process.env.SLICE10X_NOHOOK) install(); // (the hooks only observe: a recording with them off must be the same, which the nohook check compares)
 	installCounters();
 	const kindCount = {}, kindCut = {};
 	let cutCount = 0;
@@ -592,10 +608,11 @@ if (require.main === module) {
 				const q = allDisabledQuirk(result.trace);
 				if (q < 0) break;
 				quirkRetries++;
+				if (process.env.SLICE10X_VERBOSE) { const st = result.trace.steps[q]; console.error(`quirk (${kind}) step ${q} of ${result.trace.steps.length}: ${JSON.stringify(st.legal)} ${JSON.stringify(st.state.sides.map(sd => sd.pokemon[0].moves.map(m => [m.id, m.pp, m.disabled])))} script ${scenario.choices ? scenario.choices.length : 0}`); }
 				tally = JSON.parse(snapshotTally);
 				if (attempt >= 14) { result = null; break; }
 				const sc = scenario.choices;
-				scenario = Object.assign({}, scenario, { policySeed: (scenario.policySeed || 1) + 7919 }, sc && q < sc.length ? { choices: sc.slice(0, q) } : {});
+				scenario = Object.assign({}, scenario, { policySeed: (scenario.policySeed || 1) + 7919 }, sc && q < sc.length ? { choices: sc.slice(0, Math.max(0, q - 1)) } : {});
 			} catch (e) {
 				if (attempt >= 8) { console.error(`seed ${seed}: ${e.message}`, JSON.stringify(scenario.choices)); throw e; }
 				console.error(`seed ${seed} (${kind}): ${e.message}; policy seed ${(scenario.policySeed || 1) + 7919}`);
