@@ -69,6 +69,8 @@ module Engine.Dispatch
   , effectiveWeather
   , boostMon
   , modifyBoost -- slice 8b
+  , mirrorBoostsOf -- slice 9i
+  , mirrorPack
   , moveCause
   , drainCause
   , getLockedMove
@@ -103,6 +105,7 @@ module Engine.Dispatch
 
 import Control.Monad (forM, forM_, unless, void, when)
 import Control.Monad.Trans.State.Strict (StateT, get, gets, modify')
+import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.List (foldl', sortBy)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
@@ -1524,6 +1527,51 @@ fieldEventWith dx futureHit ev targets = do
       (OwnField, EffectKey EffTerrain _) -> clearTerrain dx
       (OwnField, _) -> removePseudoWeather dx key
       _ -> pure () -- abilities and items have no duration, so never end here
+
+-- ---------------------------------------------------------------------------
+-- slice 9i: the Mirror Herb's item state
+
+-- | The accumulated @effectState.boosts@ of a Mirror Herb (items.ts 4168), in the order its stats were first added, as an item state holds them.
+-- The design gives an effect two integer keys, and a table of up to seven stages with an order needs more, so it is packed: 'esB' is -1 for no
+-- table (Showdown's absent key, or `{}`: `ready` is never set then), else the count of stats in bits 0-2 and the stat indices in order,
+-- 3 bits each, from bit 3; 'esA' holds each stat's total in 6 bits at its index. A total is the sum of the positive stage changes of the boosts
+-- the foe made since the item last fired: below 64 for any play of a battle (a stage moves at most 12 between two firings, and the herb
+-- fires after every move and at the end of every turn).
+mirrorBoostsOf :: EffectState -> [(BoostStat, Int)]
+mirrorBoostsOf st
+  | esB st < 0 = []
+  | otherwise =
+      [ (mirrorStatOf ix, (esA st `shiftR` (6 * ix)) .&. 63)
+      | k <- [0 .. (esB st .&. 7) - 1]
+      , let ix = (esB st `shiftR` (3 + 3 * k)) .&. 7
+      ]
+
+-- | The state with this table (empty: the absent key).
+mirrorPack :: [(BoostStat, Int)] -> EffectState -> EffectState
+mirrorPack [] st = st {esA = -1, esB = -1}
+mirrorPack table st =
+  st { esA = foldl' (.|.) 0 [min 63 v `shiftL` (6 * mirrorStatIx s) | (s, v) <- table]
+     , esB = length table .|. foldl' (.|.) 0 [mirrorStatIx s `shiftL` (3 + 3 * k) | (k, (s, _)) <- zip [0 ..] table] }
+
+mirrorStatIx :: BoostStat -> Int
+mirrorStatIx s = case s of
+  BAtk -> 0
+  BDef -> 1
+  BSpa -> 2
+  BSpd -> 3
+  BSpe -> 4
+  BAccuracy -> 5
+  BEvasion -> 6
+
+mirrorStatOf :: Int -> BoostStat
+mirrorStatOf i = case i of
+  0 -> BAtk
+  1 -> BDef
+  2 -> BSpa
+  3 -> BSpd
+  4 -> BSpe
+  5 -> BAccuracy
+  _ -> BEvasion
 
 -- ---------------------------------------------------------------------------
 -- Handler bodies
@@ -3226,6 +3274,148 @@ runNative dx n c relay = do
       void (runEvent dx EvAfterUseItem holder Nothing Nothing (RText (itemId dx ix)))
       modify' (modifyMon holder (removeVolatile (fromEnum CFling)))
       keep
+    -- ------------------------------------------------------------------------------------------------------------------------------
+    -- slice 9i (data/items.ts)
+    -- airballoon.onDamagingHit(damage, target, source, move) and onAfterSubDamage(damage, target, source, effect) (items.ts 33-50): `-enditem`,
+    -- `target.item = ''`, `clearEffectState(target.itemState)`, `runEvent('AfterUseItem', target, null, null, airballoon)`. It does not call
+    -- useItem: no UseItem event, no lastItem, no usedItemThisTurn, no boost. onAfterSubDamage tests `effect.effectType === 'Move'`: the event is
+    -- only run for a move ('moveAfterSubDamage'). Unburden hears the AfterUseItem.
+    -- LATENT(9d): Phantom Force against Air Balloon (a hit on a semi-invulnerable target never reaches here).
+    NAirBalloonDamagingHit -> do
+      modify' (modifyMon holder (\x -> x {monItem = noItem, monItemState = noEffectState}))
+      void (runEvent dx EvAfterUseItem holder Nothing Nothing (RText (itemId dx (monItem m))))
+      keep
+    -- focussash.onDamage(damage, target, source, effect) (items.ts, priority -40: after Endure's -10 and Sturdy's -30, so an HP already left at 1
+    -- is no full HP): `target.hp === target.maxhp && damage >= target.hp && effect?.effectType === 'Move'` and `target.useItem()` -> `target.hp - 1`.
+    -- The effect is the move: a confusion hit, a residual or Life Orb's recoil is no Move. A Substitute's hit runs no Damage event.
+    -- LATENT(9a): Disguise (its onDamage is a different handler: Disguise breaks first). LATENT(9b): confusion damage is not a Move.
+    -- LATENT(9f): a multi-hit move reaches here once per hit; the sash is gone after the first (its HP is no longer full).
+    NFocusSash -> case (cEffect c, relay) of
+      (Just (EffectKey EffMove _), RInt d) | monHp m == monMaxHp m, d >= monHp m -> do
+        used <- useItem dx holder (Just (cKey c))
+        if used then returning (Replace (RInt (monHp m - 1))) else keep
+      _ -> keep
+    -- loadeddice.onModifyMove(move): `if (move.multiaccuracy) delete move.multiaccuracy`
+    -- LATENT(9f): 'Engine.Rule' does not model @multiaccuracy@ yet (Triple Axel, Population Bomb are rejected), so there is nothing to delete.
+    -- The hit count is in 'Engine.Turn.hitLoop' (battle-actions.ts 934-944).
+    NLoadedDiceModifyMove -> keep
+    -- weaknesspolicy.onDamagingHit(damage, target, source, move): `!move.damage && !move.damageCallback && target.getMoveHitData(move).typeMod > 0`
+    -- -> target.useItem() (the boosts are the item's `boosts`, +2 Attack and +2 Special Attack, done by useItem). The hit data's typeMod is the
+    -- hit's clamped effectiveness, as in Expert Belt ('moveTypeMod').
+    -- LATENT(9g): the boost moves (Belly Drum, Clangorous Soul, Take Heart) meet the policy's capped boost like any other; the item's `boosts` go
+    -- through 'boostMon', which caps them. 'useItem' sets lastItem (9h), which Recycle restores.
+    NWeaknessPolicy -> case cMove c of
+      Just mv
+        | mrDamage (mvRule mv) == Nothing, isNothing (moveSpec mv POwn EvDamageCallback), moveTypeMod dx mv m > 0 ->
+            void (useItem dx holder (Just (cKey c))) >> keep
+      _ -> keep
+    -- throatspray.onAfterMoveSecondarySelf(target, source, move): `move.flags['sound']` -> target.useItem(); the target is the user, the holder
+    -- (the item's `boosts` are +1 Special Attack). Run after a damaging move and, since slice 9i, after a status move that did something
+    -- (Metal Sound, Roar, Parting Shot, Howl).
+    -- LATENT(9c): Throat Chop (the holder's sound moves are disabled) is a different effect.
+    NThroatSpray -> case cMove c of
+      Just mv | mrSound (mvRule mv) -> void (useItem dx holder (Just (cKey c))) >> keep
+      _ -> keep
+    -- mentalherb.onUpdate(pokemon) (items.ts 4157-4166 of the pinned file): the first of attract, taunt, encore, torment, disable, healblock that
+    -- the holder has: `if (!pokemon.useItem()) return;` then every one of the six is removed (pokemon.removeVolatile). Torment and Disable are
+    -- not supported volatiles, so only the others can be held. removeVolatile runs each volatile's End, which only logs.
+    -- LATENT(9b): Attract's End logs `-end ... [from] item: Mental Herb`. LATENT(9c): Heal Block's End only logs.
+    NMentalHerbUpdate ->
+      let cures = [CAttract, CTaunt, CEncore, CHealBlock]
+          has cid = SV.any (\(Volatile i _) -> i == fromEnum cid) (monVolatiles m)
+       in if any has cures
+            then do
+              used <- useItem dx holder (Just (cKey c))
+              when used (modify' (modifyMon holder (\x -> foldr (removeVolatile . fromEnum) x cures)))
+              keep
+            else keep
+    -- mirrorherb.onFoeAfterBoost(boost, target, source, effect) (items.ts 4168): `if (effect?.name === 'Opportunist' || effect?.name === 'Mirror Herb')
+    -- return;` then each positive entry of `boost` (the capped table, in its order) is added to the item state's `boosts` (insertion order of the
+    -- stats kept) and `ready` is set. The state is packed ('mirrorPack'): 'esA' the totals, 'esB' the order of the stats.
+    -- LATENT: Opportunist is not supported, so only another Mirror Herb's boost is named. LATENT(9g): Belly Drum, Clangorous Soul and Take Heart
+    -- boost the user by amounts that the table keeps like any other (the capped table is what AfterBoost carries).
+    NMirrorHerbFoeAfterBoost
+      | byAbility c "opportunist" || byMirrorHerb -> keep
+      | RBoosts t <- relay, any ((> 0) . snd) t -> do
+          let add acc (st, v)
+                | v <= 0 = acc
+                | otherwise = case lookup st acc of
+                    Just _ -> [(s', if s' == st then v' + v else v') | (s', v') <- acc]
+                    Nothing -> acc ++ [(st, v)]
+          setState c (\st -> mirrorPack (foldl add (mirrorBoostsOf st) t) st)
+          keep
+      | otherwise -> keep
+    -- mirrorherb.onAnySwitchIn (priority -3), onAnyAfterMove, onAnyAfterTerastallization and onResidual (order 29): `if (!this.effectState.ready)
+    -- return; this.effectState.target.useItem();` The holder is the effect's target. A useItem that fails (a fainted holder) leaves it ready.
+    NMirrorHerbTrigger -> do
+      when (not (null (mirrorBoostsOf (monItemState m)))) (void (useItem dx holder (Just (cKey c))))
+      keep
+    -- mirrorherb.onUse(pokemon): `this.boost(this.effectState.boosts, pokemon)`: the accumulated table, in order. The effect is the item, which
+    -- another Mirror Herb's onFoeAfterBoost ignores. (The boost's source is the event's, an unobservable difference for a positive boost.)
+    NMirrorHerbUse -> do
+      void (boostMon dx Nothing Nothing (Just (cKey c)) holder (mirrorBoostsOf (monItemState m)))
+      keep
+    -- mirrorherb.onEnd(): `delete this.effectState.boosts; delete this.effectState.ready` (the state may be gone: the item was used up)
+    NMirrorHerbEnd -> setState c (\st -> st {esA = -1, esB = -1}) >> keep
+    -- widelens.onSourceModifyAccuracy(accuracy) (priority -2): `typeof accuracy === 'number'` -> chainModify([4505, 4096])
+    NWideLens -> case relay of
+      RInt _ -> chained (4505, 4096)
+      _ -> keep
+    -- scopelens.onModifyCritRatio(critRatio): critRatio + 1
+    NScopeLens -> case relay of
+      RInt r -> returning (Replace (RInt (r + 1)))
+      _ -> keep
+    -- stickybarb.onResidual(pokemon) (order 28, subOrder 3): this.damage(pokemon.baseMaxhp / 8); the effect is the item
+    NStickyBarbResidual -> damageKeep (max 1 (monMaxHp m `quot` 8))
+    -- stickybarb.onHit(target, source, move) (items.ts, run by `runEvent('Hit', target, source, move)` in runMoveEffects): `source && source !==
+    -- target && !source.item && move && checkMoveMakesContact(move, source, target)` -> `barb = target.takeItem(); if (!barb) return;
+    -- source.setItem(barb)`. takeItem has no source (the holder itself: Unburden, Booster Energy ask), and a setItem that fails loses the barb.
+    -- No message. Protective Pads, which checkMoveMakesContact also reads, is not accepted.
+    NStickyBarbHit -> case (cSource c, cMove c) of
+      (Just src, Just mv) | src /= holder, mrContact (mvRule mv), monItem (monOf b0 src) == noItem -> do
+        taken <- takeItem dx holder Nothing
+        case taken of
+          Took ix -> void (setItem dx src ix)
+          _ -> pure ()
+        keep
+      _ -> keep
+    -- punchingglove.onBasePower (priority 23): `move.flags['punch']` -> chainModify([4506, 4096])
+    NPunchingGloveBasePower -> case cMove c of
+      Just mv | mrPunch (mvRule mv) -> chained (4506, 4096)
+      _ -> keep
+    -- punchingglove.onModifyMove (priority 1): `if (move.flags['punch']) delete move.flags['contact']`, an edit of the move in use
+    NPunchingGloveModifyMove -> case cMove c of
+      Just mv | mrPunch (mvRule mv) -> returning (Replace (RMoveEdits (edits ++ [MENoContact])))
+      _ -> keep
+    -- metronome (item).onStart(pokemon): `pokemon.addVolatile('metronome')` (a fresh volatile each switch-in: the volatile's onStart resets it)
+    NMetronomeItemStart -> void (addVolatileFx dx holder CMetronome (Just (cKey c))) >> keep
+    -- metronome volatile .onStart(pokemon): `this.effectState.lastMove = ''; this.effectState.numConsecutive = 0`. Its keys are the state's
+    -- 'esA' (numConsecutive) and 'esB' (lastMove: a move's dex index, -1 for '', -2 for Struggle).
+    NMetronomeStart -> setState c (\st -> st {esA = 0, esB = -1}) >> keep
+    -- metronome volatile .onTryMove(pokemon, target, move) (priority -2), run by `runEvent('TryMove')` before the hit steps: a holder that lost the
+    -- item drops the volatile; a move that calls another (`move.callsMove`) returns; the same move as the last one that worked last turn (or a
+    -- two-turn move being used again) counts up, anything else resets the count; then `lastMove = move.id`.
+    -- LATENT(9b): Sleep Talk has `callsMove`, which no move accepted today has, so it is not tested. LATENT(9d): `pokemon.volatiles['twoturnmove']`
+    -- is read by id; the volatile has no body until 9d, so the branch cannot run yet.
+    NMetronomeTryMove
+      | not (hasItemNamed dx "metronome" m) -> modify' (modifyMon holder (removeVolatile (fromEnum CMetronome))) >> keep
+      | Just mv <- cMove c -> do
+          let cur = if mvId mv == "struggle" then -2 else M.findWithDefault (-1) (mvId mv) (dxMoveIx dx)
+              (num, lastMv) = case ownerState b0 (cOwner c) (cKey c) of
+                Just st -> (esA st, esB st)
+                Nothing -> (0, -1)
+              twoTurn = SV.any (\(Volatile i _) -> i == fromEnum CTwoTurnMove) (monVolatiles m)
+              num'
+                | lastMv == cur && monMoveLastTurnResult m == MoveTrue = num + 1
+                | twoTurn = if lastMv /= cur then 1 else num + 1
+                | otherwise = 0
+          setState c (\st -> st {esA = num', esB = cur})
+          keep
+      | otherwise -> keep
+    -- metronome volatile .onModifyDamage(damage, source, target, move): `dmgMod[min(numConsecutive, 5)] / 4096` of [4096, 4915, 5734, 6553, 7372, 8192]
+    NMetronomeModifyDamage ->
+      let num = maybe 0 esA (ownerState b0 (cOwner c) (cKey c))
+       in chained (case max 0 (min 5 num) of 0 -> 4096; 1 -> 4915; 2 -> 5734; 3 -> 6553; 4 -> 7372; _ -> 8192, 4096)
     -- slice 9c: the volatile moves' bodies, in 'runNative9c'
     _ -> runNative9c dx n c relay
   where
@@ -3250,6 +3440,10 @@ runNative dx n c relay = do
       pure (Res Keep (cMod c))
     -- the item of an item effect key
     itemIx k = case k of EffectKey _ i -> i
+    -- slice 9i: `effect?.name === 'Mirror Herb'`
+    byMirrorHerb = case cEffect c of
+      Just (EffectKey EffItem i) -> itemId dx i == "mirrorherb"
+      _ -> False
     -- the edits the earlier handlers of this event made to the move ('RMoveEdits')
     edits = case relay of RMoveEdits es -> es; _ -> []
     -- slice 8a: `source && target === source` of the TryBoost handlers: a boost the holder causes itself (Guard Dog's, Weak Armor's)
@@ -4604,6 +4798,8 @@ applyMoveEdits es mv0 = foldl' edit mv0 es
       MEIgnoreEvasion -> m {mvIgnoreEvasion = True}
       MEIgnoreAbility -> m {mvIgnoreAbility = True}
       MEInfiltrates -> m {mvInfiltrates = True}
+      -- slice 9i: `delete move.flags['contact']` (Punching Glove)
+      MENoContact -> m {mvRule = (mvRule m) {mrContact = False}}
 
 -- | The effect of a boost caused by the move in use ('boostMon').
 moveCause :: Maybe EffectKey
@@ -4679,7 +4875,7 @@ endAbilityAndItem dx a = do
 --    @setAbility(ability, null, null, true)@ (pokemon.ts 1930-1968, the forme-change form): nothing for a Pokemon with no HP, the old ability's
 --    @End@, a fresh state (the next effect order), the new ability's @Start@; then @baseAbility@ is that ability. Disguise's own change keeps the
 --    ability, and a Tera forme change (no source) leaves an ability with the @cantsuppress@ flag (1509: Disguise), though @baseAbility@ still becomes the new one.
--- LATENT(9c): 9c's @setAbility@ (Skill Swap, Worry Seed) is the general one; this is its @isFromFormeChange@ case.
+-- (The ability change is 9c's @setAbility@ in its @isFromFormeChange@ case.)
 formeChange :: MonadChance m => Dex -> Actor -> Int -> Maybe EffectKey -> Eng m ()
 formeChange dx a ns source = do
   m <- gets (`monOf` a)
@@ -4692,13 +4888,8 @@ formeChange dx a ns source = do
       keepsPermanent = isNothing source && maybe False cnCantSuppress (effectOf dx (EffectKey EffAbility (monAbility m)))
   modify' (modifyMon a (\x -> x {monSpecies = ns, monType1 = spType1 nsp, monType2 = spType2 nsp, monSpeed = stSpe (monStats x)}))
   unless keepsAbility $ forM_ (M.lookup (spAbility0 nsp) (dxAbilityIx dx)) $ \ab -> do
-    when (monHp m > 0 && not keepsPermanent) $ do
-      void (singleEvent dx EvEnd (EffectKey EffAbility (monAbility m)) (OwnMon a) Nothing Nothing RNone)
-      b <- get
-      let (order, b') = takeEffectOrder b
-      modify' (const b')
-      modify' (modifyMon a (\x -> x {monAbility = ab, monAbilityState = noEffectState {esOrder = order}}))
-      void (singleEvent dx EvStart (EffectKey EffAbility ab) (OwnMon a) Nothing Nothing RNone)
+    -- (slice 9c's 'setAbility', its forme-change form: nothing without HP; the old ability's End, a fresh state, the new ability's Start)
+    unless keepsPermanent (void (setAbility dx a ab Nothing Nothing True False))
     modify' (modifyMon a (\x -> x {monBaseAbility = ab}))
 
 -- | @battle.heal@ + @Pokemon.heal@: restore up to max HP; nothing for 0, or at full HP, or when fainted.

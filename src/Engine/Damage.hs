@@ -136,18 +136,21 @@ typeIdNamed dx name = V.findIndex (== name) (dxTypeNames dx)
 -- grounded.
 -- LATENT: the rest of the function reads state the engine does not hold yet. Grounded regardless of type:
 -- Gravity (field pseudo-weather), Ingrain and Smack Down (volatiles), Iron Ball (item). Not grounded: Levitate (and
--- Eelevate), Magnet Rise and Telekinesis (volatiles), Air Balloon (item). None of these is supported, so a Pokemon is
+-- Eelevate), Magnet Rise and Telekinesis (volatiles), and (slice 9i: now read) Air Balloon (item). None of these is supported, so a Pokemon is
 -- grounded exactly when it does not have the Flying type. (The Burn Up clause, a @???@ Roosted type, is not modelled.)
 -- The terrains' bodies also read @isSemiInvulnerable()@ ('isSemiInvulnerable').
 -- Levitate: `this.hasAbility('levitate') && !this.battle.suppressingAbility(this)` (pokemon.ts 2185) returns null, not grounded. It goes
 -- through 'hasAbility', so Gastro Acid, Neutralizing Gas and Mold Breaker all reach it.
 -- slice 9c. The clauses in Showdown's order (pokemon.ts 2170-2182): Gravity, Ingrain, Smack Down (grounded), Iron Ball, then the Flying type, Levitate, Magnet Rise and
 -- Telekinesis (not grounded), else grounded (Air Balloon). Smack Down is a volatile here; Magnet Rise too (it comes after Levitate, which already makes the
--- Pokemon not grounded, so its place cannot be told apart). LATENT: Gravity, Ingrain, Iron Ball, Telekinesis and Air Balloon (9i) are not supported.
+-- Pokemon not grounded, so its place cannot be told apart). Air Balloon (9i) is the last line. LATENT: Gravity, Ingrain, Iron Ball and Telekinesis are not supported.
 isGrounded :: Dex -> Battle -> Actor -> Bool
 isGrounded dx b a =
   holds CSmackDown
-    || (not (hasTypeNamed dx "Flying" m) && not (hasAbility dx b a "levitate" && not (suppressingAbility dx b a)) && not (holds CMagnetRise))
+    || (not (hasTypeNamed dx "Flying" m) && not (hasAbility dx b a "levitate" && not (suppressingAbility dx b a)) && not (holds CMagnetRise)
+        -- slice 9i. pokemon.ts 2181, the last line: `return item !== 'airballoon'`, where `item` is '' while `ignoringItem()` (a Pokemon not in play;
+        -- LATENT: Klutz, Embargo and Magic Room are not supported). It comes after the Flying, Levitate and Magnet Rise returns, so those decide first.
+        && not (monActive m && hasItemNamed dx "airballoon" m))
   where
     m = monOf b a
     holds c = not (SV.null (monVolatiles m)) && SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)

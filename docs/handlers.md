@@ -3045,7 +3045,111 @@ effect, and Fling, Bug Bite and Recycle against every 9i item through the table)
 
 ### 9i findings
 
-(9i writes this.)
+**What it adds.** The 14 items of the 9i row: Air Balloon, Focus Sash, Loaded Dice, Covert Cloak, Weakness Policy, Mental Herb, Mirror Herb, Throat
+Spray, Wide Lens, Scope Lens, Sticky Barb, Clear Amulet, Punching Glove and the Metronome item. `whitelist-report` lists 20 unsupported items, down from
+34; the 20 are 9a's and 9h's. Bodies are in `Engine.Effects.itemBodies` (`-- slice 9i`) and `Engine.Dispatch.runNative`. Two bodies are reused:
+Covert Cloak is Shield Dust's `onModifySecondaries`, Clear Amulet is Clear Body's `onTryBoost`.
+
+**Events added at their call sites.** `ModifyAccuracy` (`hitStepAccuracy`, battle-actions.ts 779) for Wide Lens: it runs for every target move that
+reaches accuracy, with the hidden `true` for a move that never misses. `TryMove` (`useMoveInner`, 555-559) for the Metronome volatile: after the
+Pressure PP, before the hit steps. Two existing events got a call site. `Hit` (`runMoveEffects`, 1340-1342): Sticky Barb's `onHit` runs after the
+move's own `onHit` for a damaging hit. `AfterMoveSecondarySelf` now also runs after a status move (and a side or field move) that did something
+(`useMoveInner` 609-613). It used to run for damaging moves only, because Life Orb and Magician return for a Status move. Throat Spray acts on
+Metal Sound, Roar, Parting Shot and Howl, so it needs the call. `TryMove`, `Hit` on a status move and `ModifyAccuracy` on a move on the user are
+not run where no handler could act (comments say where).
+
+**State.** One new volatile id, `CMetronome`: the item's `onStart` adds the `metronome` volatile, whose state is `numConsecutive` (`esA`) and `lastMove`
+(`esB`: a dex move index, -1 for `''`, -2 for Struggle). The design's State table put these in the item state; Showdown keeps them in the volatile
+(items.ts, the item's `condition` block), and record.js's snapshot lists volatiles by name, so the volatile must exist. Mirror Herb's `boosts`
+table is packed into the item state's two integers (`mirrorPack`, `mirrorBoostsOf`): `esB` is -1 for no table, else the count (bits 0-2) and the
+stat indices in insertion order (3 bits each); `esA` holds each total in 6 bits. A property checks the round trip, and `checkBattle` that every
+Mirror Herb in play holds a table that decodes.
+
+**Things that surprised me.**
+- Air Balloon's pop does not call `useItem`: no `UseItem` event, no `lastItem`, no `usedItemThisTurn`, no boost. It runs `AfterUseItem` (Unburden).
+- Showdown's `isGrounded` ends with `item !== 'airballoon'`, after the Flying and Levitate returns. `Engine.Damage.isGrounded` reads it, so every
+  site that asks (the hazards, the terrains, Earthquake's halving, Ground immunity) sees it.
+- Focus Sash (priority -40) comes after Sturdy (-30) and Endure (-10): a holder with Sturdy never uses the sash at full HP. Its `effect?.effectType
+  === 'Move'` test excludes confusion, residual and recoil damage.
+- Loaded Dice makes a second draw: for a [2, 5] move that rolled 2 or 3 hits, `5 - random(2)` (battle-actions.ts 934-936), after the sample.
+- The bounced use of Magic Bounce is the holder's own use: its `TryMove` and `AfterMoveSecondarySelf` run, so a Metronome volatile or a Throat Spray
+  on the holder changes. The Magic Bounce property excludes those two holders (comment at the property).
+- The Metronome item's `onTryMove` reads `moveLastTurnResult` (base) and `pokemon.volatiles['twoturnmove']` (9d: read by id).
+
+**Not modelled, left as `LATENT`.** `LATENT(9f)`: Loaded Dice's `multiaccuracy` deletion and the `targetHits === 10` case (Population Bomb). `LATENT(9a)`,
+`(9b)`, `(9f)`: Focus Sash against Disguise, confusion damage and multi-hit moves. `LATENT(9d)`: Phantom Force against Air Balloon, and the Metronome's
+`twoturnmove` branch. `LATENT(9c)`: Throat Chop against Throat Spray, Heal Block's End in Mental Herb. `LATENT(9b)`: Attract's End in Mental Herb, and
+`move.callsMove` (Sleep Talk) in the Metronome's `onTryMove`. `LATENT(9g)`: the boost moves against Weakness Policy and Mirror Herb. `LATENT(9h)`:
+`useItem` sets `lastItem` (Recycle), and Fling, Bug Bite and Recycle meet every new item. Klutz, Embargo and Magic Room (`ignoringItem`) are not on the
+whitelist. `Gravity`'s clause in Air Balloon's `onStart` and `isGrounded` is not modelled (Gravity is rejected).
+
+**Properties.** `itemPlayouts` (random playouts over `genItemTeams`, with the invariants of `checkBattle` and `checkStep`, no item ever created, and
+covers on the events); `mirrorTable` (the packed table reads back what was packed). `checkBattle` gained `itemRules`: an Air Balloon holder in play is
+never grounded, a Mirror Herb's state decodes to distinct positive totals, and a Metronome holder in play has its volatile. The covers are one on
+the items used up together (11%, threshold 4), and three on the commonest items (rates 4 to 5%, 2%; thresholds 1.5, 1.5, 0.5). Two existing properties
+changed: `moveEventsOnlyOfMoves` no longer lists `AfterSubDamage` (Air Balloon listens), and the Magic Bounce property skips a Throat Spray or
+Metronome holder (above).
+
+**The set.** `slice9i`, 1200 traces from `tools/oracle/gen-slice9i.js`: a quarter plain random play with the items sprinkled on the sets, the rest scripted
+openings of 13 kinds (balloon, sash, dice, cloak, policy, throat, mental, mirror, lens, barb, amulet, glove, metronome). Every new item is on a team. The
+generator's tally (observation of Showdown's own methods) has no counter at zero.
+
+**Found, not mine.** A property failure that predates this phase and is in `slice9-base`: `pivotPlayouts` can end a playout with "a faint queue at a
+decision point" (a Pokemon fainted by Stealth Rock on a switch-in that a pivot or a drag caused; one reproduction: Farigiraf and Crawdaunt against three
+Abomasnow with Teleport, Roar, U-turn, Eject Button and Red Card, seed 4848114412711053395). It fails the same on the base, so it is the base's.
+
+### Stacking
+
+The nine phases were replayed in order on `slice9-base` as `slice9a-stacked` to `slice9i-stacked`, one linear chain, one commit per phase (9a to 9c as
+cherry-picks of the phase's commits, 9d to 9i as one squashed commit that lists the phase's commits in its message). Every level builds with no warning and
+passes parity on every set it has (the fast tier at each level; the long tier at the top).
+
+**Unified** (one definition, the first phase's, every later phase ported to it):
+
+- `breaksProtect`: one `mrBreaksProtect`, one `breakProtect`, one call site (9a's; 9d's copy was identical and merged away).
+- `addVolatile`: one `addVolatileSrc` (target, condition, source, move, effect) with 9c's `durationCallback` step; `addVolatile` and `addVolatileFx` are its thin
+  callers. 9d's `addVolatileFull` and 9b's own copy are gone. The base's callers that pass no source keep `Nothing`.
+- `removeVolatile` with its `End`: one `removeVolatileEnd` (9d's name; 9c's `removeVolatileFx` was the same body). The plain `removeVolatile` stays Showdown's
+  `delete`, for the volatiles whose `End` only logs.
+- `EvTryMove`: one event, called once in `useMoveInner` after the Pressure PP (battle-actions.ts 553-556: the move's own `onTryMove`, then `runEvent`), in
+  `moveTryMove`, with both phases' listeners (9d's charge moves, 9i's Metronome volatile). 9i's second call and enum entry are dropped. The two phases cited
+  different line ranges (539-546 and 555-556) for the same two statements; the Showdown lines are 553 and 555.
+- `EvMoveAborted`: one event at battle-actions.ts 307-314, with 9c's and 9d's listeners and 9d's null/false result of the aborted move.
+- `moveTryImmunity (user, target)` and `moveStatusTryHit` (returning the move): one signature each; 9g's Clangorous Soul handler ported to the pair.
+- `selfdestruct`: one `mrSelfDestruct :: SelfDestruct`; 9e's `mrSelfdestructIfHit`, its rule key and its inline faint are gone. Healing Wish and Lunar Dance faint
+  through the shared `SelfDestructIfHit` step of `statusMoveHit` (battle-actions.ts 1346), which was the same operation (`faintMon` is `applyDamage` of the whole HP).
+- A secondary's own `onHit`: one mechanism, 9b's (`ESecondaryHit`, `EvSecondaryHit`, `moveSecondaryHit`). Throat Chop (`NThroatChopSecondaryHit`) and Burning
+  Jealousy (`NBurningJealousySecondaryHit`) are bodies on it; 9g's `EOwnHit`-as-secondary, its `moveSecondaryHit`, `secondaryOnHit`, the move-id filter in
+  `Engine.Dex` and the two exemptions in `movesSupported` are deleted. 9c's `EOwnVolatile` secondary stays for Salt Cure and Psychic Noise (a `volatileStatus`,
+  not an `onHit`), and 9g's Sparkling Aria uses it too, now with the source and the move, as `runMoveEffects` passes them.
+- Focus Energy: 9c's body only; 9h's copy (`NFocusEnergyCritRatio`, its two condition lines, its property case) is deleted. Lansat Berry adds 9c's volatile.
+- The faint-queue invariant: one line (`bResult /= Ongoing`).
+- `isGrounded`: one function in pokemon.ts 2170-2181's order (Smack Down, Flying, Levitate, Magnet Rise, Air Balloon).
+- `actorCode` and `codeActor`: 9b kept attract's source as side * 6 + position, 9c's helper uses side * 8 + position; one pair (9c's) now, and the attract property
+  reads it.
+- `pendingCondIds` is empty (every condition id of the design has a body).
+- `lastItem`: 9h's `useItem` sets it; 9i's note is resolved. `formeChange` calls 9c's `setAbility` in its forme-change form (checked against pokemon.ts 1509-1511
+  and 1930-1976: the Tera forme keeps a `cantsuppress` ability, the rest is the same End, fresh state and Start).
+- `fieldEventWith` (9e) carries 9d's `removeVolatileEnd`; the status-move `afterSecondarySelf` of 9i also wraps 9c's `allyTeam` branch.
+- `Compare.hs`: every phase's `volatileKeys` lines are kept.
+
+**Disagreements between phases, read against Showdown:** none changed behaviour. The `TryMove` line ranges (above) and 9b's and 9c's different state codes for a
+Pokemon (6 and 8 per side) were the only two.
+
+**Left for 9j (cross-phase interactions, not unified):**
+
+- Axe Kick: 9g's `onMoveFail` body and 9b's confusion secondary together would accept it, and no trace set has it, so the parity test's check of accepted moves
+  without a trace aborts. It stays rejected by one line in `Engine.Dex` (`LATENT(9j)`); delete it with the set that covers the move. `whitelist-report` shows it as
+  the one unsupported move.
+- Property failures that appear only on the stack, because a phase's generator or invariant did not know a later phase's mechanic (none is a parity failure):
+  Sparkling Aria's volatile outlives a step when Sleep Talk calls the move (the 9b teams; `checkBattle`'s volatile invariant has no case for it); a sleep state
+  left on a Pokemon that a berry or Healing Wish cured (9b with 9h and 9e); a Sitrus Berry held at half HP under Heal Block (9h with 9c); Red Card "used up but the
+  attacker was not forced out" when the attacker is an Explosion user at 0 HP (the pivot and slot teams with 9g); Belly Drum and Clangorous Soul with a Residual
+  volatile on the holder (9g with 9c: the property now skips those holders, like it skips Leftovers); `healBlockHolds` and `healPath` add a Heal Block volatile
+  that a played battle may already have, so the heal draws a speed tie; a Substitute whose quarter is above the holder's maximum HP. These make the fast and
+  long property runs fail intermittently (about one run in four at the top); the lead's 9j should narrow each generator or invariant, not the engine.
+- The LATENT(9x) notes between phases stay as they are (Disguise and the resist berries read `moveTypeMod` where `hitTypeMod` is the Showdown hit data, Outrage's
+  fatigue confusion now runs because 9b's volatile exists, and the others in the phase findings).
 
 ### 9j findings
 

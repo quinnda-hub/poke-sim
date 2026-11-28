@@ -38,11 +38,11 @@ import System.Random.SplitMix (mkSMGen)
 import Engine
 import Engine.Chance (runSample, speedSortWith)
 import Engine.Dex (Condition (..), Dex (..), EvMask (..), MoveData (..), SpeciesData (..), abilityId, evBit, evMaskHas, moveSpec, prefixMask, dexCondLookup, itemId, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
-import Engine.Dispatch (HitResult (..), addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry, eatItem, flingTableIds)
+import Engine.Dispatch (HitResult (..), addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry, eatItem, flingTableIds, mirrorBoostsOf, mirrorPack)
 import Engine.Queue (resolveAction)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
-import Engine.Damage (hasAbility, hasTypeNamed, ignoringAbility, isGrounded, isImmune, moveTypeMod, typeIsNamed)
+import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, isGrounded, isImmune, moveTypeMod, typeIsNamed)
 import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condName, parseHandlerName, pendingCondIds, lockVolatiles, priorityScale)
 import Engine.Format (trunc, truncBits)
 import Engine.Rule (BoostStat (..), DamageKind (..), MoveRule (..), RuleTarget (..), executable, moveRule)
@@ -95,7 +95,9 @@ main = do
             -- slice 9g
             , ("random playouts over the one-off teams", oneOffPlayouts dex), ("Belly Drum and Clangorous Soul", selfCostMoves dex)
             -- slice 9h
-            , ("random playouts over the berry teams", berryPlayouts dex) ] ]
+            , ("random playouts over the berry teams", berryPlayouts dex)
+            -- slice 9i
+            , ("random playouts over the item teams", itemPlayouts dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $
@@ -226,6 +228,10 @@ main = do
             withTests (fromIntegral n) (fractionalPriority dex))
         , ("every item the dex accepts is in Fling's table",
             withTests 1 (flingCovers dex))
+        -- slice 9i
+        , ("random playouts over small teams heavy in the held items of slice 9i (Air Balloon, Focus Sash, Weakness Policy, Throat Spray, Mental Herb, Mirror Herb, Sticky Barb, Metronome and the rest) keep the invariants, the items' state included, and no item is ever created",
+            stat (itemPlayouts dex))
+        , ("a Mirror Herb's packed boost table holds back the boosts that went in, in order", withTests (fromIntegral n) mirrorTable)
         ] ++ allCases
     , checkSequential $ Group "arithmetic (against JavaScript semantics)"
         [ ("roundDiv is Math.round(n / d)", withTests (fromIntegral n) propRoundDiv)
@@ -675,6 +681,41 @@ selfCostMoves dex = property $ do
         _ -> success
     _ -> success
 
+-- | slice 9i. 'playouts' over 'genItemTeams': the invariants of 'checkBattle' (the items' state among them) and 'checkStep' (no step creates an
+-- item: Sticky Barb, Trick, Thief, Magician and Pickpocket only move them) at every state and step. The covers keep the generator reaching the
+-- events of the items: a pop of an Air Balloon, a Focus Sash that left 1 HP, a Weakness Policy, a Throat Spray, a Mental Herb, a Mirror Herb, a
+-- Sticky Barb that changed hands, and a Metronome holder's second consecutive use.
+itemPlayouts :: Dex -> Property
+itemPlayouts dex = property $ do
+  (t1, t2) <- forAll (genItemTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playChecked dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      -- (the rates of a playout, measured: an Air Balloon 5%, a Metronome count of 2 4%, a Mirror Herb 2%, the other items 0.3 to 1% each and 12% all together;
+      -- each threshold is a third of its rate or less, so that none sits near it)
+      cover 4 "an item of the phase (Air Balloon, Focus Sash, Weakness Policy, Throat Spray, Mental Herb, Mirror Herb, Sticky Barb) was used up or changed hands in a step"
+        (sum [seenBalloon seen, seenSash seen, seenPolicy seen, seenSpray seen, seenMental seen, seenMirror seen, seenBarb seen] > 0)
+      cover 1.5 "an Air Balloon was gone after a step" (seenBalloon seen > 0)
+      cover 1.5 "a Metronome holder's count of consecutive uses reached 2" (seenMetronome seen > 0)
+      cover 0.5 "a Mirror Herb raised its holder's stages" (seenMirror seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | slice 9i. A Mirror Herb's item state is a packed table of stat totals in the order the stats were added ('mirrorPack', 'mirrorBoostsOf'):
+-- reading back what was packed gives the table, for any distinct stats with totals that a battle can reach (1 to 63), and an empty table is the
+-- absent key (-1, -1).
+mirrorTable :: Property
+mirrorTable = property $ do
+  stats <- forAll (Gen.shuffle [BAtk, BDef, BSpa, BSpd, BSpe, BAccuracy, BEvasion])
+  k <- forAll (Gen.int (Range.linear 0 7))
+  vals <- forAll (Gen.list (Range.singleton k) (Gen.int (Range.linear 1 63)))
+  let table = zip stats vals
+      st = mirrorPack table (EffectState 7 0 5 5 False)
+  mirrorBoostsOf st === table
+  if null table then (esA st, esB st) === (-1, -1) else assert (esB st >= 0)
+
 -- | ESCAPE HATCH: substitute (slice 7b). A Pokemon that uses Substitute with the foe switching (so that nothing else hits it) loses
 -- exactly @floor(maxhp / 4)@ and has a substitute with that HP, or, when the move fails (it has one already, its HP is at most a quarter
 -- of the maximum, or its maximum is 1), nothing changes. The rest of the turn must not touch its HP: no status, no weather or terrain at
@@ -1034,7 +1075,8 @@ movesSupported dex movesV = withTests 1 $ property $ do
 moveEventsOnlyOfMoves :: Dex -> Property
 moveEventsOnlyOfMoves dex = withTests 1 $ property $ do
   -- (slice 8e: ModifyPriority and ModifyType left the list: Prankster and Liquid Voice listen, and 'movePriorityEvent' and 'useMove' run both through runEvent)
-  let moveOnly = [EvEffectiveness, EvBasePowerCallback, EvDamageCallback, EvTry, EvAfterHit, EvAfterSubDamage, EvHitField, EvTryImmunity]
+  -- (slice 9i: AfterSubDamage left the list: Air Balloon's onAfterSubDamage listens, and 'moveAfterSubDamage' runs it through runEvent)
+  let moveOnly = [EvEffectiveness, EvBasePowerCallback, EvDamageCallback, EvTry, EvAfterHit, EvHitField, EvTryImmunity]
       tables = [("ability", dxAbilities dex), ("item", dxItems dex), ("condition", dxConditions dex), ("field condition", dxFieldConds dex)]
   mapM_ (\(what, table) -> mapM_ (\c -> do
     footnote (what ++ " " ++ T.unpack (cnId c) ++ " listens to an event only moves run")
@@ -1443,7 +1485,13 @@ magicBounceHolds dex = property $ do
   case (request b0, slot0) of
     (Awaiting MoveRequest _ _, Just ms)
       | monActive (monOf b0 user) && monActive (monOf b0 holder) && monHp (monOf b0 user) > 0 && monHp (monOf b0 holder) > 0
-      , hasAbility dex b0 holder "magicbounce", msMove ms /= -1 -> do
+      , hasAbility dex b0 holder "magicbounce", msMove ms /= -1
+      -- slice 9i: the bounced use is the holder's own, which runs AfterMoveSecondarySelf (battle-actions.ts 609-613) and so fires a Throat Spray the holder
+      -- carries for a sound move (+1 Special Attack, the item gone): a correct change of the holder, as the abilities banned in 'genBounceTeams' are
+      -- and the nested use runs TryMove (battle-actions.ts 555-556), which rewrites a Metronome holder's volatile (its last move and count)
+      -- and a stat raise that the bounced move gives its user (Spicy Extract's +2 Attack for the target) is copied by the holder's Mirror Herb
+      -- (mirrorherb.onFoeAfterBoost, then its onAnyAfterMove)
+      , not (any (\i -> hasItemNamed dex i (monOf b0 holder)) ["throatspray", "metronome", "mirrorherb"]) -> do
           let (((), b'), _) = runSample (mkSMGen seed) (runStateT (runMove (bFormat b0) dex user 0) b0)
               holderSide x = sConds (sideOf (other who) x)
               userSide x = sConds (sideOf who x)
