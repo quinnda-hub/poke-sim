@@ -945,7 +945,7 @@ itemMoves dex = property $ do
       holdsBoosterParadox bb a = isParadox bb a && booster bb a
       present bb = [itemOf bb a | a <- [user, target], itemOf bb a /= noItem]
       -- (slice 9 base: an item taken or set also sets `pendingStaleness`)
-      sameButItem a bb = (monOf bb a) {monItem = 0, monItemState = noEffectState, monVolatiles = SV.empty, monPendingStaleness = StaleNone}
+      sameButItem a bb = (monOf bb a) {monItem = 0, monItemState = noEffectState, monVolatiles = SV.empty, monTurn = (monTurn (monOf bb a)) {mtPendingStaleness = StaleNone}}
       hasUnburden bb a = abilityId dex (monAbility (monOf bb a)) == "unburden"
       unburdenOrder bb a = head ([esOrder st | Volatile i st <- SV.toList (monVolatiles (monOf bb a)), i == fromEnum CUnburden] ++ [-1])
       unburdenVolatile bb a = any (\(Volatile i _) -> i == fromEnum CUnburden) (SV.toList (monVolatiles (monOf bb a)))
@@ -1048,7 +1048,7 @@ magicBounceHolds dex = property $ do
               landed = monStatus m' /= monStatus m0 || monBoosts m' /= monBoosts m0 || monVolatiles m' /= monVolatiles m0 || userSide b' /= userSide b0
                 || not (monActive m') || monHp m' /= monHp m0
           -- (slice 9 base: the bounced move is the holder's own use, which writes its `moveThisTurnResult`, battle-actions.ts 434-438)
-          (monOf b' holder) {monMoveThisTurnResult = MoveUndefined} === (monOf b0 holder) {monMoveThisTurnResult = MoveUndefined}
+          modTurn (\t -> t {mtMoveThisTurnResult = MoveUndefined}) (monOf b' holder) === modTurn (\t -> t {mtMoveThisTurnResult = MoveUndefined}) (monOf b0 holder)
           holderSide b' === holderSide b0
           cover 20 "the bounced move changed the user or its side" landed
           -- (the move's PP is in the holder's Mon: a Pressure user must not take PP from the holder's slot of the bounced move)
@@ -1117,7 +1117,7 @@ endlessClause dex = property $ do
   trapped <- forAll (Gen.list (Range.singleton 2) Gen.bool)
   stale <- forAll (Gen.list (Range.singleton 2) (Gen.element [StaleNone, StaleInternal, StaleExternal]))
   marks <- forAll (Gen.list (Range.linear 0 12) (Gen.element [StaleNone, StaleInternal, StaleExternal]))
-  let withMarks = foldl (\bb (p, o, st) -> modifyMon (Actor p o) (\m -> m {monStaleness = st}) bb) b0
+  let withMarks = foldl (\bb (p, o, st) -> modifyMon (Actor p o) (modTurn (\t -> t {mtStaleness = st})) bb) b0
         [(p, o, st) | ((p, o), st) <- zip [(p', o') | o' <- [0 .. 5], p' <- [P1, P2], o' < SV.length (sMons (sideOf p' b0))] marks]
       b = withMarks {bTurn = turn, bResult = Ongoing}
       sideMons p = SV.toList (sMons (sideOf p b))
@@ -1437,7 +1437,8 @@ immunityAbilities dex = property $ do
           atk m = boostOf BAtk (monBoosts m)
           sameButHp x y = x {monHp = 0} == y {monHp = 0}
           -- (slice 9 base: a boost that lands also sets `statsRaisedThisTurn`)
-          sameButHpAtk x y = x {monHp = 0, monBoosts = setBoostOf BAtk 0 (monBoosts x), monStatsRaisedThisTurn = False} == y {monHp = 0, monBoosts = setBoostOf BAtk 0 (monBoosts y), monStatsRaisedThisTurn = False}
+          sameButHpAtk x y = norm x == norm y
+          norm x = modTurn (\t -> t {mtStatsRaisedThisTurn = False}) x {monHp = 0, monBoosts = setBoostOf BAtk 0 (monBoosts x)}
       footnote (T.unpack (mvId mv) ++ " into " ++ T.unpack ability ++ ", draws " ++ show draws)
       draws === []
       monHp (monOf b' user) === monHp (monOf b1 user)

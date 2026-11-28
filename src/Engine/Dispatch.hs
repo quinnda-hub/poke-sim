@@ -345,7 +345,7 @@ useItem dx a sourceEffect = do
             -- state go. Its result is not read
             void (singleEventFx dx EvUse itemKey (OwnMon a) Nothing Nothing sourceEffect RNone)
             -- pokemon.ts 1864-1866: `this.item = ''; clearEffectState(this.itemState); this.usedItemThisTurn = true`, before AfterUseItem
-            modify' (modifyMon a (\x -> x {monItem = noItem, monItemState = noEffectState, monUsedItemThisTurn = True}))
+            modify' (modifyMon a (modTurn (\t -> t {mtUsedItemThisTurn = True}) . \x -> x {monItem = noItem, monItemState = noEffectState}))
             void (runEvent dx EvAfterUseItem a Nothing Nothing (RText (itemId dx (monItem m))))
             pure True
 
@@ -390,7 +390,7 @@ takeItem dx a msource = do
         then pure TookRefused
         else do
           -- pokemon.ts 1880-1882: `this.item = ''; clearEffectState; this.pendingStaleness = undefined` (slice 9 base)
-          modify' (modifyMon a (\x -> x {monItem = noItem, monItemState = noEffectState, monPendingStaleness = StaleNone}))
+          modify' (modifyMon a (modTurn (\t -> t {mtPendingStaleness = StaleNone}) . \x -> x {monItem = noItem, monItemState = noEffectState}))
           void (singleEvent dx EvEnd (EffectKey EffItem ix) (OwnMon a) Nothing Nothing RNone)
           pure (Took ix)
 
@@ -446,7 +446,7 @@ setItem dx a ix = do
     then pure False
     else do
       order <- if ix == noItem then pure 0 else stateOrderFor a
-      modify' (modifyMon a (\x -> x {monItem = ix, monItemState = noEffectState {esOrder = order}, monPendingStaleness = StaleInternal}))
+      modify' (modifyMon a (modTurn (\t -> t {mtPendingStaleness = StaleInternal}) . \x -> x {monItem = ix, monItemState = noEffectState {esOrder = order}}))
       when (monItem m /= noItem) (void (singleEvent dx EvEnd (EffectKey EffItem (monItem m)) (OwnMon a) Nothing Nothing RNone))
       when (ix /= noItem) (void (singleEvent dx EvStart (EffectKey EffItem ix) (OwnMon a) Nothing Nothing RNone))
       pure True
@@ -3199,9 +3199,9 @@ boostMon dx source active cause a@(Actor p _) changes = do
       -- slice 9 base. battle.ts 2100-2103: `if (success) { if (Object.values(boost).some(x => x > 0)) target.statsRaisedThisTurn = true; if
       -- (Object.values(boost).some(x => x < 0)) target.statsLoweredThisTurn = true }`, after AfterBoost, from the capped table that TryBoost left
       -- (not from the stages that actually moved)
-      when success $ modify' $ modifyMon a $ \x -> x
-        { monStatsRaisedThisTurn = monStatsRaisedThisTurn x || any ((> 0) . snd) boost
-        , monStatsLoweredThisTurn = monStatsLoweredThisTurn x || any ((< 0) . snd) boost
+      when success $ modify' $ modifyMon a $ modTurn $ \x -> x
+        { mtStatsRaisedThisTurn = mtStatsRaisedThisTurn x || any ((> 0) . snd) boost
+        , mtStatsLoweredThisTurn = mtStatsLoweredThisTurn x || any ((< 0) . snd) boost
         }
       pure success
 

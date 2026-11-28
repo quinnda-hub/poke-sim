@@ -2389,8 +2389,10 @@ both lists, so no new helper was needed: `Engine.Dispatch.getLockedMove` is `run
 no lock and an `RText` id as the lock. It runs where Showdown asks: when the request is made (`endTurn`, below), when a move choice is queued
 (`step`, for a legal choice only, so bad input still runs nothing) and in `runMove` after `BeforeMove`, where a lock skips the PP check and PP
 deduction and `useMove` gets `fromPPless` (no Pressure PP: the source effect is `lockedmove`, which has no `pp`). `legalChoices` is pure and has
-no `Dex`, so it cannot run the event: `Engine.Choice.hardLocked` reads whether the active Pokemon holds `CLockedMove`, `CTwoTurnMove` or
-`CMustRecharge`, which are exactly `LockMove`'s listeners on the whitelist. A new listener must be added there. A hard lock offers `move 1` alone,
+no `Dex`, so it cannot run the event: `Engine.Choice.hardLocked` reads whether the active Pokemon holds one of `Engine.Event.lockVolatiles`
+(`CLockedMove`, `CTwoTurnMove`, `CMustRecharge`), which are exactly `LockMove`'s listeners. `getLockedMove` uses the same list to skip the event
+for a Pokemon that holds none (exact: the event draws nothing; a property reads the dex's handler lists and fails if any other effect listens).
+A new listener must be added to the list. A hard lock offers `move 1` alone,
 no Tera and no switch; Struggle is the next case of the same guard (`mustStruggle`). `choiceActions` queues the locked move by id (slot found in
 `monMoves`) or `acArg = -2` for `recharge`, which `runMovePrio` does not run: its `case` ignores any slot below -1, so -2 falls through to
 `pure ()` (9d decides what `recharge` does; `Queue.moveInSlot` and Sucker Punch's `onTry` no longer read -2 as Struggle). A locked move that is
@@ -2437,9 +2439,8 @@ no call passes: Trick calls `setItem(myItem)` bare), `takeItem` clears it, `clea
 side stale with one external, then the switch test, then the berry-cycling losers (battle.ts 1820-1918), which it ends with a win for the foe of
 the one loser or a tie. Details that are easy to get wrong: a trapped side breaks the `canSwitch` loop and leaves later entries unset, but
 `every` skips holes and the broken entry is already false, so any trapped side makes the test fail; the loser test reassigns `berry` for each
-Pokemon and only accumulates `cycle`, so it is "some Pokemon holds a berry and it or an earlier one cycles", in team order (`sSlots`). BLOCKER for
-exactness, unreachable until 9h: it reads `pokemon.set.item`, the item the Pokemon started with, and the state keeps only `monItem`, the
-current one (`LATENT(9h)` at `endlessBattleClause`). 9h or the lead should add the set's item to the Mon.
+Pokemon and only accumulates `cycle`, so it is "some Pokemon holds a berry and it or an earlier one cycles", in team order (`sSlots`). The loser test reads
+`pokemon.set.item`, the item the Pokemon started with, from `sSetItems` on the `Side` (by orig, filled at team creation).
 
 **Pre-added entries.** `StatusSlp` is in `MonStatus` (the parity snapshot's status-name case needed one line for it:
 `test/parity/Compare.hs`). The 22 new `CondId`s need data for the table to build: fourteen are move `condition` blocks (`moveOf'` in `Engine.Dex`) and five are `conditions.json`
@@ -2450,6 +2451,11 @@ which each phase edits (its own line) when it writes its bodies. `nativeBody`'s 
 **Other.** The new events are `LockMove`, `TrapPokemon`, `TryHeal`, `Heal` and `ModifyCritRatio` (read in `getDamage` before the crit roll,
 with `critDenominator` doing Showdown's clamp to 0..4). Three existing property tests masked a new field because a real change now shows in it:
 Magic Bounce's holder (`moveThisTurnResult`), Sap Sipper (`statsRaisedThisTurn`), the item moves (`pendingStaleness`).
+
+**Speed.** Against main the base measures about 8% slower on slice6 and slice8g (794 to 729 and 822 to 754 battles/s, three interleaved rounds,
+`taskset -c 2`), over the 5% target. What was tried: the per-turn fields moved into one `MonTurn` record (`monTurn`, readers keep the Showdown
+names, updates go through `modTurn`; +1.3%), the lock query guarded by `lockVolatiles` (+1.3%), and the `endTurn` reset and the slot enabling
+merged into one update. Stubbing every lock query recovered about 5% before the guard; the ModifyCritRatio event costs nothing measurable.
 
 ### 9a findings
 

@@ -233,20 +233,20 @@ endTurn dx = do
         -- battle.ts 1690-1700: `moveThisTurn = ''` (not in the state), `newlySwitched = false`, `moveLastTurnResult = moveThisTurnResult;
         -- moveThisTurnResult = undefined`, and, `if (this.turn !== 1)`, `usedItemThisTurn`, `statsRaisedThisTurn` and `statsLoweredThisTurn`
         -- reset (and `hurtThisTurn = null`: LATENT, not in the state)
-        modify' $ modifyMon a $ \m -> m
-          { monNewlySwitched = False
-          , monMoveLastTurnResult = monMoveThisTurnResult m
-          , monMoveThisTurnResult = MoveUndefined
-          , monUsedItemThisTurn = monUsedItemThisTurn m && t == 1
-          , monStatsRaisedThisTurn = monStatsRaisedThisTurn m && t == 1
-          , monStatsLoweredThisTurn = monStatsLoweredThisTurn m && t == 1
-          }
         -- every move slot is enabled again, then runEvent('DisableMove', pokemon) lets handlers (Assault Vest) disable some. This is the only place
-        -- DisableMove runs (battle.ts 1702-1708); the move's own onDisableMove (singleEvent, 1711) has no supported user.
-        modify' (modifyMon a (\m -> m {monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)}))
+        -- DisableMove runs (battle.ts 1702-1708); the move's own onDisableMove (singleEvent, 1711) has no supported user. (One update does both:
+        -- nothing runs between them.)
+        modify' $ modifyMon a $ \m -> modTurn (\tn -> tn
+          { mtNewlySwitched = False
+          , mtMoveLastTurnResult = mtMoveThisTurnResult tn
+          , mtMoveThisTurnResult = MoveUndefined
+          , mtUsedItemThisTurn = mtUsedItemThisTurn tn && t == 1
+          , mtStatsRaisedThisTurn = mtStatsRaisedThisTurn tn && t == 1
+          , mtStatsLoweredThisTurn = mtStatsLoweredThisTurn tn && t == 1
+          }) m {monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)}
         void (runEvent dx EvDisableMove a Nothing Nothing RNone)
         -- battle.ts 1720-1727: from the newest entry back, an attacker that is still active has `thisTurn = false`, any other entry is dropped
-        modify' $ \bb -> modifyMon a (\m -> m {monAttackedBy = SV.fromList [at {atThisTurn = False} | at <- SV.toList (monAttackedBy m), monActive (monOf bb (atSource at))]}) bb
+        modify' $ \bb -> modifyMon a (modTurn (\tn -> tn {mtAttackedBy = SV.fromList [at {atThisTurn = False} | at <- SV.toList (mtAttackedBy tn), monActive (monOf bb (atSource at))]})) bb
         -- battle.ts 1742-1744: `pokemon.trapped = pokemon.maybeTrapped = false; this.runEvent('TrapPokemon', pokemon)`. `maybeTrapped` is not in the
         -- state: it only reaches the request's `maybeTrapped`, which record.js's legal choices do not read (Shadow Tag, Arena Trap and Magnet Pull
         -- are off the whitelist). So `MaybeTrapPokemon` (1745-1748: Shadow Tag and the like, for a Pokemon whose type is not known) and the
@@ -586,12 +586,12 @@ switchIn dx how p target = do
         -- oldActive.isActive = false; `if (oldActive.fainted) oldActive.status = ''`
         -- (slice 9 base: battle-actions.ts 138-142, for a live and a fainted old active alike: `usedItemThisTurn`, `statsRaisedThisTurn` and
         -- `statsLoweredThisTurn` are reset)
-        modify' (modifyMon o (\m -> m {monActive = False, monStatus = if monFainted m then StatusNone else monStatus m, monUsedItemThisTurn = False, monStatsRaisedThisTurn = False, monStatsLoweredThisTurn = False}))
+        modify' (modifyMon o (modTurn (\tn -> tn {mtUsedItemThisTurn = False, mtStatsRaisedThisTurn = False, mtStatsLoweredThisTurn = False}) . \m -> m {monActive = False, monStatus = if monFainted m then StatusNone else monStatus m}))
         -- the old active and the incoming Pokemon trade slots
         modify' (modifySide p (\s -> s {sSlots = swapSlot0 target (sSlots s)}))
       Nothing -> pure ()
     -- (slice 7c: `pokemon.activeTurns = 0`, battle-actions.ts 157; slice 9 base: and `pokemon.activeMoveActions = 0`, 158)
-    modify' (modifyMon tgt (\m -> m {monActive = True, monActiveTurns = 0, monActiveMoveActions = 0}) . modifySide p (\s -> s {sHasActive = True}))
+    modify' (modifyMon tgt (modTurn (\tn -> tn {mtActiveMoveActions = 0}) . \m -> m {monActive = True, monActiveTurns = 0}) . modifySide p (\s -> s {sHasActive = True}))
     -- pokemon.abilityState = initEffectState({ id: pokemon.ability, target: pokemon }); pokemon.itemState =
     -- initEffectState({ id: pokemon.item, target: pokemon }) (battle-actions.ts 185-186). The Pokemon is active, so a
     -- state with an id takes the next effectOrder: the ability always (`noability` is an id), the item when held
@@ -667,7 +667,7 @@ runMove fmt dx user slot = runMovePrio fmt dx user slot Nothing
 runMovePrio :: MonadChance m => Format -> Dex -> Actor -> Int -> Maybe (Int, Bool) -> Eng m ()
 runMovePrio fmt dx user@(Actor p _) slot qprio = do
   -- battle-actions.ts 274: `pokemon.activeMoveActions++`, first thing in runMove
-  modify' (modifyMon user (\m -> m {monActiveMoveActions = monActiveMoveActions m + 1}))
+  modify' (modifyMon user (modTurn (\tn -> tn {mtActiveMoveActions = mtActiveMoveActions tn + 1})))
   b <- get
   let target = activeActor (other p) b
       um = monOf b user
@@ -764,7 +764,7 @@ useMove fmt dx fromPPless user target mv0 = do
 
 -- | @pokemon.moveThisTurnResult = result@.
 setMoveResult :: Monad m => Actor -> MoveResult -> Eng m ()
-setMoveResult a r = modify' (modifyMon a (\m -> m {monMoveThisTurnResult = r}))
+setMoveResult a r = modify' (modifyMon a (modTurn (\tn -> tn {mtMoveThisTurnResult = r})))
 
 -- | @useMoveInner@ (battle-actions.ts 445-640): the result is @moveResult@, whether the move did something.
 {-# INLINABLE useMoveInner #-}
@@ -1218,8 +1218,8 @@ afterHits dx user target mv total lastSub lastDealt = do
   -- slice 9 base. hitStepMoveHitLoop (battle-actions.ts 1055-1062), after the recoil: `for (const [i, target] of targetsCopy.entries()) { if (target
   -- && pokemon !== target) target.gotAttacked(move, moveDamage[i], pokemon) }` (pokemon.ts 941-950). `targetsCopy` holds the target unless the last hit
   -- went to a Substitute (null) or its damage event failed (false), and `moveDamage[i]` is the last hit's damage, a number here.
-  unless lastSub $ modify' $ modifyMon target $ \m -> m
-    { monAttackedBy = SV.snoc (monAttackedBy m) Attacker
+  unless lastSub $ modify' $ modifyMon target $ modTurn $ \m -> m
+    { mtAttackedBy = SV.snoc (mtAttackedBy m) Attacker
         { atSource = user
         , atDamage = lastDealt
         , atNumeric = True

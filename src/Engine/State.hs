@@ -20,6 +20,20 @@ module Engine.State
   , Attacker (..)
   , Staleness (..)
   , clearVolatileTurnState
+  , MonTurn (..)
+  , freshTurn
+  , modTurn
+  , monMoveThisTurnResult
+  , monMoveLastTurnResult
+  , monNewlySwitched
+  , monStatsRaisedThisTurn
+  , monStatsLoweredThisTurn
+  , monUsedItemThisTurn
+  , monVolatileStaleness
+  , monAttackedBy
+  , monActiveMoveActions
+  , monStaleness
+  , monPendingStaleness
   , lastAttackedBy
   , noItem
   , EffectState (..)
@@ -307,30 +321,68 @@ data Mon = Mon
   , monTrapped :: !Bool
   -- ^ @pokemon.trapped@ (pokemon.ts 1107-1109, battle.ts 1742-1744): reset and recomputed by @endTurn@'s @TrapPokemon@ event, and set by a hard
   -- lock when the move request is made. @legalChoices@ offers no switch while it is set.
-  , monMoveThisTurnResult :: !MoveResult
-  , monMoveLastTurnResult :: !MoveResult
+  , monTurn :: !MonTurn
+  -- ^ The rarely-read per-turn fields below, in one record so that the updates of the hot fields copy fewer words. Read them through the accessors
+  -- named as the Showdown fields ('monMoveThisTurnResult' ...), update them with 'modTurn'.
+  }
+  deriving (Eq, Show)
+
+-- | The slice 9 base's per-turn Pokemon state (docs/handlers.md, 9-base findings), not unpacked into 'Mon'.
+data MonTurn = MonTurn
+  { mtMoveThisTurnResult :: !MoveResult
+  , mtMoveLastTurnResult :: !MoveResult
   -- ^ @moveThisTurnResult@ / @moveLastTurnResult@: the last is the first's value at the previous @endTurn@ (battle.ts 1691-1692).
-  , monNewlySwitched :: !Bool
+  , mtNewlySwitched :: !Bool
   -- ^ @pokemon.newlySwitched@: true from @clearVolatile@ (so from construction) until the next @endTurn@ (pokemon.ts 1573; battle.ts 1690).
-  , monAttackedBy :: !(SV.Vector Attacker)
+  , mtAttackedBy :: !(SV.Vector Attacker)
   -- ^ @pokemon.attackedBy@, oldest first. Pushed by @gotAttacked@ after a move's hit loop; @endTurn@ clears @thisTurn@ and drops entries whose
   -- source is no longer active; @clearVolatile@ empties it.
-  , monStatsRaisedThisTurn :: !Bool
-  , monStatsLoweredThisTurn :: !Bool
+  , mtStatsRaisedThisTurn :: !Bool
+  , mtStatsLoweredThisTurn :: !Bool
   -- ^ @statsRaisedThisTurn@ / @statsLoweredThisTurn@ (battle.ts 2102-2103): set by a @boost@ with a positive / negative stage change, reset at @endTurn@
   -- (except at turn 1) and when the Pokemon leaves the field.
-  , monActiveMoveActions :: !Int
+  , mtActiveMoveActions :: !Int
   -- ^ @pokemon.activeMoveActions@ (pokemon.ts 496, battle-actions.ts 158, 274): 0 at switch-in, +1 for each @runMove@.
-  , monUsedItemThisTurn :: !Bool
+  , mtUsedItemThisTurn :: !Bool
   -- ^ @pokemon.usedItemThisTurn@ (pokemon.ts 1866): set by @useItem@ (and 9h's @eatItem@), reset like the two above.
-  , monStaleness :: !Staleness
-  , monPendingStaleness :: !Staleness
-  , monVolatileStaleness :: !Bool
+  , mtStaleness :: !Staleness
+  , mtPendingStaleness :: !Staleness
+  , mtVolatileStaleness :: !Bool
   -- ^ The three fields of the Endless Battle Clause (pokemon.ts 308-313). @pendingStaleness@ is set by @setItem@ and cleared by @takeItem@;
   -- @volatileStaleness@ (@'external'@) is cleared by @clearVolatile@. Nothing makes a Pokemon stale in the base: @staleness@ is set by the eat
   -- path (9h) and @volatileStaleness@ by Skill Swap (9c).
   }
   deriving (Eq, Show)
+
+-- | A fresh 'MonTurn' as the constructor and @clearVolatile@ leave it (pokemon.ts 479-496, 1565-1576).
+freshTurn :: MonTurn
+freshTurn = MonTurn MoveUndefined MoveUndefined True SV.empty False False 0 False StaleNone StaleNone False
+
+-- | Update the per-turn record of a Pokemon.
+modTurn :: (MonTurn -> MonTurn) -> Mon -> Mon
+modTurn f m = m {monTurn = f (monTurn m)}
+{-# INLINE modTurn #-}
+
+monMoveThisTurnResult, monMoveLastTurnResult :: Mon -> MoveResult
+monMoveThisTurnResult = mtMoveThisTurnResult . monTurn
+monMoveLastTurnResult = mtMoveLastTurnResult . monTurn
+
+monNewlySwitched, monStatsRaisedThisTurn, monStatsLoweredThisTurn, monUsedItemThisTurn, monVolatileStaleness :: Mon -> Bool
+monNewlySwitched = mtNewlySwitched . monTurn
+monStatsRaisedThisTurn = mtStatsRaisedThisTurn . monTurn
+monStatsLoweredThisTurn = mtStatsLoweredThisTurn . monTurn
+monUsedItemThisTurn = mtUsedItemThisTurn . monTurn
+monVolatileStaleness = mtVolatileStaleness . monTurn
+
+monAttackedBy :: Mon -> SV.Vector Attacker
+monAttackedBy = mtAttackedBy . monTurn
+
+monActiveMoveActions :: Mon -> Int
+monActiveMoveActions = mtActiveMoveActions . monTurn
+
+monStaleness, monPendingStaleness :: Mon -> Staleness
+monStaleness = mtStaleness . monTurn
+monPendingStaleness = mtPendingStaleness . monTurn
 
 -- | @pokemon.getLastAttackedBy()@ (pokemon.ts 951-954): the newest entry of @attackedBy@, if any.
 lastAttackedBy :: Mon -> Maybe Attacker
@@ -340,13 +392,13 @@ lastAttackedBy m = monAttackedBy m SV.!? (SV.length (monAttackedBy m) - 1)
 -- @attackedBy@ emptied, @newlySwitched@ true and @volatileStaleness@ cleared (1565-1576). Used where the engine clears a Pokemon's volatile
 -- state: a switch-out and a faint.
 clearVolatileTurnState :: Mon -> Mon
-clearVolatileTurnState m = m
-  { monMoveThisTurnResult = MoveUndefined
-  , monMoveLastTurnResult = MoveUndefined
-  , monAttackedBy = SV.empty
-  , monNewlySwitched = True
-  , monVolatileStaleness = False
-  }
+clearVolatileTurnState = modTurn (\t -> t
+  { mtMoveThisTurnResult = MoveUndefined
+  , mtMoveLastTurnResult = MoveUndefined
+  , mtAttackedBy = SV.empty
+  , mtNewlySwitched = True
+  , mtVolatileStaleness = False
+  })
 
 -- | One side.
 data Side = Side
