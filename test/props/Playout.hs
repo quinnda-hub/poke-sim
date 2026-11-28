@@ -1345,7 +1345,9 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     -- cannot be told from the two states, but a switch-in during a step ends it at the next request, and a drag leaves the dragged one in play.)
     stealing = any (any (`elem` removers) . knownMoves) inPlay
       || or [ abilityIs "magician" m0 || abilityIs "pickpocket" m0 || abilityIs "magician" m1 || abilityIs "pickpocket" m1
-            | p <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b'))), monActive m0 || monActive m1 ]
+            | p <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b')))
+            -- (in play during the step: active at its start or end, or benched at both with its HP or item changed: it switched in, was hit or stole, and was gone or fainted by the end)
+            , monActive m0 || monActive m1 || monHp m0 /= monHp m1 || monItem m0 /= monItem m1 ]
     -- (a later forced switch in the same step, a Roar after a Red Card, can bring the attacker back in)
     forcing = any (any (`elem` ["roar", "whirlwind", "dragontail", "circlethrow"]) . knownMoves) inPlay
     switchOuts = mconcat <$> mapM switchOut [(p, i) | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1]]
@@ -1369,6 +1371,7 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         -- holder must still have Natural Cure after the step)
         let cure = wasOn && benched && abilityIs "naturalcure" m0 && abilityIs "naturalcure" m1 && noGas p
         if cure && monStatus m1 /= StatusNone then Left (who ++ "Natural Cure holder switched out with the status " ++ show (monStatus m1)) else Right ()
+        let dbgStep = show (chose P1, chose P2, bTurn b, bTurn b', [(q, i', itemId dx (monItem x), itemId dx (monItem y), monActive x, monActive y, monHp x, monHp y, monSwitchFlag y, monForceSwitchFlag y, abilityId dx (monAbility x), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x)]) | q <- [P1, P2], (i', (x, y)) <- zip [0 :: Int ..] (zip (SV.toList (sMons (sideOf q b))) (SV.toList (sMons (sideOf q b'))))])
         let ejected = not stealing && wasOn && itemIs "ejectbutton" m0 && monItem m1 == noItem
             -- (slice 8a: a Guard Dog attacker is not forced out: its DragOut returns null, while the Red Card is still used up)
             guardDogFoe = sHasActive (sideOf foe b) && abilityIs "guarddog" (monOf b (Actor foe foeBefore))
@@ -1388,7 +1391,7 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
             draggedBack = forcing && any (itemIs "redcard") inPlay
             packedStillIn = monActive m1 && monHp m1 > 0 && monSwitchFlag m1 /= SwitchForced && not draggedBack
         if ejected && not ((monActive m1 && monSwitchFlag m1 == SwitchForced && monHp m1 > 0) || monFainted m1)
-          then Left (who ++ "Eject Button used up, but its holder is neither flagged to switch nor fainted") else Right ()
+          then Left (who ++ "Eject Button used up, but its holder is neither flagged to switch nor fainted" ++ dbgStep) else Right ()
         if carded && foeAfter && not guardDogFoe && not futureLanding then Left (who ++ "Red Card used up, but the attacker was not forced out") else Right ()
         if packed && packedStillIn then Left (who ++ "Eject Pack used up, but its holder is neither flagged to switch, nor benched, nor fainted") else Right ()
         -- slice 8a: pokemon.shieldBoost is set once and never reset (not by a switch-out nor by a faint)
@@ -1932,7 +1935,11 @@ checkBattle dx b = do
       -- Eject Pack (slice 6d): its `eject` (the item state's esA, 1 when set) is set by a drop and cleared by the next AfterMove, SwitchIn
       -- or Residual event of the same action, used or not, and by the item's End on switch-out and faint. So no Pokemon, on the field or
       -- off it, has it set at a decision point
-      if monItem m /= noItem && itemId dx (monItem m) == "ejectpack" && esA (monItemState m) /= -1 then bad "an Eject Pack with eject set at a decision point" else Right ()
+      -- (slice 9j: a drop that comes after the item's own `onAnySwitchIn` leaves it set. A Pokemon that switched in at the end of a turn (a faint's replacement) is lowered by Sticky Web
+      -- or Intimidate after the SwitchIn event has passed the pack (items.ts ejectpack: only onAnySwitchIn, onAnyAfterMove and onResidual clear it), and no AfterMove or Residual
+      -- follows before the next request. So an active holder with a stage below 0 may hold it set; one with none cannot, since `eject` is set only by a drop.)
+      let anyDrop = any (< 0) [bsAtk (monBoosts m), bsDef (monBoosts m), bsSpa (monBoosts m), bsSpd (monBoosts m), bsSpe (monBoosts m), bsAccuracy (monBoosts m), bsEvasion (monBoosts m)]
+      if monItem m /= noItem && itemId dx (monItem m) == "ejectpack" && esA (monItemState m) /= -1 && not (monActive m && anyDrop) then bad "an Eject Pack with eject set at a decision point" else Right ()
       -- slice 8d: Berserk's checkedBerserk (the ability state's esA) is a flag: -1 before its first Damage or AfterMoveSecondary event, then 0 or 1
       if abilityId dx (monAbility m) == "berserk" && esA (monAbilityState m) `notElem` [-1, 0, 1]
         then bad ("Berserk's checkedBerserk is " ++ show (esA (monAbilityState m))) else Right ()

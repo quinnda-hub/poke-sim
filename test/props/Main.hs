@@ -497,11 +497,14 @@ healBlockHolds dex = property $ do
 -- it, and with neither the answer is the one the Pokemon gives without them (the Flying type and Levitate decide it).
 groundedHolds :: Dex -> Property
 groundedHolds dex = property $ do
-  b0 <- someBattle dex
+  b00 <- someBattle dex
   who <- forAll Gen.enumBounded
   smack <- forAll Gen.bool
   rise <- forAll Gen.bool
-  let a = activeActor who b0
+  -- (a played battle may already hold either volatile on the Pokemon, and a volatile is added once: `volatiles` is a map, and a Smack Down already there grounds before
+  -- anything the property adds, pokemon.ts 2172. The base has neither, so that `plain` is the answer without them.)
+  let a = activeActor who b00
+      b0 = modifyMon a (\x -> x {monVolatiles = SV.filter (\(Volatile i _) -> i `notElem` [fromEnum CSmackDown, fromEnum CMagnetRise]) (monVolatiles x)}) b00
       with c = modifyMon a (\x -> x {monVolatiles = SV.snoc (monVolatiles x) (Volatile (fromEnum c) noEffectState)})
       plain = isGrounded dex b0 a
       b1 = (if smack then with CSmackDown else id) ((if rise then with CMagnetRise else id) b0)
@@ -761,8 +764,12 @@ substituteCost dex = property $ do
           -- (moves.ts 10209 leechseed, 3269 curse, 15636 saltcure; conditions.ts 233-234 partiallytrapped)
           residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped]) (SV.toList (monVolatiles m))
           hasSub x = any (\(Volatile i _) -> i == fromEnum CSubstitute) (SV.toList (monVolatiles x))
+          -- as for Belly Drum: a berry the cost can trigger eats in the same step (items.ts 5768, 5510, 3265); a slot condition on the holder's side acts in it (Wish, Healing Wish,
+          -- Lunar Dance, Future Sight); a hard lock offers `move 1` for the move it forces, which is not the Substitute
+          triggerBerry = itemId dex (monItem m) `elem` ["sitrusberry", "salacberry", "lansatberry"]
+          slotPending = not (SV.null (sSlotConds (sideOf p b)))
       case (subChoices, switches) of
-        (c : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile -> do
+        (c : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, not triggerBerry, not slotPending, not (hardLocked m) -> do
           let cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
           b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
           let m' = monOf b' (activeActor p b')
