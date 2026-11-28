@@ -707,7 +707,9 @@ selfCostMoves dex = property $ do
           let m' = monOf b' (activeActor p b')
               contrary = hasAbility dex b a "contrary"
               atk0 = boostOf BAtk (monBoosts m)
-              stepStage s = if contrary then max (-6) (s - 1) else min 6 (s + 1)
+              -- (slice 10a: Simple doubles every change, data/abilities.ts 4285-4297: Clangorous Soul's +1 is +2; Belly Drum's +12 is capped at +6 either way)
+              simple = hasAbility dex b a "simple"
+              stepStage s = if contrary then max (-6) (s - 1) else if simple then min 6 (s + 2) else min 6 (s + 1)
               stats = [BAtk, BDef, BSpa, BSpd, BSpe]
               stages x = [boostOf st (monBoosts x) | st <- stats]
               hpHalf = monMaxHp m `quot` 2
