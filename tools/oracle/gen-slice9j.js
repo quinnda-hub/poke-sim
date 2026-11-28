@@ -354,12 +354,18 @@ function assign(scenario0, pool, seed) {
 		if (v === 1) species(O, pick(real.filter(id => dex.species.get(id).types.includes('Ghost'))));
 		scenario.choices = [full(), ...Array.from({ length: 9 }, (_, k) => hc('move 1', `move ${1 + (k % 3)}`))];
 	} else if (kind === 'redcard') {
-		const v = int(2);
+		const v = int(3);
 		duel(int(2) === 0);
 		item(H, 'redcard');
 		set(H, strike(), idle(), strike(), idle());
 		set(O, v === 0 ? pick(only(['explosion', 'mistyexplosion', 'selfdestruct'])) : (has('futuresight') ? 'futuresight' : strike()), strikeAt(H), strikeAt(H), idle());
 		steady(benchO(1), 100, 0); steady(benchH(1), 100, 0);
+		if (v === 2) {
+			// Future Sight set on turn 1 lands at the end of turn 3 on the Red Card holder, while its user is still in play: the drag happens after the Residual
+			set(O, 'futuresight', idle(), idle(), idle());
+			set(H, idle(), idle(), idle(), idle());
+			scenario.choices = [full(), hc('move 1', 'move 1'), hc('move 2', 'move 2'), hc('move 3', 'move 3'), hc('move 1', 'move 4'), hc('move 2', 'move 2'), hc('move 3', 'move 3')];
+		} else
 		scenario.choices = [full(), ...Array.from({ length: 6 }, (_, k) => hc(`move ${1 + (k % 3)}`, v === 0 ? 'move 1' : `move ${1 + (k % 2)}`))];
 	} else if (kind === 'residual') {
 		const v = int(5);
