@@ -25,7 +25,7 @@ correct, fast simulator first, and no bot work until it exists.
 
   | Machine | CPU | Traces | Parity threads | Fast | Long |
   | --- | --- | --- | --- | --- | --- |
-  | `banana` (workstation) | Core Ultra 7 265K, pinned to P-cores 0-7 under `nice` | 37,200 packed | 8 | about 9 s (the parity test alone; the coverage checks stop when decided) | about 83 s |
+  | `banana` (workstation) | Core Ultra 7 265K, pinned to P-cores 0-7 under `nice` | 37,200 packed | 8 | 22 to 33 s (the coverage checks stop when decided) | about 89 s |
   | `blueberry` (laptop) | i7-10710U, 12 threads | 9,000 JSON (before trace format v2) | 6 | about 10 s | about 190 s |
 - Parity test only: `cabal test parity --test-show-details=direct`. It honours
   `POKESIM_TIER`.

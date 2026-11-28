@@ -43,7 +43,7 @@ and 80 items in all.
 | 9 | The rest of the whitelist (9a to 9j) | #37 to #47 | 13,400 |
 | 10 | The rest of Gen 9 singles | in progress | @@S10: traces@@ |
 
-Outside the slices: the first speed pass (#12, #15), retiring the legacy
+Outside the slices: the first speed pass (#12, #15), research notes (#17), retiring the legacy
 simulator (#25), compiler warnings (#26), trace format v2 (#27) and a property
 fix (#28).
 
