@@ -28,6 +28,11 @@ module Playout
   , genBerryTeams
   , berryItems
   , resistBerryItems
+  , berryItems10c -- slice 10c
+  , updateTrigger
+  , updateBerryItems
+  , berryTriggersAfter
+  , genEatTeams
   -- slice 9i
   , genItemTeams
   -- slice 10a
@@ -460,9 +465,54 @@ genSlotTeams dx = (,) <$> genTeam <*> genTeam
 berryItems :: Dex -> [T.Text]
 berryItems dx = [i | i <- ["sitrusberry", "lumberry", "chestoberry", "custapberry", "keeberry", "lansatberry", "salacberry", "quickclaw"] ++ resistBerryItems dx, i `elem` supportedItems dx]
 
--- | slice 9h: the resist berries.
+-- | slice 9h: the resist berries (slice 10c: the other twelve join them, which differ only in the type).
 resistBerryItems :: Dex -> [T.Text]
-resistBerryItems dx = [i | i <- ["shucaberry", "colburberry", "tangaberry", "chopleberry", "roseliberry"], i `elem` supportedItems dx]
+resistBerryItems dx = [i | i <- ["shucaberry", "colburberry", "tangaberry", "chopleberry", "roseliberry"] ++ resistBerries10c, i `elem` supportedItems dx]
+
+-- | slice 10c: the twelve resist berries of the phase.
+resistBerries10c :: [T.Text]
+resistBerries10c = ["babiriberry", "chartiberry", "cobaberry", "habanberry", "kasibberry", "kebiaberry", "occaberry", "passhoberry", "payapaberry", "rindoberry", "wacanberry", "yacheberry"]
+
+-- | slice 10c: the other berries of the phase (the status, pinch, healing and recoil berries, Chilan, Micle, Leppa, Enigma, Maranga and the six that only Bug Bite,
+-- Pluck and Fling eat), as the engine accepts them. Their effects draw (Starf Berry, the confusion berries), so the 9h properties that count draws leave them out.
+berryItems10c :: Dex -> [T.Text]
+berryItems10c dx =
+  [ i | i <- [ "chilanberry", "cheriberry", "aspearberry", "rawstberry", "pechaberry", "persimberry", "ganlonberry", "liechiberry", "petayaberry", "apicotberry", "starfberry"
+             , "micleberry", "oranberry", "aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry", "leppaberry", "enigmaberry", "jabocaberry", "rowapberry"
+             , "marangaberry", "grepaberry", "hondewberry", "kelpsyberry", "pomegberry", "qualotberry", "tamatoberry" ]
+      , i `elem` supportedItems dx ]
+
+-- | slice 10c: the berries with an @onUpdate@ trigger ('updateTrigger').
+updateBerryItems :: [T.Text]
+updateBerryItems =
+  [ "sitrusberry", "lumberry", "chestoberry", "lansatberry", "salacberry", "oranberry", "ganlonberry", "liechiberry", "petayaberry", "apicotberry", "starfberry", "aguavberry"
+  , "figyberry", "iapapaberry", "magoberry", "wikiberry", "cheriberry", "aspearberry", "rawstberry", "pechaberry", "persimberry", "leppaberry" ]
+
+-- | slice 10c: whether the Update berry a Pokemon holds has its trigger after it pays @cost@ HP (Substitute, Belly Drum, Clangorous Soul: the berry then eats in the same
+-- step, items.ts @onUpdate@). The Gluttony half needs the ability and its flag.
+berryTriggersAfter :: Dex -> Mon -> Int -> Bool
+berryTriggersAfter dx m cost =
+  monItem m /= noItem && itemId dx (monItem m) `elem` updateBerryItems
+    && updateTrigger (itemId dx (monItem m)) m {monHp = monHp m - cost} (abilityId dx (monAbility m) == "gluttony" && esA (monAbilityState m) == 1)
+         (any (\(Volatile i _) -> i == fromEnum CConfusion) (SV.toList (monVolatiles m)))
+
+-- | slice 10c: the berries whose trigger is an @onUpdate@ (items.ts) and the condition that makes it hold, for the decision-point invariant of 'checkBattle'. Gluttony's half
+-- ('gluttonyHalf') is for the pinch berries, which read `pokemon.hp <= pokemon.maxhp / 4 || (hp <= maxhp / 2 && hasAbility('gluttony') && abilityState.gluttony)`.
+updateTrigger :: T.Text -> Mon -> Bool -> Bool -> Bool
+updateTrigger berry m gluttonyHalf confused = case berry of
+  "sitrusberry" -> monHp m * 2 <= monMaxHp m
+  "oranberry" -> monHp m * 2 <= monMaxHp m
+  _ | berry `elem` ["lansatberry", "salacberry", "ganlonberry", "liechiberry", "petayaberry", "apicotberry", "starfberry", "aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry"] ->
+        monHp m * 4 <= monMaxHp m || (monHp m * 2 <= monMaxHp m && gluttonyHalf)
+  "lumberry" -> monStatus m /= StatusNone || confused
+  "chestoberry" -> monStatus m == StatusSlp
+  "cheriberry" -> monStatus m == StatusPar
+  "aspearberry" -> monStatus m == StatusFrz
+  "rawstberry" -> monStatus m == StatusBrn
+  "pechaberry" -> monStatus m == StatusPsn || monStatus m == StatusTox
+  "persimberry" -> confused
+  "leppaberry" -> monHp m > 0 && any ((== 0) . msPP) (SV.toList (monMoves m))
+  _ -> False
 
 -- | slice 9h: teams of one to three Pokemon, mostly level 100, with a berry or Quick Claw on most sets and the moves that meet them (Bug Bite, Fling,
 -- Recycle, the item moves, Substitute, status moves, strong hits of the types the resist berries halve and multi-hit moves) and the abilities that
@@ -493,6 +543,48 @@ genBerryTeams dx = (,) <$> genTeam <*> genTeam
       evs <- Gen.list (Range.singleton 6) (Gen.int (Range.linear 0 252))
       ab <- Gen.frequency ([(2, Gen.element abilityKit) | not (null abilityKit)] ++ [(3, Gen.element abilities)])
       it <- Gen.frequency ([(8, Gen.element (berryItems dx)) | not (null (berryItems dx))] ++ [(2, Gen.element flingItems) | not (null flingItems)] ++ [(1, Gen.element items)])
+      tera <- Gen.frequency [(3, Gen.element teraTypes), (1, pure "Stellar")]
+      pure (object
+        [ "species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it
+        , "evs" .= object [K.fromText k .= v | (k, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] evs]
+        ])
+
+-- | slice 10c: teams of one to three Pokemon, mostly level 100, with a berry on most sets (the 9h berries and the other berries of the phase, 'berryItems10c'), the moves that
+-- meet them (Bug Bite, Pluck, Fling, Recycle, Incinerate, Belch, Stuff Cheeks, Teatime, Sunny Day, strong hits, status moves and confusing moves) and the abilities that act on an
+-- eaten berry or on eating (Gluttony, Ripen, Cheek Pouch, Cud Chew, Harvest, Unnerve, Anger Shell, Berserk, Neutralizing Gas, and the doubles-only Battery, Friend Guard and
+-- Healer). A pinch, a weakness, a status and a spent move, which most of the berries need, are rare in uniform random play.
+genEatTeams :: Dex -> Gen (Team, Team)
+genEatTeams dx = (,) <$> genTeam <*> genTeam
+  where
+    moves = supportedMoves dx
+    items = supportedItems dx
+    abilities = supportedAbilities dx
+    kit = [ m | m <- [ "bugbite", "pluck", "fling", "recycle", "incinerate", "belch", "stuffcheeks", "teatime", "sunnyday", "toxic", "willowisp", "thunderwave", "substitute"
+                     , "earthquake", "closecombat", "darkpulse", "bugbuzz", "moonblast", "bulletseed", "doublehit", "psybeam", "hurricane", "icebeam", "tackle", "bodyslam"
+                     , "recover", "knockoff", "trick", "irondefense", "uturn" ], m `elem` moves ]
+    abilityKit = [a | a <- ["gluttony", "ripen", "cheekpouch", "cudchew", "harvest", "unnerve", "angershell", "berserk", "neutralizinggas", "battery", "friendguard", "healer", "pressure"], a `elem` abilities]
+    allBerries = filter (/= "quickclaw") (berryItems dx) ++ berryItems10c dx
+    -- the abilities whose events are rare (a pinch at half the HP, a berry brought back, a berry eaten again) get a share of their own
+    eaters = [a | a <- ["gluttony", "harvest", "cudchew", "cheekpouch", "ripen"], a `elem` abilities]
+    pinchBerries = [i | i <- ["ganlonberry", "liechiberry", "petayaberry", "apicotberry", "starfberry", "lansatberry", "salacberry", "aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry"], i `elem` items]
+    natures = M.keys (dxNatureIx dx)
+    teraTypes = [t | t <- V.toList (dxTypeNames dx), t `notElem` ["Stellar", "???"]]
+    genTeam = do
+      n <- Gen.int (Range.linear 1 3)
+      sets <- Gen.list (Range.singleton n) genSet
+      either (\e -> error ("genEatTeams: parseTeam rejected a generated team: " ++ e)) pure (parseTeam dx (Array (V.fromList sets)))
+    genSet = do
+      sp <- Gen.element (supportedSpecies dx)
+      ms <- nub <$> Gen.list (Range.linear 1 4) (Gen.frequency [(5, Gen.element kit), (2, Gen.element moves)])
+      nat <- Gen.element natures
+      lvl <- Gen.frequency [(3, pure 100), (2, Gen.int (Range.linear 1 100))]
+      evs <- Gen.list (Range.singleton 6) (Gen.int (Range.linear 0 252))
+      -- a Gluttony holder with a pinch berry is a share of its own: its half-HP eat is a rare step
+      gluttonous <- Gen.frequency [(1, pure True), (6, pure False)]
+      ab <- if gluttonous && "gluttony" `elem` abilities then pure "gluttony"
+        else Gen.frequency ([(3, Gen.element abilityKit) | not (null abilityKit)] ++ [(3, Gen.element eaters) | not (null eaters)] ++ [(2, Gen.element abilities)])
+      it <- if gluttonous && not (null pinchBerries) then Gen.element pinchBerries
+        else Gen.frequency ([(9, Gen.element allBerries) | not (null allBerries)] ++ [(1, Gen.element items)])
       tera <- Gen.frequency [(3, Gen.element teraTypes), (1, pure "Stellar")]
       pure (object
         [ "species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it
@@ -689,6 +781,9 @@ slotAllowed dx m ms = msPP ms > 0 && maybe True (== msMove ms) encored && not (t
   && not (holds CHealBlock && mrHeal (mvRule mv)) && not (holds CThroatChop && mrSound (mvRule mv))
   -- slice 9g: battle.ts 1712-1714, a `cantusetwice` move (Gigaton Hammer, Blood Moon) is disabled while it is the move last used
   && not (mrCantUseTwice (mvRule mv) && monLastMove m == msMove ms)
+  -- slice 10c: a move's own `onDisableMove` (battle.ts 1711, data/moves.ts 1204 and 18267): Belch is disabled until the Pokemon has eaten a berry (`ateBerry`), Stuff Cheeks
+  -- while the item it holds is no berry (`getItem().isBerry`, held or ignored)
+  && not (mvId mv == "belch" && not (monAteBerry m)) && not (mvId mv == "stuffcheeks" && not (monItem m /= noItem && maybe False cnIsBerry (dxItems dx V.!? monItem m)))
   where
     holds c = any (\(Volatile i _) -> i == fromEnum c) (SV.toList (monVolatiles m))
     (encored, taunted, locks, vest) = disablers dx m
@@ -873,6 +968,15 @@ data Seen = Seen
   -- ^ a Pokemon with no berry before the step whose @ateBerry@ rose (Bug Bite's user, or a target that a flung berry was thrown at)
   , seenFlung :: !Int
   -- ^ a Pokemon that knows Fling and held an item before the step, with none after it and that item as its @lastItem@
+  -- slice 10c
+  , seenBerry10c :: !Int
+  -- ^ a Pokemon that held one of the berries of 'berryItems10c' before the step and ate it (none after, it as @lastItem@, @ateBerry@ set)
+  , seenGluttonyHalf :: !Int
+  -- ^ a Gluttony holder that ate a pinch berry above a quarter of its HP in the step
+  , seenHarvest :: !Int
+  -- ^ a Harvest holder with no item before the step that holds its @lastItem@ berry after it, with no @lastItem@
+  , seenCudChewAte :: !Int
+  -- ^ a Cud Chew holder whose remembered berry was eaten again in the step (the memory cleared, @ateBerry@ set)
   -- slice 9i
   , seenBalloon :: !Int
   -- ^ an Air Balloon that was held at the start of the step and is gone at its end, its holder in play before and after (a pop; no item move in play)
@@ -992,6 +1096,11 @@ instance Semigroup Seen where
       , seenRecycled = f seenRecycled
       , seenFedBerry = f seenFedBerry
       , seenFlung = f seenFlung
+      -- slice 10c
+      , seenBerry10c = f seenBerry10c
+      , seenGluttonyHalf = f seenGluttonyHalf
+      , seenHarvest = f seenHarvest
+      , seenCudChewAte = f seenCudChewAte
       -- slice 9i
       , seenBalloon = f seenBalloon
       , seenSash = f seenSash
@@ -1100,6 +1209,11 @@ instance Monoid Seen where
       , seenRecycled = 0
       , seenFedBerry = 0
       , seenFlung = 0
+      -- slice 10c
+      , seenBerry10c = 0
+      , seenGluttonyHalf = 0
+      , seenHarvest = 0
+      , seenCudChewAte = 0
       -- slice 9i
       , seenBalloon = 0
       , seenSash = 0
@@ -1377,6 +1491,12 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
       , seenRecycled = length [() | (m0, m1) <- allPairs, monItem m0 == noItem, monLastItem m0 /= noItem, monItem m1 == monLastItem m0, monLastItem m1 == noItem]
       , seenFedBerry = length [() | (m0, m1) <- allPairs, not (isBerry m0), not (monAteBerry m0), monAteBerry m1]
       , seenFlung = length [() | (m0, m1) <- allPairs, "fling" `elem` knownMoves m0, monItem m0 /= noItem, monItem m1 == noItem, monLastItem m1 == monItem m0]
+      -- slice 10c
+      , seenBerry10c = length [() | (m0, m1) <- allPairs, itemId' m0 `elem` berryItems10c dx, ateIt m0 m1]
+      , seenGluttonyHalf = length [() | (m0, m1) <- allPairs, abilityId dx (monAbility m0) == "gluttony", itemId' m0 `elem` ["ganlonberry", "liechiberry", "petayaberry", "apicotberry", "starfberry", "lansatberry", "salacberry"]
+                                      , ateIt m0 m1, monHp m1 * 4 > monMaxHp m1]
+      , seenHarvest = length [() | (m0, m1) <- allPairs, abilityId dx (monAbility m0) == "harvest", monItem m0 == noItem, monItem m1 /= noItem, monItem m1 == monLastItem m0, monLastItem m1 == noItem]
+      , seenCudChewAte = length [() | (m0, m1) <- allPairs, abilityId dx (monAbility m0) == "cudchew", esA (monAbilityState m0) >= 0, esA (monAbilityState m1) == -1, monAteBerry m1]
       }
     -- slice 7c: the step ended at a move request with an active Pokemon that has the volatile
     volatileAtRequest c = case request b' of
@@ -1387,14 +1507,21 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     -- slot loses more than 2 in a step (a Pokemon moves once; a second Pressure holder cannot exist in singles), none gains PP, and a slot
     -- that loses 2 has a Pressure holder on the other side. The Pokemon that used the move was in play at the start of the step (a switch-in
     -- or a drag during it has no queued move, and a switch request ends the step), and it used one move: only one of its slots lost PP.
+    -- (slice 10c: a Leppa Berry eaten in the step restores 10 PP (20 with Ripen) to one slot, capped at the maximum (items.ts 3370-3388): a gain of 1 to 20. Only a Pokemon that held
+    -- the berry at the start of the step, or whose foe in play did (Bug Bite and Pluck take it, Fling gives it), can gain: those gains are not drops)
+    holdsLeppa m = monItem m /= noItem && itemId dx (monItem m) == "leppaberry"
+    -- (a Cud Chew holder eats its remembered berry again two turns later, abilities.ts 742-766: the berry is in the ability state, not the item slot)
+    chewsLeppa m0 = abilityId dx (monAbility m0) == "cudchew" && esA (monAbilityState m0) >= 0 && itemId dx (esA (monAbilityState m0)) == "leppaberry"
+    leppaGain p m0 d = d < 0 && d >= -20 && (holdsLeppa m0 || chewsLeppa m0 || (sHasActive (sideOf (otherP p) b) && holdsLeppa (activeMon (otherP p) b)))
     ppDrops = [ (p, msPP ms - msPP ms')
               | p <- [P1, P2]
               , (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b')))
-              , (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)), not (crownSwap ms ms') ]
+              , (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)), not (crownSwap ms ms')
+              , not (leppaGain p m0 (msPP ms - msPP ms')) ]
     -- slice 10b. The slot the Rusted Sword or Shield's battle-start forme change replaces (conditions.ts 886-940: Iron Head's base slot becomes Behemoth Blade or Bash with the
     -- PP of its own move): a different move in the slot, not PP spent. Only that replacement is exempt.
     crownSwap ms ms' = msMove ms /= msMove ms' && mvId (dxMoves dx V.! msMove ms) == "ironhead" && mvId (dxMoves dx V.! msMove ms') `elem` ["behemothblade", "behemothbash"]
-    ppDropsOfMon = [ (p, [msPP ms - msPP ms' | (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)), msPP ms /= msPP ms', not (crownSwap ms ms')], monActive m0)
+    ppDropsOfMon = [ (p, [msPP ms - msPP ms' | (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)), msPP ms /= msPP ms', not (crownSwap ms ms'), not (leppaGain p m0 (msPP ms - msPP ms'))], monActive m0)
                    | p <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b'))) ]
     -- (slice 9c: Skill Swap and Worry Seed move Pressure between the Pokemon during a step: DeductPP reads the foe's Pressure when the move is used (battle-actions.ts 543-546),
     -- after a faster Skill Swap (battle.ts 1325-1359) may have handed it over. So a holder at either end counts, and with a swap move known in play any holder anywhere at the start)
@@ -1920,7 +2047,10 @@ checkBattle dx b = do
       -- (slice 9c: Skill Swap makes its foe-side target externally stale (`volatileStaleness`), until it leaves the field)
       -- (slice 9h: the eat path promotes a pending internal staleness for a restorative berry (Sitrus Berry), so an internally stale Pokemon has eaten one;
       -- nothing makes a Pokemon externally stale before Skill Swap and Worry Seed (9c), or a Leppa Berry that is not on the whitelist)
-      if monStaleness m == StaleExternal || (monStaleness m /= StaleNone && not (monAteBerry m)) || (monVolatileStaleness m && not (monActive m && not (monFainted m))) || monPendingStaleness m == StaleExternal then bad "a stale Pokemon" else Right ()
+      -- (slice 10c: Leppa Berry's staleness is external (moves.ts 1929, 5762, 13459; rulesets.ts 2489): Bug Bite and Pluck make the berry's former holder externally stale, and
+      -- Fling the target of a flung one, when the berry is eaten. Only a battle with a Leppa Berry in a set has it)
+      let leppaSet = any (\sd -> any (\ix -> ix /= noItem && itemId dx ix == "leppaberry") (U.toList (sSetItems sd))) [bP1 b, bP2 b]
+      if (monStaleness m == StaleExternal && not leppaSet) || (monStaleness m /= StaleNone && not (monAteBerry m) && not (monStaleness m == StaleExternal && leppaSet)) || (monVolatileStaleness m && not (monActive m && not (monFainted m))) || monPendingStaleness m == StaleExternal then bad "a stale Pokemon" else Right ()
       if monActiveMoveActions m < 0 then bad "a negative activeMoveActions" else Right ()
       -- slice 9b: sleep. Its status state holds the counter (esA, `time`) and the start time (esB, `startTime`): a sleeper has 1 <= time <= startTime
       -- <= 4 (the start is random(2, 5) or Rest's fixed time, and a counter that reaches 0 wakes the Pokemon before it moves); a Pokemon with a
@@ -2020,6 +2150,8 @@ checkBattle dx b = do
             -- slice 9i: the Metronome volatile has no duration; esA is numConsecutive and esB the last move (a dex index, -1 for none, -2 Struggle).
             -- It is added by the item's onStart and removed at the next TryMove once the item is gone (a Knock Off leaves it until then).
             | i == fromEnum CMetronome = esDuration st == 0 && esA st >= 0 && esB st >= (-2) && esB st < V.length (dxMoves dx)
+            -- slice 10c: the micleberry volatile (items.ts 4095-4107): duration 2 when added, 1 after a residual; only a Pokemon in play has it, and its eating took the berry
+            | i == fromEnum CMicleBerry = inPlay' && esDuration st >= 1 && esDuration st <= 2
             | otherwise = False
           inPlay' = monActive m && not (monFainted m) && monHp m > 0
           -- a live Pokemon flagged to switch out (a pivot's or an Eject Button's switch request) means the turn is not over
@@ -2035,6 +2167,8 @@ checkBattle dx b = do
                   && (let g = monGender (srcs SV.! orig) in (monGender m == GenderM && g == GenderF) || (monGender m == GenderF && g == GenderM))
           ability name = abilityId dx (monAbility m) == name
           knowsNamed name = any (\ms -> mvId (dxMoves dx V.! msMove ms) == name) (SV.toList (monMoves m)) -- slice 9f
+          hasVolatile' c' = any (\(Volatile i _) -> i == fromEnum c') (SV.toList (monVolatiles m)) -- slice 10c
+          isBerryItem' ix = maybe False cnIsBerry (dxItems dx V.!? ix) -- slice 10c
           boosterOk st = esB st == 0 || (esB st == 1 && (not (spParadox sp) || itemId dx (monItem m) /= "boosterenergy"))
           ids = [i | Volatile i _ <- SV.toList (monVolatiles m)]
           -- slice 9d: duration 1 after a residual; 2 while the turn is not over
@@ -2053,7 +2187,7 @@ checkBattle dx b = do
       -- off it, has it set at a decision point
       if monItem m /= noItem && itemId dx (monItem m) == "ejectpack" && esA (monItemState m) /= -1 then bad "an Eject Pack with eject set at a decision point" else Right ()
       -- slice 8d: Berserk's checkedBerserk (the ability state's esA) is a flag: -1 before its first Damage or AfterMoveSecondary event, then 0 or 1
-      if abilityId dx (monAbility m) == "berserk" && esA (monAbilityState m) `notElem` [-1, 0, 1]
+      if abilityId dx (monAbility m) `elem` ["berserk", "angershell"] && esA (monAbilityState m) `notElem` [-1, 0, 1]
         then bad ("Berserk's checkedBerserk is " ++ show (esA (monAbilityState m))) else Right ()
       -- slice 9h. A berry whose trigger holds is eaten by the Update that follows every change, so an active Pokemon with HP that holds one at a decision point
       -- is not at its trigger: Sitrus Berry at half HP or less (but for a Berserk holder, whose onTryEatItem refuses it after a single-hit move until the
@@ -2061,19 +2195,36 @@ checkBattle dx b = do
       -- Berry with a status, Chesto Berry asleep. (A Custap Berry and a resist berry have no Update trigger.)
       -- Only at a move request: a switch request that ends an action (a faint, a pivot) leaves the Update that would eat for the action after the switch-in
       -- (battle.ts 2913-2975: `return true` after makeRequest('switch') comes before it), as the engine's afterAction does.
-      let held n = monItem m /= noItem && itemId dx (monItem m) == n
-          inPlayReq = moveRequest && monActive m && monHp m > 0 && not (monFainted m)
-          -- Berserk's onTryEatItem returns `checkedBerserk`, false only after a single-hit move's damage until its AfterMoveSecondary (abilities.ts 415-428): the
-          -- engine's ability state 0; -1 is "not set yet" (undefined, which blocks nothing) and 1 is true
-          berserker = abilityId dx (monAbility m) == "berserk" && esA (monAbilityState m) == 0
+      -- (slice 10c: the trigger table is 'updateTrigger'. Berserk's onTryEatItem returns `checkedBerserk`, false only after a single-hit move's damage until its
+      -- AfterMoveSecondary (abilities.ts 415-428): the engine's ability state 0; -1 is "not set yet" (undefined, which blocks nothing) and 1 is true)
+      let inPlayReq = moveRequest && monActive m && monHp m > 0 && not (monFainted m)
       -- A Heal Block holder keeps a Sitrus Berry at half HP too: the berry's onTryEatItem runs `TryHeal` (items.ts 5768-5780), which Heal Block's onTryHeal fails
       -- (moves.ts 8279), so the eat is refused each Update.
       let healBlocked = any (\(Volatile i _) -> i == fromEnum CHealBlock) (SV.toList (monVolatiles m))
-      if inPlayReq && ((held "sitrusberry" && monHp m * 2 <= monMaxHp m && not berserker && not healBlocked)
-                      || ((held "lansatberry" || held "salacberry") && monHp m * 4 <= monMaxHp m)
-                      || (held "lumberry" && monStatus m /= StatusNone)
-                      || (held "chestoberry" && monStatus m == StatusSlp))
+      -- slice 10c. The other Update berries (data/items.ts), and a Pokemon that Unnerve or Anger Shell keeps from eating. Unnerve (abilities.ts 5260-5277): `onFoeTryEatItem`
+      -- returns `!this.effectState.unnerved`, and `eatItem` asks TryEatItem unless forced, so a foe in play with Unnerve (its `hasAbility`) refuses every eat of the Update.
+      -- Anger Shell (abilities.ts 143-170) refuses the healing berries as Berserk does. The healing berries (Sitrus, Oran, Aguav, Figy, Iapapa, Mago, Wiki) all ask TryHeal
+      -- (Heal Block). Gluttony's half needs the ability (not ignored) and its flag. A confused Pokemon: the confusion volatile.
+      let holderActor = Actor p <$> SV.findIndex (== m) (sMons (sideOf p b))
+          holderHas name = maybe False (\a -> hasAbility dx b a name) holderActor
+          foeUnnerves = sHasActive (sideOf (other p) b) && hasAbility dx b (activeActor (other p) b) "unnerve"
+          gluttonous = holderHas "gluttony" && esA (monAbilityState m) == 1
+          confusedNow = hasVolatile' CConfusion
+          healing = itemId dx (monItem m) `elem` ["sitrusberry", "oranberry", "aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry"]
+          refusedHeal = healing && (healBlocked || ((holderHas "berserk" || holderHas "angershell") && esA (monAbilityState m) == 0))
+          updateBerries = ["sitrusberry", "lumberry", "chestoberry", "lansatberry", "salacberry", "oranberry", "ganlonberry", "liechiberry", "petayaberry", "apicotberry", "starfberry"
+                          , "aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry", "cheriberry", "aspearberry", "rawstberry", "pechaberry", "persimberry", "leppaberry"]
+          holdsTriggered = monItem m /= noItem && itemId dx (monItem m) `elem` updateBerries && updateTrigger (itemId dx (monItem m)) m gluttonous confusedNow
+      if inPlayReq && holdsTriggered && not foeUnnerves && not refusedHeal
         then bad ("holds " ++ show (itemId dx (monItem m)) ++ " at a decision point at " ++ show (monHp m) ++ "/" ++ show (monMaxHp m) ++ " HP with status " ++ show (monStatus m)) else Right ()
+      -- slice 10c: the ability states of the phase. Gluttony's flag, Ripen's berryWeaken and Unnerve's unnerved are -1 (never written), 0 or 1; Cud Chew's berry is a berry
+      -- item (an index, -1 for none) with a counter of 1 or 2 ('esB' -1 for none): the counter is 2 when the berry is eaten before the residual and 1 during it, and counts down
+      -- to 0 where it eats
+      if (ability "gluttony" || ability "ripen" || ability "unnerve") && esA (monAbilityState m) `notElem` [-1, 0, 1]
+        then bad ("the flag of " ++ show (abilityId dx (monAbility m)) ++ " is " ++ show (esA (monAbilityState m))) else Right ()
+      if ability "cudchew" && not ((esA (monAbilityState m) == -1 && esB (monAbilityState m) == -1)
+                                   || (esA (monAbilityState m) >= 0 && esB (monAbilityState m) `elem` [1, 2] && itemId dx (esA (monAbilityState m)) /= "" && isBerryItem' (esA (monAbilityState m))))
+        then bad ("Cud Chew's memory is (" ++ show (esA (monAbilityState m)) ++ ", " ++ show (esB (monAbilityState m)) ++ ")") else Right ()
       if monStatus m == StatusTox && (stage < 0 || stage > 15) then bad ("badly poisoned with stage " ++ show stage) else Right ()
       if monStatus m /= StatusTox && stage /= -1 && not sleepState && not (monFainted m && stage >= 0 && stage <= 15)
         then bad ("stage " ++ show stage ++ " with status " ++ show (monStatus m) ++ " on a live Pokemon") else Right ()

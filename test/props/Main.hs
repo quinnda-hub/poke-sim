@@ -56,6 +56,8 @@ import Engine.Dispatch (eachEvent, revertForme, setSpeciesMon, setSpreadOf, upda
 import Engine.Team (spreadStats)
 import Engine.Dex (speciesData)
 import qualified Data.Set as Set
+-- slice 10c
+import Engine.Dex (NatureData (..))
 
 main :: IO ()
 main = do
@@ -101,6 +103,8 @@ main = do
             , ("random playouts over the one-off teams", oneOffPlayouts dex), ("Belly Drum and Clangorous Soul", selfCostMoves dex)
             -- slice 9h
             , ("random playouts over the berry teams", berryPlayouts dex)
+            -- slice 10c
+            , ("random playouts over the eating teams", eatingPlayouts dex), ("Update berries", updateTriggers dex)
             -- slice 9i
             , ("random playouts over the item teams", itemPlayouts dex)
             -- slice 10a
@@ -247,6 +251,13 @@ main = do
             withTests (fromIntegral n) (fractionalPriority dex))
         , ("every item the dex accepts has its Fling data from the export, in a case Fling models",
             withTests 1 (flingData dex))
+        -- slice 10c
+        , ("random playouts over small teams heavy in berries, Gluttony, Ripen, Cheek Pouch, Cud Chew, Harvest, Unnerve, Anger Shell, Pluck, Incinerate, Belch, Stuff Cheeks and Teatime keep the invariants, and reach what eating does",
+            stat (eatingPlayouts dex))
+        , ("Update: an onUpdate berry is eaten exactly when its trigger holds (a pinch at a quarter of the HP, or half with Gluttony's flag, a status, confusion, a spent move, half HP), unless a foe's Unnerve, Heal Block or Berserk's and Anger Shell's check refuses it",
+            stat (updateTriggers dex))
+        , ("eatItem on a berry of slice 10c: the item goes, its onEat's effect (heal, cure, stages, PP, confusion by nature) happens with Ripen's doubling and Cheek Pouch's heal, and the draws are those of Starf Berry and the confusion berries",
+            withTests (fromIntegral n) (eatEffects dex))
         -- slice 9j
         -- slice 10b
         , ("random playouts over teams heavy in the items of slice 10b (the plates with Arceus and Multitype, the orbs and crystals, the Rusted Sword and Shield, Iron Ball, Ring Target, Utility Umbrella, Shed Shell, Ability Shield and the rest) keep the invariants: a species-bound item stays with its species, a Rusted holder is Crowned, and an Arceus with Multitype has its plate's type",
@@ -699,7 +710,10 @@ selfCostMoves dex = property $ do
           -- (a hard lock (Outrage, Raging Fury, a charge) is offered `move 1` for the move it forces, so `move 1` is not the move that runs)
           residualItem = itemId dex (monItem m) `elem` ["leftovers", "blacksludge", "flameorb", "toxicorb", "stickybarb"]
           -- a berry the cost can trigger eats in the same step (items.ts 5768 sitrusberry onUpdate, hp <= maxhp / 2; 5510 salacberry and 3265 lansatberry, hp <= maxhp / 4)
-          triggerBerry = itemId dex (monItem m) `elem` ["sitrusberry", "salacberry", "lansatberry"]
+          -- (slice 10c: every Update berry, by its own trigger once the cost is paid: Belly Drum's is half the maximum HP, Clangorous Soul's 33%)
+          triggerBerry = case costChoices of
+            (_, mid) : _ -> berryTriggersAfter dex m (if mid == "bellydrum" then max 1 (monMaxHp m `quot` 2) else max 1 (monMaxHp m * 33 `quot` 100))
+            [] -> False
           -- a confused or infatuated holder may not move at all: confusion's onBeforeMove hurts it 1 time in 3 instead (conditions.ts 179-196), attract's stops it half the time
           -- (moves.ts 706); its HP is then not the move's cost
           mayBeStopped = any (\(Volatile i _) -> i `elem` map fromEnum [CConfusion, CAttract]) (SV.toList (monVolatiles m))
@@ -968,18 +982,19 @@ substituteCost dex = property $ do
           subChoices = [c | c@(Move j) <- legalChoices b p, moveId j == ["substitute"], usable j]
           switches = [c | c@(Switch _) <- legalChoices b foe]
           residualItem = itemId dex (monItem m) `elem` ["leftovers", "blacksludge", "flameorb", "toxicorb", "stickybarb"]
+          -- (slice 10c: an Update berry whose trigger holds once the quarter is paid eats in the same step and heals or boosts)
+          triggersBerry = berryTriggersAfter dex m (monMaxHp m `quot` 4)
           -- the volatiles with a Residual that takes HP from the holder: the step compares the HP after the whole turn, like the items above
           -- (moves.ts 10209 leechseed, 3269 curse, 15636 saltcure; conditions.ts 233-234 partiallytrapped)
           residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped]) (SV.toList (monVolatiles m))
           hasSub x = any (\(Volatile i _) -> i == fromEnum CSubstitute) (SV.toList (monVolatiles x))
           -- as for Belly Drum: a berry the cost can trigger eats in the same step (items.ts 5768, 5510, 3265); a slot condition on the holder's side acts in it (Wish, Healing Wish,
           -- Lunar Dance, Future Sight); a hard lock offers `move 1` for the move it forces, which is not the Substitute
-          triggerBerry = itemId dex (monItem m) `elem` ["sitrusberry", "salacberry", "lansatberry"]
           slotPending = not (SV.null (sSlotConds (sideOf p b)))
           -- a confused or infatuated holder may be stopped before the move (conditions.ts 179-196; moves.ts 706)
           mayBeStopped = any (\(Volatile i _) -> i `elem` map fromEnum [CConfusion, CAttract]) (SV.toList (monVolatiles m))
       case (subChoices, switches) of
-        (c : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, not triggerBerry, not slotPending, not (hardLocked m), not mayBeStopped -> do
+        (c : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, not triggersBerry, not slotPending, not (hardLocked m), not mayBeStopped -> do
           let cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
           b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
           let m' = monOf b' (activeActor p b')
@@ -2356,7 +2371,8 @@ eatPath dex = property $ do
       prepare x = (withAbility dex ab x)
         { monHp = max 1 (monMaxHp x * hpPct `quot` 100), monItem = itemIx, monItemState = noEffectState, monStatus = status, monStatusState = noEffectState
         , monAbilityState = noEffectState {esA = berserkFlag}, monBoosts = noBoosts }
-      b = modifyMon a (modTurn (\t -> t {mtPendingStaleness = pending, mtStaleness = stale}) . prepare) b0
+      -- (slice 10c: a foe's Unnerve refuses an eat that is not forced, so the foe has none)
+      b = modifyMon (activeActor (other who) b0) (withAbility dex "noability") (modifyMon a (modTurn (\t -> t {mtPendingStaleness = pending, mtStaleness = stale}) . prepare) b0)
       m = monOf b a
       ok0 = awaiting b0 && monActive m && not (monFainted m) && monHp m > 0
       refused = not force && berry == "sitrusberry" && ab == "berserk" && berserkFlag == 0 && hasAbility dex b a "berserk"
@@ -2409,7 +2425,7 @@ recycleAndBugBite dex = property $ do
   let user = activeActor who b0
       target = activeActor (other who) b0
       startItems = ["boosterenergy", "electricseed", "grassyseed", "mistyseed", "psychicseed"]
-      plainItems = [i | i <- supportedItems dex, i `notElem` startItems]
+      plainItems = [i | i <- supportedItems dex, i `notElem` startItems, i `notElem` berryItems10c dex] -- (slice 10c: the other berries draw (Starf Berry, the confusion berries): 'eatEffects')
       ixOf name = fromMaybe (-1) (M.lookup name (dxItemIx dex))
       moveNamed name = dxMoves dex V.! fromMaybe 0 (M.lookup name (dxMoveIx dex))
       pickItem = Gen.frequency [(1, pure ""), (4, Gen.element plainItems), (4, Gen.element (filter (/= "quickclaw") (berryItems dex)))]
@@ -2507,6 +2523,28 @@ items10bPlayouts dex = property $ do
       cover 3 "a Zamazenta or Zacian holding its Rusted item was Crowned" (s10Crowned seen > 0)
       cover 2 "a Flying-type Iron Ball holder was in play" (s10IronBall seen > 0)
       cover 1 "an Utility Umbrella holder was in play under a sun or rain" (s10Umbrella seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- ---------------------------------------------------------------------------
+-- slice 10c: berries and eating
+
+-- | 'playouts' over 'genEatTeams': the invariants of 'checkBattle' at every state and step (no berry's trigger holds at a decision point, Gluttony's, Ripen's, Unnerve's and Cud
+-- Chew's states stay in range, a Micle Berry volatile is in play with its holder) and 'checkStep'. The covers keep the generator reaching what eating does: a berry of the phase
+-- eaten, a Gluttony holder eating above a quarter, Harvest bringing a berry back and Cud Chew eating one again.
+eatingPlayouts :: Dex -> Property
+eatingPlayouts dex = property $ do
+  (t1, t2) <- forAll (genEatTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playChecked dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      cover 20 "a berry of slice 10c was eaten" (seenBerry10c seen > 0)
+      cover 1 "a Gluttony holder ate a pinch berry above a quarter of its HP" (seenGluttonyHalf seen > 0)
+      cover 0.5 "Harvest brought a berry back" (seenHarvest seen > 0)
+      cover 0.5 "Cud Chew ate a berry again" (seenCudChewAte seen > 0)
+      cover 3 "a berry was fed to a Pokemon (Bug Bite, Pluck or Fling)" (seenFedBerry seen > 0)
       case request b of
         Finished _ -> success
         Awaiting {} -> footnote "playout ended without a result" >> failure
@@ -2621,6 +2659,149 @@ dataItems10b dex itemsJson = withTests 1 $ property $ do
     let v = fromMaybe KM.empty (M.lookup name entries) :: KM.KeyMap Value
     mapM_ (\k -> assert (not (truthy (KM.lookup k v)))) ["onPlate", "forcedForme", "isGem", "isBerry", "zMove"]) dataItemList10b
   assert (length dataItemList10b == 68)
+-- | @onUpdate@ berries (data/items.ts) in @runEvent('Update', pokemon)@: eaten exactly when the trigger holds (Sitrus and Oran at half the HP; Lansat, Salac, Ganlon, Liechi,
+-- Petaya, Apicot, Starf, Aguav, Figy, Iapapa, Mago and Wiki at a quarter, or at half when the holder has Gluttony, not ignored, with its flag set; Lum with a status or confusion;
+-- Chesto asleep; Cheri paralysed; Aspear frozen; Rawst burned; Pecha poisoned; Persim confused; Leppa with a move slot at 0 PP), unless the eat is refused: a foe's Unnerve
+-- (abilities.ts 5260-5277: `onFoeTryEatItem` returns `!unnerved`, and `eatItem` asks TryEatItem), Heal Block (the healing berries ask TryHeal: Sitrus, Oran, Aguav, Figy, Iapapa,
+-- Mago, Wiki), Berserk's and Anger Shell's `checkedBerserk` (a healing berry, while it is false; abilities.ts 143-170, 415-428).
+updateTriggers :: Dex -> Property
+updateTriggers dex = property $ do
+  b0 <- someBattle dex
+  who <- forAll Gen.enumBounded
+  berry <- forAll (Gen.element [i | i <- updateBerryNames, i `elem` supportedItems dex])
+  hpPct <- forAll (Gen.frequency [(2, Gen.int (Range.linear 1 25)), (2, Gen.int (Range.linear 26 50)), (1, Gen.int (Range.linear 51 100))])
+  status <- forAll (Gen.element [StatusNone, StatusBrn, StatusPar, StatusPsn, StatusTox, StatusFrz, StatusSlp])
+  confused <- forAll Gen.bool
+  ab <- forAll (Gen.element ["gluttony", "gluttony", "noability", "ripen", "berserk", "angershell"])
+  flag <- forAll (Gen.element [-1, 0, 1, 1])
+  foeAb <- forAll (Gen.frequency [(1, pure "unnerve"), (3, pure "noability")])
+  zeroPP <- forAll Gen.bool
+  blocked <- forAll (Gen.frequency [(1, pure True), (4, pure False)])
+  let a = activeActor who b0
+      f = activeActor (other who) b0
+      itemIx = fromMaybe (-1) (M.lookup berry (dxItemIx dex))
+      volatiles = [Volatile (fromEnum CConfusion) noEffectState {esA = 3} | confused] ++ [Volatile (fromEnum CHealBlock) noEffectState {esDuration = 3} | blocked]
+      prepare x = (withAbility dex ab x)
+        { monHp = max 1 (monMaxHp x * hpPct `quot` 100), monItem = itemIx, monItemState = noEffectState, monStatus = status
+        , monStatusState = if status == StatusSlp then noEffectState {esA = 2, esB = 3} else noEffectState
+        , monAbilityState = noEffectState {esA = flag}, monVolatiles = SV.fromList volatiles
+        , monMoves = SV.imap (\i ms -> if i == 0 && zeroPP then ms {msPP = 0} else ms {msPP = max 1 (msPP ms)}) (monMoves x) }
+      -- (the foe's Unnerve has run its onStart: `unnerved` is its ability state's esA, 1)
+      b = modifyMon f (\x -> (withAbility dex foeAb x) {monAbilityState = noEffectState {esA = 1}}) (modifyMon a prepare b0)
+      m = monOf b a
+      ok0 = awaiting b0 && monActive m && not (monFainted m) && monHp m > 0 && monActive (monOf b f) && not (monFainted (monOf b f)) && monHp (monOf b f) > 0
+      gluttonous = ab == "gluttony" && flag == 1
+      healing = berry `elem` ["sitrusberry", "oranberry", "aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry"]
+      refused = foeAb == "unnerve" || (healing && (blocked || (ab `elem` ["berserk", "angershell"] && flag == 0)))
+      triggered = updateTrigger berry m gluttonous confused
+      ((_, b'), _) = runCounter (runStateT (runEvent dex EvUpdate a Nothing Nothing RNone) b)
+      eaten = monItem (monOf b' a) == noItem
+  if not ok0 then success else do
+    eaten === (triggered && not refused)
+    cover 12 "a berry was eaten" eaten
+    cover 5 "a berry held at its trigger was refused" (triggered && refused)
+    cover 1 "a pinch berry was eaten at half the HP by Gluttony" (eaten && ab == "gluttony" && monHp m * 4 > monMaxHp m && berry `notElem` ["sitrusberry", "oranberry"])
+    cover 20 "a berry was held below its trigger" (not triggered)
+  where
+    updateBerryNames =
+      [ "sitrusberry", "lumberry", "chestoberry", "lansatberry", "salacberry", "oranberry", "ganlonberry", "liechiberry", "petayaberry", "apicotberry", "starfberry", "aguavberry"
+      , "figyberry", "iapapaberry", "magoberry", "wikiberry", "cheriberry", "aspearberry", "rawstberry", "pechaberry", "persimberry", "leppaberry" ]
+
+-- | @pokemon.eatItem(true)@ (pokemon.ts 1790-1831) on an active Pokemon holding a berry of 'berryItems10c', with a random HP, status, confusion, stage, first move slot and
+-- Ability (none, Ripen, Cheek Pouch, Unburden), and no Unnerve in reach. The berry is eaten, whatever it does: the item and its state go, it is `lastItem`, `usedItemThisTurn` and
+-- `ateBerry` are set, a restorative berry promotes the pending staleness. What it does: Oran heals 10 and the confusion berries a third (Ripen doubles the amount before
+-- the cap, as its `onTryHeal` does) and confuse a holder whose nature lowers the stat that berry dislikes (aguav spd, figy atk, iapapa def, mago spe, wiki spa); Cheek Pouch heals
+-- a third more; Cheri, Aspear, Rawst and Pecha cure their status and Persim confusion; Ganlon, Liechi, Petaya, Apicot and Maranga raise Defense, Attack, Special Attack and
+-- Special Defense by one stage (two with Ripen), Starf one random stat by two (four); Leppa 10 PP (20) to the first empty slot. Draws: Starf Berry one (when a stat is below +6), a berry that confuses one,
+-- every other none.
+eatEffects :: Dex -> Property
+eatEffects dex = property $ do
+  b0 <- someBattle dex
+  who <- forAll Gen.enumBounded
+  -- (the confusion berries, Leppa and the stage berries are weighted: a nature that dislikes the berry, a spent slot and Ripen are what they need)
+  berry <- forAll (Gen.frequency [ (3, Gen.element [i | i <- ["aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry"], i `elem` berryItems10c dex])
+                                 , (2, pure "leppaberry"), (2, Gen.element ["ganlonberry", "starfberry", "oranberry"]), (5, Gen.element (berryItems10c dex)) ])
+  ab <- forAll (Gen.element ["noability", "ripen", "ripen", "cheekpouch", "cheekpouch", "unburden"])
+  hpPct <- forAll (Gen.int (Range.linear 1 100))
+  status <- forAll (Gen.element [StatusNone, StatusBrn, StatusPar, StatusPsn, StatusTox, StatusFrz])
+  confused <- forAll (Gen.frequency [(1, pure True), (3, pure False)])
+  stage <- forAll (Gen.int (Range.linear (-6) 6))
+  pp0 <- forAll (Gen.element [0, 0, 1, 5])
+  natureLikes <- forAll Gen.bool
+  natureAny <- forAll (Gen.int (Range.linear 0 (V.length (dxNatures dex) - 1)))
+  let a@(Actor aSide aOrig) = activeActor who b0
+      dislikedStat = lookup berry [("aguavberry", 3), ("figyberry", 0), ("iapapaberry", 1), ("magoberry", 4), ("wikiberry", 2)]
+      -- a nature of the set that lowers the stat the berry dislikes, half of the time, else a random one
+      natureIx = case [i | natureLikes, Just st <- [dislikedStat], (i, nd) <- zip [0 ..] (V.toList (dxNatures dex)), natMinus nd == st] of
+        i : _ -> i
+        [] -> natureAny
+      f = activeActor (other who) b0
+      itemIx = fromMaybe (-1) (M.lookup berry (dxItemIx dex))
+      ripen = ab == "ripen"
+      mult = if ripen then 2 else 1 :: Int
+      prepare x = (withAbility dex ab x)
+        { monHp = max 1 (monMaxHp x * hpPct `quot` 100), monItem = itemIx, monItemState = noEffectState, monStatus = status, monStatusState = noEffectState
+        , monAbilityState = noEffectState, monBoosts = noBoosts {bsAtk = stage, bsDef = stage, bsSpa = stage, bsSpd = stage, bsSpe = stage}
+        , monVolatiles = SV.fromList [Volatile (fromEnum CConfusion) noEffectState {esA = 3} | confused]
+        , monMoves = SV.imap (\i ms -> if i == 0 then ms {msPP = min pp0 (msMaxPP ms)} else ms {msPP = msMaxPP ms}) (monMoves x) }
+      b1 = modifyMon f (withAbility dex "noability") (modifyMon a (modTurn (\t -> t {mtPendingStaleness = StaleInternal, mtStaleness = StaleNone}) . prepare) b0)
+      b = modifySide aSide (\sd -> sd {sSetSpreads = SV.imap (\i sp -> if i == aOrig then sp {spNature = natureIx} else sp) (sSetSpreads sd)}) b1
+      m = monOf b a
+      ok0 = awaiting b0 && monActive m && not (monFainted m) && monHp m > 0 && monActive (monOf b f) && not (monFainted (monOf b f))
+      minus = natMinus (dxNatures dex V.! spNature (setSpreadOf b a))
+      disliked = lookup berry [("aguavberry", 3), ("figyberry", 0), ("iapapaberry", 1), ("magoberry", 4), ("wikiberry", 2)]
+      confuses = maybe False (== minus) disliked && not confused
+      eatHeal = case berry of
+        "oranberry" -> 10 * mult
+        _ | isJust' disliked -> max 1 (monMaxHp m `quot` 3) * mult
+        _ -> 0
+      capHp h = min (monMaxHp m) h
+      cheek = if ab == "cheekpouch" then max 1 (monMaxHp m `quot` 3) else 0
+      expectedHp = if monHp m >= monMaxHp m then monMaxHp m else
+        (let h1 = capHp (monHp m + eatHeal) in if h1 >= monMaxHp m then monMaxHp m else capHp (h1 + cheek))
+      expectedDraws = if berry == "starfberry" && stage < 6 then 1 else if confuses then 1 else 0 :: Int
+      ((ate, b'), draws) = runCounter (runStateT (eatItem dex a True (Just a) Nothing) b)
+      m' = monOf b' a
+      raise st = max (-6) (min 6 (stage + st))
+      boostedBy = lookup berry [("ganlonberry", bsDef), ("liechiberry", bsAtk), ("petayaberry", bsSpa), ("apicotberry", bsSpd), ("marangaberry", bsSpd)]
+      stages x = [bsAtk x, bsDef x, bsSpa x, bsSpd x, bsSpe x]
+      restorative = berry `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "wikiberry", "oranberry"]
+  if not ok0 then success else do
+    ate === True
+    draws === expectedDraws
+    monItem m' === noItem
+    monItemState m' === noEffectState
+    monLastItem m' === itemIx
+    assert (monUsedItemThisTurn m' && monAteBerry m')
+    monPendingStaleness m' === (if restorative then StaleNone else StaleInternal)
+    monStaleness m' === (if restorative then StaleInternal else StaleNone)
+    monHp m' === expectedHp
+    -- the confusion: a holder whose nature dislikes the berry is confused, one already confused stays; Persim cures it
+    let confusedAfter = hasConf m'
+    confusedAfter === (if berry == "persimberry" then False else confused || confuses)
+    -- the status
+    monStatus m' === (case (berry, status) of
+      ("cheriberry", StatusPar) -> StatusNone
+      ("aspearberry", StatusFrz) -> StatusNone
+      ("rawstberry", StatusBrn) -> StatusNone
+      ("pechaberry", s') | s' `elem` [StatusPsn, StatusTox] -> StatusNone
+      _ -> status)
+    -- the stages
+    case (boostedBy, berry) of
+      (Just sel, _) -> sel (monBoosts m') === raise mult
+      (_, "starfberry") -> sum (stages (monBoosts m')) - sum (stages (monBoosts m)) === (if stage < 6 then min (2 * mult) (6 - stage) else 0)
+      _ -> monBoosts m' === monBoosts m
+    -- Leppa: the first slot has `pp0`
+    if berry == "leppaberry"
+      then msPP (monMoves m' SV.! 0) === (if msPP (monMoves m SV.! 0) < msMaxPP (monMoves m SV.! 0) then min (msMaxPP (monMoves m SV.! 0)) (msPP (monMoves m SV.! 0) + 10 * mult) else msPP (monMoves m SV.! 0))
+      else fmap msPP (monMoves m') === fmap msPP (monMoves m)
+    cover 4 "a confusion berry confused its holder" (ate && confuses)
+    cover 4 "Ripen doubled a berry" (ripen && (eatHeal > 0 || isJust' boostedBy || berry == "starfberry"))
+    cover 3 "Cheek Pouch healed" (ab == "cheekpouch" && cheek > 0 && monHp m < monMaxHp m)
+    cover 2 "Leppa restored PP" (berry == "leppaberry" && pp0 < 5)
+  where
+    hasConf x = any (\(Volatile i _) -> i == fromEnum CConfusion) (SV.toList (monVolatiles x))
+    isJust' = maybe False (const True)
 
 -- | Fling's data of every item the dex accepts comes from the export ('Engine.Dex.cnFling'; slice 9j: no table is written by hand), and none is a case Fling does not
 -- model: a volatile (King's Rock, Razor Fang: not accepted) or an @effect@ other than Mental Herb's. An item with no data cannot be flung.
