@@ -40,6 +40,7 @@ import Engine.Chance (Sample)
 import Engine.Dex (Condition (..), Dex (..), MoveData (..), SpeciesData (..), abilityId, itemId, noType, speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
 import Engine.Rule (Effect (..), MoveRule (..))
 import Engine.Damage (hasAbility, hasItemNamed, ignoringAbility, monTypes)
+import Engine.Choice (hardLocked)
 import Engine.Event (CondId (..))
 import Engine.State
 
@@ -914,6 +915,24 @@ checkBattle dx b = do
       -- slice 8a: only a Dauntless Shield holder has spent the boost
       if monShieldBoost m && abilityId dx (monSetAbility m) /= "dauntlessshield" then bad "a Dauntless Shield boost on another ability" else Right ()
       if monFainted m && monHp m /= 0 then bad "fainted with hp > 0" else Right ()
+      -- slice 9 base: the per-turn state (docs/handlers.md, 9-base findings). `endTurn` (battle.ts 1690-1727) puts it in order for the Pokemon
+      -- in play just before the move request: a request after it finds no Pokemon newly switched, no move result of this turn, every attacker of
+      -- the Pokemon still in play and no longer `thisTurn`, and (past turn 1) the item, raised and lowered flags down. A Pokemon on the bench had its
+      -- `attackedBy` emptied by `clearVolatile` (a fainted one's holds what the faint's own hit pushed). A trapped Pokemon is a hard-locked one (no
+      -- other trapping exists yet: 9c adds it). Nothing makes a Pokemon stale (the eat path and Skill Swap are 9h and 9c), `pendingStaleness` is only
+      -- ever `internal` (`setItem` with no source), and sleep has no way in before 9b.
+      let moveRequest = case request b of Awaiting MoveRequest _ _ -> True; _ -> False
+          inPlay = monActive m && not (monFainted m)
+      if not (monActive m) && not (monFainted m) && not (SV.null (monAttackedBy m)) then bad "a benched Pokemon with attackedBy entries" else Right ()
+      if moveRequest && inPlay && any (\at -> atThisTurn at || not (monActive (monOf b (atSource at)))) (SV.toList (monAttackedBy m))
+        then bad "an attackedBy entry that is thisTurn or from a Pokemon that is not in play, at a move request" else Right ()
+      if moveRequest && inPlay && (monNewlySwitched m || monMoveThisTurnResult m /= MoveUndefined)
+        then bad "newlySwitched, or a move result this turn, at a move request" else Right ()
+      if moveRequest && inPlay && bTurn b >= 2 && (monUsedItemThisTurn m || monStatsRaisedThisTurn m || monStatsLoweredThisTurn m)
+        then bad "usedItemThisTurn, statsRaisedThisTurn or statsLoweredThisTurn at a move request past turn 1" else Right ()
+      if moveRequest && inPlay && monTrapped m && not (hardLocked m) then bad "trapped with no lock at a move request" else Right ()
+      if monStaleness m /= StaleNone || monVolatileStaleness m || monPendingStaleness m == StaleExternal then bad "a stale Pokemon" else Right ()
+      if monStatus m == StatusSlp || monActiveMoveActions m < 0 then bad "slp, or a negative activeMoveActions" else Right ()
       -- Only while the battle goes on. Once it has ended, `resolveFaints` returns at once (`if (this.ended) return;`,
       -- battle.ts 2563), but the action's phazing loop still drags a Pokemon in (2866-2873), with no check of `ended`. A Pokemon
       -- dragged onto Stealth Rock after the last foe fainted (a Rocky Helmet against Dragon Tail) stays at 0 HP, not fainted,

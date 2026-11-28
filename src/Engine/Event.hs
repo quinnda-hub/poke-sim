@@ -16,6 +16,8 @@ module Engine.Event
   , CondId (..)
   , condName
   , condByName
+  , pendingCondIds
+  , lockVolatiles
   , EffectKind (..)
   , ownPrefix
   , EffectKey (..)
@@ -210,6 +212,23 @@ data EventId
   | EvDeductPP
   -- ^ @runEvent('DeductPP', pressureTarget, pokemon, move)@ in @useMoveInner@ (battle-actions.ts 543-546), once per Pressure target of the
   -- move, with no relay value (@true@): Pressure returns 1 (not for an ally of the user). 'Engine.Turn.useMove' sums the numbers.
+  -- slice 9 base
+  | EvLockMove
+  -- ^ @priorityEvent('LockMove', pokemon)@ in @getLockedMove@ (pokemon.ts 965-968): a handler returns the id of the move the Pokemon is locked into
+  -- ('RText'; @lockedmove@, @twoturnmove@) or @'recharge'@ (@mustrecharge@). With no value it is @true@ ('RNone'), no lock. A priority event
+  -- ('eventFastExit'): the first handler that returns a value ends it. Read by the move request, the choice's queueing and @runMove@; no
+  -- listener in the base (9d adds them).
+  | EvTrapPokemon
+  -- ^ @runEvent('TrapPokemon', pokemon)@ in @endTurn@ (battle.ts 1742-1744), after @pokemon.trapped = false@: a handler that traps calls
+  -- @pokemon.tryTrap@ ('Engine.Dispatch.tryTrap'). No listener in the base (9c: partiallytrapped, Fairy Lock).
+  | EvTryHeal
+  -- ^ @runEvent('TryHeal', target, source, effect, damage)@ in @battle.heal@ (battle.ts 2288): the relay value is the amount ('RInt'); a handler
+  -- returns a new amount or a falsy value (Heal Block). 'Engine.Dispatch.battleHeal'.
+  | EvHeal
+  -- ^ @runEvent('Heal', target, source, effect, finalDamage)@ at the end of @battle.heal@ (battle.ts 2313), after the HP is restored. No listener.
+  | EvModifyCritRatio
+  -- ^ @runEvent('ModifyCritRatio', source, target, move, critRatio)@ in @getDamage@ (battle-actions.ts 1692-1693): the relay value is the move's
+  -- crit ratio ('RInt'). No listener in the base (Focus Energy 9c, Scope Lens 9i).
   deriving (Eq, Show, Enum, Bounded)
 
 -- | How @runEvent@ orders the handlers of an event (battle.ts 797-803).
@@ -230,13 +249,14 @@ eventSort e = case e of
   EvDamagingHit -> LeftToRight
   EvTryHit -> LeftToRight
   EvWeatherModifyDamage -> RedirectSort
+  EvLockMove -> RedirectSort -- slice 9 base: priorityEvent (pokemon.ts 966)
   _ -> SpeedSort
 
 -- | @priorityEvent@ is @runEvent(..., fastExit = true)@: the event ends at the first handler that returns a value (not
 -- @undefined@), and its handlers sort with @compareRedirectOrder@ (battle.ts 927-934, 797-803). Only
--- @WeatherModifyDamage@ is one here.
+-- @WeatherModifyDamage@ and (slice 9 base) @LockMove@ are the ones here.
 eventFastExit :: EventId -> Bool
-eventFastExit e = e == EvWeatherModifyDamage
+eventFastExit e = e == EvWeatherModifyDamage || e == EvLockMove
 
 -- | Whether the @onAlly@, @onFoe@, @onAny@ and @onSource@ handlers of the event take part
 -- (battle.ts @findEventHandlers@ 1055: not for @BeforeTurn@, @Update@, @Weather@, @WeatherChange@,
@@ -328,6 +348,12 @@ eventName e = case e of
   EvModifySecondaries -> "ModifySecondaries"
   -- slice 8e
   EvDeductPP -> "DeductPP"
+  -- slice 9 base
+  EvLockMove -> "LockMove"
+  EvTrapPokemon -> "TrapPokemon"
+  EvTryHeal -> "TryHeal"
+  EvHeal -> "Heal"
+  EvModifyCritRatio -> "ModifyCritRatio"
 
 -- | Which Pokemon a handler reacts to: the holder (@onX@), its allies (@onAllyX@), its foes (@onFoeX@), the
 -- source of the event (@onSourceX@) or anyone (@onAnyX@).
@@ -379,6 +405,16 @@ data CondId = CBrn | CPar | CPsn | CTox | CFrz | CFlinch | CProtosynthesis | CQu
   | CSubstitute
   -- slice 8b
   | CFlashFire
+  -- slice 9 (pre-added by the base so that no two phases edit these lines; each phase writes the bodies of its own, and 'pendingCondIds' lists
+  -- the ones that have none yet. A constructor no phase uses is removed in 9j.)
+  -- 9b
+  | CConfusion | CAttract
+  -- 9c
+  | CHealBlock | CLeechSeed | CSaltCure | CCurse | CDestinyBond | CThroatChop | CSmackDown | CMagnetRise | CFocusEnergy | CStockpile | CPartiallyTrapped
+  -- 9d
+  | CLockedMove | CMustRecharge | CTwoTurnMove | CMeteorBeam | CSolarBeam | CSolarBlade | CPhantomForce
+  -- 9f
+  | CCounter | CMirrorCoat
   deriving (Eq, Show, Enum, Bounded)
 
 -- | The key of the condition in @conditions.json@ (data/conditions.ts).
@@ -411,6 +447,52 @@ condName c = case c of
   CSubstitute -> "substitute"
   -- slice 8b
   CFlashFire -> "flashfire"
+  -- slice 9
+  CConfusion -> "confusion"
+  CAttract -> "attract"
+  CHealBlock -> "healblock"
+  CLeechSeed -> "leechseed"
+  CSaltCure -> "saltcure"
+  CCurse -> "curse"
+  CDestinyBond -> "destinybond"
+  CThroatChop -> "throatchop"
+  CSmackDown -> "smackdown"
+  CMagnetRise -> "magnetrise"
+  CFocusEnergy -> "focusenergy"
+  CStockpile -> "stockpile"
+  CPartiallyTrapped -> "partiallytrapped"
+  CLockedMove -> "lockedmove"
+  CMustRecharge -> "mustrecharge"
+  CTwoTurnMove -> "twoturnmove"
+  CMeteorBeam -> "meteorbeam"
+  CSolarBeam -> "solarbeam"
+  CSolarBlade -> "solarblade"
+  CPhantomForce -> "phantomforce"
+  CCounter -> "counter"
+  CMirrorCoat -> "mirrorcoat"
+
+-- | The volatiles with a @LockMove@ handler (conditions.ts: @lockedmove@, @twoturnmove@, @mustrecharge@): the only effects that lock a Pokemon into a
+-- move. A property checks the dex for a @LockMove@ handler anywhere else. 'Engine.Choice.hardLocked' and 'Engine.Dispatch.getLockedMove' read it, so
+-- the event is only run for a Pokemon that holds one; a new listener must be added here.
+lockVolatiles :: [CondId]
+lockVolatiles = [CLockedMove, CTwoTurnMove, CMustRecharge]
+
+-- | The slice 9 conditions that have no body yet. 'Engine.Dex' builds each from the export as it does any other (the entry exists, or the
+-- move's @condition@ block does), but the condition is unsupported until every handler the export lists for it has a body
+-- ('Engine.Dex.cnSupported'), and the property that every 'CondId' is supported leaves these out. A phase removes its ids from this list
+-- when it writes their bodies; a condition that Showdown gives no handlers (the charge moves' bare @meteorbeam@, @solarbeam@ and
+-- @solarblade@ volatiles: @dex.conditions.get@ gives @{exists: false}@) is supported at once and stays here only until its phase says so.
+pendingCondIds :: [CondId]
+pendingCondIds =
+  -- 9b
+  [ CConfusion, CAttract
+  -- 9c
+  , CHealBlock, CLeechSeed, CSaltCure, CCurse, CDestinyBond, CThroatChop, CSmackDown, CMagnetRise, CFocusEnergy, CStockpile, CPartiallyTrapped
+  -- 9d
+  , CLockedMove, CMustRecharge, CTwoTurnMove, CMeteorBeam, CSolarBeam, CSolarBlade, CPhantomForce
+  -- 9f
+  , CCounter, CMirrorCoat
+  ]
 
 -- | The condition with a key of @conditions.json@ (or a move's own volatile).
 condByName :: T.Text -> Maybe CondId
@@ -437,6 +519,9 @@ data EffectKind
   | -- | The effect of recoil damage (@effect: 'recoil'@ of @applyRecoilDamage@, battle-actions.ts 1451): Showdown's @Condition@ with
     -- @effectType: 'Recoil'@ (dex-conditions.ts 700). It is no Move, and no state holds it; the key's id is unused.
     EffRecoil
+  | -- | The effect of a drain heal (@effect: 'drain'@, battle.ts 2283): Showdown's @Condition@ with @effectType: 'Drain'@ (dex-conditions.ts 703).
+    -- No state holds it; the key's id is unused. Slice 9 base.
+    EffDrain
   deriving (Eq, Show)
 
 -- | The prefix of the callbacks an effect of this kind keeps for itself, as @singleEvent@ reads them: a side

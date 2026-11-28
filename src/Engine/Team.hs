@@ -162,6 +162,8 @@ buildSide fmt dx (Team team) = do
     , sTeraUsed = False
     -- slice 8b
     , sTotalFainted = 0
+    -- slice 9 base
+    , sSetItems = U.fromList (map ssItem team)
     }
 
 {-# INLINABLE buildMon #-}
@@ -222,4 +224,8 @@ buildMon fmt dx s = do
     , monActiveTurns = 0
     -- slice 8a
     , monShieldBoost = False
+    -- slice 9 base: pokemon.ts 479-496 (the constructor), then `this.clearVolatile()` (525) sets `newlySwitched`, `moveThisTurnResult` and
+    -- `moveLastTurnResult` (1565-1573); `trapped` and `usedItemThisTurn` start false, `staleness` fields undefined
+    , monTrapped = False
+    , monTurn = freshTurn
     }

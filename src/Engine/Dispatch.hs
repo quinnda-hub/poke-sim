@@ -57,6 +57,9 @@ module Engine.Dispatch
   , boostMon
   , modifyBoost -- slice 8b
   , moveCause
+  , drainCause
+  , getLockedMove
+  , tryTrap
   , clampStage
   , trySetStatus
   -- slice 8d
@@ -105,6 +108,8 @@ statusCond s = case s of
   StatusPsn -> Just CPsn
   StatusTox -> Just CTox
   StatusFrz -> Just CFrz
+  -- slice 9 base: no sleep condition yet (9b adds it with CSlp)
+  StatusSlp -> Nothing
   StatusNone -> Nothing
   StatusFainted -> Nothing
 
@@ -303,12 +308,16 @@ bestStatIx m = fst (foldl pick (0, 0) (zip [0 ..] values))
 effectiveTerrain :: Battle -> Maybe Int
 effectiveTerrain b = if fTerrain (bField b) == noCond then Nothing else Just (fTerrain (bField b))
 
+-- LATENT(9h): the eat path (@eatItem@, pokemon.ts 1790-1831) does not exist yet. It belongs next to 'useItem', and after @runEvent('EatItem')@ it
+-- promotes a pending staleness for a restorative berry (1810-1820): `internal` sets @staleness@ to internal unless it is already external,
+-- `external` sets it external, and either way @pendingStaleness@ is cleared. It also sets @usedItemThisTurn@, @lastItem@ and @ateBerry@.
 -- | @pokemon.useItem(source, sourceEffect)@ (pokemon.ts 1833-1871) as far as the supported items reach. A fainted or
 -- inactive Pokemon, or one with no item, cannot; nor one an item tells to eat a different item than it holds.
 -- @runEvent('UseItem')@ (Eject Pack's @onUseItem@) can refuse it. Then the item's @boosts@ go through @battle.boost@ (source the
 -- Pokemon, effect the item), @singleEvent('Use')@ runs (Eject Pack), the item and its state are cleared, and
 -- @runEvent('AfterUseItem')@ runs (Unburden). Returns whether the item was used.
--- LATENT: gems (an item that works at 0 HP), @lastItem@ (Recycle), @usedItemThisTurn@ and @usedItemThisBattle@ are not
+-- It sets @usedItemThisTurn@ (pokemon.ts 1866; slice 9 base: 'monUsedItemThisTurn') when the item goes.
+-- LATENT: gems (an item that works at 0 HP), @lastItem@ (Recycle: 9h) and @usedItemThisBattle@ are not
 -- in the state: nothing supported reads them and the snapshot does not record them. @red card@'s log differs, and no
 -- berry is supported.
 useItem :: MonadChance m => Dex -> Actor -> Maybe EffectKey -> Eng m Bool
@@ -335,7 +344,8 @@ useItem dx a sourceEffect = do
             -- singleEvent('Use', item, itemState, this, source, sourceEffect) (Eject Pack's onUse sets the switch flag), then the item and its
             -- state go. Its result is not read
             void (singleEventFx dx EvUse itemKey (OwnMon a) Nothing Nothing sourceEffect RNone)
-            modify' (modifyMon a (\x -> x {monItem = noItem, monItemState = noEffectState}))
+            -- pokemon.ts 1864-1866: `this.item = ''; clearEffectState(this.itemState); this.usedItemThisTurn = true`, before AfterUseItem
+            modify' (modifyMon a (modTurn (\t -> t {mtUsedItemThisTurn = True}) . \x -> x {monItem = noItem, monItemState = noEffectState}))
             void (runEvent dx EvAfterUseItem a Nothing Nothing (RText (itemId dx (monItem m))))
             pure True
 
@@ -366,7 +376,7 @@ data TakeResult = TookNone | TookRefused | Took !Int
 -- state is cleared (@clearEffectState@: no keys, @effectOrder@ 0), the item's @End@ runs with that cleared state, and
 -- @AfterTakeItem@ runs. A missing @source@ is the Pokemon itself (Knock Off's takeItem()).
 -- @gen === 4@'s @itemKnockedOff@ check is not reached in gen 9; @lastItem@ is not set by takeItem (only @useItem@ and
--- @eatItem@ set it). @pendingStaleness@ is team-ranking bookkeeping, not battle state.
+-- @eatItem@ set it). It clears @pendingStaleness@ (1882: the Endless Battle Clause's bookkeeping, 'monPendingStaleness').
 -- LATENT: @AfterTakeItem@ has no handler in any supported effect, so it is not run (a run with no handlers draws nothing).
 takeItem :: MonadChance m => Dex -> Actor -> Maybe Actor -> Eng m TakeResult
 takeItem dx a msource = do
@@ -379,7 +389,8 @@ takeItem dx a msource = do
       if not ok
         then pure TookRefused
         else do
-          modify' (modifyMon a (\x -> x {monItem = noItem, monItemState = noEffectState}))
+          -- pokemon.ts 1880-1882: `this.item = ''; clearEffectState; this.pendingStaleness = undefined` (slice 9 base)
+          modify' (modifyMon a (modTurn (\t -> t {mtPendingStaleness = StaleNone}) . \x -> x {monItem = noItem, monItemState = noEffectState}))
           void (singleEvent dx EvEnd (EffectKey EffItem ix) (OwnMon a) Nothing Nothing RNone)
           pure (Took ix)
 
@@ -390,12 +401,44 @@ restoreItem a r = case r of
   Took ix -> modify' (modifyMon a (\x -> x {monItem = ix}))
   _ -> pure ()
 
+-- | @pokemon.getLockedMove()@ (pokemon.ts 965-968): @priorityEvent('LockMove', this)@, with @true@ (no handler) read as no lock. A handler returns
+-- the id of the move the Pokemon is locked into (@lockedmove@, @twoturnmove@) or @recharge@ (@mustrecharge@). Run where Showdown asks: when the
+-- request is made ('Engine.Turn.endTurn': @getMoveRequestData@), when a move choice is queued (side.ts 683, @chooseMove@) and when @runMove@
+-- deducts PP (battle-actions.ts 338). @SemiLockMove@ (@getSemiLockedMove@) has no Gen 9 listener, so it is not run.
+-- 'EvLockMove' is a priority event: the first handler that returns a value ends it ('Engine.Event.eventFastExit'), and its handlers sort with
+-- @compareRedirectOrder@ ('Engine.Event.eventSort'). There is no listener in the base.
+getLockedMove :: MonadChance m => Dex -> Actor -> Eng m (Maybe T.Text)
+getLockedMove dx a = do
+  m <- gets (`monOf` a)
+  -- exact without the event: only the volatiles of 'lockVolatiles' have a LockMove handler (a property checks the dex), and the event draws
+  -- nothing, so a Pokemon that holds none gets `true` (no lock)
+  if not (SV.any (\(Volatile i _) -> i `elem` locks) (monVolatiles m))
+    then pure Nothing
+    else do
+      r <- runEvent dx EvLockMove a Nothing Nothing RNone
+      pure (case r of RText t -> Just t; _ -> Nothing)
+  where
+    locks = map fromEnum lockVolatiles
+
+-- | @pokemon.tryTrap(isHidden = false)@ (pokemon.ts 1629-1634), for the @TrapPokemon@ handlers of 9c. @runTrappingImmunity@ (2291-2297): a Ghost
+-- type cannot be trapped (gen >= 6), and it fails. The @hidden@ value belongs to @MaybeTrapPokemon@ abilities (not on the whitelist).
+-- Returns whether the Pokemon was trapped (true when it already was).
+tryTrap :: Monad m => Dex -> Actor -> Eng m Bool
+tryTrap dx a = do
+  m <- gets (`monOf` a)
+  if hasTypeNamed dx "Ghost" m
+    then pure False
+    else modify' (modifyMon a (\x -> x {monTrapped = True})) >> pure True
+
 -- | @pokemon.setItem(item)@ (pokemon.ts 1890-1913) with no source or effect: false for a Pokemon with no HP or not in play.
 -- The item and a fresh state (@initEffectState({ id, target })@: the next @effectOrder@ for a real item, since the target is
 -- active, 0 for the empty item) are put in place, the old item's @End@ runs if there was one, then the new item's @Start@
 -- (Booster Energy, the seeds).
--- LATENT: @pendingStaleness@ is ranking bookkeeping; the @Start@ event's source and effect are only read by handlers that use
--- them (none of the supported items does).
+-- It sets @pendingStaleness@ (pokemon.ts 1894-1900; slice 9 base): `RESTORATIVE_BERRIES.has('leppaberry')` is always true, so it is @'external'@
+-- when @effect.id@ is trick or switcheroo and a @source@ that is not an ally of the Pokemon was given, else @'internal'@. No caller passes a source
+-- (Trick and Switcheroo call `target.setItem(myItem)` bare, data/moves.ts 18681, 19902), so it is always @'internal'@ here: a caller that does
+-- must pass it on.
+-- LATENT: the @Start@ event's source and effect are only read by handlers that use them (none of the supported items does).
 setItem :: MonadChance m => Dex -> Actor -> Int -> Eng m Bool
 setItem dx a ix = do
   m <- gets (`monOf` a)
@@ -403,7 +446,7 @@ setItem dx a ix = do
     then pure False
     else do
       order <- if ix == noItem then pure 0 else stateOrderFor a
-      modify' (modifyMon a (\x -> x {monItem = ix, monItemState = noEffectState {esOrder = order}}))
+      modify' (modifyMon a (modTurn (\t -> t {mtPendingStaleness = StaleInternal}) . \x -> x {monItem = ix, monItemState = noEffectState {esOrder = order}}))
       when (monItem m /= noItem) (void (singleEvent dx EvEnd (EffectKey EffItem (monItem m)) (OwnMon a) Nothing Nothing RNone))
       when (ix /= noItem) (void (singleEvent dx EvStart (EffectKey EffItem ix) (OwnMon a) Nothing Nothing RNone))
       pure True
@@ -1373,10 +1416,10 @@ runNative dx n c relay = do
       _ -> keep
     -- waterabsorb.onTryHit (5365): `target !== source && move.type === 'Water'` -> `this.heal(target.baseMaxhp / 4)` (battle.heal:
     -- an amount of at most 1 is 1, then truncated; it heals nothing at full HP and the move is blocked either way), null.
-    -- LATENT: battle.heal's TryHeal event has no listener (Heal Block is not accepted).
+    -- (slice 9 base: through 'battleHeal': target the event's target (the holder), source the event's source, effect the running ability)
     NWaterAbsorbTryHit -> case (cMove c, cSource c) of
       (Just mv, Just src) | src /= holder, typeIsNamed dx (mvType mv) "Water" -> do
-        modify' (healMon holder (max 1 (monMaxHp m `quot` 4)))
+        void (battleHeal dx holder (Just src) Nothing (Just (cKey c)) (max 1 (monMaxHp m `quot` 4)))
         returning stop
       _ -> keep
     -- sapsipper.onTryHit (4024, priority 1): `target !== source && move.type === 'Grass'` -> `this.boost({atk: 1})` (battle.boost's defaults:
@@ -1418,8 +1461,9 @@ runNative dx n c relay = do
       _ -> returning stop
     -- poisonheal.onDamage (3332, priority 1): `effect.id === 'psn' || effect.id === 'tox'` -> `this.heal(target.baseMaxhp / 8)`, false
     NPoisonHealDamage -> case cEffect c of
+      -- (slice 9 base: `this.heal` through 'battleHeal': the target and source of the Damage event, the running ability as the effect)
       Just (EffectKey EffStatus i) | i == fromEnum CPsn || i == fromEnum CTox -> do
-        modify' (healMon holder (max 1 (monMaxHp m `quot` 8)))
+        void (battleHeal dx holder (cSource c) Nothing (Just (cKey c)) (max 1 (monMaxHp m `quot` 8)))
         returning stop
       _ -> keep
     -- sweetveil.onAllySetStatus (4788): `status.id === 'slp'` -> null; onAllyTryAddVolatile: `status.id === 'yawn'` -> null. The holder is
@@ -1482,7 +1526,7 @@ runNative dx n c relay = do
     NPartingShotHit -> keep
     NChillyReceptionCharge -> keep
     -- regenerator.onSwitchOut(pokemon): `pokemon.heal(pokemon.baseMaxhp / 3)`. Pokemon.heal (pokemon.ts 1662-1672), not battle.heal: no
-    -- TryHeal or Heal event. It needs HP, truncates the amount and does nothing at full HP ('healMon')
+    -- TryHeal or Heal event. It needs HP, truncates the amount and does nothing at full HP ('healMon'). It stays direct (slice 9 base).
     NRegeneratorSwitchOut -> modify' (healMon holder (monMaxHp m `quot` 3)) >> keep
     -- naturalcure.onSwitchOut(pokemon): `if (!pokemon.status) return; ... pokemon.clearStatus()` (pokemon.ts 1777: needs HP and a
     -- status; setStatus('') runs no End event, and the sleep's Nightmare is not supported)
@@ -1547,10 +1591,12 @@ runNative dx n c relay = do
         _ -> keep
     -- leftovers.onResidual: this.heal(pokemon.baseMaxhp / 16); battle.heal turns an amount in (0, 1] into 1 and
     -- truncates, so the amount is floor(maxhp / 16), at least 1
-    NLeftovers -> modify' (healMon holder (max 1 (monMaxHp m `quot` 16))) >> keep
+    -- (slice 9 base: `this.heal(amount)` from a Residual callback through 'battleHeal': the Pokemon is the event's target, there is no source, and
+    -- the running item is the effect)
+    NLeftovers -> void (battleHeal dx holder Nothing Nothing (Just (cKey c)) (max 1 (monMaxHp m `quot` 16))) >> keep
     -- blacksludge.onResidual: a Poison-type heals baseMaxhp / 16, anything else takes this.damage(baseMaxhp / 8)
     NBlackSludge
-      | hasTypeNamed dx "Poison" m -> modify' (healMon holder (max 1 (monMaxHp m `quot` 16))) >> keep
+      | hasTypeNamed dx "Poison" m -> void (battleHeal dx holder Nothing Nothing (Just (cKey c)) (max 1 (monMaxHp m `quot` 16))) >> keep
       | otherwise -> damageKeep (max 1 (monMaxHp m `quot` 8))
     -- lifeorb.onAfterMoveSecondarySelf(source, target, move): `source && source !== target && move &&
     -- move.category !== 'Status' && !source.forceSwitchFlag` -> this.damage(source.baseMaxhp / 10, source, source,
@@ -1782,7 +1828,9 @@ runNative dx n c relay = do
     -- grassyterrain.onResidual(pokemon): a grounded, not semi-invulnerable Pokemon heals baseMaxhp / 16 (this.heal: at
     -- least 1)
     NGrassyTerrainHeal -> do
-      when groundedHolder (modify' (healMon holder (max 1 (monMaxHp m `quot` 16))))
+      -- (slice 9 base: `this.heal(pokemon.baseMaxhp / 16, pokemon, pokemon)` (data/conditions.ts grassyterrain, moves.ts 7721): the Pokemon is both
+      -- target and source, the terrain the effect)
+      when groundedHolder (void (battleHeal dx holder (Just holder) Nothing (Just (cKey c)) (max 1 (monMaxHp m `quot` 16))))
       keep
     -- mistyterrain.onSetStatus(status, target, source, effect): a grounded target takes no status (return false)
     NMistyTerrainSetStatus -> if groundedHolder then returning stop else keep
@@ -2305,19 +2353,21 @@ runNative dx n c relay = do
       setState c (\st -> st {esA = if singleMove then 0 else 1})
       keep
     -- berserk.onAfterMoveSecondary(target, source, move) (data/abilities.ts 158-171): `checkedBerserk = true`; then for another Pokemon's move that
-    -- did damage and left the holder alive, `damage` is the move's total damage when it hit several times (`move.multihit`), else the damage of the
-    -- last hit it took (`getLastAttackedBy().damage`, pushed by the hit loop just before this event): both are the move's total here, which
-    -- the event's relay carries ('Engine.Turn.hitLoop'). A holder at or below half HP that was above it before the damage gets spa +1 (boost
+    -- did damage and left the holder alive, `damage` is the move's total damage when it hit several times (`move.multihit`, which the event's
+    -- relay carries: 'Engine.Turn.hitLoop'), else the damage of the last hit it took (`getLastAttackedBy().damage`, pushed by the hit loop just
+    -- before this event: 'monAttackedBy', slice 9 base). A holder at or below half HP that was above it before the damage gets spa +1 (boost
     -- from itself, effect Berserk).
     -- Sturdy and Endure-like survivals change the damage, and so the HP before it, through the same total (slice 8g's set crosses half HP
     -- against Sturdy and against multi-hit moves).
     NBerserkAfterMoveSecondary -> do
       setState c (\st -> st {esA = 1})
-      case (cSource c, relay) of
-        (Just src, RInt total)
+      case (cSource c, relay, cMove c) of
+        (Just src, RInt total, Just mv)
           | src /= holder, monHp m > 0, total > 0
-          , monHp m * 2 <= monMaxHp m, (monHp m + total) * 2 > monMaxHp m ->
-              void (boostMon dx (Just holder) Nothing (Just (cKey c)) holder [(BSpa, 1)])
+          , Just att <- lastAttackedBy m ->
+              let damage = if mrHits (mvRule mv) /= OneHit then total else atDamage att
+               in when (monHp m * 2 <= monMaxHp m && (monHp m + damage) * 2 > monMaxHp m)
+                    (void (boostMon dx (Just holder) Nothing (Just (cKey c)) holder [(BSpa, 1)]))
         _ -> pure ()
       keep
     -- moxie.onSourceAfterFaint(length, target, source, effect) (data/abilities.ts 2744-2750): `if (effect?.effectType === 'Move') this.boost({atk:
@@ -2637,15 +2687,37 @@ data HitResult
   -- ^ @false@ or @null@: the move fails ("-fail"), with none of the hit loop's @Update@ events.
   deriving (Eq, Show)
 
--- | @this.heal(amount)@ (battle.ts 2277-2312) for a Pokemon: the amount is truncated, @TryHeal@ has no listener (Heal Block
--- is unsupported); nothing is healed for 0, for a Pokemon with no HP, off the field or at full HP, and then the result is
--- falsy. Returns whether any HP was restored (the result is the amount healed, at least 1, otherwise).
-battleHeal :: Monad m => Actor -> Int -> Eng m Bool
-battleHeal a amount = do
-  m <- gets (`monOf` a)
-  if amount <= 0 || monHp m <= 0 || not (monActive m) || monHp m >= monMaxHp m
-    then pure False
-    else modify' (healMon a amount) >> pure True
+-- | @battle.heal(damage, target, source, effect)@ (battle.ts 2277-2319): the one path of every heal that Showdown makes through it, as 'damageMon'
+-- is for damage. @amount@ is the amount as @heal@ truncates it (`if (damage && damage <= 1) damage = 1; damage = this.trunc(damage)`), which the
+-- callers have worked out in integers. @source@ and @cause@ are the event's source Pokemon and Showdown's @effect@ (a move: 'moveCause' with the move in
+-- @mv@; an ability, item, terrain or condition: its key; a drain: 'EffDrain'), which the handlers read as 'cEffect'. A @null@ source or effect of
+-- Showdown falls back to the running event's and effect (battle.ts 2278-2282); the caller resolves it.
+--
+-- 1. @runEvent('TryHeal', target, source, effect, damage)@ (2288): a handler returns a new amount or a falsy value (Heal Block). It runs for 0 too;
+-- 2. a falsy result ends it (`if (!damage) return damage`);
+-- 3. no HP, not active, or at full HP: @false@;
+-- 4. @target.heal@ (pokemon.ts 1662-1674) restores up to the maximum, then @runEvent('Heal', target, source, effect, finalDamage)@ (2313).
+--
+-- Returns whether the call was truthy (Showdown returns the amount healed, at least 1, then): the callers read only that. A @TryHeal@ result of
+-- exactly 0 returns 0, which @runMoveEffects@ (battle-actions.ts 1272) counts as a success and the engine counts as false: no handler returns 0.
+-- Sites that call @pokemon.heal@ or @sethp@ directly stay direct: Regenerator (@pokemon.heal@), Pain Split (@sethp@), Healing Wish and Lunar Dance (9e: @target.heal(target.maxhp)@).
+battleHeal :: MonadChance m => Dex -> Actor -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Int -> Eng m Bool
+battleHeal dx target source mv cause amount = do
+  r <- runEventEff dx cause EvTryHeal target source mv (RInt amount)
+  case r of
+    _ | not (relayTruthy r) -> pure False
+    RInt n -> go n
+    _ -> go amount
+  where
+    go n = do
+      m <- gets (`monOf` target)
+      if monHp m <= 0 || not (monActive m) || monHp m >= monMaxHp m
+        then pure False
+        else do
+          -- pokemon.heal: `this.hp += d; if (this.hp > this.maxhp) d -= this.hp - this.maxhp`, so the event's amount is what was restored
+          modify' (healMon target n)
+          void (runEventEff dx cause EvHeal target source mv (RInt (min n (monMaxHp m - monHp m))))
+          pure True
 
 -- | @battle.singleEvent('Hit', moveData, {}, target, source, move)@ (battle-actions.ts 1338) for the move in use: the
 -- body of its own @onHit@. @target@ is the Pokemon hit (the user for a move on itself) and @user@ its source. Its result
@@ -2691,16 +2763,17 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
             | weatherIs dx b target ["raindance", "primordialsea", "sandstorm", "hail", "snowscape"] -> 1024
             | otherwise -> 2048
     case n of
-      NWeatherHeal -> healResult (battleHeal target (modify fmt (monMaxHp t) weatherFactor))
+      -- (slice 9 base: `this.heal(amount)` in a move's onHit: target the event's target, source the user, the move the effect)
+      NWeatherHeal -> healResult (battleHeal dx target (Just user) (Just mv) moveCause (modify fmt (monMaxHp t) weatherFactor))
       -- shoreup: `this.field.isWeather('sandstorm')` (the field's, not the Pokemon's) -> 0.667, else 0.5
       NShoreUpHeal ->
         let factor = if maybe False (`elem` fieldIds dx ["sandstorm"]) (effectiveWeather b) then 2732 else 2048
-         in healResult (battleHeal target (modify fmt (monMaxHp t) factor))
+         in healResult (battleHeal dx target (Just user) (Just mv) moveCause (modify fmt (monMaxHp t) factor))
       -- junglehealing, lunarblessing: `const success = !!this.heal(this.modify(pokemon.maxhp, 0.25));
       -- return pokemon.cureStatus() || success;` The heal comes first, then cureStatus (which needs HP and a status), and
       -- both always run: the result is false only when neither did anything
       NHealCureStatus -> do
-        healed <- battleHeal target (modify fmt (monMaxHp t) 1024)
+        healed <- battleHeal dx target (Just user) (Just mv) moveCause (modify fmt (monMaxHp t) 1024)
         cured <- gets (\bb -> let x = monOf bb target in monHp x > 0 && monStatus x /= StatusNone)
         when cured (modify' (cureStatus target))
         pure (if healed || cured then HitOk else HitFail)
@@ -2713,7 +2786,7 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
         | otherwise -> do
             let atk = boostedStat (stAtk (monStats t)) (bsAtk (monBoosts t))
             boosted <- boostMon dx (Just user) (Just mv) moveCause target [(BAtk, -1)]
-            healed <- battleHeal user atk
+            healed <- battleHeal dx user (Just target) (Just mv) moveCause atk
             pure (if healed || boosted then HitOk else HitFail)
       -- painsplit.onHit(target, pokemon): `averagehp = Math.floor((target.hp + pokemon.hp) / 2) || 1`, then
       -- target.sethp(...) and pokemon.sethp(averagehp): sethp sets the HP (at least 1, at most max HP), with no damage and no
@@ -2825,7 +2898,9 @@ moveTry dx user target mv = case moveSpec mv POwn EvTry >>= hsBody of
   -- always moves before it.
   Just (BNative NSuckerPunchTry) -> gets (\b -> case willMove b target of
     -- the move of the slot ('Engine.Queue.moveInSlot', which this module cannot import); Struggle is slot -1
-    Just ac | acArg ac < 0 -> not (mvStatus (dxStruggle dx))
+    -- (slice 9 base: slot -2 is the lock `recharge`, whose target has `mustrecharge`: the Sucker Punch fails, as `target.volatiles['mustrecharge']`
+    -- says; LATENT(9d))
+    Just ac | acArg ac == -1 -> not (mvStatus (dxStruggle dx))
             | Just ms <- monMoves (monOf b target) SV.!? acArg ac -> not (mvStatus (moveData dx (msMove ms)))
     _ -> False)
   -- poltergeist.onTry(source, target): `return !!target.item`
@@ -3094,8 +3169,7 @@ clampStage = max (-6) . min 6
 -- @effect@ argument, read by the handlers as 'cEffect': 'moveCause' for a move (the move is then @active@), otherwise the ability,
 -- item or condition that boosts. Showdown's @null@ effect, which falls back to @this.effect@ (the effect running the event), is
 -- resolved by the caller: Intimidate passes the ability. @isSecondary@ and @isSelf@ only choose log lines, and are not passed.
--- LATENT: @battle.boost@ also sets @target.statsRaisedThisTurn@ / @statsLoweredThisTurn@ on success (battle.ts 2101); they are not
--- in the state (Lash Out reads @statsLoweredThisTurn@; no supported reader of either).
+-- On success it sets @target.statsRaisedThisTurn@ / @statsLoweredThisTurn@ (battle.ts 2100-2103; slice 9 base: 'monStatsRaisedThisTurn').
 {-# INLINABLE boostMon #-}
 boostMon :: MonadChance m => Dex -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Actor -> [(BoostStat, Int)] -> Eng m Bool
 boostMon dx source active cause a@(Actor p _) changes = do
@@ -3122,6 +3196,13 @@ boostMon dx source active cause a@(Actor p _) changes = do
               else visit success rest
       success <- visit False boost
       void (runEventEff dx cause EvAfterBoost a source active (RBoosts boost))
+      -- slice 9 base. battle.ts 2100-2103: `if (success) { if (Object.values(boost).some(x => x > 0)) target.statsRaisedThisTurn = true; if
+      -- (Object.values(boost).some(x => x < 0)) target.statsLoweredThisTurn = true }`, after AfterBoost, from the capped table that TryBoost left
+      -- (not from the stages that actually moved)
+      when success $ modify' $ modifyMon a $ modTurn $ \x -> x
+        { mtStatsRaisedThisTurn = mtStatsRaisedThisTurn x || any ((> 0) . snd) boost
+        , mtStatsLoweredThisTurn = mtStatsLoweredThisTurn x || any ((< 0) . snd) boost
+        }
       pure success
 
 -- | Apply the edits a holder's @ModifyType@ or @ModifyMove@ handlers made to the move in use ('MoveEdit'), in order.
@@ -3137,6 +3218,10 @@ applyMoveEdits es mv0 = foldl' edit mv0 es
 -- | The effect of a boost caused by the move in use ('boostMon').
 moveCause :: Maybe EffectKey
 moveCause = Just (EffectKey EffMove 0)
+
+-- | The effect of a drain heal: @this.heal(amount, source, target, 'drain')@ makes it @dex.conditions.getByID('drain')@ (battle.ts 2283).
+drainCause :: Maybe EffectKey
+drainCause = Just (EffectKey EffDrain 0)
 
 -- | @singleEvent('End', pokemon.getAbility(), pokemon.abilityState, pokemon)@ and the same for the item: run when a
 -- Pokemon switches out (battle-actions.ts 142-143) and when it faints (battle.ts 2605-2606), before @clearVolatile@.
@@ -3239,7 +3324,8 @@ resolveFaints dx checkWinIfNoFaints checkWin' = do
             endAbilityAndItem dx a
             -- pokemon.clearVolatile(false) resets the stat stages, the volatiles and the cached speed (setSpecies)
             -- slice 8e: `setSpecies(baseSpecies)` (pokemon.ts 1581) also gives back the species' types (Libero and Protean's setType)
-            modify' (modifyMon a (resetTypes dx . regressForme dx . \mm -> mm
+            -- slice 9 base: and the per-turn state, 'clearVolatileTurnState' (move results, attackedBy, newlySwitched, volatileStaleness)
+            modify' (modifyMon a (clearVolatileTurnState . resetTypes dx . regressForme dx . \mm -> mm
               { monSpeed = stSpe (monStats mm)
               , monBoosts = noBoosts
               , monVolatiles = SV.empty
