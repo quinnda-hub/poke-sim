@@ -1758,7 +1758,7 @@ checkBattle dx b = do
       if sTotalFainted s == fallen then Right () else Left (show p ++ ": totalFainted " ++ show (sTotalFainted s) ++ " with " ++ show fallen ++ " fainted members")
       -- a Supreme Overlord holder's count is the faints at its switch-in: at most 5, and at most the faints so far
       mapM_ (\m -> if abilityId dx (monAbility m) == "supremeoverlord" && esA (monAbilityState m) > min 5 (sTotalFainted s)
-                     then Left (show p ++ ": Supreme Overlord with fallen " ++ show (esA (monAbilityState m)) ++ " and totalFainted " ++ show (sTotalFainted s)) else Right ())
+                     then Left (show p ++ ": Supreme Overlord with fallen " ++ show (esA (monAbilityState m)) ++ " and totalFainted " ++ show (sTotalFainted s) ++ show (abilityId dx (monBaseAbility m), abilityId dx (monSetAbility m), monSpecies m, monActive m, monFainted m, bTurn b, [(abilityId dx (monAbility x), esA (monAbilityState x), monFainted x) | q <- [P1, P2], x <- SV.toList (sMons (sideOf q b))], [mvId (dxMoves dx V.! msMove ms) | q <- [P1, P2], x <- SV.toList (sMons (sideOf q b)), ms <- SV.toList (monMoves x)])) else Right ())
         (SV.toList (sMons s))
       -- a Tera choice is legal only together with the move of the same slot
       let cs = legalChoices b p

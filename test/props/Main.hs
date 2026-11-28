@@ -1432,7 +1432,8 @@ itemMoves dex = property $ do
       -- item with the holder as the event's target; Trick and Switcheroo check each item with the *other* Pokemon as the event's target (moves.ts trick `onHit`: `TakeItem, myItem,
       -- target.itemState, source, target` and `yourItem, source.itemState, target, source`), so an Ogerpon cannot receive a mask by Trick either
       refusesTake bb owner evTarget evSource = (isPlate bb owner && (baseSp bb evTarget == "Arceus" || baseSp bb evSource == "Arceus")) || (isMask bb owner && baseSp bb evTarget == "Ogerpon")
-      guarded bb holder taker = refusesTake bb holder holder taker
+      -- Knock Off calls `target.takeItem()` with no source, which then is the holder itself (pokemon.ts 1873-1874)
+      koGuard = refusesTake b target target target
       -- (each item is checked twice: first `target.takeItem(source)` and `source.takeItem()`, the holder as the event's target, then the swapped pair of `singleEvent`s)
       trickGuard bb = or [refusesTake bb target target user, refusesTake bb target user target, refusesTake bb user user user, refusesTake bb user target user]
       -- (slice 9 base: an item taken or set also sets `pendingStaleness`)
@@ -1458,8 +1459,8 @@ itemMoves dex = property $ do
             else do
               sameButItem target b' === sameButItem target b
               -- (slice 8f: not while Neutralizing Gas ignores the target's ability: its onTakeItem is skipped)
-              if hasUnburden b target && not (ignoringAbility dex b target) && not (guarded b target user) then assert (unburdenVolatile b' target) else pure ()
-              if holdsBoosterParadox b target || guarded b target user
+              if hasUnburden b target && not (ignoringAbility dex b target) && not (koGuard) then assert (unburdenVolatile b' target) else pure ()
+              if holdsBoosterParadox b target || koGuard
                 then itemOf b' target === itemOf b target
                 else itemOf b' target === noItem
               if itemOf b' target == noItem then monItemState (monOf b' target) === noEffectState else pure ()
