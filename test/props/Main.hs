@@ -1049,8 +1049,9 @@ abilityMovesHold dex = property $ do
               possible = alive && not (flagOf abT "notrace") && idOf abT /= "noability"
               u3 = monOf b3 user
           -- (the copied ability's own Start may draw too: at least the one sample)
+          -- (`setAbility` refuses a @cantsuppress@ ability, pokemon.ts 1938, after the sample: Trace keeps itself against Gulp Missile or Disguise)
           if possible
-            then assert (d >= 1) >> monAbility u3 === abT
+            then assert (d >= 1) >> monAbility u3 === (if cant abT then ix "trace" else abT)
             else d === 0 >> monAbility u3 === ix "trace"
           monBaseAbility u3 === monBaseAbility u0
         _ -> do
