@@ -1471,7 +1471,8 @@ hitLoop fmt dx user target mv = do
                   eachEvent dx EvUpdate -- eachEvent('Update') after each hit
                   -- `if (!pokemon.hp && targets.length === 1) break;`
                   userDown <- gets (\bb -> monHp (monOf bb user) <= 0)
-                  if userDown then pure (acc + dealt, onSub, False, dealt, hit) else hits n (hit + 1) (acc + dealt) onSub dealt m'
+                  -- (slice 10b: `damage[i] = md === true || !md ? 0 : md`: a hit with no damage number, 'noDamageHit', counts 0)
+                  if userDown then pure (acc + max 0 dealt, onSub, False, dealt, hit) else hits n (hit + 1) (acc + max 0 dealt) onSub dealt m'
 
 -- | slice 9f. The accuracy roll of a hit after the first of a @multiaccuracy@ move (battle-actions.ts @hitStepMoveHitLoop@ 977-994: Triple Axel, Population
 -- Bomb): the accuracy is scaled by the user's accuracy stage and then the target's evasion stage, each from the table @[1, 4/3, 5/3, 2, 7/3, 8/3, 3]@ by
@@ -1548,11 +1549,11 @@ afterHits dx user target mv total lastSub lastDealt hitCount = do
   -- && pokemon !== target) target.gotAttacked(move, moveDamage[i], pokemon) }` (pokemon.ts 941-950). `targetsCopy` holds the target unless the last hit
   -- went to a Substitute (null) or its damage event failed (false), and `moveDamage[i]` is the last hit's damage, a number here.
   unless lastSub $ modify' $ modifyMon target $ modTurn $ \m -> m
-    { mtTimesAttacked = mtTimesAttacked m + hitCount -- slice 10 base. battle-actions.ts 1057: `if (typeof moveDamage[i] === 'number') target.timesAttacked += move.smartTarget ? 1 : hit - 1` (smartTarget is false in singles)
+    { mtTimesAttacked = mtTimesAttacked m + (if lastDealt >= 0 then hitCount else 0) -- slice 10 base. battle-actions.ts 1057: `if (typeof moveDamage[i] === 'number') target.timesAttacked += move.smartTarget ? 1 : hit - 1` (smartTarget is false in singles)
     , mtAttackedBy = SV.snoc (mtAttackedBy m) Attacker
         { atSource = user
-        , atDamage = lastDealt
-        , atNumeric = True
+        , atDamage = max 0 lastDealt -- (slice 10b: `gotAttacked` with a damage that is no number: 0, and `damageValue` is not a number)
+        , atNumeric = lastDealt >= 0
         , atThisTurn = True
         , atMove = M.findWithDefault (-1) (mvId mv) (dxMoveIx dx)
         , atSlot = playerOfActor user
@@ -1616,12 +1617,15 @@ hitEffects dx user target mv onSub dealt = do
    -- runEvent('DamagingHit') (after the secondaries, per hit): frz.onDamagingHit cures a frozen target hit by
    -- a damaging Fire move. The target and the damage are one-element arrays in Showdown.
    -- (slice 9f: the relay value is the hit's damage, `damagedDamage[i]`: Counter's and Mirror Coat's volatiles read it)
-   void (runEvent dx EvDamagingHit target (Just user) (Just mv) (RInt dealt))
-   -- spreadMoveHit (battle-actions.ts 1184-1186): `if (moveData.onAfterHit && pokemon.hp) singleEvent('AfterHit', moveData, {}, t,
-   -- pokemon, move)` for each damaged target, after DamagingHit (gen >= 5) and once per hit. The user's HP is read now: a Rocky
-   -- Helmet or Rough Skin that has just brought it to 0 stops the move's AfterHit (its faint is only queued).
-   userAlive <- gets (\b -> monHp (monOf b user) > 0)
-   when userAlive (moveAfterHit dx user target mv)
+   -- (slice 10b: `damagedTargets` holds only a target whose damage is a number, battle-actions.ts 1170-1190: a hit with no damage number ('noDamageHit') has no
+   -- DamagingHit and no AfterHit)
+   when (dealt >= 0) $ do
+     void (runEvent dx EvDamagingHit target (Just user) (Just mv) (RInt dealt))
+     -- spreadMoveHit (battle-actions.ts 1184-1186): `if (moveData.onAfterHit && pokemon.hp) singleEvent('AfterHit', moveData, {}, t,
+     -- pokemon, move)` for each damaged target, after DamagingHit (gen >= 5) and once per hit. The user's HP is read now: a Rocky
+     -- Helmet or Rough Skin that has just brought it to 0 stops the move's AfterHit (its faint is only queued).
+     userAlive <- gets (\b -> monHp (monOf b user) > 0)
+     when userAlive (moveAfterHit dx user target mv)
 
 -- | @spreadMoveHit@ step 6, @forceSwitch@ (battle-actions.ts 1165, 1413-1428): when the target and the user have HP and the target's
 -- side can switch, @runEvent('DragOut', target, source, move)@; a truthy result sets the target's @forceSwitchFlag@, which the
@@ -1676,6 +1680,11 @@ hitMove fmt dx user target mv = do
     RInt 0 -> hitSubstitute fmt dx user target mv
     _ -> hitTarget fmt dx user target mv
 
+-- | slice 10b. @getDamage@'s @undefined@ (a base power of 0, battle-actions.ts 1678) where the damage is otherwise a number: no damage, and `damage[i]` is no number in the
+-- later steps (no @spreadDamage@ event, no @DamagingHit@ or @AfterHit@, no @timesAttacked@). A damage is never negative, so -1 is out of its range.
+noDamageHit :: Int
+noDamageHit = -1
+
 -- | The damage of one hit (@getDamage@, battle-actions.ts 1650-1779) of a move on a Pokemon: the damage callback or a fixed damage, which
 -- draw nothing, or the full formula.
 {-# INLINABLE hitDamage #-}
@@ -1709,11 +1718,19 @@ hitDamage fmt dx user target mv = do
 {-# INLINABLE hitSubstitute #-}
 hitSubstitute :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Maybe Int, MoveData, Bool)
 hitSubstitute fmt dx user target mv = do
+  (dmg, mv') <- hitDamage fmt dx user target mv
+  -- slice 10b. substitute.condition.onTryPrimaryHit: `if (!damage && damage !== 0) { this.add('-fail', source); return null }` for an undefined damage (a base power of 0):
+  -- the target is dropped from the later steps like the target of a hit on the Substitute, and the Substitute keeps its HP
+  if dmg == noDamageHit then pure (Just 0, mv', True) else hitSubstituteDamage dx user target mv mv' dmg
+
+-- | The rest of 'hitSubstitute' once the damage is a number.
+{-# INLINABLE hitSubstituteDamage #-}
+hitSubstituteDamage :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> MoveData -> Int -> Eng m (Maybe Int, MoveData, Bool)
+hitSubstituteDamage dx user target mv mv' dmg = do
   b <- get
   let rule = mvRule mv
       um = monOf b user
       subHp = fromMaybe 0 (monSubstituteHp (monOf b target))
-  (dmg, mv') <- hitDamage fmt dx user target mv
   let dealt = min dmg subHp -- `if (damage > target.volatiles['substitute'].hp) damage = ...hp`
       left = subHp - dealt
   -- `target.volatiles['substitute'].hp -= damage; ... if (hp <= 0) target.removeVolatile('substitute')` (the End event only logs)
@@ -1741,6 +1758,14 @@ hitSubstitute fmt dx user target mv = do
 hitTarget :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Maybe Int, MoveData, Bool)
 hitTarget fmt dx user target mv = do
   (dmg, mv') <- hitDamage fmt dx user target mv
+  -- slice 10b. `getDamage` returned undefined (a base power of 0: Fling with Flower Sweet, battle-actions.ts 1678): `damage[i]` stays undefined through
+  -- `spreadDamage` (battle.ts 2118-2121 passes it on: no Damage event) and `runMoveEffects` makes it `true`, so the hit goes on with the effects of the move's own steps
+  if dmg == noDamageHit then hitTargetRest dx user target mv mv' noDamageHit else hitTargetDamage dx user target mv mv' dmg
+
+-- | The part of 'hitTarget' that deals the damage (a number): @spreadDamage@, then the rest.
+{-# INLINABLE hitTargetDamage #-}
+hitTargetDamage :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> MoveData -> Int -> Eng m (Maybe Int, MoveData, Bool)
+hitTargetDamage dx user target mv mv' dmg = do
   -- spreadDamage (battle.ts 2107-2154) through 'damageMon': the clamp to at least 1 (unless 0), `runEvent('Damage', target, source,
   -- effect, targetDamage, true)` with the move as the effect (Endure's onDamage leaves the target 1 HP), the second clamp and
   -- Pokemon.damage; `dealt` is the damage returned.
@@ -1790,12 +1815,20 @@ hitTargetRest dx user target mv mv' dealt = do
 getDamage :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Int, MoveData)
 getDamage fmt dx user target mv0 = do
   b <- get
-  let um = monOf b user
-      tm = monOf b target
   -- getDamage: `basePower = move.basePowerCallback.call(this.battle, source, target, move)` (1675-1677, before the crit
   -- roll), then `basePower = this.battle.clampIntRange(basePower, 1)`
   -- (slice 9f: the callback can change the move in use, Beat Up's `move.allies.shift()`; the rest of the hit reads that copy, and it is returned)
   (bp0, mv) <- basePowerCallback dx user target mv0
+  -- slice 10b. `if (!basePower) return basePower === 0 ? undefined : basePower` (battle-actions.ts 1678): a base power of 0 (Fling with Flower Sweet) is no damage and no
+  -- draw, before the crit roll
+  if bp0 == 0 then pure (noDamageHit, mv) else getDamageRest fmt dx user target b bp0 mv
+
+-- | The rest of 'getDamage' once the base power is known and is not 0 (@b@ is the state 'getDamage' began from).
+{-# INLINABLE getDamageRest #-}
+getDamageRest :: MonadChance m => Format -> Dex -> Actor -> Actor -> Battle -> Int -> MoveData -> Eng m (Int, MoveData)
+getDamageRest fmt dx user target b bp0 mv = do
+  let um = monOf b user
+      tm = monOf b target
   -- getDamage (battle-actions.ts 1680-1693, slice 9 base): `critRatio = this.battle.runEvent('ModifyCritRatio', source, target, move,
   -- move.critRatio || 0)`, then `clampIntRange(critRatio, 0, 4)` (gen >= 7: the table @[0, 24, 8, 2, 1]@, which 'critDenominator' indexes and clamps),
   -- before the crit roll

@@ -11,7 +11,7 @@ import Data.Aeson (Value (..), eitherDecodeFileStrict')
 import Data.Bits (shiftR)
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
-import Control.Monad (foldM)
+import Control.Monad (foldM, void)
 import Control.Monad.Trans.State.Strict (State, evalStateT, execStateT, modify', runState, runStateT, state)
 import Data.Functor.Identity (runIdentity)
 import Data.Either (isLeft)
@@ -37,13 +37,13 @@ import System.Random.SplitMix (mkSMGen)
 
 import Engine
 import Engine.Chance (runSample, speedSortWith)
-import Engine.Dex (Condition (..), Dex (..), FlingData (..), EvMask (..), MoveData (..), SpeciesData (..), abilityId, evBit, evMaskHas, moveSpec, prefixMask, dexCondLookup, itemId, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
-import Engine.Dispatch (HitResult (..), getActionSpeed, addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry, eatItem, flingOf, futureMoveCause, mirrorBoostsOf, mirrorPack)
+import Engine.Dex (Condition (..), Dex (..), FlingData (..), EvMask (..), MoveData (..), SpeciesData (..), noType, abilityId, evBit, evMaskHas, moveSpec, prefixMask, dexCondLookup, itemId, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
+import Engine.Dispatch (HitResult (..), getActionSpeed, runEvent, addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry, eatItem, flingOf, futureMoveCause, mirrorBoostsOf, mirrorPack)
 import Engine.Queue (resolveAction)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
-import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, isGrounded, isImmune, moveTypeMod, typeIsNamed)
-import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condByName, condName, parseHandlerName, pendingCondIds, lockVolatiles, priorityScale)
+import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, isGrounded, isImmune, monTypes, moveTypeMod, typeIsNamed)
+import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), Relay (..), condByName, condName, parseHandlerName, pendingCondIds, lockVolatiles, priorityScale)
 import Engine.Format (trunc, truncBits)
 import Engine.Rule (BoostStat (..), DamageKind (..), Effect (..), MoveRule (..), Ohko (..), MoveFlag (..), RuleTarget (..), Secondary (..), StatusId (..), VolRow (..), VolSite (..), executable, moveFlagName, moveHasFlag, moveRule, volatileRows)
 import Engine.State
@@ -104,7 +104,9 @@ main = do
             -- slice 9i
             , ("random playouts over the item teams", itemPlayouts dex)
             -- slice 10a
-            , ("random playouts over the modifier teams", modifierPlayouts dex), ("modifier abilities", modifierAbilities dex) ] ]
+            , ("random playouts over the modifier teams", modifierPlayouts dex), ("modifier abilities", modifierAbilities dex)
+            -- slice 10b
+            , ("random playouts over the slice 10b item teams", items10bPlayouts dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $ sel $
@@ -246,8 +248,15 @@ main = do
         , ("every item the dex accepts has its Fling data from the export, in a case Fling models",
             withTests 1 (flingData dex))
         -- slice 9j
-        , ("Multitype stays rejected: the arceus species condition's onType (conditions.ts 856-870) is not modelled, and only Multitype reads it",
-            withTests 1 (multitypeRejected dex))
+        -- slice 10b
+        , ("random playouts over teams heavy in the items of slice 10b (the plates with Arceus and Multitype, the orbs and crystals, the Rusted Sword and Shield, Iron Ball, Ring Target, Utility Umbrella, Shed Shell, Ability Shield and the rest) keep the invariants: a species-bound item stays with its species, a Rusted holder is Crowned, and an Arceus with Multitype has its plate's type",
+            stat (items10bPlayouts dex))
+        , ("an Arceus with Multitype in play has the type of its plate (Normal without one) before Roost's Type listener runs, in any other case its forme's own types; Terastallization and a Pokemon out of play skip the Type event",
+            stat (multitypeTypes dex))
+        , ("Shed Shell: a holder is not trapped by a binding volatile or by Fairy Lock after the TrapPokemon event, whoever else holds the trap, and a holder of anything else is trapped exactly when the binding source is in play and it is no Ghost type",
+            stat (shedShellTrap dex))
+        , ("the items of slice 10b with no handler of their own are accepted with an empty handler list, and the export has no event key for them",
+            withTests 1 (dataItems10b dex itemsJson))
         -- slice 9i
         , ("random playouts over small teams heavy in the held items of slice 9i (Air Balloon, Focus Sash, Weakness Policy, Throat Spray, Mental Herb, Mirror Herb, Sticky Barb, Metronome and the rest) keep the invariants, the items' state included, and no item is ever created",
             stat (itemPlayouts dex))
@@ -1404,7 +1413,8 @@ moveEventsOnlyOfMoves dex = withTests 1 $ property $ do
   mapM_ (\(what, table) -> mapM_ (\c -> do
     footnote (what ++ " " ++ T.unpack (cnId c) ++ " listens to an event only moves run")
     -- (slice 9a: Disguise's @onEffectiveness@ is the one other listener: 'Engine.Damage.hitTypeMod' reads it, so the fast path is sound)
-    assert (null [() | (_, e, spec) <- cnHandlers c, e `elem` moveOnly, Just _ <- [hsBody spec], not (what == "ability" && cnId c == "disguise" && e == EvEffectiveness)])) (V.toList table)) tables
+    -- (slice 10b: Iron Ball's @onEffectiveness@ (items.ts 3062-3075, the holder's, for a Ground move) is read there too: the second and last exemption)
+    assert (null [() | (_, e, spec) <- cnHandlers c, e `elem` moveOnly, Just _ <- [hsBody spec], not (what == "ability" && cnId c == "disguise" && e == EvEffectiveness), not (what == "item" && cnId c == "ironball" && e == EvEffectiveness)])) (V.toList table)) tables
 
 -- | @LockMove@ (slice 9 base): 'getLockedMove' and 'hardLocked' skip the event for a Pokemon that holds none of 'lockVolatiles', which is exact only
 -- while no other effect the dex accepts has a @LockMove@ handler: no ability, item, field condition or move of its own, and among the conditions
@@ -1516,6 +1526,10 @@ onlyRoostListensToType dex = withTests 1 $ property $ do
   let listening = [c | c <- [minBound .. maxBound :: CondId], not (null (typeListeners (dxConditions dex V.! fromEnum c)))]
   footnote ("conditions with a Type handler: " ++ show (map condName listening))
   listening === [CRoost]
+  -- slice 10b. Roost's listener is at priority -1 (moves.ts 15457), after the @arceus@ species condition's (priority 1, conditions.ts 856-870), which
+  -- 'Engine.Damage.monTypesPreTera' applies first: the two are the Type event's only listeners in a legal Gen 9 battle (Silvally's, the third, returns the types it
+  -- was given: RKS System has no legal holder), and their priorities differ, so the event's speed sort never ties and never draws.
+  [hsPriority spec | (_, EvType, spec) <- cnHandlers (dxConditions dex V.! fromEnum CRoost)] === [negate priorityScale]
 
 -- | The fields of "Engine.Rule" that slice 4b added are read by the damage formula, which only a damaging move reaches: a
 -- supported move with fixed damage (Seismic Toss, Night Shade, Dragon Rage, Sonic Boom) has no base power in the export (its
@@ -2462,10 +2476,133 @@ fractionalPriority dex = property $ do
     cover 4 "Custap Berry was eaten" custapEats
     cover 1.5 "Custap Berry was held above a quarter" (item == "custapberry" && not custapEats)
 
--- | slice 9j. Multitype is not accepted (the Arceus @onType@ it reads is not modelled).
-multitypeRejected :: Dex -> Property
-multitypeRejected dex = withTests 1 $ property $ do
-  assert ("multitype" `notElem` supportedAbilities dex)
+-- | slice 10b. Playouts over 'genItems10bTeams': every state and step is checked as in 'playChecked', and the invariants of 'state10b' and 'step10b' too ("Playout"), and
+-- the teams reach what the items do (the coverage statements fail the property if they stop doing so).
+items10bPlayouts :: Dex -> Property
+items10bPlayouts dex = property $ do
+  (t1, t2) <- forAll (genItems10bTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (play10b dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      cover 6 "an Arceus with Multitype had a plate's type" (s10Plated seen > 0)
+      cover 1 "an Arceus with Multitype and no plate was Normal" (s10Plateless seen > 0)
+      cover 3 "a species-bound item kept its holder against a foe that knows an item-taking move" (s10Kept seen > 0)
+      cover 3 "a Zamazenta or Zacian holding its Rusted item was Crowned" (s10Crowned seen > 0)
+      cover 2 "a Flying-type Iron Ball holder was in play" (s10IronBall seen > 0)
+      cover 1 "an Utility Umbrella holder was in play under a sun or rain" (s10Umbrella seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | slice 10b. The @arceus@ species condition (conditions.ts 856-870), the Type event's one listener besides Roost, on a Pokemon made to wear a species, an ability, an item
+-- and a volatile. The expected types are Showdown's rule written out ("Playout".'plateTypes10b' is from items.ts): with `pokemon.ability === 'multitype'` and an Arceus
+-- as base species, the one type of the item's @onPlate@ or Normal; in any other case the forme's own (gen >= 8 returns the types unchanged). It runs first (priority 1), then
+-- Roost removes Flying (an empty result is Normal). Only a Pokemon in play has the listener (battle.ts 1075); Terastallization returns before the event (pokemon.ts 2161).
+multitypeTypes :: Dex -> Property
+multitypeTypes dex = property $ do
+  r <- reachedBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      let arceusForms = filter (`M.member` dxSpeciesIx dex) ["arceus", "arceusbug", "arceusdark", "arceusdragon", "arceuselectric", "arceusfairy", "arceusfighting", "arceusfire", "arceusflying"
+                                                            , "arceusghost", "arceusgrass", "arceusground", "arceusice", "arceuspoison", "arceuspsychic", "arceusrock", "arceussteel", "arceuswater"]
+          others = filter (`M.member` dxSpeciesIx dex) ["pikachu", "garchomp", "rotom", "ogerpon", "dialga", "pidgeot"]
+      spName <- forAll (Gen.frequency [(8, Gen.element arceusForms), (1, Gen.element others)])
+      ab <- forAll (Gen.frequency [(6, pure "multitype"), (1, pure "noability"), (1, pure "pressure")])
+      (plate, roost) <- forAll (Gen.frequency
+        [ (2, pure ("skyplate", True)), (2, pure ("skyplate", False)), (6, (\p -> (p, False)) <$> Gen.element (map fst plateTypes10b)), (2, (\p -> (p, True)) <$> Gen.element (map fst plateTypes10b))
+        , (2, pure ("", False)), (1, pure ("", True)), (1, (\p -> (p, False)) <$> Gen.element ["leftovers", "souldew", "ironball"]) ])
+      inPlay <- forAll (Gen.frequency [(5, pure True), (1, pure False)])
+      tera <- forAll (Gen.frequency [(5, pure Nothing), (1, Just <$> Gen.element ["Fire", "Water", "Ghost"])])
+      let target = activeActor who b0
+          spIx = fromMaybe 0 (M.lookup spName (dxSpeciesIx dex))
+          m0 = monOf b0 target
+          spread0 = setSpreadOf b0 target
+          worn = (setSpeciesMon (bFormat b0) dex spread0 spIx m0) {monBaseSpecies = spIx}
+          itemIx = if T.null plate then noItem else fromMaybe noItem (M.lookup plate (dxItemIx dex))
+          m = worn
+            { monAbility = abilityIx dex ab, monItem = itemIx, monActive = inPlay
+            , monVolatiles = if roost then SV.singleton (Volatile (fromEnum CRoost) noEffectState) else SV.empty
+            , monTerastallized = tera /= Nothing, monTeraType = maybe (monTeraType worn) (\t -> fromMaybe 0 (V.elemIndex t (dxTypeNames dex))) tera }
+          sp = speciesData dex spIx
+          stored = [dxTypeNames dex V.! t | t <- [spType1 sp, spType2 sp], t /= noType]
+          isArceus = spBaseSpecies sp == "Arceus"
+          viaCondition
+            | inPlay && ab == "multitype" && isArceus = [fromMaybe "Normal" (lookup plate plateTypes10b)]
+            | otherwise = stored
+          afterRoost = if roost then (case filter (/= "Flying") viaCondition of [] -> ["Normal"]; ts -> ts) else viaCondition
+          expected = maybe afterRoost (: []) tera
+          (t1, t2) = monTypes dex m
+          got = [dxTypeNames dex V.! t | t <- [t1, t2], t /= noType]
+      footnote (T.unpack spName ++ " " ++ T.unpack ab ++ " " ++ show plate ++ ", roost " ++ show roost ++ ", in play " ++ show inPlay ++ ", tera " ++ show tera)
+      got === expected
+      cover 8 "an Arceus with Multitype had its plate's type, not its forme's"
+        (inPlay && ab == "multitype" && isArceus && tera == Nothing && not roost && fmap Just (lookup plate plateTypes10b) /= Nothing && lookup plate plateTypes10b `notElem` map Just (take 1 stored))
+      cover 2 "Roost met the plate's type (a Sky Plate's Flying went)" (roost && inPlay && ab == "multitype" && isArceus && plate == "skyplate" && tera == Nothing)
+      cover 6 "an Arceus out of play, or with another ability, kept its forme's types" (isArceus && (not inPlay || ab /= "multitype") && tera == Nothing && not roost)
+
+-- | slice 10b. Shed Shell's @onTrapPokemon@ (items.ts 5657-5665, priority -10) runs after the trappers' handlers (priority 0) in the same event and sets @trapped = false@: a
+-- binding volatile ('NPartiallyTrappedTrap', whose source is in play) traps a Pokemon that is no Ghost type (pokemon.ts @tryTrap@, @runTrappingImmunity@) and a Shed Shell
+-- holder is then free again. The event is the one 'Engine.Turn.endTurn' runs after clearing the flag.
+shedShellTrap :: Dex -> Property
+shedShellTrap dex = property $ do
+  r <- reachedBattle dex
+  case r of
+    Nothing -> success
+    Just (b0, who) -> do
+      shell <- forAll Gen.bool
+      bound <- forAll Gen.bool
+      let target = activeActor who b0
+          foe = activeActor (other who) b0
+          code = (if other who == P2 then 8 else 0) + (case foe of Actor _ o -> o)
+          wear m = m { monTrapped = False, monItem = if shell then fromMaybe noItem (M.lookup "shedshell" (dxItemIx dex)) else noItem
+                     , monVolatiles = if bound then SV.singleton (Volatile (fromEnum CPartiallyTrapped) noEffectState {esA = code}) else SV.empty }
+          b1 = modifyMon target wear b0
+          (((), b2), _) = runCounter (runStateT (void (runEvent dex EvTrapPokemon target Nothing Nothing RNone)) b1)
+          ghost = hasTypeNamed dex "Ghost" (monOf b1 target)
+          expected = bound && not shell && not ghost
+      footnote ("shell " ++ show shell ++ ", bound " ++ show bound ++ ", ghost " ++ show ghost)
+      monTrapped (monOf b2 target) === expected
+      cover 10 "a Shed Shell holder was bound and was freed" (shell && bound && not ghost)
+      cover 10 "a bound Pokemon without the item was trapped" (not shell && bound && not ghost)
+
+-- | slice 10b. The 68 items that need only @Just []@, from Showdown's items.ts (each has no handler, no @onPlate@, no @forcedForme@ and no @isGem@).
+dataItemList10b :: [T.Text]
+dataItemList10b =
+  [ "auspiciousarmor", "maliciousarmor", "galaricacuff", "galaricawreath", "bottlecap", "goldbottlecap", "bignugget", "rarebone", "prettyfeather", "chippedpot", "crackedpot"
+  , "masterpieceteacup", "unremarkableteacup", "dawnstone", "duskstone", "shinystone", "ovalstone", "firestone", "icestone", "leafstone", "moonstone", "sunstone", "thunderstone"
+  , "waterstone", "dragonscale", "dubiousdisc", "electirizer", "magmarizer", "protector", "reapercloth", "upgrade", "prismscale", "sweetapple", "syrupyapple", "tartapple"
+  , "berrysweet", "cloversweet", "lovesweet", "ribbonsweet", "starsweet", "strawberrysweet", "flowersweet", "metalalloy", "beastball", "diveball", "dreamball", "duskball"
+  , "fastball", "friendball", "greatball", "healball", "heavyball", "levelball", "loveball", "lureball", "luxuryball", "masterball", "moonball", "nestball", "netball", "pokeball"
+  , "premierball", "quickball", "repeatball", "safariball", "sportball", "timerball", "ultraball" ]
+
+-- | slice 10b. The items of the data sweep (the evolution stones, the balls, the apples, the sweets, the pots and teacups, the armors, cuffs and wreaths, the bottle caps,
+-- the nuggets, the bones and feathers, Metal Alloy and the rest: no handler, no mechanic of their own) are accepted with no handler of the engine's, and the export has no
+-- @on<Event>@ key for them, no @onPlate@, no @forcedForme@, and is no berry or gem; more generally no accepted item with an empty handler list has such a key (a constant
+-- such as Lagging Tail's would be a handler by 'Engine.Dex.effectFor').
+dataItems10b :: Dex -> Value -> Property
+dataItems10b dex itemsJson = withTests 1 $ property $ do
+  let entries = M.fromList [(K.toText k, v) | Object o <- [itemsJson], (k, Object v) <- KM.toList o]
+      isEventKey k = "on" `T.isPrefixOf` k && T.length k > 2 && not (any (`T.isSuffixOf` k) ["Priority", "Order", "SubOrder"]) && k `notElem` ["onPlate", "onMemory", "onDrive"]
+      truthy v = case v of Just (Bool x) -> x; Just (String t) -> not (T.null t); Just (Null) -> False; Nothing -> False; _ -> True
+      supported = Set.fromList (supportedItems dex)
+      handlerless = [cnId c | c <- V.toList (dxItems dex), cnSupported c, null (cnHandlers c)]
+      noEvent name = case M.lookup name entries of
+        Just v -> [k | k <- KM.keys v, isEventKey (K.toText k)] == []
+        Nothing -> False
+  -- every accepted item with an empty handler list has no event key (the plain ones; Fling, Knock Off and Trick read its data)
+  mapM_ (\name -> do
+    footnote ("item " ++ T.unpack name ++ " is accepted with no handler")
+    assert (noEvent name)) handlerless
+  -- the 68 data items: accepted, handler-less, and nothing else in their data
+  mapM_ (\name -> do
+    footnote ("data item " ++ T.unpack name)
+    assert (name `Set.member` supported)
+    assert (name `elem` handlerless)
+    let v = fromMaybe KM.empty (M.lookup name entries) :: KM.KeyMap Value
+    mapM_ (\k -> assert (not (truthy (KM.lookup k v)))) ["onPlate", "forcedForme", "isGem", "isBerry", "zMove"]) dataItemList10b
+  assert (length dataItemList10b == 68)
 
 -- | Fling's data of every item the dex accepts comes from the export ('Engine.Dex.cnFling'; slice 9j: no table is written by hand), and none is a case Fling does not
 -- model: a volatile (King's Rock, Razor Fang: not accepted) or an @effect@ other than Mental Herb's. An item with no data cannot be flung.

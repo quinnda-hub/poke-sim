@@ -44,6 +44,11 @@ module Playout
   , genFormeTeams
   , playFormes
   , FormeSeen (..)
+  -- slice 10b
+  , genItems10bTeams
+  , play10b
+  , Seen10b (..)
+  , plateTypes10b
   ) where
 
 import Data.Bits (complement, (.&.))
@@ -53,7 +58,7 @@ import qualified Data.Aeson.Key as K
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import Data.List (nub, sort)
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Vector as V
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
@@ -65,7 +70,7 @@ import Engine
 import Engine.Chance (Sample)
 import Engine.Dex (Condition (..), Dex (..), MoveData (..), SpeciesData (..), abilityId, itemId, moveSpec, noType, speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
 import Engine.Rule (Effect (..), MoveRule (..), SelfDestruct (..))
-import Engine.Damage (hasAbility, hasTypeNamed, ignoringAbility, isGrounded, monTypes)
+import Engine.Damage (hasAbility, hasTypeNamed, ignoringAbility, ignoringItem, isGrounded, monTypes)
 import Engine.Choice (hardLocked)
 import Engine.Dispatch (mirrorBoostsOf, mirrorPack)
 import Engine.Event (CondId (..), EventId (..), Prefix (..))
@@ -1384,8 +1389,11 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     ppDrops = [ (p, msPP ms - msPP ms')
               | p <- [P1, P2]
               , (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b')))
-              , (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)) ]
-    ppDropsOfMon = [ (p, [msPP ms - msPP ms' | (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)), msPP ms /= msPP ms'], monActive m0)
+              , (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)), not (crownSwap ms ms') ]
+    -- slice 10b. The slot the Rusted Sword or Shield's battle-start forme change replaces (conditions.ts 886-940: Iron Head's base slot becomes Behemoth Blade or Bash with the
+    -- PP of its own move): a different move in the slot, not PP spent. Only that replacement is exempt.
+    crownSwap ms ms' = msMove ms /= msMove ms' && mvId (dxMoves dx V.! msMove ms) == "ironhead" && mvId (dxMoves dx V.! msMove ms') `elem` ["behemothblade", "behemothbash"]
+    ppDropsOfMon = [ (p, [msPP ms - msPP ms' | (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)), msPP ms /= msPP ms', not (crownSwap ms ms')], monActive m0)
                    | p <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b'))) ]
     -- (slice 9c: Skill Swap and Worry Seed move Pressure between the Pokemon during a step: DeductPP reads the foe's Pressure when the move is used (battle-actions.ts 543-546),
     -- after a faster Skill Swap (battle.ts 1325-1359) may have handed it over. So a holder at either end counts, and with a swap move known in play any holder anywhere at the start)
@@ -1903,7 +1911,10 @@ checkBattle dx b = do
       let ghostM = hasTypeNamed dx "Ghost" m
           fairyUp = any (\(CondEntry i _) -> Just i == M.lookup "fairylock" (dxFieldIx dx)) (SV.toList (fPseudo (bField b)))
           partialUp = or [monActive (monOf b (Actor (if code >= 8 then P2 else P1) (code `rem` 8))) | Volatile i st <- SV.toList (monVolatiles m), i == fromEnum CPartiallyTrapped, let code = esA st]
-          trappedExpected = hardLocked m || (not ghostM && (fairyUp || partialUp))
+          -- slice 10b: a Shed Shell holder (not ignoring the item) is untrapped by its own TrapPokemon handler, which runs last (priority -10, items.ts 5657-5665:
+          -- `pokemon.trapped = false`), after Fairy Lock's and the binding volatile's (priority 0)
+          shedShell = monItem m /= noItem && itemId dx (monItem m) == "shedshell" && not (ignoringItem dx b m)
+          trappedExpected = hardLocked m || (not shedShell && not ghostM && (fairyUp || partialUp))
       if moveRequest && inPlay && monTrapped m /= trappedExpected then bad ("trapped " ++ show (monTrapped m) ++ " at a move request, but the lock and the traps in play give " ++ show trappedExpected) else Right ()
       -- (slice 9c: Skill Swap makes its foe-side target externally stale (`volatileStaleness`), until it leaves the field)
       -- (slice 9h: the eat path promotes a pending internal staleness for a restorative berry (Sitrus Berry), so an internally stale Pokemon has eaten one;
@@ -2084,8 +2095,14 @@ checkBattle dx b = do
           flyingId = V.elemIndex "Flying" (dxTypeNames dx)
           normalId = V.elemIndex "Normal" (dxTypeNames dx)
           roosted = fromEnum CRoost `elem` ids
-          without = [t | t <- baseTypes, Just t /= flyingId]
-          expectedTypes = if roosted then (if null without then maybe [] pure normalId else without) else baseTypes
+          -- slice 10b. The @arceus@ species condition's Type listener (conditions.ts 856-870, priority 1, so before Roost's): an Arceus in play with Multitype has the one type
+          -- of its item's @onPlate@, Normal without one; the stored types are the species' own (setType refuses an Arceus, pokemon.ts 2136). Tera returns before the event.
+          multityped = monActive m && abilityId dx (monAbility m) == "multitype" && spBaseSpecies (speciesData dx (monBaseSpecies m)) == "Arceus"
+          plateType = if monItem m == noItem then Nothing else lookup (itemId dx (monItem m)) plateTypes10b
+          viaCondition = if multityped then maybe [] pure (V.elemIndex (fromMaybe "Normal" plateType) (dxTypeNames dx)) else baseTypes
+          storedExpected = if multityped then speciesTypes else baseTypes
+          without = [t | t <- viaCondition, Just t /= flyingId]
+          expectedTypes = if roosted then (if null without then maybe [] pure normalId else without) else viaCondition
       -- a terastallized Pokemon's types are exactly its Tera type, except for Stellar, which keeps the types it had; a fainted
       -- one is not terastallized
       let stellar = dxTypeNames dx V.!? monTeraType m == Just "Stellar"
@@ -2093,7 +2110,8 @@ checkBattle dx b = do
       if monTerastallized m && (monFainted m || roosted) then bad "terastallized and fainted, or with a Roost" else Right ()
       -- the base ability is the set's, except in a Tera forme, where the forme change made it the forme's first ability, Embody Aspect of its
       -- mask (slice 9a: the formes of the other masks, not only Teal's)
-      let teraForme = spBaseSpecies sp == "Ogerpon" && spBattleOnly sp /= ""
+      -- slice 10b: the Crowned formes the Rusted Sword and Shield make at the start of the battle also set `baseAbility = ability` to the forme's first (conditions.ts 886-940)
+      let teraForme = (spBaseSpecies sp == "Ogerpon" && spBattleOnly sp /= "") || (spBaseSpecies sp `elem` ["Zacian", "Zamazenta"] && "crowned" `T.isSuffixOf` spId sp)
       if (if teraForme then abilityId dx (monBaseAbility m) == spAbility0 sp else monBaseAbility m == monSetAbility m)
         then Right () else bad "the base ability is not the set's, outside a Tera forme"
       -- the types a Stellar boost was spent on: only a Pokemon whose Tera type is Stellar has any, once its side has used its Tera,
@@ -2104,7 +2122,7 @@ checkBattle dx b = do
       if boosted == 0 || (stellar && sTeraUsed' && (monTerastallized m || monFainted m) && boosted .&. complement realTypes == 0)
         then Right () else bad ("boosted types " ++ show boosted ++ " without a Stellar Tera type or the side's Tera, or with a type that is not real")
       if liberoUsed && length storedTypes /= 1 then bad "a Libero or Protean holder that changed type holds other than one type" else Right ()
-      if storedTypes == baseTypes && gotTypes == expected' && (not roosted || all (\t -> Just t /= flyingId) gotTypes)
+      if storedTypes == storedExpected && gotTypes == expected' && (not roosted || all (\t -> Just t /= flyingId) gotTypes)
         then Right ()
         else bad ("stored types " ++ show storedTypes ++ ", getTypes " ++ show gotTypes ++ " but " ++ show expected')
       -- a Roost never survives to a move request (the Residual of its turn removes it); the exception, as for flinch, is
@@ -2327,3 +2345,217 @@ formeStep dx b b' = mconcat <$> mapM one [(p, i) | p <- [P1, P2], i <- [0 .. SV.
 -- | The Pokemon's item is the one with this id, whether or not it is ignored (the invariants read the state, not 'Engine.Damage.hasItemNamed''s gate).
 holdsRaw :: Dex -> T.Text -> Mon -> Bool
 holdsRaw dx name m = monItem m /= noItem && itemId dx (monItem m) == name
+
+-- slice 10b
+
+-- | slice 10b. The plates and the type each names (@onPlate@, data/items.ts), written from Showdown's data, not read from the engine.
+plateTypes10b :: [(T.Text, T.Text)]
+plateTypes10b =
+  [ ("dracoplate", "Dragon"), ("dreadplate", "Dark"), ("fistplate", "Fighting"), ("flameplate", "Fire"), ("icicleplate", "Ice"), ("insectplate", "Bug")
+  , ("ironplate", "Steel"), ("meadowplate", "Grass"), ("mindplate", "Psychic"), ("pixieplate", "Fairy"), ("skyplate", "Flying"), ("spookyplate", "Ghost")
+  , ("stoneplate", "Rock"), ("toxicplate", "Poison"), ("zapplate", "Electric"), ("earthplate", "Ground"), ("splashplate", "Water") ]
+
+-- | slice 10b. The items whose @onTakeItem@ refuses a holder or taker of one base species (items.ts: @baseSpecies.num@ 493 for the plates, 483, 484 and 487 for the crystals,
+-- globe and core, 888 and 889 for the Rusted Sword and Shield).
+boundItems10b :: [(T.Text, T.Text)]
+boundItems10b =
+  [(p, "Arceus") | (p, _) <- plateTypes10b] ++
+  [ ("adamantcrystal", "Dialga"), ("lustrousglobe", "Palkia"), ("griseouscore", "Giratina"), ("rustedsword", "Zacian"), ("rustedshield", "Zamazenta") ]
+
+-- | slice 10b: teams of one to four Pokemon weighted toward the species and items of the phase: every Arceus forme with Multitype and a plate, a forme's plate or none,
+-- Dialga, Palkia and Giratina in their formes with the orbs and crystals, Zacian and Zamazenta with the Rusted items (the forme change at the start of the battle),
+-- Ogerpon-Hearthflame with its mask, Flying and Ghost types with Iron Ball, Ring Target and Shed Shell, Utility Umbrella with the weather abilities, Ability Shield with
+-- Neutralizing Gas, and the moves that meet them (the item takers, Roost, Smack Down, the binding moves, the weather and powder moves, the weight moves).
+genItems10bTeams :: Dex -> Gen (Team, Team)
+genItems10bTeams dx = (,) <$> genTeam <*> genTeam
+  where
+    species = supportedSpecies dx
+    moves = supportedMoves dx
+    abilities = supportedAbilities dx
+    items = supportedItems dx
+    ofSpecies = filter (`elem` species)
+    have = filter (`elem` moves)
+    haveItems = filter (`elem` items)
+    natures = M.keys (dxNatureIx dx)
+    teraTypes = [t | t <- V.toList (dxTypeNames dx), t `notElem` ["Stellar", "???"]]
+    attackKit = have ["earthquake", "surf", "thunderbolt", "knockoff", "suckerpunch", "closecombat", "psychic", "flamethrower", "icebeam", "shadowball", "ironhead", "ivycudgel"
+                     , "dragonpulse", "moonblast", "stoneedge", "uturn", "quickattack", "bulldoze", "earthpower"]
+    kit = have ["knockoff", "thief", "trick", "switcheroo", "fling", "roost", "smackdown", "whirlpool", "firespin", "sunnyday", "raindance", "sandstorm", "stunspore"
+               , "poisonpowder", "skillswap", "worryseed", "lowkick", "grassknot", "heavyslam", "trickroom", "protect", "spikyshield", "substitute", "recycle", "bugbite"]
+    pickMove = Gen.frequency [(4, Gen.element kit), (4, Gen.element attackKit), (2, Gen.element moves)]
+    arceusForms = ofSpecies ["arceus", "arceusbug", "arceusdark", "arceusdragon", "arceuselectric", "arceusfairy", "arceusfighting", "arceusfire", "arceusflying", "arceusghost"
+                            , "arceusgrass", "arceusground", "arceusice", "arceuspoison", "arceuspsychic", "arceusrock", "arceussteel", "arceuswater"]
+    plates = haveItems (map fst plateTypes10b)
+    flyers = [sp | sp <- species, sp `elem` ["pidgeot", "gyarados", "charizard", "tornadus", "landorus", "zapdos", "rotom", "rillaboom", "toucannon", "dragonite", "salamence", "corviknight", "talonflame"]]
+    ghosts = ofSpecies ["gengar", "dragapult", "gholdengo", "mimikyu", "rotom", "sableye", "spiritomb", "dusknoir"]
+    weatherAbs = filter (`elem` abilities) ["drought", "drizzle", "sandstream", "snowwarning", "protosynthesis", "swiftswim", "chlorophyll", "sandrush", "slushrush", "noability"]
+    holders =
+      [ (4, arceusForms, plates ++ [""], ["multitype"], teraTypes)
+      , (2, ofSpecies ["dialga", "dialgaorigin"], haveItems ["adamantcrystal", "adamantorb", ""], ["pressure", "noability"], teraTypes)
+      , (2, ofSpecies ["palkia", "palkiaorigin"], haveItems ["lustrousglobe", "lustrousorb", ""], ["pressure", "noability"], teraTypes)
+      , (2, ofSpecies ["giratina", "giratinaorigin"], haveItems ["griseouscore", "griseousorb", ""], ["pressure", "noability", "levitate"], teraTypes)
+      , (3, ofSpecies ["zamazenta", "zacian"], haveItems ["rustedshield", "rustedsword", ""], ["noability", "pressure"], teraTypes)
+      , (1, ofSpecies ["ogerponhearthflame"], haveItems ["hearthflamemask"], ["moldbreaker"], ["Fire", "Grass", "Water", "Rock"])
+      , (3, flyers, haveItems ["ironball", "ringtarget", "shedtail", "shedshell", "floatstone"], ["noability", "levitate"], teraTypes)
+      , (2, ghosts, haveItems ["ringtarget", "ironball", "abilityshield"], ["noability", "disguise", "neutralizinggas"], teraTypes)
+      , (2, species, haveItems ["utilityumbrella", "abilityshield", "protectivepads", "safetygoggles", "laggingtail", "eviolite", "muscleband", "razorclaw", "brightpowder", "zoomlens"], weatherAbs, teraTypes)
+      , (4, species, haveItems ["shedshell"], ["noability"], teraTypes)
+      , (3, species, haveItems ["utilityumbrella"], ["drought", "drizzle", "sandstream", "protosynthesis", "noability"], teraTypes)
+      , (2, species, haveItems ["poweranklet", "powerband", "powerbelt", "powerbracer", "powerlens", "powerweight", "floatstone", "laggingtail"], ["noability"], teraTypes) ]
+    genTeam = do
+      n <- Gen.int (Range.linear 1 4)
+      sets <- Gen.list (Range.singleton n) genSet
+      either (\e -> error ("genItems10bTeams: parseTeam rejected a generated team: " ++ e)) pure (parseTeam dx (Array (V.fromList sets)))
+    genSet = Gen.frequency [(8, holderSet), (2, plainSet), (5, binderSet)]
+    -- a Pokemon that knows a binding move (Whirlpool, Fire Spin, Infestation, Magma Storm), so that a Shed Shell holder on the other side is bound
+    binderSet = do
+      sp <- Gen.element species
+      bind <- Gen.element (have ["whirlpool", "firespin", "infestation", "magmastorm"] ++ attackKit)
+      ms <- nub . (bind :) <$> Gen.list (Range.linear 0 3) pickMove
+      ab <- Gen.element abilities
+      it <- Gen.element items
+      mk sp ms it ab teraTypes
+    holderSet = do
+      (_, sps, its, abs', teras) <- Gen.frequency [(w, pure h) | h@(w, sps, its, _, _) <- holders, not (null sps), not (null its)]
+      sp <- Gen.element sps
+      -- (a share of the holders hold another item, so that a plate or crystal is met by a foe that carries something else, or by another holder's)
+      it <- Gen.frequency [(8, Gen.element its), (1, Gen.element items), (1, pure "")]
+      ab <- Gen.element (filter (`elem` abilities) abs' ++ ["noability"])
+      ms <- nub . ((case sp of
+                     "zamazenta" -> ["ironhead"]
+                     "zacian" -> ["ironhead"]
+                     "ogerponhearthflame" -> ["ivycudgel"]
+                     _ -> []) ++) <$> Gen.list (Range.linear 1 4) pickMove
+      -- (no Behemoth move on a Pokemon whose Iron Head the Rusted item's forme change swaps for one: the slots would hold it twice, which team acceptance refuses)
+      mk sp (take 4 (nub (filter (\m -> m `notElem` ["behemothblade", "behemothbash"]) (filter (`elem` moves) ms) ++ attackKit))) it ab teras
+    plainSet = do
+      sp <- Gen.element species
+      ms <- nub <$> Gen.list (Range.linear 1 4) pickMove
+      ab <- Gen.element abilities
+      it <- Gen.frequency [(2, Gen.element items), (3, Gen.element (haveItems (map fst plateTypes10b ++ ["adamantorb", "ironball", "ringtarget", "utilityumbrella", "shedshell", "abilityshield", "protectivepads", "safetygoggles", "eviolite", "floatstone", "laggingtail"])))]
+      mk sp ms it ab teraTypes
+    mk sp ms it ab teras = do
+      nat <- Gen.element natures
+      lvl <- Gen.frequency [(3, pure 100), (1, Gen.int (Range.linear 1 100))]
+      evs <- Gen.list (Range.singleton 6) (Gen.int (Range.linear 0 252))
+      tera <- Gen.element teras
+      pure (object
+        [ "species" .= sp, "teraType" .= tera, "moves" .= take 4 ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it
+        , "evs" .= object [K.fromText k .= v | (k, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] evs]
+        ])
+
+-- | What a slice 10b playout went through (the coverage statements of its property read it): each count is of Pokemon-steps (or decision points) in which it held.
+data Seen10b = Seen10b
+  { s10Plated :: !Int
+  -- ^ an Arceus in play with Multitype whose type is its plate's (differs from its forme's)
+  , s10Plateless :: !Int
+  -- ^ an Arceus in play with Multitype and no plate, so Normal
+  , s10Kept :: !Int
+  -- ^ a holder of a species-bound item kept it through a step in which a Pokemon in play on the other side knew an item-taking move
+  , s10Crowned :: !Int
+  -- ^ a Zamazenta or Zacian holding its Rusted item, in its Crowned forme
+  , s10IronBall :: !Int
+  -- ^ a Flying-type Iron Ball holder in play
+  , s10Umbrella :: !Int
+  -- ^ a Utility Umbrella holder in play under a sun or rain
+  }
+  deriving (Eq, Show)
+
+instance Semigroup Seen10b where
+  Seen10b a b c d e f <> Seen10b a' b' c' d' e' f' = Seen10b (a + a') (b + b') (c + c') (d + d') (e + e') (f + f')
+
+instance Monoid Seen10b where
+  mempty = Seen10b 0 0 0 0 0 0
+
+-- | 'playChecked' with the slice 10b invariants ('step10b', 'state10b') checked at every state and step.
+play10b :: Dex -> Team -> Team -> Sample (Either String (Battle, Seen10b))
+play10b dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
+  where
+    go :: Int -> Seen10b -> Battle -> Sample (Either String (Battle, Seen10b))
+    go n seen b
+      | n > stepCap = pure (Left ("no result within " ++ show stepCap ++ " decision steps"))
+      | Left e <- checkBattle dx b = pure (Left e)
+      | Left e <- state10b dx b = pure (Left e)
+      | otherwise = case request b of
+          Finished _ -> pure (Right (b, seen))
+          Awaiting _ a1 a2 -> do
+            cs <- pickBoth b a1 a2
+            r <- step dx b cs
+            case r of
+              Left e -> pure (Left ("step rejected legal choices " ++ show cs ++ ": " ++ show e))
+              Right b' -> case checkStep dx b b' cs >> step10b dx b b' of
+                Left e -> pure (Left e)
+                Right d -> go (n + 1) (seen <> state10bSeen dx b' <> d) b'
+
+-- | The invariants of one decision point, from Showdown's rules:
+--
+-- * a Zamazenta or Zacian (base species) holding the Rusted Shield or Sword is its Crowned forme and has no Iron Head slot: its species condition's @onBattleStart@
+--   (conditions.ts 886-940) changed it before the first switch-in, the item cannot be taken from or given to it, and Behemoth Blade or Bash took Iron Head's slot;
+-- * an Arceus (base species) in play (@isActive@: a Pokemon out of play has no Type listener to run, battle.ts 1075) that is not Terastallized and has Multitype has the
+--   one type of its plate (@onPlate@), or Normal without one (conditions.ts 856-870); with the ability gone or another one, its forme's own type.
+state10b :: Dex -> Battle -> Either String ()
+state10b dx b = mapM_ one [(p, i) | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1]]
+  where
+    -- the @start@ action (which runs the species conditions' @onBattleStart@) comes after the team preview: it has run once a lead is in play
+    started = any (\p -> sHasActive (sideOf p b)) [P1, P2]
+    itemOf m = if monItem m == noItem then "" else itemId dx (monItem m)
+    baseOf m = spBaseSpecies (speciesData dx (monBaseSpecies m))
+    tyName t = if t == noType then Nothing else Just (dxTypeNames dx V.! t)
+    one (p, i) = do
+      let m = sMons (sideOf p b) SV.! i
+          who = show p ++ " member " ++ show i ++ " (" ++ T.unpack (spId (speciesData dx (monSpecies m))) ++ "): "
+          held = itemOf m
+          crowned = started && ((held == "rustedshield" && baseOf m == "Zamazenta") || (held == "rustedsword" && baseOf m == "Zacian"))
+          slots = [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m)]
+      if crowned && not ("crowned" `T.isSuffixOf` spId (speciesData dx (monSpecies m))) then Left (who ++ "holds its Rusted item and is not Crowned") else Right ()
+      if crowned && "ironhead" `elem` slots then Left (who ++ "a Crowned Pokemon kept Iron Head") else Right ()
+      if baseOf m == "Arceus" && monActive m && not (monTerastallized m) && abilityId dx (monAbility m) == "multitype" && not (any (\(Volatile v _) -> v == fromEnum CRoost) (SV.toList (monVolatiles m)))
+        then do
+          let (t1, t2) = monTypes dx m
+              expected = Just (fromMaybe "Normal" (lookup held plateTypes10b))
+          if t2 /= noType || tyName t1 /= expected then Left (who ++ "an Arceus with Multitype is typed " ++ show (tyName t1, tyName t2) ++ ", its plate gives " ++ show expected) else Right ()
+        else Right ()
+
+-- | What the decision point shows, counted for the coverage statements.
+state10bSeen :: Dex -> Battle -> Seen10b
+state10bSeen dx b = mconcat [one p i | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1]]
+  where
+    itemOf m = if monItem m == noItem then "" else itemId dx (monItem m)
+    baseOf m = spBaseSpecies (speciesData dx (monBaseSpecies m))
+    one p i =
+      let m = sMons (sideOf p b) SV.! i
+          held = itemOf m
+          inPlay = monActive m && monHp m > 0
+          multitype = abilityId dx (monAbility m) == "multitype" && baseOf m == "Arceus" && inPlay && not (monTerastallized m)
+       in Seen10b
+            { s10Plated = fromEnum (multitype && held `elem` map fst plateTypes10b && plateDiffers m held)
+            , s10Plateless = fromEnum (multitype && held `notElem` map fst plateTypes10b)
+            , s10Kept = 0
+            , s10Crowned = fromEnum ((held == "rustedshield" || held == "rustedsword") && "crowned" `T.isSuffixOf` spId (speciesData dx (monSpecies m)))
+            , s10IronBall = fromEnum (inPlay && held == "ironball" && hasTypeNamed dx "Flying" m)
+            , s10Umbrella = fromEnum (inPlay && held == "utilityumbrella" && maybe False (`elem` dxUmbrellaWeathers dx) (let w = fWeather (bField b) in if w == noCond then Nothing else Just w))
+            }
+    plateDiffers m held = lookup held plateTypes10b /= Just (typeName' (spT1 m))
+    spT1 m = spType1 (speciesData dx (monSpecies m))
+    typeName' t = if t == noType then "" else dxTypeNames dx V.! t
+
+-- | The invariants of a step: a holder of a species-bound item (plates and Arceus, crystals, Rusted items) keeps it, and no Pokemon of its species gains one
+-- (items.ts @onTakeItem@: `source?.baseSpecies.num === N || pokemon.baseSpecies.num === N` refuses, for TakeItem from any effect, Fling's and Trick's included).
+step10b :: Dex -> Battle -> Battle -> Either String Seen10b
+step10b dx b b' = mconcat <$> mapM one [(p, i) | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1]]
+  where
+    itemOf m = if monItem m == noItem then "" else itemId dx (monItem m)
+    baseOf m = spBaseSpecies (speciesData dx (monBaseSpecies m))
+    takers = ["knockoff", "thief", "trick", "switcheroo"]
+    knows m = any (\ms -> mvId (dxMoves dx V.! msMove ms) `elem` takers) (SV.toList (monMoves m))
+    one (p, i) = case (sMons (sideOf p b) SV.!? i, sMons (sideOf p b') SV.!? i) of
+      (Just m0, Just m1) -> do
+        let held0 = itemOf m0
+            held1 = itemOf m1
+            who = show p ++ " member " ++ show i ++ ": "
+            guarded = lookup held0 boundItems10b == Just (baseOf m0)
+        if guarded && held1 /= held0 then Left (who ++ "a " ++ T.unpack held0 ++ " left its species' holder") else Right ()
+        if held1 /= held0 && lookup held1 boundItems10b == Just (baseOf m1) then Left (who ++ "gained a " ++ T.unpack held1 ++ " of its own species") else Right ()
+        let foeKnows = or [knows (monOf b a) | q <- [P1, P2], q /= p, sHasActive (sideOf q b), let a = activeActor q b]
+        pure mempty {s10Kept = fromEnum (guarded && foeKnows && monActive m0 && held1 == held0)}
+      _ -> Right mempty

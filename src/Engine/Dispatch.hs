@@ -563,11 +563,56 @@ getLockedMove dx a = do
   where
     locks = map fromEnum lockVolatiles
 
+-- | slice 10b. The orbs' and crystals' species (by the item id) and the two types each boosts (items.ts 75-110, 2672-2707, 3614-3649).
+originItems :: [(T.Text, (T.Text, T.Text, T.Text))]
+originItems =
+  [ ("adamantorb", ("Dialga", "Steel", "Dragon")), ("adamantcrystal", ("Dialga", "Steel", "Dragon"))
+  , ("lustrousorb", ("Palkia", "Water", "Dragon")), ("lustrousglobe", ("Palkia", "Water", "Dragon"))
+  , ("griseousorb", ("Giratina", "Ghost", "Dragon")), ("griseouscore", ("Giratina", "Ghost", "Dragon")) ]
+
+-- | slice 10b. The items whose @onTakeItem@ refuses a holder or taker of one species (`baseSpecies.num === N`): the crystals, the globe and the core, and the Rusted
+-- Sword (Zacian 888) and Shield (Zamazenta 889).
+takeItemSpecies :: [(T.Text, T.Text)]
+takeItemSpecies =
+  [ ("adamantcrystal", "Dialga"), ("lustrousglobe", "Palkia"), ("griseouscore", "Giratina"), ("rustedsword", "Zacian"), ("rustedshield", "Zamazenta") ]
+
 -- | slice 10 base. @singleEvent('BattleStart', conditions.getByID(pokemon.species.id), pokemon.speciesState, pokemon)@ (battle.ts 2733) for one Pokemon at the @start@
 -- action ('Engine.Turn.startAction'). The species conditions of conditions.json (@zacian@, @zamazenta@, @arceus@, @silvally@) are not effects the engine holds (a Pokemon's
 -- forme is decided by 'Engine.Dex.spBattleOnly' and the set), and no @onBattleStart@ has a body: the call site is here for 10b's Rusted Sword and Rusted Shield.
 battleStartSpecies :: MonadChance m => Dex -> Actor -> Eng m ()
-battleStartSpecies _ _ = pure ()
+battleStartSpecies dx a = do
+  m <- gets (`monOf` a)
+  -- the condition is looked up by the id of the Pokemon's current species: the base formes, not the crowned ones (which have none). `pokemon.item` is the raw item.
+  case (spId (speciesData dx (monSpecies m)), if monItem m == noItem then "" else itemId dx (monItem m)) of
+    -- LATENT(10i): the crowned forme's ability (Intrepid Sword, Dauntless Shield) sets its Start with the Pokemon out of play, where Showdown's singleEvent skips an
+    -- ability that is ignored; the ability's boost is 10i's. The ability change below goes through setAbility as the forme change does.
+    ("zacian", "rustedsword") -> crown "zaciancrowned" "behemothblade"
+    ("zamazenta", "rustedshield") -> crown "zamazentacrowned" "behemothbash"
+    _ -> pure ()
+  where
+    -- conditions.ts 886-912 and 916-940: `pokemon.setSpecies(rawSpecies)` (stats, types and weight of the crowned forme from the set), `pokemon.baseSpecies = rawSpecies`,
+    -- `setAbility(species.abilities['0'], null, null, true)` and `baseAbility = ability`, then, when `baseMoves` has Iron Head, its base slot becomes the signature move with
+    -- the PP of `calculatePP(move, ppUps[index])` (3 PP Ups, as the constructor gave the slot) and `moveSlots = baseMoveSlots.slice()`. No updateMaxHp (the crowned formes' HP
+    -- is the base formes') and no forme-change special cases: this is no `formeChange`.
+    crown newSp moveName = forM_ (M.lookup newSp (dxSpeciesIx dx)) $ \ns -> do
+      b0 <- get
+      let fmt = bFormat b0
+          spread = setSpreadOf b0 a
+          nsp = speciesData dx ns
+      modify' (modifyMon a (\x -> (setSpeciesMon fmt dx spread ns x) {monBaseSpecies = ns}))
+      forM_ (M.lookup (spAbility0 nsp) (dxAbilityIx dx)) $ \ab -> do
+        void (setAbility dx a ab Nothing Nothing True False)
+        modify' (modifyMon a (\x -> x {monBaseAbility = ab}))
+      let ironHead = M.lookup "ironhead" (dxMoveIx dx)
+      forM_ (M.lookup moveName (dxMoveIx dx)) $ \mix -> modify' $ modifyMon a $ \x ->
+        let md = moveData dx mix
+            pp = if mvNoPPBoosts md then mvPP md else mvPP md * 8 `quot` 5
+            swap ms = if Just (msMove ms) == ironHead then MoveSlot mix pp pp False False else ms
+         in x {monMoves = SV.fromList (swapFirst swap (SV.toList (monMoves x)))}
+    -- only the first slot of Iron Head (`baseMoves.indexOf('ironhead')`)
+    swapFirst f xs = case break (\ms -> f ms /= ms) xs of
+      (pre, ms : post) -> pre ++ f ms : post
+      _ -> xs
 
 -- | @battle.checkMoveMakesContact(move, attacker, defender)@ (battle.ts 1303-1312): the move has the @contact@ flag and the attacker does not hold Protective Pads (@hasItem@,
 -- so not while the item is ignored). Showdown logs the pads' activation for some callers (@announcePads@): no state. Every contact reaction that Showdown
@@ -3739,9 +3784,80 @@ runNative dx n c relay = do
     NLightMetalWeight -> case relay of
       RInt w -> returning (Replace (RInt (w `quot` 2)))
       _ -> keep
+    -- slice 10b (data/items.ts). The orbs and crystals' onBasePower(basePower, user, target, move): `user.baseSpecies.num === N && (move.type === T1 || move.type === T2)`
+    -- -> chainModify([4915, 4096]). The user is the holder; `baseSpecies` is the Pokemon's base forme ('monBaseSpecies': a Transform does not change it), and its number is
+    -- shared by every forme of the species, so the species name stands for it (Dialga 483, Palkia 484, Giratina 487; Origin formes included)
+    NOriginPower -> case cKey c of
+      EffectKey EffItem ix
+        | Just (sp, t1, t2) <- lookup (itemId dx ix) originItems
+        , spBaseSpecies (speciesData dx (monBaseSpecies m)) == sp
+        , Just mv <- cMove c, typeIsNamed dx (mvType mv) t1 || typeIsNamed dx (mvType mv) t2 -> chained (4915, 4096)
+      _ -> keep
+    -- adamantcrystal, lustrousglobe, griseouscore, rustedsword, rustedshield .onTakeItem(item, pokemon, source): `source?.baseSpecies.num === N || pokemon.baseSpecies.num === N`
+    -- -> false, else true. `pokemon` is the holder and `source` the taker (the holder itself when unset: takeItem's default)
+    NSpeciesTakeItem -> case cKey c of
+      EffectKey EffItem ix
+        | Just sp <- lookup (itemId dx ix) takeItemSpecies
+        , let isSp x = spBaseSpecies (speciesData dx (monBaseSpecies x)) == sp
+        , isSp m || maybe False (isSp . monOf b0) (cSource c) -> returning stop
+      _ -> keep
+    -- muscleband.onBasePower (priority 16): `move.category === 'Physical'` -> chainModify([4505, 4096])
+    NMuscleBand
+      | Just mv <- cMove c, mvPhysical mv, not (mvStatus mv) -> chained (4505, 4096)
+      | otherwise -> keep
+    -- brightpowder.onModifyAccuracy(accuracy) (priority -2): `typeof accuracy !== 'number'` returns; else chainModify([3686, 4096]). The holder is the target
+    NBrightPowder -> case relay of
+      RInt _ -> chained (3686, 4096)
+      _ -> keep
+    -- zoomlens.onSourceModifyAccuracy(accuracy, target) (priority -2): `typeof accuracy === 'number' && !this.queue.willMove(target)` -> chainModify([4915, 4096]).
+    -- The holder is the user and `target` the event's target, the defender
+    NZoomLens -> case relay of
+      RInt _ | isNothing (willMove b0 (cTarget c)) -> chained (4915, 4096)
+      _ -> keep
+    -- eviolite.onModifyDef(def, pokemon), onModifySpD (priority 2): `pokemon.baseSpecies.nfe` -> chainModify(1.5)
+    NEviolite
+      | spNfe (speciesData dx (monBaseSpecies m)) -> chained (3, 2)
+      | otherwise -> keep
+    -- floatstone.onModifyWeight(weighthg): `this.trunc(weighthg / 2)`
+    NFloatStone -> case relay of
+      RInt w -> returning (Replace (RInt (w `quot` 2)))
+      _ -> keep
+    -- ironball.onEffectiveness: read by 'Engine.Damage.hitTypeMod' (the event is not run: the type chart is a pure function)
+    NIronBallEffectiveness -> keep
+    -- shedshell.onTrapPokemon(pokemon) (priority -10): `pokemon.trapped = false`. It runs after the trapping handlers (priority 0) of the same event. LATENT(10g): a trap that
+    -- Showdown stores as @'hidden'@ (Shadow Tag) is cleared by it too; the engine's flag is a Bool
+    NShedShellTrap -> modify' (modifyMon holder (\x -> x {monTrapped = False})) >> keep
+    -- abilityshield.onSetAbility(ability, target, source, effect): logs (not kept) and returns null. The dispatcher's item gate exempts SetAbility from 'ignoringItem'
+    -- (battle.ts 615 and 882), so Embargo and Magic Room do not lift the shield; Klutz does not either (the item has @ignoreKlutz@)
+    -- LATENT(10h): the item's other clauses by name in Trace (abilities.ts 5129) and Gastro Acid (moves.ts 6446, 6454) come with those abilities and moves; Neutralizing Gas's
+    -- `-block` for a shielded Pokemon (abilities.ts 2914) only logs.
+    NAbilityShieldSetAbility -> returning stop
+    -- utilityumbrella.onStart(pokemon): `if (!pokemon.ignoringItem()) return;` then, if `this.field.effectiveWeather()` is a sun or rain,
+    -- `this.runEvent('WeatherChange', pokemon, pokemon, this.effect)`. (The source effect is not passed on: Protosynthesis's handler, the one listener, does not read it.)
+    NUmbrellaStart -> when (ignoringItem dx b0 m) umbrellaFire >> keep
+    -- utilityumbrella.onUpdate(pokemon): `if (!this.effectState.inactive) return; inactive = false;` and the same weather test and event. The state's 'esA' is `inactive`
+    -- (1 true, 0 false, -1 absent)
+    NUmbrellaUpdate
+      | maybe False ((== 1) . esA) (ownerState b0 (cOwner c) (cKey c)) -> do
+          setState c (\st -> st {esA = 0})
+          umbrellaFire
+          keep
+      | otherwise -> keep
+    -- utilityumbrella.onEnd(pokemon): the same weather test and event, then `inactive = true`
+    -- LATENT(10g): Magic Room's start ends the item of every Pokemon in play (moves.ts magicroom onFieldStart), which is when `inactive` matters: its end then runs Update
+    NUmbrellaEnd -> do
+      umbrellaFire
+      setState c (\st -> st {esA = 1})
+      keep
     -- slice 9c: the volatile moves' bodies, in 'runNative9c'
     _ -> runNative9c dx n c relay
   where
+    -- slice 10b. The tail common to utilityumbrella's three handlers: `if (['sunnyday', 'raindance', 'desolateland', 'primordialsea'].includes(this.field.effectiveWeather()))
+    -- this.runEvent('WeatherChange', pokemon, pokemon, this.effect)`. `field.effectiveWeather()` is the field's, not the holder's.
+    umbrellaFire = do
+      bw <- get
+      when (maybe False (`elem` dxUmbrellaWeathers dx) (effectiveWeather dx bw)) $
+        void (runEvent dx EvWeatherChange (cHolder c) (Just (cHolder c)) Nothing RNone)
     -- slice 9d: the move an effect's state names (a Dex move index in the key of @pick@), as its id
     stateMoveId bb owner key pick = case ownerState bb owner key of
       Just st | pick st >= 0 -> mvId (moveData dx (pick st))
@@ -4006,7 +4122,8 @@ runNative9c dx n c relay = do
     -- `removeVolatile('twoturnmove')`); Air Balloon is `isGrounded`'s (items.ts 196), Iron Ball is not supported. In the slice 9j set.
     NSmackDownStart -> do
       let rising = hasVolatileId CMagnetRise m
-          applies = hasTypeNamed dx "Flying" m || hasAbility dx b holder "levitate" || rising
+          -- slice 10b: `if (pokemon.hasItem('ironball') || ...) applies = false` comes after the Flying and Levitate test and before Magic Rise's `applies = true`
+          applies = ((hasTypeNamed dx "Flying" m || hasAbility dx b holder "levitate") && not (hasItemNamed dx b "ironball" m)) || rising
       when rising (modify' (modifyMon holder (removeVolatile (fromEnum CMagnetRise))))
       if applies then keep else returning stop
     -- smackdown.onRestart (17004-17010): only a Fly or Bounce volatile reacts (not supported)

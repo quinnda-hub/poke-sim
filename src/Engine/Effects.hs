@@ -402,6 +402,9 @@ abilityBodies ty wx name = case name of
   -- weight: heavymetal (1859), lightmetal (2335)
   "heavymetal" -> Just [(POwn, EvModifyWeight, BNative NHeavyMetalWeight)]
   "lightmetal" -> Just [(POwn, EvModifyWeight, BNative NLightMetalWeight)]
+  -- slice 10b. multitype (abilities.ts 2773-2779): no handler ("implemented in statuses.js"); its effect is the @arceus@ species condition's @onType@ (conditions.ts 856-870),
+  -- which 'Engine.Damage.monTypesPreTera' runs as the Type event's species listener
+  "multitype" -> Just []
   _ -> Nothing
   where
     speed ws = do
@@ -540,6 +543,54 @@ itemBodies ty fid name = case name of
   "punchingglove" -> Just [(POwn, EvBasePower, BNative NPunchingGloveBasePower), (POwn, EvModifyMove, BNative NPunchingGloveModifyMove)]
   -- metronome: onStart adds the volatile whose bodies are 'Engine.Event.nativeBody' CMetronome's
   "metronome" -> Just [(POwn, EvStart, BNative NMetronomeItemStart)]
+  -- slice 10b (data/items.ts). The items of the data sweep have no handler (checked against the source: no handler, no @onPlate@, no @forcedForme@, no @isGem@, and no
+  -- sim or data call site by name; a constant handler value would be translated by 'Engine.Dex.effectFor' whatever this table says, and a property reads the export).
+  _ | name `elem` dataItems10b -> Just []
+  -- the plates (items.ts, e.g. insectplate 703): onBasePower `move.type === T` -> chainModify([4915, 4096]), onTakeItem (an Arceus refuses)
+  _ | Just t <- lookup name plates10b -> plate t
+  -- hearthflamemask (2820): the other masks' two handlers; 'NOgerponMaskPower' derives the forme from the item id
+  "hearthflamemask" -> Just [(POwn, EvBasePower, BNative NOgerponMaskPower), (POwn, EvTakeItem, BNative NMaskTakeItem)]
+  -- the orbs (adamantorb 95, lustrousorb 3634, griseousorb 2692): onBasePower (priority 15), a species by `baseSpecies.num` and two types; the crystals (adamantcrystal 75,
+  -- lustrousglobe 3614, griseouscore 2672) add onTakeItem; the Rusted Sword and Shield (5427 and its pair) have only onTakeItem (their forme change is the species
+  -- condition's onBattleStart, 'Engine.Dispatch.battleStartSpecies')
+  "adamantorb" -> Just [(POwn, EvBasePower, BNative NOriginPower)]
+  "lustrousorb" -> Just [(POwn, EvBasePower, BNative NOriginPower)]
+  "griseousorb" -> Just [(POwn, EvBasePower, BNative NOriginPower)]
+  "adamantcrystal" -> Just [(POwn, EvBasePower, BNative NOriginPower), (POwn, EvTakeItem, BNative NSpeciesTakeItem)]
+  "lustrousglobe" -> Just [(POwn, EvBasePower, BNative NOriginPower), (POwn, EvTakeItem, BNative NSpeciesTakeItem)]
+  "griseouscore" -> Just [(POwn, EvBasePower, BNative NOriginPower), (POwn, EvTakeItem, BNative NSpeciesTakeItem)]
+  "rustedsword" -> Just [(POwn, EvTakeItem, BNative NSpeciesTakeItem)]
+  "rustedshield" -> Just [(POwn, EvTakeItem, BNative NSpeciesTakeItem)]
+  -- poweranklet, powerband, powerbelt, powerbracer, powerlens, powerweight: onModifySpe chainModify(0.5) (4747-4829)
+  _ | name `elem` ["poweranklet", "powerband", "powerbelt", "powerbracer", "powerlens", "powerweight"] -> Just [(POwn, EvModifySpe, BRule (RChainModify 1 2 []))]
+  -- razorclaw (5113): onModifyCritRatio +1, Scope Lens's body
+  "razorclaw" -> Just [(POwn, EvModifyCritRatio, BNative NScopeLens)]
+  -- muscleband (4257): onBasePower (priority 16), a Physical move -> chainModify([4505, 4096])
+  "muscleband" -> Just [(POwn, EvBasePower, BNative NMuscleBand)]
+  -- brightpowder (671): onModifyAccuracy (priority -2); zoomlens (7849): onSourceModifyAccuracy (priority -2)
+  "brightpowder" -> Just [(POwn, EvModifyAccuracy, BNative NBrightPowder)]
+  "zoomlens" -> Just [(PSource, EvModifyAccuracy, BNative NZoomLens)]
+  -- safetygoggles (5482): onImmunity (sandstorm, hail, powder) and onTryHit (a powder move): Overcoat's two bodies
+  "safetygoggles" -> Just [(POwn, EvImmunity, BNative NOvercoatImmunity), (POwn, EvTryHit, BNative NOvercoatTryHit)]
+  -- eviolite (1880): onModifyDef and onModifySpD (priority 2)
+  "eviolite" -> Just [(POwn, EvModifyDef, BNative NEviolite), (POwn, EvModifySpD, BNative NEviolite)]
+  -- floatstone (2189): onModifyWeight
+  "floatstone" -> Just [(POwn, EvModifyWeight, BNative NFloatStone)]
+  -- ironball (3062): onEffectiveness (read by hitTypeMod) and onModifySpe chainModify(0.5); the grounding is Pokemon#isGrounded
+  "ironball" -> Just [(POwn, EvEffectiveness, BNative NIronBallEffectiveness), (POwn, EvModifySpe, BRule (RChainModify 1 2 []))]
+  -- shedshell (5657): onTrapPokemon (priority -10) and onMaybeTrapPokemon (priority -10), which only writes @maybeTrapped@ (not in the state): a body that does nothing
+  -- (Showdown runs the handler in singles: it takes part in the event's sort)
+  "shedshell" -> Just [(POwn, EvTrapPokemon, BNative NShedShellTrap), (POwn, EvMaybeTrapPokemon, BNative NLogOnly)]
+  -- abilityshield (2): onSetAbility returns null; the other clauses are 'Engine.Damage.ignoringAbility', 'suppressingAbility' and Neutralizing Gas's loops
+  "abilityshield" -> Just [(POwn, EvSetAbility, BNative NAbilityShieldSetAbility)]
+  -- utilityumbrella (7xxx): onStart, onUpdate, onEnd; the rest is Pokemon#effectiveWeather ('Engine.Dispatch.effectiveWeatherOf')
+  "utilityumbrella" -> Just [(POwn, EvStart, BNative NUmbrellaStart), (POwn, EvUpdate, BNative NUmbrellaUpdate), (POwn, EvEnd, BNative NUmbrellaEnd)]
+  -- protectivepads: no handler (battle.ts checkMoveMakesContact)
+  "protectivepads" -> Just []
+  -- ringtarget (5251): the constant `onNegateImmunity: false`; laggingtail (3255): the constant `onFractionalPriority: -0.1`, a tenth of a priority bracket below ('priorityScale').
+  -- 'Engine.Dex.effectFor' would make both from the export, as it does for any constant; they are written here so that the table lists every handler the effect runs
+  "ringtarget" -> Just [(POwn, EvNegateImmunity, BConst (RBool False))]
+  "laggingtail" -> Just [(POwn, EvFractionalPriority, BConst (RInt (negate 1)))]
   _ -> case lookup name typeItems of
     -- onBasePower, `move.type === T` -> chainModify([4915, 4096]) (data/items.ts; each body checked against the
     -- source: the plain type check and nothing else)
@@ -555,6 +606,26 @@ itemBodies ty fid name = case name of
     plate t = do
       i <- ty t
       Just [(POwn, EvBasePower, BRule (RChainModify 4915 4096 [CMoveType i])), (POwn, EvTakeItem, BNative NPlateTakeItem)]
+
+-- | slice 10b. The items with no handler and no mechanic of their own (Fling's power and Knock Off's boost are data): the evolution stones and held curiosities, the
+-- armors, cuffs and wreaths, the bottle caps, the nuggets, the pots and teacups, the sweets, the apples, and the balls with Metal Alloy (no Fling data).
+dataItems10b :: [T.Text]
+dataItems10b =
+  [ "auspiciousarmor", "maliciousarmor", "galaricacuff", "galaricawreath", "bottlecap", "goldbottlecap", "bignugget", "rarebone", "prettyfeather"
+  , "chippedpot", "crackedpot", "masterpieceteacup", "unremarkableteacup", "dawnstone", "duskstone", "shinystone", "ovalstone", "firestone"
+  , "icestone", "leafstone", "moonstone", "sunstone", "thunderstone", "waterstone", "dragonscale", "dubiousdisc", "electirizer", "magmarizer"
+  , "protector", "reapercloth", "upgrade", "prismscale", "sweetapple", "syrupyapple", "tartapple", "berrysweet", "cloversweet", "lovesweet"
+  , "ribbonsweet", "starsweet", "strawberrysweet", "flowersweet", "metalalloy"
+  , "beastball", "diveball", "dreamball", "duskball", "fastball", "friendball", "greatball", "healball", "heavyball", "levelball", "loveball"
+  , "lureball", "luxuryball", "masterball", "moonball", "nestball", "netball", "pokeball", "premierball", "quickball", "repeatball"
+  , "safariball", "sportball", "timerball", "ultraball" ]
+
+-- | slice 10b. The plates (each item's @onPlate@ type).
+plates10b :: [(T.Text, T.Text)]
+plates10b =
+  [ ("dracoplate", "Dragon"), ("dreadplate", "Dark"), ("fistplate", "Fighting"), ("flameplate", "Fire"), ("icicleplate", "Ice"), ("insectplate", "Bug")
+  , ("ironplate", "Steel"), ("meadowplate", "Grass"), ("mindplate", "Psychic"), ("pixieplate", "Fairy"), ("skyplate", "Flying"), ("spookyplate", "Ghost")
+  , ("stoneplate", "Rock"), ("toxicplate", "Poison"), ("zapplate", "Electric") ]
 
 -- | slice 9h: the resist berries of the whitelist (data/items.ts), each with the type it halves ('Engine.Dispatch.resistBerryType').
 resistBerries :: [T.Text]
