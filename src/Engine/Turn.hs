@@ -269,13 +269,17 @@ endTurn dx = do
         modify' $ modifyMon a $ \m -> m {monMoves = SV.map (\ms -> if mrCantUseTwice (mvRule (moveData dx (msMove ms))) && monLastMove m == msMove ms then ms {msDisabled = True} else ms) (monMoves m)}
         -- battle.ts 1720-1727: from the newest entry back, an attacker that is still active has `thisTurn = false`, any other entry is dropped
         modify' $ \bb -> modifyMon a (modTurn (\tn -> tn {mtAttackedBy = SV.fromList [at {atThisTurn = False} | at <- SV.toList (mtAttackedBy tn), monActive (monOf bb (atSource at))]})) bb
-        -- battle.ts 1742-1744: `pokemon.trapped = pokemon.maybeTrapped = false; this.runEvent('TrapPokemon', pokemon)`. `maybeTrapped` is not in the
-        -- state: it only reaches the request's `maybeTrapped`, which record.js's legal choices do not read (Shadow Tag, Arena Trap and Magnet Pull
-        -- are off the whitelist). So `MaybeTrapPokemon` (1745-1748: Shadow Tag and the like, for a Pokemon whose type is not known) and the
-        -- `FoeMaybeTrapPokemon` loop over the foes' possible abilities (1751-1773: the same, for the foe's other abilities) are not run: nothing on
-        -- the whitelist listens to either, and no draw depends on them.
+        -- battle.ts 1742-1748: `pokemon.trapped = pokemon.maybeTrapped = false; this.runEvent('TrapPokemon', pokemon)`, then
+        -- `if (!pokemon.knownType || this.dex.getImmunity('trapped', pokemon)) this.runEvent('MaybeTrapPokemon', pokemon)`. `maybeTrapped` is not in the
+        -- state: it only reaches the request's `maybeTrapped`, which record.js's legal choices do not read. `knownType` is true for every Pokemon but an Illusion
+        -- holder's (LATENT(10x)), and the typechart has no `trapped` key, so `getImmunity('trapped', pokemon)` is true for every Pokemon (a Ghost's immunity
+        -- is `runTrappingImmunity`, inside `tryTrap`): the event always runs, and a handler that traps hidden calls `tryTrap` as 'TrapPokemon''s do.
+        -- Slice 10 base: `MaybeTrapPokemon` is an event point (Shadow Tag, Arena Trap and Magnet Pull listen). The `FoeMaybeTrapPokemon` loop over the foes' possible
+        -- abilities (1751-1773: `singleEvent('FoeMaybeTrapPokemon', ability, {}, pokemon, source)` for each of the foe species' other abilities) only writes
+        -- `pokemon.maybeTrapped` (abilities.ts 203, 2523, 4163), which is not in the state and not compared: it is left out.
         modify' (modifyMon a (\m -> m {monTrapped = False}))
         void (runEvent dx EvTrapPokemon a Nothing Nothing RNone)
+        void (runEvent dx EvMaybeTrapPokemon a Nothing Nothing RNone)
         m <- gets (`monOf` a)
         -- `if (pokemon.fainted) continue;`
         if monFainted m
@@ -450,6 +454,13 @@ startAction :: MonadChance m => Dex -> Eng m ()
 startAction dx = do
   forM_ [P1, P2] $ \p ->
     modify' (modifySide p (\s -> if sLeft s > 0 then s {sLeft = SV.length (sMons s)} else s))
+  -- slice 10 base. battle.ts 2732-2734, after `this.add('start')`: `for (const pokemon of this.getAllPokemon()) this.singleEvent('BattleStart',
+  -- this.dex.conditions.getByID(pokemon.species.id), pokemon.speciesState, pokemon)`: every Pokemon of both teams, p1's first, in `side.pokemon` order (the
+  -- order the `team` actions left, 'sSlots'). A species with no condition (everything but Zacian, Zamazenta, Arceus and Silvally) gives `{exists: false}`, which has
+  -- no @onBattleStart@. No listener yet: the crowned formes' (conditions.ts 886-940) is 10b's. The format's own @onBattleStart@ and the rules' (2736-2741) have none in gen9ou.
+  forM_ [P1, P2] $ \p -> do
+    s <- gets (sideOf p)
+    forM_ (U.toList (sSlots s)) $ \o -> battleStartSpecies dx (Actor p o)
   forM_ [P1, P2] $ \p -> do
     s <- gets (sideOf p)
     switchIn dx HowSwitch p (activeOrig s)
@@ -1021,10 +1032,11 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
      -- trySpreadMoveHit (battle-actions.ts 682): `if (!moveResult && !atLeastOneFailure) pokemon.moveThisTurnResult = null`. The steps mark a
      -- failure with `false`; the TryHit step (716) keeps NOT_FAIL (`''`) as it is, which Protect and its kin return, so a move they block fails
      -- with no failure and writes null. (Every other falsy TryHit result becomes false: `hitResults[i] || false`.)
-     if not tryHit then when (hitRelay == RText "" && not invulnerable) (setMoveResult user MoveNull) >> pure False else
+     if not tryHit then when (hitRelay == RText "" && not invulnerable) (setMoveResult user MoveNull) >> pure False else do
       -- hitStepTypeImmunity (before accuracy: an immune target consumes no draws); a move with
       -- ignoreImmunity (every status move but a few) skips it
-      if not (mrIgnoreImmunity rule) && isImmune dx b target (mvType mv) then pure False else
+      immune <- if mrIgnoreImmunity rule then pure False else isImmuneEv dx target (mvType mv)
+      if immune then pure False else
        -- hitStepTryImmunity (battle-actions.ts 735): `gen >= 6 && move.flags['powder'] && target !== pokemon &&
        -- !this.dex.getImmunity('powder', target)`: Grass types are immune to a powder move (no draw)
        if mrPowder rule && typeImmuneTo dx "powder" tm then pure False else do
@@ -1043,7 +1055,12 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
          -- LATENT: the event is not run for a move on the user (the hit steps of 'TargetSelf' are skipped) nor for an OHKO move (not accepted).
          accRelay <- runEvent dx EvModifyAccuracy target (Just user) (Just mv) (if mvAccuracy mv == neverMisses then RBool True else RInt (mvAccuracy mv))
          let acc0 = case accRelay of RInt a -> a; _ -> mvAccuracy mv
-         hits <- if mvAccuracy mv == neverMisses then pure True
+         -- slice 10 base. The accuracy after the stage step is `accuracy` of battle-actions.ts 779-791, the hidden `true` for a move that never misses (the stage
+         -- step is skipped for it). Then (797-803) `move.alwaysHit` (no move has it yet) and a Poison-type user's Toxic (gen >= 8) set `accuracy = true` with no event;
+         -- every other move runs `accuracy = runEvent('Accuracy', target, pokemon, move, accuracy)` (802): a handler that returns `true` (No Guard, Lock-On, Minimize's
+         -- target) skips the draw. `accuracy !== true && !randomChance(accuracy, 100)` is the miss.
+         -- LATENT(10f): `move.alwaysHit` and `move.ohko` (the OHKO branch, 760-774) are not modelled; no accepted move has either.
+         staged <- if mvAccuracy mv == neverMisses then pure Nothing
            else do
              -- slice 8b. `accuracy !== true` (battle-actions.ts 779-791): the user's @ModifyBoost@ event, then (`if (!move.ignoreEvasion)`) the
              -- target's, each read for its one stage (Unaware zeroes the foe's evasion and the foe's accuracy). They run for Toxic by a Poison type
@@ -1051,8 +1068,13 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
              accStage <- modifyBoost dx user BAccuracy (bsAccuracy (monBoosts um))
              evaStage <- if mrIgnoreEvasion rule || mvIgnoreEvasion mv then pure 0 else modifyBoost dx target BEvasion (bsEvasion (monBoosts tm))
              -- the target's evasion stage joins the accuracy stage (battle-actions.ts 785-788)
-             let staged = stagedAccuracy fmt acc0 ((monBoosts um) {bsAccuracy = accStage}) ((monBoosts tm) {bsEvasion = evaStage})
-             if isToxic && hasTypeNamed dx "Poison" umNow then pure True else randomChance staged 100
+             pure (Just (stagedAccuracy fmt acc0 ((monBoosts um) {bsAccuracy = accStage}) ((monBoosts tm) {bsEvasion = evaStage})))
+         hits <- if isToxic && hasTypeNamed dx "Poison" umNow then pure True
+           else do
+             accEv <- runEvent dx EvAccuracy target (Just user) (Just mv) (maybe (RBool True) RInt staged)
+             case accEv of
+               RInt a -> randomChance a 100
+               _ -> pure True
          if not hits then pure False else do
           -- slice 9a. hitStepBreakProtect (battle-actions.ts 822-845, step 5, after the accuracy step): `move.breaksProtect` (Hyperspace Fury; a
           -- move with the `protect` flag was already blocked by the protect volatile's TryHit, so this reaches only a move that bypasses it)
@@ -1383,13 +1405,13 @@ hitLoop fmt dx user target mv = do
     -- slice 9j. battle-actions.ts 944: `if (targetHits === 10 && pokemon.hasItem('loadeddice')) targetHits -= this.battle.random(7)` (Population Bomb's
     -- `multihit: 10`), after the sample branch, one draw
     FixedHits n -> do
-      loaded <- gets (\b -> hasItemNamed dx "loadeddice" (monOf b user))
+      loaded <- gets (\b -> hasItemNamed dx b "loadeddice" (monOf b user))
       if n == 10 && loaded then (n -) <$> roll 0 7 else pure n
     TwoToFive -> do
       n <- (\i -> if i < 7 then 2 else if i < 14 then 3 else if i < 17 then 4 else 5) <$> roll 0 20
       -- slice 9i. battle-actions.ts 934-936: `if (targetHits < 4 && pokemon.hasItem('loadeddice')) targetHits = 5 - this.battle.random(2)`, a second
       -- draw after the sample, for a roll of 2 or 3 hits only.
-      loaded <- gets (\b -> hasItemNamed dx "loadeddice" (monOf b user))
+      loaded <- gets (\b -> hasItemNamed dx b "loadeddice" (monOf b user))
       if n < 4 && loaded then (5 -) <$> roll 0 2 else pure (n :: Int)
   -- LATENT, kept: the loop's `if (hit > 1 && pokemon.status === 'slp' && (!isSleepUsable || this.battle.gen === 4)) break;` (battle-actions.ts 954) is not here. It needs
   -- the user to fall asleep between two hits of its own multi-hit move, and nothing accepted does that: Spore, Sleep Powder and Hypnosis are banned by Sleep Moves Clause,
@@ -1473,8 +1495,16 @@ multiAccuracy dx user target mv
           rel <- runEvent dx EvModifyAccuracy target (Just user) (Just mv) (RInt (floor afterEva))
           pure (case rel of RInt a -> fromIntegral a; _ -> afterEva)
         else pure afterEva
-      r <- roll 0 100
-      pure (fromIntegral r < final)
+      -- slice 10 base. hitStepMoveHitLoop 1000: `if (!move.alwaysHit) { accuracy = runEvent('Accuracy', target, pokemon, move, accuracy); if (accuracy !== true &&
+      -- !randomChance(accuracy, 100)) break }`, after ModifyAccuracy. The accuracy is a fraction when the stage factor does not divide it, which a relay value cannot
+      -- hold: the event gets its floor, and only a result of `true` (No Guard's, Lock-On's: they return `true` whatever the accuracy) changes the outcome, as every
+      -- Accuracy handler either returns `true` or hands the accuracy back. LATENT(10f): a handler that returns another number (none exists) would need a Double relay.
+      accEv <- runEvent dx EvAccuracy target (Just user) (Just mv) (RInt (floor final))
+      case accEv of
+        RBool True -> pure True
+        _ -> do
+          r <- roll 0 100
+          pure (fromIntegral r < final)
 
 -- | The part of 'hitLoop' after the hits (battle-actions.ts @hitStepMoveHitLoop@ 1018-1060): faint resolution, recoil, the closing @Update@
 -- and @AfterMoveSecondary@. @total@ is @move.totalDamage@, @lastSub@ whether the last hit went to a Substitute and @lastDealt@ the last hit's damage.
@@ -1808,11 +1838,17 @@ getDamage fmt dx user target mv0 = do
   -- crit multiplier and the random factor. The event draws nothing.
   weathered <- fromRelay (base + 2) <$> runEvent dx EvWeatherModifyDamage user (Just target) (Just mv) (RInt (base + 2))
   r <- roll 0 16
+  -- slice 10 base. modifyDamage's STAB step (battle-actions.ts 1826-1847), after the random factor: not for the typeless move (`type !== '???'`), and on the
+  -- non-Stellar branch `stab = runEvent('ModifySTAB', pokemon, target, move, stab)`. The relay value is the multiplier scaled by 4096 ('stabModifier').
+  -- No listener yet ('Engine.Event.EvModifySTAB'): the event draws nothing without one.
+  stabMod <- if mvType mv == noType || stellarBoosts dx um mv
+    then pure 4096
+    else fromRelay (stabModifier dx um mv) <$> runEvent dx EvModifySTAB user (Just target) (Just mv) (RInt (stabModifier dx um mv))
   -- modifyDamage: ... runEvent('ModifyDamage', pokemon, target, move, baseDamage), then the minimum 1 and the 16-bit truncation
   -- (slice 8b: the burn's halving skips a Guts holder, `!pokemon.hasAbility('guts')`, battle-actions.ts 1874)
   -- (slice 9a: the hit's @typeMod@ is 'hitTypeMod': 0 against an intact Disguise)
   bNow <- get
-  let pre = modifyDamage fmt dx um (hitTypeMod dx bNow target mv) mv crit (hasAbility dx b user "guts") r weathered
+  let pre = modifyDamage fmt dx um (hitTypeMod dx bNow target mv) mv crit (hasAbility dx b user "guts") stabMod r weathered
   dmg <- finalDamage fmt . fromRelay pre <$> runEventCrit dx crit EvModifyDamage user (Just target) (Just mv) (RInt pre)
   -- modifyDamage's STAB step (1835-1841): a Stellar user's boost marks the move in use and pushes its type onto
   -- @stellarBoostedTypes@ (never cleared: pokemon.ts 504 is the constructor). The marker is set where the state is written, the

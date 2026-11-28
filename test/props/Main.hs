@@ -43,7 +43,7 @@ import Engine.Queue (resolveAction)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
 import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, isGrounded, isImmune, moveTypeMod, typeIsNamed)
-import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condName, parseHandlerName, lockVolatiles, priorityScale)
+import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condName, parseHandlerName, pendingCondIds, lockVolatiles, priorityScale)
 import Engine.Format (trunc, truncBits)
 import Engine.Rule (BoostStat (..), DamageKind (..), MoveRule (..), RuleTarget (..), executable, moveRule)
 import Engine.State
@@ -72,6 +72,7 @@ main = do
   movesJson <- eitherDecodeFileStrict' (dexDir </> "moves.json") >>= either die pure
   conditionsJson <- eitherDecodeFileStrict' (dexDir </> "conditions.json") >>= either die pure
   abilitiesJson <- eitherDecodeFileStrict' (dexDir </> "abilities.json") >>= either die pure
+  itemsJson <- eitherDecodeFileStrict' (dexDir </> "items.json") >>= either die pure
   speciesJson <- eitherDecodeFileStrict' (dexDir </> "species.json") >>= either die pure -- slice 9a
   let n = if tier == ("fast" :: String) then 100 else 2000 :: Int
       -- the properties with `cover` thresholds on rare events decide them statistically, not at a fixed count: 'stat'.
@@ -149,7 +150,7 @@ main = do
         , ("every move translates to Right or Left and supported moves are executable",
             withTests 1 (translation dex movesJson))
         , ("every condition the engine runs is supported: a body for each handler the export lists",
-            withTests 1 (conditionsSupported dex conditionsJson abilitiesJson movesJson))
+            withTests 1 (conditionsSupported dex conditionsJson abilitiesJson movesJson itemsJson))
         , ("a field condition is supported exactly when it has bodies, one for each handler the export lists and no others",
             withTests 1 (fieldConditionsSupported dex))
         , ("an ability or item is supported exactly when it has bodies, one for each handler the export lists and no others",
@@ -991,12 +992,12 @@ propDamageModifiers = property $ do
 
 -- | Every condition the engine runs has a body for each handler the export lists for it (the support rule of
 -- docs/handlers.md section 2), and a duration only where Showdown has one.
-conditionsSupported :: Dex -> Value -> Value -> Value -> Property
-conditionsSupported dex conditionsV abilitiesV movesV = withTests 1 $ property $ do
+conditionsSupported :: Dex -> Value -> Value -> Value -> Value -> Property
+conditionsSupported dex conditionsV abilitiesV movesV itemsV = withTests 1 $ property $ do
   mapM_ (\c -> do
     let cn = dxConditions dex V.! fromEnum c
     footnote (T.unpack (condName c) ++ " has a handler without a body")
-    assert (cnSupported cn)) [minBound .. maxBound :: CondId]
+    assert (cnSupported cn)) [c | c <- [minBound .. maxBound :: CondId], c `notElem` pendingCondIds] -- slice 10 base
   -- the duration of each condition is the export's: `duration` of its entry in conditions.json, or of the `condition`
   -- block of its ability in abilities.json or of its move in moves.json (flinch and roost have 1; the statuses and the
   -- abilities' volatiles have none)
@@ -1022,8 +1023,13 @@ conditionsSupported dex conditionsV abilitiesV movesV = withTests 1 $ property $
         -- slice 9 base: the charge moves' volatiles of 9d have no data (duration 0)
         _ | c `elem` [CMeteorBeam, CSolarBeam, CSolarBlade] -> Null
           | Just mv <- lookup c slice9Moves -> lookupKey "condition" (lookupKey mv movesV)
+          -- slice 10 base: the bare ones have no data, an item's is its @condition@ block, a move's is its own
+          | c `elem` [CSkyAttack, CFreezeShock, CIceBurn, CElectroShot, CTruant, CLeppaBerry, CSparklingAria] -> Null
+          | c == CMicleBerry -> lookupKey "condition" (lookupKey "micleberry" itemsV)
+          | c `elem` slice10Moves -> lookupKey "condition" (lookupKey (condName c) movesV)
         _ -> lookupKey (condName c) conditionsV
       abilityCondition name = lookupKey "condition" (lookupKey name abilitiesV)
+      slice10Moves = [CAquaRing, CBeakBlast, CBounce, CBurningBulwark, CCharge, CDefenseCurl, CDig, CDisable, CDive, CEmbargo, CFly, CFocusPunch, CFollowMe, CFuryCutter, CGastroAcid, CGlaiveRush, CImprison, CIngrain, CLockOn, CMinimize, CNoRetreat, CPerishSong, CPowerTrick, CRagePowder, CRollout, CShadowForce, CSilkTrap, CSkyDrop, CSyrupBomb, CTarShot, CTelekinesis, CTorment, CUproar, CYawn]
       slice9Moves = [(c, condName c) | c <- [CAttract, CHealBlock, CLeechSeed, CSaltCure, CCurse, CDestinyBond, CThroatChop, CSmackDown, CMagnetRise, CFocusEnergy, CStockpile, CPhantomForce, CCounter, CMirrorCoat]]
       lookupKey k v = case v of
         Object o -> fromMaybe Null (KM.lookup (K.fromText k) o)
@@ -1543,7 +1549,7 @@ magicBounceHolds dex = property $ do
       -- and the nested use runs TryMove (battle-actions.ts 555-556), which rewrites a Metronome holder's volatile (its last move and count)
       -- and a stat raise that the bounced move gives its user (Spicy Extract's +2 Attack for the target) is copied by the holder's Mirror Herb
       -- (mirrorherb.onFoeAfterBoost, then its onAnyAfterMove)
-      , not (any (\i -> hasItemNamed dex i (monOf b0 holder)) ["throatspray", "metronome", "mirrorherb"]) -> do
+      , not (any (\i -> hasItemNamed dex b0 i (monOf b0 holder)) ["throatspray", "metronome", "mirrorherb"]) -> do
           let (((), b'), _) = runSample (mkSMGen seed) (runStateT (runMove (bFormat b0) dex user 0) b0)
               holderSide x = sConds (sideOf (other who) x)
               userSide x = sConds (sideOf who x)

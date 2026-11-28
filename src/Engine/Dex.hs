@@ -206,6 +206,11 @@ data Condition = Condition
   -- ^ An item's @fling@ object (data/items.ts), as @tools/oracle/export-dex.js@ writes it; 'Nothing' for an item that cannot be flung (`if (!item.fling) return false`).
   , cnIsBerry :: !Bool
   -- ^ @item.isBerry@.
+  -- slice 10 base
+  , cnIgnoreKlutz :: !Bool
+  -- ^ An item's @ignoreKlutz@ (Ability Shield, the Mega Stones' kin, the Power items, Iron Ball, Macho Brace, ...): Klutz does not suppress it (pokemon.ts 906).
+  , cnSuppressWeather :: !Bool
+  -- ^ An ability's @suppressWeather@ (Air Lock, Cloud Nine): its active, unfainted holder makes 'Engine.Dispatch.suppressingWeather' true (field.ts 106-115).
   }
   deriving (Show)
 
@@ -269,6 +274,17 @@ data Dex = Dex
   , dxSpeciesIx :: !(M.Map T.Text Int)
   , dxMoveIx :: !(M.Map T.Text Int)
   , dxNatureIx :: !(M.Map T.Text Int)
+  -- slice 10 base: the ids the helpers compare against, so that a test is an integer comparison (-1 when the entry does not exist)
+  , dxKlutz :: !Int
+  -- ^ The ability index of Klutz ('Engine.Damage.ignoringItem').
+  , dxMagicRoom :: !Int
+  -- ^ The field-condition id of the @magicroom@ pseudo-weather ('Engine.Damage.ignoringItem').
+  , dxGravity :: !Int
+  -- ^ The field-condition id of the @gravity@ pseudo-weather ('Engine.Damage.isGrounded').
+  , dxUmbrella :: !Int
+  -- ^ The item index of Utility Umbrella ('Engine.Dispatch.effectiveWeatherOf').
+  , dxUmbrellaWeathers :: ![Int]
+  -- ^ The field-condition ids of the weathers Utility Umbrella blocks: @sunnyday@, @raindance@, @desolateland@, @primordialsea@ (pokemon.ts 2221-2225).
   }
 
 -- | Marker for a missing second type.
@@ -453,6 +469,11 @@ loadDex dir = do
       , dxSpeciesIx = M.fromList (zip (map spId speciesL) [0 ..])
       , dxMoveIx = M.fromList (zip (map mvId movesL) [0 ..])
       , dxNatureIx = M.fromList (zip (map fst natureEntries) [0 ..])
+      , dxKlutz = fromMaybe (-1) (lookup "klutz" (zip (map fst abilityEntries) [0 ..]))
+      , dxMagicRoom = fromMaybe (-1) (M.lookup "magicroom" fieldIx)
+      , dxGravity = fromMaybe (-1) (M.lookup "gravity" fieldIx)
+      , dxUmbrella = fromMaybe (-1) (lookup "utilityumbrella" (zip (map fst itemEntries) [0 ..]))
+      , dxUmbrellaWeathers = [i | n <- ["sunnyday", "raindance", "desolateland", "primordialsea"], Just i <- [M.lookup n fieldIx]]
       }
   where
     load f = do
@@ -511,13 +532,15 @@ conditionFor conditionsV abilitiesV movesV itemsV c
   -- slice 9 base: the volatile a charge move adds under its own id (`attacker.addVolatile(effect.id)`, conditions.ts twoturnmove onStart) has no
   -- data: `dex.conditions.get` makes `{name: id, exists: false}` (dex-conditions.ts 706), a condition with no callbacks
   -- slice 9g: Sparkling Aria's volatile is no condition either (the move has no `condition` block)
-  | c `elem` [CMeteorBeam, CSolarBeam, CSolarBlade, CSparklingAria] = effectFor (condName c) 0 POwn False (Object KM.empty) (Just [])
+  -- slice 10 base: the volatiles with no @condition@ block either: the two-turn moves' (`attacker.addVolatile(effect.id)`), Truant's and Leppa Berry's (`condition: {}`)
+  | c `elem` [CMeteorBeam, CSolarBeam, CSolarBlade, CSparklingAria, CSkyAttack, CFreezeShock, CIceBurn, CElectroShot, CTruant, CLeppaBerry] = effectFor (condName c) 0 POwn False (Object KM.empty) (Just [])
   | otherwise = do
   (v, typeOrder) <- case (abilityOf c, moveOf' c) of
     (Just ab, _) -> owned abilitiesV ab
     (_, Just mv) -> owned movesV mv
     -- slice 9i: the Metronome item's @condition@ block (data/items.ts)
     _ | c == CMetronome -> owned itemsV "metronome"
+    _ | c == CMicleBerry -> owned itemsV "micleberry" -- slice 10 base
     _ -> do
       v <- field (condName c) conditionsV
       effectType <- field "effectType" v >>= asText
@@ -576,6 +599,41 @@ conditionFor conditionsV abilitiesV movesV itemsV c
       CCounter -> Just "counter"
       CMirrorCoat -> Just "mirrorcoat"
       CFling -> Just "fling" -- slice 9h
+      -- slice 10 base: the @condition@ blocks of the moves whose volatiles the phases implement (data/moves.ts)
+      CAquaRing -> Just "aquaring"
+      CBeakBlast -> Just "beakblast"
+      CBounce -> Just "bounce"
+      CBurningBulwark -> Just "burningbulwark"
+      CCharge -> Just "charge"
+      CDefenseCurl -> Just "defensecurl"
+      CDig -> Just "dig"
+      CDisable -> Just "disable"
+      CDive -> Just "dive"
+      CEmbargo -> Just "embargo"
+      CFly -> Just "fly"
+      CFocusPunch -> Just "focuspunch"
+      CFollowMe -> Just "followme"
+      CFuryCutter -> Just "furycutter"
+      CGastroAcid -> Just "gastroacid"
+      CGlaiveRush -> Just "glaiverush"
+      CImprison -> Just "imprison"
+      CIngrain -> Just "ingrain"
+      CLockOn -> Just "lockon"
+      CMinimize -> Just "minimize"
+      CNoRetreat -> Just "noretreat"
+      CPerishSong -> Just "perishsong"
+      CPowerTrick -> Just "powertrick"
+      CRagePowder -> Just "ragepowder"
+      CRollout -> Just "rollout"
+      CShadowForce -> Just "shadowforce"
+      CSilkTrap -> Just "silktrap"
+      CSkyDrop -> Just "skydrop"
+      CSyrupBomb -> Just "syrupbomb"
+      CTarShot -> Just "tarshot"
+      CTelekinesis -> Just "telekinesis"
+      CTorment -> Just "torment"
+      CUproar -> Just "uproar"
+      CYawn -> Just "yawn"
       _ -> Nothing
 
 -- | A move's field condition by key, if the engine runs it ('Engine.Rule.CondLookup').
@@ -727,7 +785,11 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
   let isBerry = case v of
         Object o -> maybe False truthy (KM.lookup "isBerry" o)
         _ -> False
-  pure (Condition duration handlers (reject == Nothing) reject breakable ident boosts (eventBits handlers) (prefixBits handlers) cantSuppress failSkillSwap fling isBerry)
+  let flagOf k = case v of
+        Object o -> maybe False truthy (KM.lookup k o)
+        _ -> False
+  pure (Condition duration handlers (reject == Nothing) reject breakable ident boosts (eventBits handlers) (prefixBits handlers) cantSuppress failSkillSwap fling isBerry
+    (flagOf "ignoreKlutz") (flagOf "suppressWeather"))
 
 speciesOf :: (T.Text -> Bool) -> M.Map T.Text Int -> Value -> Either String SpeciesData
 speciesOf itemOk tix v = do

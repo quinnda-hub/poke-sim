@@ -4,6 +4,7 @@
 module Engine.Damage
   ( critDenominator
   , isImmune
+  , isImmuneNeg
   , typeImmuneTo
   , statusKey
   , monTypes
@@ -15,7 +16,11 @@ module Engine.Damage
   , hasItemNamed
   , typeIdNamed
   , isGrounded
+  , isGroundedWith
+  , ignoringItem
+  , ignoringItemFling
   , ignoringAbility
+  , ignoringAbilityMon
   , suppressingAbility
   , hasAbility
   , isSemiInvulnerable
@@ -26,6 +31,7 @@ module Engine.Damage
   , disguiseGuards
   , baseDamage
   , modifyDamage
+  , stabModifier
   , finalDamage
   ) where
 
@@ -41,7 +47,7 @@ import Engine.Event (Body (..), CondId (..), EventId (..), HandlerSpec (..), Nat
 import Engine.Format (Format, trunc, truncBits)
 import Engine.Modifier (modify)
 import Engine.Rule (Hits (..), MoveRule (..), StatusId (..))
-import Engine.State (Actor (..), Battle (..), EffectState (..), Mon (..), MonStatus (..), MoveInUse (..), Player (..), Side (..), Volatile (..), activeOrig, monOf, noItem, sideOf)
+import Engine.State (Actor (..), Battle (..), CondEntry (..), EffectState (..), Field (..), Mon (..), MonStatus (..), MoveInUse (..), Player (..), Side (..), Volatile (..), activeOrig, monOf, noItem, sideOf)
 
 -- | Denominator of the crit chance for a crit stage, or 'Nothing' when the move cannot crit
 -- (gen 7+ table @[0, 24, 8, 2, 1]@ indexed by the clamped @critRatio@).
@@ -104,17 +110,23 @@ monTypesPreTera dx m
         (a : b' : _) -> (a, b')
 
 -- | Type immunity of the defender to a move type (@pokemon.runImmunity@, pokemon.ts 2258-2290; the move's own
--- @ignoreImmunity@ is the caller's). The typeless "???" (Struggle) is never blocked. A Ground move goes through
--- @isGrounded(negateImmunity)@ (a Roosted Flying type is grounded, so Ground hits it), every other type through
+-- @ignoreImmunity@ is the caller's) given the result of its @NegateImmunity@ event (@negateImmunity = !runEvent('NegateImmunity', this, type)@, 2271), which
+-- 'Engine.Dispatch.runImmunity' runs. The typeless "???" (Struggle) is never blocked. A Ground move goes through
+-- @isGrounded(negateImmunity)@ ('isGroundedWith': a Roosted Flying type is grounded, so Ground hits it), every other type is immune unless negated, through
 -- @dex.getImmunity(type, this)@ on @getTypes()@ ('monTypes').
--- LATENT: @runEvent('NegateImmunity')@ (Scrappy, Ring Target, Iron Ball) has no listener.
-isImmune :: Dex -> Battle -> Actor -> Int -> Bool
-isImmune dx b a atkType
+isImmuneNeg :: Bool -> Dex -> Battle -> Actor -> Int -> Bool
+isImmuneNeg negateImmunity dx b a atkType
   | atkType == noType = False
-  | typeIsNamed dx atkType "Ground" = not (isGrounded dx b a)
+  | typeIsNamed dx atkType "Ground" = not (isGroundedWith negateImmunity dx b a)
+  | negateImmunity = False
   | otherwise = typeEffect dx t1 atkType == 3 || (t2 /= noType && typeEffect dx t2 atkType == 3)
   where
     (t1, t2) = monTypes dx (monOf b a)
+
+-- | 'isImmuneNeg' with no @NegateImmunity@ listener in play: the readers that cannot run the event (a pure helper, as 'disguiseGuards').
+-- LATENT(10b): Ring Target and Foresight-like listeners negate the immunity there too (Disguise's @runImmunity@ runs the event); no listener exists until 10b.
+isImmune :: Dex -> Battle -> Actor -> Int -> Bool
+isImmune = isImmuneNeg False
 
 -- | Whether a Pokemon has the type with this name (@pokemon.hasType@, which reads @getTypes()@: 'monTypes').
 hasTypeNamed :: Dex -> T.Text -> Mon -> Bool
@@ -122,38 +134,66 @@ hasTypeNamed dx name m = typeIsNamed dx t1 name || typeIsNamed dx t2 name
   where
     (t1, t2) = monTypes dx m
 
--- | Whether a Pokemon holds the item with this id (@pokemon.hasItem@).
--- LATENT: @hasItem@ is false while @ignoringItem()@ (Klutz, Embargo, Magic Room); none can happen yet.
-hasItemNamed :: Dex -> T.Text -> Mon -> Bool
-hasItemNamed dx name m = monItem m /= noItem && itemId dx (monItem m) == name
+-- | Whether a Pokemon holds the item with this id (@pokemon.hasItem@, pokemon.ts 1917-1925): its item is that one and it is not 'ignoringItem'. Every test of a
+-- Pokemon's item outside the dispatcher's handler collection goes through here; the name is tested first, so the gate costs nothing for any other item.
+hasItemNamed :: Dex -> Battle -> T.Text -> Mon -> Bool
+hasItemNamed dx b name m = monItem m /= noItem && itemId dx (monItem m) == name && not (ignoringItem dx b m)
+
+-- | @pokemon.ignoringItem()@ (pokemon.ts 900-907), clause by clause in its order (slice 10 base):
+--
+-- 1. LATENT: a primal orb is never ignored; none is a legal Gen 9 item;
+-- 2. gen >= 5: a Pokemon not in play ignores its item;
+-- 3. Embargo (@volatiles['embargo']@) or Magic Room (@pseudoWeather['magicroom']@): ignored;
+-- 4. else Klutz: the item is not one with @ignoreKlutz@ and the Pokemon has the ability (@hasAbility('klutz')@, so not while the ability is ignored).
+--
+-- The @isFling@ argument (Fling's own check, 905) is 'ignoringItemFling'. The dispatcher's item gates (battle.ts 615 and 882) and 'hasItemNamed' read this one function.
+ignoringItem :: Dex -> Battle -> Mon -> Bool
+ignoringItem dx b m = ignoringItemWith False dx b m
+
+-- | @pokemon.ignoringItem(true)@: the Fling check, "to avoid infinite recursion" it asks Klutz without the item's @ignoreKlutz@ exemption (pokemon.ts 905).
+ignoringItemFling :: Dex -> Battle -> Mon -> Bool
+ignoringItemFling = ignoringItemWith True
+
+ignoringItemWith :: Bool -> Dex -> Battle -> Mon -> Bool
+ignoringItemWith isFling dx b m
+  | not (monActive m) = True
+  | not (SV.null (monVolatiles m)) && SV.any (\(Volatile i _) -> i == fromEnum CEmbargo) (monVolatiles m) = True
+  | dxMagicRoom dx >= 0 && not (SV.null (fPseudo (bField b))) && SV.any (\(CondEntry i _) -> i == dxMagicRoom dx) (fPseudo (bField b)) = True
+  | otherwise = monAbility m == dxKlutz dx && (isFling || not exempt) && not (ignoringAbilityMon dx b m)
+  where
+    exempt = maybe False cnIgnoreKlutz (dxItems dx V.!? monItem m)
 
 -- | The id of the type with this name.
 typeIdNamed :: Dex -> T.Text -> Maybe Int
 typeIdNamed dx name = V.findIndex (== name) (dxTypeNames dx)
 
--- | @pokemon.isGrounded()@ (pokemon.ts 2170) as a boolean (Showdown's @null@, Levitate, counts as not grounded):
--- a Pokemon with the Flying type, as @getTypes()@ gives it (a Roosted Flying type has lost it: see 'isImmune'), is not
--- grounded.
--- LATENT: the rest of the function reads state the engine does not hold yet. Grounded regardless of type:
--- Gravity (field pseudo-weather), Ingrain and Smack Down (volatiles), Iron Ball (item). Not grounded: Levitate (and
--- Eelevate), Magnet Rise and Telekinesis (volatiles), and (slice 9i: now read) Air Balloon (item). None of these is supported, so a Pokemon is
--- grounded exactly when it does not have the Flying type. (The Burn Up clause, a @???@ Roosted type, is not modelled.)
--- The terrains' bodies also read @isSemiInvulnerable()@ ('isSemiInvulnerable').
--- Levitate: `this.hasAbility('levitate') && !this.battle.suppressingAbility(this)` (pokemon.ts 2185) returns null, not grounded. It goes
--- through 'hasAbility', so Gastro Acid, Neutralizing Gas and Mold Breaker all reach it.
--- slice 9c. The clauses in Showdown's order (pokemon.ts 2170-2182): Gravity, Ingrain, Smack Down (grounded), Iron Ball, then the Flying type, Levitate, Magnet Rise and
--- Telekinesis (not grounded), else grounded (Air Balloon). Smack Down is a volatile here; Magnet Rise too (it comes after Levitate, which already makes the
--- Pokemon not grounded, so its place cannot be told apart). Air Balloon (9i) is the last line. LATENT: Gravity, Ingrain, Iron Ball and Telekinesis are not supported.
-isGrounded :: Dex -> Battle -> Actor -> Bool
-isGrounded dx b a =
-  holds CSmackDown
-    || (not (hasTypeNamed dx "Flying" m) && not (hasAbility dx b a "levitate" && not (suppressingAbility dx b a)) && not (holds CMagnetRise)
-        -- slice 9i. pokemon.ts 2181, the last line: `return item !== 'airballoon'`, where `item` is '' while `ignoringItem()` (a Pokemon not in play;
-        -- LATENT: Klutz, Embargo and Magic Room are not supported). It comes after the Flying, Levitate and Magnet Rise returns, so those decide first.
-        && not (monActive m && hasItemNamed dx "airballoon" m))
+-- | @pokemon.isGrounded(negateImmunity)@ (pokemon.ts 2170-2182) as a boolean (Showdown's @null@, Levitate, counts as not grounded), clause by clause in its order
+-- (slice 10 base):
+--
+-- 1. Gravity (the field's pseudo-weather), Ingrain, Smack Down: grounded;
+-- 2. Iron Ball (@item === 'ironball'@ with the item ignored while 'ignoringItem': 'hasItemNamed'): grounded;
+-- 3. the Flying type as @getTypes()@ gives it ('monTypes'; a Roosted Flying type has lost it), unless @negateImmunity@: not grounded;
+--    LATENT(10x): the Burn Up clause (@hasType('???') && roost@, a Fire/Flying type that used both) needs the @???@ type base-a adds;
+-- 4. Levitate or Eelevate while the ability counts ('hasAbility' and 'suppressingAbility'): not grounded;
+-- 5. Magnet Rise, Telekinesis: not grounded;
+-- 6. else grounded unless the Pokemon holds an Air Balloon.
+isGroundedWith :: Bool -> Dex -> Battle -> Actor -> Bool
+isGroundedWith negateImmunity dx b a
+  | gravity = True
+  | holds CIngrain || holds CSmackDown = True
+  | hasItemNamed dx b "ironball" m = True
+  | not negateImmunity && hasTypeNamed dx "Flying" m = False
+  | (hasAbility dx b a "levitate" || hasAbility dx b a "eelevate") && not (suppressingAbility dx b a) = False
+  | holds CMagnetRise || holds CTelekinesis = False
+  | otherwise = not (hasItemNamed dx b "airballoon" m)
   where
     m = monOf b a
+    gravity = dxGravity dx >= 0 && not (SV.null (fPseudo (bField b))) && SV.any (\(CondEntry i _) -> i == dxGravity dx) (fPseudo (bField b))
     holds c = not (SV.null (monVolatiles m)) && SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
+
+-- | @pokemon.isGrounded()@ with the default @negateImmunity = false@: 'isGroundedWith'.
+isGrounded :: Dex -> Battle -> Actor -> Bool
+isGrounded = isGroundedWith False
 
 -- | @pokemon.ignoringAbility()@ (pokemon.ts 879-895), clause by clause in its order. It is the one function that 'hasAbility' and the
 -- dispatcher's ability gates ('Engine.Dispatch.skipped', @singleEvent@) consult.
@@ -168,12 +208,15 @@ isGrounded dx b a =
 --    (@abilityState.ending@: 'esA' of its ability state is 1; set when the gas leaves, before its @onEnd@ restarts the others' abilities).
 --    The gastroacid, @transformed@ and @commanding@ qualifiers of the clause are LATENT (none of them exists).
 ignoringAbility :: Dex -> Battle -> Actor -> Bool
-ignoringAbility dx b a
+ignoringAbility dx b a = ignoringAbilityMon dx b (monOf b a)
+
+-- | 'ignoringAbility' of a Pokemon read from the state ('ignoringItem' asks it of the Pokemon it has in hand).
+ignoringAbilityMon :: Dex -> Battle -> Mon -> Bool
+ignoringAbilityMon dx b m
   | not (monActive m) = True
   | cantSuppress = False
-  | otherwise = any gas [Actor p (activeOrig s) | p <- [P1, P2], let s = sideOf p b, sHasActive s] && not (isGas m) && not (hasItemNamed dx "abilityshield" m)
+  | otherwise = any gas [Actor p (activeOrig s) | p <- [P1, P2], let s = sideOf p b, sHasActive s] && not (isGas m) && not (hasItemNamed dx b "abilityshield" m)
   where
-    m = monOf b a
     cantSuppress = maybe False cnCantSuppress (dxAbilities dx V.!? monAbility m)
     isGas x = abilityId dx (monAbility x) == "neutralizinggas"
     gas o = let x = monOf b o in isGas x && not (monFainted x) && esA (monAbilityState x) /= 1
@@ -190,7 +233,7 @@ ignoringAbility dx b a
 -- @onModifyMove@ sets ('Engine.Event.MEIgnoreAbility', applied by 'Engine.Turn.useMove').
 suppressingAbility :: Dex -> Battle -> Actor -> Bool
 suppressingAbility dx b a = case bActiveMove b of
-  Just (MoveInUse user ignore _) -> ignore && monActive (monOf b user) && user /= a && not (hasItemNamed dx "abilityshield" (monOf b a))
+  Just (MoveInUse user ignore _) -> ignore && monActive (monOf b user) && user /= a && not (hasItemNamed dx b "abilityshield" (monOf b a))
   Nothing -> False
 
 -- | @pokemon.hasAbility(ability)@ (pokemon.ts): false while 'ignoringAbility', otherwise the ability's id is @ability@. Every test of a
@@ -199,12 +242,14 @@ suppressingAbility dx b a = case bActiveMove b of
 hasAbility :: Dex -> Battle -> Actor -> T.Text -> Bool
 hasAbility dx b a name = not (ignoringAbility dx b a) && abilityId dx (monAbility (monOf b a)) == name
 
--- | @pokemon.isSemiInvulnerable()@ (pokemon.ts 2184): the @fly@, @bounce@, @dive@, @dig@, @phantomforce@, @shadowforce@
--- and @skydrop@ volatiles.
--- slice 9d: only @phantomforce@ is a supported volatile (its move is the only one of the list on the whitelist; Fly, Bounce, Dive and Dig and
--- Shadow Force and Sky Drop are not accepted), so it is the one tested. LATENT, kept: add the others with their moves (neither is on the whitelist).
+-- | @pokemon.isSemiInvulnerable()@ (pokemon.ts 2184-2187): the @fly@, @bounce@, @dive@, @dig@, @phantomforce@, @shadowforce@ and @skydrop@ volatiles (slice 10 base:
+-- the whole list). @isSkyDropped()@'s second clause (a foe's @skydrop@ volatile whose @source@ is this Pokemon) is LATENT: Sky Drop is a Past move, so no battle
+-- has the volatile on either side.
 isSemiInvulnerable :: Mon -> Bool
-isSemiInvulnerable m = SV.any (\(Volatile i _) -> i == fromEnum CPhantomForce) (monVolatiles m)
+isSemiInvulnerable m = not (SV.null (monVolatiles m)) && SV.any (\(Volatile i _) -> semi i) (monVolatiles m)
+  where
+    semi i = i == fromEnum CPhantomForce || i == fromEnum CFly || i == fromEnum CBounce || i == fromEnum CDive || i == fromEnum CDig
+      || i == fromEnum CShadowForce || i == fromEnum CSkyDrop
 
 -- | Whether a type id ('noType' included) is the type with this name.
 typeIsNamed :: Dex -> Int -> T.Text -> Bool
@@ -314,31 +359,45 @@ baseDamage f level power atk def =
     -- JS division by zero yields Infinity, which truncates to 0.
     quotZ a b = if b == 0 then 0 else a `quot` b
 
+-- | @isSTAB@ of @modifyDamage@ (battle-actions.ts 1827): `move.forceSTAB || pokemon.hasType(type) || pokemon.getTypes(false, true).includes(type)`. Both type reads
+-- go through @getTypes()@ ('monTypes', 'monTypesPreTera'). The caller handles the typeless move.
+-- LATENT(10a): @move.forceSTAB@ is not read; no accepted move has it.
+stabIsSTAB :: Dex -> Mon -> MoveData -> Bool
+stabIsSTAB dx attacker mv = ty /= noType && (ty == at1 || ty == at2 || ty == pt1 || ty == pt2)
+  where
+    (at1, at2) = monTypes dx attacker
+    (pt1, pt2) = monTypesPreTera dx attacker
+    ty = mvType mv
+
+-- | The @stab@ of @modifyDamage@ before the @ModifySTAB@ event (battle-actions.ts 1826-1846, the non-Stellar branch), scaled by 4096 ('Engine.Event.EvModifySTAB'):
+-- 1 (4096), 1.5 (6144) for @isSTAB@, 2 (8192) when the Pokemon is terastallized to the move's type and that type is one it had before.
+stabModifier :: Dex -> Mon -> MoveData -> Int
+stabModifier dx attacker mv
+  | not (stabIsSTAB dx attacker mv) = 4096
+  | teraStab = 8192
+  | otherwise = 6144
+  where
+    (pt1, pt2) = monTypesPreTera dx attacker
+    ty = mvType mv
+    teraStab = monTerastallized attacker && monTeraType attacker == ty && (ty == pt1 || ty == pt2)
+
 -- | @modifyDamage@ (battle-actions.ts ~1790-1890) from after the @WeatherModifyDamage@ event, up to the @ModifyDamage@
 -- event: crit, random factor, STAB, type effectiveness and the burn. 'finalDamage' is the rest. The caller adds 2 to
 -- the base damage (`baseDamage += 2`), runs @WeatherModifyDamage@ on it (1804) and passes the result as @base1@.
 -- @roll16@ is the already drawn value of @random(16)@. @guts@ is @pokemon.hasAbility('guts')@ of the attacker (slice 8b), which the caller
 -- reads through 'hasAbility': a burned Guts holder's damage is not halved.
-modifyDamage :: Format -> Dex -> Mon -> Int -> MoveData -> Bool -> Bool -> Int -> Int -> Int
-modifyDamage f dx attacker typeModOfHit mv crit guts roll16 base1 =
+modifyDamage :: Format -> Dex -> Mon -> Int -> MoveData -> Bool -> Bool -> Int -> Int -> Int -> Int
+modifyDamage f dx attacker typeModOfHit mv crit guts stabMod roll16 base1 =
   let base2 = if crit then trunc f (base1 * 3 `quot` 2) else base1
       base3 = trunc f (trunc f (base2 * (100 - roll16)) `quot` 100)
       -- "???" never gets STAB (modifyDamage: `if (type !== '???')`); `baseDamage = this.battle.modify(baseDamage, stab)`
-      -- with stab 1.5, a modify() of its own (battle-actions.ts ~1850), not a chainModify
-      -- `pokemon.hasType(type) || pokemon.getTypes(false, true).includes(type)`: both read getTypes() ('monTypes')
-      -- (1827: `pokemon.hasType(type) || pokemon.getTypes(false, true).includes(type)`), then 2 when the Tera type is the move's
-      -- type and an original type (1844-1846)
-      (at1, at2) = monTypes dx attacker
-      (pt1, pt2) = monTypesPreTera dx attacker
-      ty = mvType mv
-      stab = ty /= noType && (ty == at1 || ty == at2 || ty == pt1 || ty == pt2)
-      teraStab = monTerastallized attacker && monTeraType attacker == ty && (ty == pt1 || ty == pt2)
-      -- Stellar (1835-1841): 2 for STAB, else [4915, 4096] (battle.modify: numerator 4915 over 4096, a modifier of 4915); no
-      -- ModifySTAB. Not Stellar: the 2x above, then runEvent('ModifySTAB') (1847), whose only listener, Adaptability, is not
-      -- supported (LATENT).
+      -- with stab 1.5, a modify() of its own, not a chainModify. Stellar (1835-1841): 2 for STAB, else [4915, 4096] (battle.modify: numerator
+      -- 4915 over 4096, a modifier of 4915); no ModifySTAB. Not Stellar: 'stabModifier' (1.5 for STAB, 2 for a Tera type that is an original type,
+      -- else 1), then runEvent('ModifySTAB') (1847), which 'Engine.Turn.getDamage' runs after the random factor's draw and passes here as @stabMod@.
+      stab = stabIsSTAB dx attacker mv
       base4
         | stellarBoosts dx attacker mv = modify f base3 (if stab then 8192 else 4915)
-        | stab = modify f base3 (if teraStab then 8192 else 6144)
+        | mvType mv /= noType = modify f base3 stabMod
         | otherwise = base3
       tm = typeModOfHit
       base5
