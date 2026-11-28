@@ -296,14 +296,13 @@ endlessBattleClause dx trappedBySide stalenessBySide = do
       -- @berry = RESTORATIVE_BERRIES.has(toID(pokemon.set.item))@ is reassigned for each Pokemon of `side.pokemon` (the current team order),
       -- while @cycle@ only accumulates (Harvest, Pickup or Recycle in the set), and the loop breaks when both hold: so a side loses when some Pokemon
       -- has a restorative berry and itself or an earlier one has a cycle.
-      -- LATENT(9h): @pokemon.set.item@ is the item the Pokemon started with, which the state does not keep: 'monItem' is its current one. They differ
-      -- once the item is used, taken or swapped (a Pokemon that ate its Sitrus Berry has none), so 9h or the lead adds the set's item to the Mon.
-      restorative m = itemId dx (monItem m) `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry"]
+      -- @pokemon.set.item@ is the item the set started with ('sSetItems'), not the one held now.
+      restorative i = itemId dx i `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry"]
       cycles m = abilityId dx (monSetAbility m) `elem` ["harvest", "pickup"] || any ((== "recycle") . mvId . moveData dx . msMove) (SV.toList (monMoves m))
-      cycling p = go False (sideMons p)
+      cycling p = go False [(monOf b (Actor p o), sSetItems (sideOf p b) U.! o) | o <- U.toList (sSlots (sideOf p b))]
         where
           go _ [] = False
-          go cyc (m : ms) = let cyc' = cyc || cycles m in (restorative m && cyc') || go cyc' ms
+          go cyc ((m, i) : ms) = let cyc' = cyc || cycles m in (restorative i && cyc') || go cyc' ms
       losers = [p | p <- [P1, P2], cycling p]
   if t <= 100
     then pure False

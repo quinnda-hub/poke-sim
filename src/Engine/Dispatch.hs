@@ -409,8 +409,16 @@ restoreItem a r = case r of
 -- @compareRedirectOrder@ ('Engine.Event.eventSort'). There is no listener in the base.
 getLockedMove :: MonadChance m => Dex -> Actor -> Eng m (Maybe T.Text)
 getLockedMove dx a = do
-  r <- runEvent dx EvLockMove a Nothing Nothing RNone
-  pure (case r of RText t -> Just t; _ -> Nothing)
+  m <- gets (`monOf` a)
+  -- exact without the event: only the volatiles of 'lockVolatiles' have a LockMove handler (a property checks the dex), and the event draws
+  -- nothing, so a Pokemon that holds none gets `true` (no lock)
+  if not (SV.any (\(Volatile i _) -> i `elem` locks) (monVolatiles m))
+    then pure Nothing
+    else do
+      r <- runEvent dx EvLockMove a Nothing Nothing RNone
+      pure (case r of RText t -> Just t; _ -> Nothing)
+  where
+    locks = map fromEnum lockVolatiles
 
 -- | @pokemon.tryTrap(isHidden = false)@ (pokemon.ts 1629-1634), for the @TrapPokemon@ handlers of 9c. @runTrappingImmunity@ (2291-2297): a Ghost
 -- type cannot be trapped (gen >= 6), and it fails. The @hidden@ value belongs to @MaybeTrapPokemon@ abilities (not on the whitelist).

@@ -367,6 +367,10 @@ data Side = Side
   -- slice 8b
   , sTotalFainted :: !Int
   -- ^ @side.totalFainted@ (side.ts 263: 0 at the start; battle.ts 2601: +1 for each faint while it is below 100). Supreme Overlord reads it.
+  -- slice 9 base
+  , sSetItems :: !(U.Vector Int)
+  -- ^ @toID(pokemon.set.item)@ of each member, indexed by orig ('noItem' for none): the item the set started with, which never changes. The Endless
+  -- Battle Clause's berry-cycling test reads it (battle.ts 1889).
   }
   deriving (Eq, Show)
 

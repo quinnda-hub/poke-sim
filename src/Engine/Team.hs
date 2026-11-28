@@ -162,6 +162,8 @@ buildSide fmt dx (Team team) = do
     , sTeraUsed = False
     -- slice 8b
     , sTotalFainted = 0
+    -- slice 9 base
+    , sSetItems = U.fromList (map ssItem team)
     }
 
 {-# INLINABLE buildMon #-}

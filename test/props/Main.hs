@@ -42,7 +42,7 @@ import Engine.Dispatch (HitResult (..), addSideCondition, basePowerCallback, bat
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
 import Engine.Damage (hasAbility, ignoringAbility, moveTypeMod, typeIsNamed)
-import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condName, parseHandlerName, pendingCondIds)
+import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condName, parseHandlerName, pendingCondIds, lockVolatiles)
 import Engine.Format (trunc, truncBits)
 import Engine.Rule (BoostStat (..), DamageKind (..), MoveRule (..), RuleTarget (..), executable, moveRule)
 import Engine.State
@@ -89,6 +89,8 @@ main = do
         , ("Substitute: a successful use costs exactly a quarter of the maximum HP and leaves a substitute of that size; a failed one changes nothing",
             stat (substituteCost dex))
         , ("bad input is rejected without draws", withTests (fromIntegral n) (badInput dex))
+        , ("no effect the dex accepts listens to LockMove except the volatiles of lockVolatiles, so the event is only run for a Pokemon that holds one",
+            withTests 1 (lockListeners dex))
         -- slice 9 base
         , ("a trapped Pokemon is offered the same moves and no switch, a hard-locked one move 1 alone, and a forced-switch request is neither",
             withTests (fromIntegral n) (trapAndLock dex))
@@ -638,6 +640,23 @@ moveEventsOnlyOfMoves dex = withTests 1 $ property $ do
     footnote (what ++ " " ++ T.unpack (cnId c) ++ " listens to an event only moves run")
     assert (null [() | (_, e, spec) <- cnHandlers c, e `elem` moveOnly, Just _ <- [hsBody spec]])) (V.toList table)) tables
 
+-- | @LockMove@ (slice 9 base): 'getLockedMove' and 'hardLocked' skip the event for a Pokemon that holds none of 'lockVolatiles', which is exact only
+-- while no other effect the dex accepts has a @LockMove@ handler: no ability, item, field condition or move of its own, and among the conditions
+-- only the listed volatiles.
+lockListeners :: Dex -> Property
+lockListeners dex = withTests 1 $ property $ do
+  let listens c = not (null [() | (_, EvLockMove, _) <- cnHandlers c])
+      conds = zip [minBound .. maxBound :: CondId] (V.toList (dxConditions dex))
+  assert (length conds == V.length (dxConditions dex))
+  mapM_ (\(i, c) -> do
+    footnote (T.unpack (condName i) ++ " listens to LockMove and is not in lockVolatiles")
+    assert (not (listens c) || i `elem` lockVolatiles)) conds
+  mapM_ (\(what, cs) -> mapM_ (\c -> do
+    footnote (what ++ " " ++ T.unpack (cnId c) ++ " listens to LockMove")
+    assert (not (listens c))) cs)
+    [ ("ability", V.toList (dxAbilities dex)), ("item", V.toList (dxItems dex)), ("field condition", V.toList (dxFieldConds dex))
+    , ("move", map mvEffect (V.toList (dxMoves dex))) ]
+
 -- | @getTypes()@ is @runEvent('Type', ...)@. The engine keeps its result in 'monType1' and 'monType2' (applied when the Roost
 -- volatile starts, undone when it ends), which is exact only while the Roost volatile is the one effect with a handler for
 -- the event: an effect is supported only when every handler the export lists for it has a body, so no ability, item, field
@@ -1110,10 +1129,10 @@ endlessClause dex = property $ do
   (bResult b' /= Ongoing) === ended
   if turn > 1000 then bResult b' === Tied else success
   case bResult b' of
-    Won _ -> assert (any hasBerry (sideMons P1 ++ sideMons P2))
+    Won _ -> assert (any hasBerry (U.toList (sSetItems (sideOf P1 b)) ++ U.toList (sSetItems (sideOf P2 b))))
     _ -> success
   where
-    hasBerry m = itemId dex (monItem m) `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry"]
+    hasBerry i = itemId dex i `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry"]
 
 -- | Sucker Punch and Thunderclap (slice 7d). The move's @onTry@ reads only the target's queued @move@ actions (@queue.willMove@), so the
 -- result of 'moveTry' is the same whatever else the queue holds: the user's own actions, the target's switch or Terastallization, a

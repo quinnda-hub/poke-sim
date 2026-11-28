@@ -17,6 +17,7 @@ module Engine.Event
   , condName
   , condByName
   , pendingCondIds
+  , lockVolatiles
   , EffectKind (..)
   , ownPrefix
   , EffectKey (..)
@@ -469,6 +470,12 @@ condName c = case c of
   CPhantomForce -> "phantomforce"
   CCounter -> "counter"
   CMirrorCoat -> "mirrorcoat"
+
+-- | The volatiles with a @LockMove@ handler (conditions.ts: @lockedmove@, @twoturnmove@, @mustrecharge@): the only effects that lock a Pokemon into a
+-- move. A property checks the dex for a @LockMove@ handler anywhere else. 'Engine.Choice.hardLocked' and 'Engine.Dispatch.getLockedMove' read it, so
+-- the event is only run for a Pokemon that holds one; a new listener must be added here.
+lockVolatiles :: [CondId]
+lockVolatiles = [CLockedMove, CTwoTurnMove, CMustRecharge]
 
 -- | The slice 9 conditions that have no body yet. 'Engine.Dex' builds each from the export as it does any other (the entry exists, or the
 -- move's @condition@ block does), but the condition is unsupported until every handler the export lists for it has a body

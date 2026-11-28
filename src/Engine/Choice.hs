@@ -17,7 +17,7 @@ import Data.List (sort)
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
-import Engine.Event (CondId (..))
+import Engine.Event (lockVolatiles)
 import Engine.State
 
 -- | A choice for one side.
@@ -93,11 +93,12 @@ mustStruggle b p = not (any usable (monMoves (activeMon p b)))
 -- it (1105-1109). @LockMove@'s listeners are the volatiles @lockedmove@ (Outrage), @twoturnmove@ (the charge moves) and @mustrecharge@ (Hyper
 -- Beam), and nothing else on the whitelist locks, so this is whether the Pokemon holds one of them. 'legalChoices' is a pure function of the
 -- battle and has no 'Engine.Dex.Dex' to run the event with; 'Engine.Turn.step' runs the event itself ('Engine.Dispatch.getLockedMove') when it
--- queues a choice and when the move runs. A new listener must be added here.
+-- queues a choice and when the move runs, and that skips the event for a Pokemon that holds none ('Engine.Event.lockVolatiles'; a property checks
+-- that nothing else listens).
 hardLocked :: Mon -> Bool
 hardLocked m = SV.any (\(Volatile i _) -> i `elem` locks) (monVolatiles m)
   where
-    locks = map fromEnum [CLockedMove, CTwoTurnMove, CMustRecharge]
+    locks = map fromEnum lockVolatiles
 
 -- | Whether a choice is legal for a side now: in 'legalChoices', or, at team preview, any permutation of
 -- 1..n (Showdown accepts any order; 'legalChoices' lists only the n lead choices).
