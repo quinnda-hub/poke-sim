@@ -29,6 +29,8 @@ module Engine.State
   , monStatsRaisedThisTurn
   , monStatsLoweredThisTurn
   , monUsedItemThisTurn
+  , monLastItem -- slice 9h
+  , monAteBerry
   , monVolatileStaleness
   , monAttackedBy
   , monActiveMoveActions
@@ -351,12 +353,19 @@ data MonTurn = MonTurn
   -- ^ The three fields of the Endless Battle Clause (pokemon.ts 308-313). @pendingStaleness@ is set by @setItem@ and cleared by @takeItem@;
   -- @volatileStaleness@ (@'external'@) is cleared by @clearVolatile@. Nothing makes a Pokemon stale in the base: @staleness@ is set by the eat
   -- path (9h) and @volatileStaleness@ by Skill Swap (9c).
+  -- slice 9h: these two are kept here with the other rarely-read per-Pokemon fields (the design's State table puts them on 'Mon')
+  , mtLastItem :: !Int
+  -- ^ @pokemon.lastItem@ (pokemon.ts 125, 448): the item index last used or eaten, 'noItem' for none. Set by @useItem@, @eatItem@ and Fling's @fling@
+  -- volatile; cleared by Recycle's @onHit@. A switch-out does not clear it (@clearVolatile@ does not touch it; battle-actions.ts 148's move to the
+  -- replacement is for @gen <= 4@), so 'clearVolatileTurnState' leaves it.
+  , mtAteBerry :: !Bool
+  -- ^ @pokemon.ateBerry@ (pokemon.ts 127, 450): set by @eatItem@, Bug Bite's and Fling's @onHit@. Nothing on the whitelist reads it (Belch is not on it).
   }
   deriving (Eq, Show)
 
 -- | A fresh 'MonTurn' as the constructor and @clearVolatile@ leave it (pokemon.ts 479-496, 1565-1576).
 freshTurn :: MonTurn
-freshTurn = MonTurn MoveUndefined MoveUndefined True SV.empty False False 0 False StaleNone StaleNone False
+freshTurn = MonTurn MoveUndefined MoveUndefined True SV.empty False False 0 False StaleNone StaleNone False noItem False
 
 -- | Update the per-turn record of a Pokemon.
 modTurn :: (MonTurn -> MonTurn) -> Mon -> Mon
@@ -376,6 +385,13 @@ monVolatileStaleness = mtVolatileStaleness . monTurn
 
 monAttackedBy :: Mon -> SV.Vector Attacker
 monAttackedBy = mtAttackedBy . monTurn
+
+-- slice 9h
+monLastItem :: Mon -> Int
+monLastItem = mtLastItem . monTurn
+
+monAteBerry :: Mon -> Bool
+monAteBerry = mtAteBerry . monTurn
 
 monActiveMoveActions :: Mon -> Int
 monActiveMoveActions = mtActiveMoveActions . monTurn
@@ -489,6 +505,10 @@ data Action = Action
   , acPranksterBoosted :: !Bool
   -- ^ @action.move.pranksterBoosted@ (slice 8e): Prankster's @onModifyPriority@ sets it on the action's move when the priority event runs
   -- ('Engine.Queue.actionSpeedOf'); nothing clears it, and the move in use is that same object ('Engine.Turn.runMovePrio').
+  , acFractional :: !Int
+  -- ^ slice 9h. @action.fractionalPriority@ (battle-queue.ts 32, 249), scaled by 10 like 'acPriority': the result of @runEvent('FractionalPriority')@ when a
+  -- @move@ action was resolved (Quick Claw, Custap Berry: 1, that is 0.1), else 0. @getActionSpeed@ adds it to the move's integer priority every time
+  -- it refreshes the action (battle.ts 2701).
   }
   deriving (Eq, Show)
 

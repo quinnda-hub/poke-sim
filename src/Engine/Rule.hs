@@ -720,6 +720,8 @@ moveRule _ _ _ = Left "move is not an object"
 ownVolatileMoves :: [T.Text]
 ownVolatileMoves = ["protect", "spikyshield", "banefulbunker", "endure", "encore", "taunt" {- slice 7c -}, "substitute" {- slice 7b -}, "attract" {- slice 9b -}
   -- slice 9c: their volatiles' bodies are the moves' @condition@ blocks; Salt Cure adds its as a secondary, Throat Chop in its secondary onHit
+  -- slice 9h: fling's @condition@ block is the fling volatile; the move has no @volatileStatus@ key
+  , "fling"
   , "leechseed", "destinybond", "magnetrise", "smackdown", "focusenergy", "stockpile", "curse", "saltcure", "throatchop"]
 
 -- | A key of the move is accounted for. @condition@ is the block of the field condition that the move's

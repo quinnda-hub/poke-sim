@@ -249,8 +249,11 @@ abilityBodies ty wx name = case name of
   -- magician: onAfterMoveSecondarySelf; pickpocket: onAfterMoveSecondary
   "magician" -> Just [(POwn, EvAfterMoveSecondarySelf, BNative NMagicianAfterMoveSecondarySelf)]
   "pickpocket" -> Just [(POwn, EvAfterMoveSecondary, BNative NPickpocketAfterMoveSecondary)]
-  -- berserk: onDamage, onAfterMoveSecondary (onTryEatItem has no caller while berries are unsupported: 'Engine.Dex.effectFor' skips it)
-  "berserk" -> Just [(POwn, EvDamage, BNative NBerserkDamage), (POwn, EvAfterMoveSecondary, BNative NBerserkAfterMoveSecondary)]
+  -- berserk: onDamage, onAfterMoveSecondary, onTryEatItem
+  -- (slice 9h: onTryEatItem is live now that Sitrus Berry exists)
+  "berserk" ->
+    Just [ (POwn, EvDamage, BNative NBerserkDamage), (POwn, EvAfterMoveSecondary, BNative NBerserkAfterMoveSecondary)
+         , (POwn, EvTryEatItem, BNative NBerserkTryEatItem) ]
   -- moxie: onSourceAfterFaint
   "moxie" -> Just [(PSource, EvAfterFaint, BNative NMoxieAfterFaint)]
   -- shielddust: onModifySecondaries
@@ -363,6 +366,23 @@ itemBodies ty fid name = case name of
   "lightball" -> Just [(POwn, EvModifyAtk, BNative NLightBallModify), (POwn, EvModifySpA, BNative NLightBallModify)]
   -- slice 9d. powerherb (data/items.ts 4799-4810): onChargeMove uses the item and returns false, which skips the charge turn
   "powerherb" -> Just [(POwn, EvChargeMove, BNative NPowerHerbChargeMove)]
+  -- slice 9h. The berries and Quick Claw (data/items.ts). Each berry's onEat runs from eatItem (pokemon.ts 1809) and from Bug Bite and Fling.
+  -- sitrusberry: onUpdate eats at half HP or less, onTryEatItem asks TryHeal, onEat heals a quarter
+  "sitrusberry" -> Just [(POwn, EvUpdate, BNative NSitrusUpdate), (POwn, EvTryEatItem, BNative NSitrusTryEatItem), (POwn, EvEat, BNative NSitrusEat)]
+  -- lumberry: onAfterSetStatus (priority -1) and onUpdate eat it when a status or confusion is there, onEat cures both
+  "lumberry" -> Just [(POwn, EvAfterSetStatus, BNative NLumAfterSetStatus), (POwn, EvUpdate, BNative NLumUpdate), (POwn, EvEat, BNative NLumEat)]
+  -- chestoberry: onUpdate eats it asleep, onEat cures the sleep
+  "chestoberry" -> Just [(POwn, EvUpdate, BNative NChestoUpdate), (POwn, EvEat, BNative NChestoEat)]
+  -- lansatberry, salacberry: onUpdate at a quarter of the HP or less; onEat adds focusenergy (lansat) or raises Speed (salac)
+  "lansatberry" -> Just [(POwn, EvUpdate, BNative NPinchBerryUpdate), (POwn, EvEat, BNative NLansatEat)]
+  "salacberry" -> Just [(POwn, EvUpdate, BNative NPinchBerryUpdate), (POwn, EvEat, BNative NSalacEat)]
+  -- keeberry: onAfterMoveSecondary eats it after a Physical move, onEat raises Defense
+  "keeberry" -> Just [(POwn, EvAfterMoveSecondary, BNative NKeeAfterMoveSecondary), (POwn, EvEat, BNative NKeeEat)]
+  -- shucaberry, colburberry, tangaberry, chopleberry, roseliberry: onSourceModifyDamage; their onEat is empty
+  _ | name `elem` resistBerries -> Just [(PSource, EvModifyDamage, BNative NResistBerry), (POwn, EvEat, BNative NLogOnly)]
+  -- custapberry: onFractionalPriority (priority -2), onEat empty; quickclaw: onFractionalPriority (priority -2)
+  "custapberry" -> Just [(POwn, EvFractionalPriority, BNative NCustapFractionalPriority), (POwn, EvEat, BNative NLogOnly)]
+  "quickclaw" -> Just [(POwn, EvFractionalPriority, BNative NQuickClawFractionalPriority)]
   _ -> case lookup name typeItems of
     -- onBasePower, `move.type === T` -> chainModify([4915, 4096]) (data/items.ts; each body checked against the
     -- source: the plain type check and nothing else)
@@ -378,6 +398,10 @@ itemBodies ty fid name = case name of
     plate t = do
       i <- ty t
       Just [(POwn, EvBasePower, BRule (RChainModify 4915 4096 [CMoveType i])), (POwn, EvTakeItem, BNative NPlateTakeItem)]
+
+-- | slice 9h: the resist berries of the whitelist (data/items.ts), each with the type it halves ('Engine.Dispatch.resistBerryType').
+resistBerries :: [T.Text]
+resistBerries = ["shucaberry", "colburberry", "tangaberry", "chopleberry", "roseliberry"]
 
 -- | Items whose only handler is the plain type check above. Excluded: souldew and the orbs (a species check),
 -- the plates and masks (onTakeItem), punchingglove, pinkbow and polkadotbow (@basePower * 1.1@), muscleband
@@ -586,6 +610,11 @@ moveBodies name = case name of
   -- slice 9a. hyperspacefury (data/moves.ts 9165-9195): onTry, only Hoopa-Unbound can use it (the self Defense drop is a plain `self.boosts`,
   -- `breaksProtect` the hit step 'Engine.Turn.useMoveWith' runs)
   "hyperspacefury" -> Just [(POwn, EvTry, BNative NHyperspaceFuryTry)]
+  -- slice 9h. bugbite (1923): onHit eats the target's berry; recycle (14831): onHit restores lastItem; fling (5738): onPrepareHit (its volatile's onUpdate
+  -- is 'Engine.Event.nativeBody')
+  "bugbite" -> Just [(POwn, EvHit, BNative NBugBiteHit)]
+  "recycle" -> Just [(POwn, EvHit, BNative NRecycleHit)]
+  "fling" -> Just [(POwn, EvPrepareHit, BNative NFlingPrepareHit)]
   -- auroraveil (830): onTry needs snow (its condition is in 'fieldCondBodies')
   "auroraveil" -> Just [(POwn, EvTry, BNative NAuroraVeilTry)]
   -- Slice 6a. teleport (19183): onTry fails it when the side cannot switch; partingshot (13179): onHit drops Attack and Special

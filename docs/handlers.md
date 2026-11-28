@@ -2960,7 +2960,88 @@ where its checks fail), both with the foe switching so that nothing else touches
 
 ### 9h findings
 
-(9h writes this.)
+Built: the eat path, twelve berries and Quick Claw, Bug Bite, Fling and Recycle (13 items, 3 moves), and the set `slice9h`
+(`tools/oracle/gen-slice9h.js`, 1,200 battles recorded from this branch's engine). The set passed parity on its first full run after
+one fix (Fling's table, below), and 3,000 further battles from other seeds (not kept) passed too.
+
+**The eat path** (`Engine.Dispatch.eatItem`, pokemon.ts 1790-1831). Callers give the `source` and `sourceEffect` that Showdown finds from
+`battle.event.target` and `battle.effect`: the Pokemon the running event is on, and the running effect (the berry's own handler, or the
+move). The order is Showdown's: `UseItem`, then `TryEatItem` unless forced, then the berry's `Eat` on the item alone, then `EatItem`, then
+the staleness promotion, then `lastItem`, the cleared item and state, `usedItemThisTurn`, `ateBerry` and `AfterUseItem` (Unburden). It draws
+nothing itself. No log line, as nowhere in the engine. `useItem` now sets `lastItem` too.
+- New events `TryEatItem`, `Eat`, `EatItem` and `FractionalPriority`, all in the design's list. Berserk's `onTryEatItem` is restored in
+  `Effects.hs` and `Dex.hs`: it refuses a healing berry (Sitrus is the only one on the whitelist) while `checkedBerserk` is false, which is
+  the state 0 of the ability's `esA` (-1 is Showdown's `undefined`, which lets the eat go on).
+- State: `monLastItem` and `monAteBerry` live in `MonTurn` (design: on `Mon`; they are rarely read, and the base put such fields there).
+  A switch-out does not clear `lastItem` (`clearVolatile` does not touch it; battle-actions.ts 148 is for gen <= 4). `acFractional` is
+  new on `Action` (battle-queue.ts `fractionalPriority`); it is not in the design's State table. `mvFlungItem` is new on the move in
+  use, for Fling.
+- Sitrus Berry's `onTryEatItem` runs `TryHeal` (Heal Block, 9c), and `onEat` heals through `battleHeal`: two `TryHeal` events per eat.
+  LATENT(9c). Lum and Chesto cure by id; the confusion part is LATENT(9b), and no sleep exists, so Chesto is held and inert.
+- Bug Bite and a flung berry run the berry's `Eat` for the Pokemon that eats it (`eatEvent`), with no `UseItem` or `TryEatItem`: Berserk
+  does not stop a Sitrus eaten by Bug Bite.
+
+**Update-driven berries** (Sitrus at half HP, Lansat and Salac at a quarter, Lum with a status, Chesto asleep) eat in the `Update` events that
+the engine already ran. A switch request that ends an action comes before that action's `Update` (battle.ts 2913-2975), so at a switch
+request a berry holder can sit at its trigger; the property for it holds at move requests only.
+
+**Resist berries** are `onSourceModifyDamage` (the `PSource` prefix of Filter and Solid Rock). The attacker is the event's target (`cTarget`),
+the holder the source. `typeMod > 0` is `moveTypeMod`, the Substitute test is `mrBypassSub` and `mvInfiltrates`, and a berry eats only when
+both pass; `chainModify(0.5)` is `(1, 2)`. A multi-hit move eats the berry on its first hit and finds none later.
+
+**Fractional priority** (battle-queue.ts 249, battle.ts 2701). `Queue.resolveAction` runs `FractionalPriority` for each `move` action, after
+the Terastallization and priority-charge actions and before `getActionSpeed`, with the relay value 0. Quick Claw draws `randomChance(1, 5)`
+there, in the order the actions are resolved (the p1 choice first), for every move action including Struggle and a locked move. Custap Berry
+eats there (`hp * 4 <= maxhp`), so a Custap eat happens when the queue is built, before either Pokemon moves. The fraction is kept in the
+action (scaled by 10, so 1) and `getActionSpeed` adds it each time it refreshes the action (`actionSpeedOf`). `runMovePrio` is given the
+integer priority without the fraction (`move.priority = priority`, battle.ts 2704). Gluttony and Mycelium Might are not on the whitelist.
+
+**Bug Bite** (`NBugBiteHit`): `source.hp && item.isBerry && target.takeItem(source)`, then the user's `Eat` and `EatItem` and `ateBerry`. The
+target gets no `lastItem`. A hit on a Substitute never reaches `onHit`. **Recycle** (`NRecycleHit`): fails with an item or no `lastItem`,
+else `lastItem` is cleared and `setItem` puts the item back (and sets the pending staleness).
+
+**Fling.** `onPrepareHit` changes the move in use and can fail it, so `Engine.Turn.useMoveWith` runs it first (`flingPrepare`) and the rest
+of the use reads the changed move (the old body is now `useMoveHit`). It asks the item's own `TakeItem`, needs the item's fling data, sets
+the power, and for a berry makes the move's `onHit` the target's eat (`mrOnHit = [EOwnHit]` and `mvFlungItem`), for a status item (Flame
+Orb, Toxic Orb, Light Ball) pushes a secondary with that status (no chance: it draws `random(100)` and always applies), and adds the
+`fling` volatile (`CFling`, new: the design's list of ids left it out). The volatile's `onUpdate` takes the item at the first `Update`
+of the hit loop, after the first hit: the item is still held during the hit (a Life Orb boosts the Fling), and a Magician user takes
+nothing after its own Fling (its body already excludes Fling). `setItem('')` sets the pending staleness, `lastItem` and `usedItemThisTurn`
+are set, then `AfterUseItem` (Unburden). No `fling` volatile survives to a decision point (a property).
+- The export has no `fling` data, so `flingTable` in `Dispatch.hs` is written from the pinned Showdown for every item the whitelist has and every
+  other item the engine accepts (the type items and Icy Rock). A property fails if an accepted item is missing. My first set failed on Icy Rock
+  (not on the whitelist but accepted): the Fling had no data and failed. LATENT(9i): Mental Herb's `fling.effect` is not written.
+- A Paradox holder's Booster Energy and a mask refuse the `TakeItem` and the Fling fails (the set has Booster Energy on a Paradox Pokemon).
+
+**Lansat Berry and Focus Energy** (deviation, for 9j). `onEat` adds `focusenergy`, whose crit ratio is read at every crit roll, so the set
+could not match without it: its two handlers (`onStart` log, `onModifyCritRatio` +2) are in `Event.nativeBody` here. 9c owns Focus Energy;
+9j keeps one copy of these two lines. `pendingCondIds` is untouched.
+
+**Staleness.** The promotion is exact (pokemon.ts 1810-1820), but the Endless Battle Clause needs an external staleness to end a battle
+(battle.ts 1858), and nothing in 9h gives one (Trick passes no source, Leppa is not on the whitelist; Skill Swap and Worry Seed are 9c's). So a
+parity trace cannot show it yet; a property checks the promotion and the invariant that an internally stale Pokemon has eaten a berry. 9j can
+record a stalemate with Skill Swap and Sitrus.
+
+**The set.** 33% random play over teams with the 13 items on about a third of the sets, 67% scripted openings. Kinds and what Showdown's
+events show for them: `sitrus` (Sitrus eaten 388 times, 18 refused by Berserk, Recycle, Knock Off, Thief and Trick before the eat), `pinch`
+(Lansat 217, Salac 221, Kee 213), `custap` (178 eats while the queue is built), `resist` (the five berries 23 to 65 times each, 8 behind a
+Substitute, 482 not super effective), `quickclaw` (4,172 draws, 875 activations, 234 with both Pokemon holding one), `lum` (199 eats, 189 by
+`AfterSetStatus`), `bugbite` (200 berries eaten, 748 found none), `fling` (113 berries, 38 statuses, 248 plain), `recycle` (149 restores),
+`items`, `unburden` (79 Unburden volatiles after an eat). Chesto Berry is on teams but never eats (no sleep). Custap Berry above a quarter
+is not counted separately by the script (it is all the random play).
+
+**Properties.** `berryPlayouts` (playouts over `genBerryTeams`; no berry trigger holds at a move request, no fling volatile, an internally
+stale Pokemon has eaten a berry, no step creates an item but Recycle, and covers for the events), `eatPath` (eatItem on any berry with random
+HP, status, ability, staleness and Berserk state), `recycleAndBugBite`, `fractionalPriority` (Quick Claw's one draw, Custap's eat, nothing
+for other items) and `flingCovers`. `itemsNeverCreated` exempts Recycle (the item is the Pokemon's `lastItem`), and the Eject Button, Red Card
+and Eject Pack checks exempt a step with a Fling user, whose item goes at the `Update`.
+
+**Existing interactions** that the set meets and that matched: Knock Off, Trick, Switcheroo, Thief, Magician, Pickpocket and Poltergeist against
+berries, Unburden after an eat and after a Fling, a Berserk holder with Sitrus after single-hit and multi-hit moves, Magician and Pickpocket
+against Fling, Quick Claw with Custap Berry on the other side, Lum Berry against Synchronize, Toxic Spikes and the orbs.
+
+**LATENT left:** 9b (Lum's confusion test and removal), 9c (Heal Block on Sitrus; Focus Energy; external staleness), 9i (Mental Herb's Fling
+effect, and Fling, Bug Bite and Recycle against every 9i item through the table).
 
 ### 9i findings
 

@@ -66,6 +66,7 @@ newBattle dx fmt t1 t2 = do
         , acActor = Nothing
         , acArg = 0
         , acPranksterBoosted = False
+        , acFractional = 0
         }
   pure Battle
     { bFormat = fmt
@@ -161,7 +162,7 @@ choiceActions dx b kind lock p c = case (kind, c) of
     s = sideOf p b
     active = Just (activeActor p b)
     mk k actor prio arg = Action
-      { acKind = k, acOrder = 0, acPriority = prio, acSpeed = 0, acActor = actor, acArg = arg, acPranksterBoosted = False }
+      { acKind = k, acOrder = 0, acPriority = prio, acSpeed = 0, acActor = actor, acArg = arg, acPranksterBoosted = False, acFractional = 0 }
     switchTo k n = (\o -> [mk k active 0 o]) <$> sSlots s U.!? (n - 1)
     charges n = case monMoves (activeMon p b) SV.!? (n - 1) of
       Just ms -> isJust (moveSpec (moveData dx (msMove ms)) POwn EvPriorityChargeCallback)
@@ -200,7 +201,7 @@ turnLoop dx = do
     modify' (\b -> b {bQueue = SV.snoc q' residual, bMidTurn = True})
   loop
   where
-    plain k = Action {acKind = k, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Nothing, acArg = 0, acPranksterBoosted = False}
+    plain k = Action {acKind = k, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Nothing, acArg = 0, acPranksterBoosted = False, acFractional = 0}
     loop = do
       q <- gets bQueue
       case SV.uncons q of
@@ -350,7 +351,8 @@ runAction dx ac = do
       b <- get
       case acActor ac of
         Just a | monActive (monOf b a), not (monFainted (monOf b a)) -> do
-          runMovePrio fmt dx a (acArg ac) (Just (acPriority ac `quot` priorityScale, acPranksterBoosted ac))
+          -- (slice 9h: `move.priority = priority` is the integer priority, without the action's fractional part: battle.ts 2701, 2704)
+          runMovePrio fmt dx a (acArg ac) (Just ((acPriority ac - acFractional ac) `quot` priorityScale, acPranksterBoosted ac))
           afterAction dx ac
         _ -> pure () -- the Pokemon left the field or fainted: no tail (battle.ts 'move' case returns false)
     KInstaSwitch -> switchAction dx ac >> afterAction dx ac
@@ -619,7 +621,7 @@ switchIn dx how p target = do
         -- queue.insertChoice({ choice: 'runSwitch', pokemon }): updateSpeed first, then a tie-aware insert
         getActionSpeed dx tgt >>= \sp -> modify' (modifyMon tgt (\m -> m {monSpeed = sp}))
         new <- resolveAction dx Action
-          { acKind = KRunSwitch, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just tgt, acArg = 0, acPranksterBoosted = False }
+          { acKind = KRunSwitch, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just tgt, acArg = 0, acPranksterBoosted = False, acFractional = 0 }
         q <- gets bQueue
         q' <- insertChoice new q
         modify' (\b -> b {bQueue = q'})
@@ -913,10 +915,27 @@ futureHit fmt dx source target mv = do
   setActiveMove source mv
   void (useMoveWith' fmt dx source target mv)
 
--- | 'useMoveWith' for a move that is not Future Sight's setup: the hit steps by the move's target.
+-- | 'useMoveWith' for a move that is not Future Sight's setup: Fling's @PrepareHit@ (slice 9h), then the hit steps.
 {-# INLINABLE useMoveWith' #-}
 useMoveWith' :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m Bool
-useMoveWith' fmt dx user target mv = case mrTarget rule of
+useMoveWith' fmt dx user target mv = case moveSpec mv POwn EvPrepareHit >>= hsBody of
+  -- slice 9h. Fling's @onPrepareHit@ (data/moves.ts 5738-5773) edits the move in use (its power, its @onHit@ or secondaries) and can fail it, so it runs
+  -- here, at the place of `singleEvent('PrepareHit', move, {}, targets[0], pokemon, move)` (battle-actions.ts 657: after the move's @onTry@, which
+  -- Fling has none of, and after `getMoveTargets` left a target), and the rest of the use reads the changed move. A fainted target leaves no target:
+  -- the move fails before that step, in 'useMoveHit'.
+  Just (BNative NFlingPrepareHit) -> do
+    fainted <- gets (\b -> monFainted (monOf b target))
+    if fainted then useMoveHit fmt dx user target mv else do
+      prepared <- flingPrepare dx user mv
+      case prepared of
+        Just mv' -> useMoveHit fmt dx user target mv'
+        Nothing -> pure False -- `return false` from onPrepareHit: `-fail`, and the move did not work
+  _ -> useMoveHit fmt dx user target mv
+
+-- | 'useMoveWith'' for the move as the @PrepareHit@ step left it: the hit steps by the move's target.
+{-# INLINABLE useMoveHit #-}
+useMoveHit :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m Bool
+useMoveHit fmt dx user target mv = case mrTarget rule of
   -- trySpreadMoveHit (battle-actions.ts 656): the move's own onTry first, on the user (Teleport fails when the side cannot switch)
   -- (slice 7a: then `singleEvent('PrepareHit', move, {}, targets[0], pokemon, move) && runEvent('PrepareHit', pokemon, targets[0], move)`
   -- (656-658): Protect and its kin fail here, on the stall draw or when the user moves last; a falsy result ends the move)

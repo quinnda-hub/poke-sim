@@ -145,6 +145,10 @@ data MoveData = MoveData
   -- @basePowerCallback@ reads it.
   , mvAllies :: ![Int]
   -- ^ @move.allies@ (Beat Up's @onModifyMove@): the species ids of the allies still to hit, in order; the @basePowerCallback@ takes one for each hit.
+  -- slice 9h
+  , mvFlungItem :: !Int
+  -- ^ The item Fling threw in this use ('Engine.Dispatch' @NFlingPrepareHit@), or -1: a berry's @move.onHit@ (data/moves.ts 5758-5766) eats it on the target,
+  -- whatever the user holds by then. Set only on the copy in use.
   --
   -- A 'MoveData' is also the move in use (Showdown's @ActiveMove@, a copy made when the move is used): the handlers
   -- that Showdown lets change the move return a changed copy, and every later step of the use reads the copy. It is never
@@ -547,6 +551,7 @@ conditionFor conditionsV abilitiesV movesV c
       CPhantomForce -> Just "phantomforce"
       CCounter -> Just "counter"
       CMirrorCoat -> Just "mirrorcoat"
+      CFling -> Just "fling" -- slice 9h
       _ -> Nothing
 
 -- | A move's field condition by key, if the engine runs it ('Engine.Rule.CondLookup').
@@ -626,9 +631,8 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
       names4 = case v of
         Object o | startAsSwitchIn, KM.member "onCriticalHit" o, "onCriticalHit" `notElem` names3 -> names3 ++ ["onCriticalHit"]
         _ -> names3
-      -- slice 8d. berserk.onTryEatItem (abilities.ts 150) runs from `runEvent('TryEatItem')` in eatItem, which only a berry or Berry Juice
-      -- reaches; no berry is supported, so it has no event point and no body (LATENT: it returns checkedBerserk for the healing berries)
-      names5 = if ident == "berserk" && startAsSwitchIn then filter (/= "onTryEatItem") names4 else names4
+      -- (slice 8d dropped berserk.onTryEatItem while no berry existed; slice 9h restored it: eatItem runs the event)
+      names5 = names4
       -- slice 9d. mustrecharge's @onLockMove: 'recharge'@ and phantomforce's @condition.onInvulnerability: false@ are no functions, so the export does not list
       -- them under @handlers@; Showdown still collects them as handlers whose callback is the constant (battle.ts 'findPokemonEventHandlers',
       -- 'runEvent' 903-905), as it does Shell Armor's @onCriticalHit@. The effect carries them as keys, and the engine runs them as constant bodies.
@@ -798,6 +802,8 @@ moveOf tix condLookup conds v = do
         -- slice 9g, stacked on 9b. Axe Kick has its onMoveFail body (9g) and its confusion secondary (9b), so both phases together would accept it, but no trace set
         -- has it: it stays rejected until 9j records one (LATENT(9j): delete this line with that set)
         Nothing | ident == "axekick" -> Just "axekick: no trace set covers the move yet (LATENT(9j))"
+        -- slice 9h: Fling adds its volatile in onPrepareHit
+        Nothing | ident == "fling", not (cnSupported (conds V.! fromEnum CFling)) -> Just ("condition fling is not supported: " <> fromMaybe "" (cnReject (conds V.! fromEnum CFling)))
         -- slice 7a: a move that adds its own volatile (the protect family) also adds stall, so both conditions must be supported
         Nothing | EOwnVolatile `elem` mrOnHit rule, (c : _) <- [c | c <- [minBound .. maxBound], condName c == ident]
                 , (cn : _) <- [cn | cn <- [conds V.! fromEnum c, conds V.! fromEnum CStall], not (cnSupported cn)] ->
@@ -812,7 +818,9 @@ moveOf tix condLookup conds v = do
       supported = isNothing rejected && executable rule
   pure (MoveData ident ty (cat == "Physical") (cat == "Status") bp acc prio crit pp noBoost (truthyField "struggleRecoil" v) rule rejected supported effect (mrSelfSwitch rule) False False False False False False (-1)
     -- slice 9f
-    1 [])
+    1 []
+    -- slice 9h
+    (-1))
 
 natureOf :: Value -> Either String NatureData
 natureOf v = do
