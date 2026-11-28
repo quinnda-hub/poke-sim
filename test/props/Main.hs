@@ -1535,7 +1535,8 @@ noTargetMoves dex = property $ do
         then do
           ppOf m' === map (subtract 1) (ppOf m)
           monHp m' === monHp m
-          monBoosts m' === monBoosts m
+          -- (slice 10d, stacking: a Moody holder's Residual raises one stat by 2 and lowers another by 1, abilities.ts 2702-2727)
+          if abilityId dex (monAbility m) == "moody" then success else monBoosts m' === monBoosts m
           monStatus m' === monStatus m
           -- (a Choice item's @onModifyMove@ adds the choicelock volatile while the move's ModifyMove event runs, before the no-target failure: battle-actions.ts 495, 529-532; items.ts 971-1040)
           -- (a volatile with a duration, Taunt's or Encore's, counts it down in the step's residual and may end in it: battle.ts @endTurn@ / @residualEvent@, so only the ones with none are held)
