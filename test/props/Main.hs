@@ -42,7 +42,7 @@ import Engine.Dispatch (HitResult (..), getActionSpeed, runEvent, addVolatile, a
 import Engine.Queue (resolveAction)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
-import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, isGrounded, isImmune, monTypes, moveTypeMod, typeIsNamed)
+import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, ignoringItem, isGrounded, isImmune, monTypes, moveTypeMod, typeIsNamed)
 import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), Relay (..), condByName, condName, parseHandlerName, pendingCondIds, lockVolatiles, priorityScale)
 import Engine.Format (trunc, truncBits)
 import Engine.Rule (BoostStat (..), DamageKind (..), Effect (..), Hits (..), MoveRule (..), Ohko (..), MoveFlag (..), RuleTarget (..), SelfDestruct (..), Secondary (..), StatusId (..), VolRow (..), VolSite (..), executable, moveFlagName, moveHasFlag, moveRule, volatileRows)
@@ -113,10 +113,11 @@ main = do
             , ("random playouts over the modifier teams", modifierPlayouts dex), ("modifier abilities", modifierAbilities dex)
             -- slice 10b
             , ("random playouts over the slice 10b item teams", items10bPlayouts dex)
-            , ("random playouts over the item teams", itemPlayouts dex)
             -- slice 10e
             , ("random playouts over the edit teams", editPlayouts dex), ("Sheer Force, Serene Grace, Skill Link and the flinch edits", moveEdits dex), ("Focus Band", focusBand dex), ("Big Root", bigRoot dex)
-            , ("Grip Claw and Binding Band", bindingItems dex) ] ]
+            , ("Grip Claw and Binding Band", bindingItems dex)
+            -- slice 10g
+            , ("random playouts over the trap teams", trapPlayouts dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $ sel $
@@ -318,6 +319,9 @@ main = do
             withTests (fromIntegral n) (moody10d dex))
         , ("Pickup: a holder with no item takes the foe's last item when the foe used it this turn, with exactly one draw of random(1), and otherwise changes nothing and draws nothing",
             withTests (fromIntegral n) (pickup10d dex))
+        -- slice 10g
+        , ("random playouts over small teams heavy in the trapping, guard, room and weather entries of slice 10g (Shadow Tag, Arena Trap, Magnet Pull, Mean Look, Spirit Shackle, No Retreat, Perish Song, Yawn, Torment, Uproar, Rollout, Syrup Bomb, Tar Shot, Mist, Safeguard, Quick Guard, Wide Guard, Silk Trap, Magic Room, Wonder Room, Air Lock, Cloud Nine, Dry Skin, Klutz, Wind Rider) keep the invariants: a trapped or trapper volatile is linked to a Pokemon in play that links back, a Pokemon is trapped exactly when a trap holds, and the perish and yawn countdowns end as they should",
+            stat (trapPlayouts dex))
         ] ++ allCases
     , checkSequential $ Group "arithmetic (against JavaScript semantics)" $ sel
         [ ("roundDiv is Math.round(n / d)", withTests (fromIntegral n) propRoundDiv)
@@ -833,6 +837,37 @@ selfCostMoves dex = property $ do
 -- item: Sticky Barb, Trick, Thief, Magician and Pickpocket only move them) at every state and step. The covers keep the generator reaching the
 -- events of the items: a pop of an Air Balloon, a Focus Sash that left 1 HP, a Weakness Policy, a Throat Spray, a Mental Herb, a Mirror Herb, a
 -- Sticky Barb that changed hands, and a Metronome holder's second consecutive use.
+-- | slice 10g. 'playouts' over 'genTrapTeams': the invariants of 'checkBattle' (a linked trapped or trapper volatile names a Pokemon in play that links back; a Pokemon is
+-- trapped at a move request exactly when a lock, a Fairy Lock, a binding move, the @trapped@ volatile or a foe's Shadow Tag, Arena Trap or Magnet Pull holds) and the
+-- countdowns of 'trapStep' (Perish Song and Yawn) at every state and step. The covers keep the generator reaching the entries.
+trapPlayouts :: Dex -> Property
+trapPlayouts dex = property $ do
+  (t1, t2) <- forAll (genTrapTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playTraps dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, TrapSeen seen) -> do
+      let n name = M.findWithDefault 0 name seen
+      cover 2 "a Pokemon was trapped at a move request with a trapping foe" (n "a Pokemon trapped at a move request with a trapping foe" > 0)
+      cover 2 "a trapped volatile was linked to a trapper" (n "a linked trapped volatile" > 0)
+      cover 1 "a No Retreat user held a trapped volatile with no link" (n "a trapped volatile with no link (No Retreat)" > 0)
+      cover 1 "a perishsong volatile was in play at a decision point" (n "a perishsong volatile" > 0)
+      cover 0.5 "a Pokemon with one perish turn left had fainted by the next decision point" (n "a Pokemon with one perish turn left had fainted by the next decision point" > 0)
+      cover 1 "a yawn volatile was in play at a decision point" (n "a yawn volatile" > 0)
+      cover 1 "a torment volatile was in play at a decision point" (n "a torment volatile" > 0)
+      cover 1 "an uproar volatile was in play at a decision point" (n "an uproar volatile" > 0)
+      cover 1 "a Pokemon was locked into Rollout at a decision point" (n "a rollout volatile" > 0)
+      cover 1 "Mist was up at a decision point" (n "Mist up" > 0)
+      cover 1 "Safeguard was up at a decision point" (n "Safeguard up" > 0)
+      cover 1 "Magic Room was up at a decision point" (n "Magic Room up" > 0)
+      cover 1 "Wonder Room was up at a decision point" (n "Wonder Room up" > 0)
+      cover 1 "a weather was suppressed by Air Lock or Cloud Nine at a decision point" (n "a weather suppressed by Air Lock or Cloud Nine" > 0)
+      cover 0.5 "a tarshot volatile was in play at a decision point" (n "a tarshot volatile" > 0)
+      cover 0.5 "a syrupbomb volatile was in play at a decision point" (n "a syrupbomb volatile" > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
 itemPlayouts :: Dex -> Property
 itemPlayouts dex = property $ do
   (t1, t2) <- forAll (genItemTeams dex)
@@ -1521,8 +1556,10 @@ moveEventsOnlyOfMoves dex = withTests 1 $ property $ do
   mapM_ (\(what, table) -> mapM_ (\c -> do
     footnote (what ++ " " ++ T.unpack (cnId c) ++ " listens to an event only moves run")
     -- (slice 9a: Disguise's @onEffectiveness@ is the one other listener: 'Engine.Damage.hitTypeMod' reads it, so the fast path is sound)
-    -- (slice 10b: Iron Ball's @onEffectiveness@ (items.ts 3062-3075, the holder's, for a Ground move) is read there too: the second and last exemption)
-    assert (null [() | (_, e, spec) <- cnHandlers c, e `elem` moveOnly, Just _ <- [hsBody spec], not (what == "ability" && cnId c == "disguise" && e == EvEffectiveness), not (what == "item" && cnId c == "ironball" && e == EvEffectiveness)])) (V.toList table)) tables
+    -- (slice 10b: Iron Ball's @onEffectiveness@ (items.ts 3062-3075, the holder's, for a Ground move) is read there too)
+    -- (slice 10g: so is Tar Shot's volatile, data/moves.ts 18964: 'Engine.Damage.moveTypeMod' reads the volatile of the target (typeMod + 1 for a Fire move against its first type))
+    assert (null [() | (_, e, spec) <- cnHandlers c, e `elem` moveOnly, Just _ <- [hsBody spec], not (what == "ability" && cnId c == "disguise" && e == EvEffectiveness), not (what == "item" && cnId c == "ironball" && e == EvEffectiveness)
+                     , not (what == "condition" && cnId c == "tarshot" && e == EvEffectiveness)])) (V.toList table)) tables
 
 -- | @LockMove@ (slice 9 base): 'getLockedMove' and 'hardLocked' skip the event for a Pokemon that holds none of 'lockVolatiles', which is exact only
 -- while no other effect the dex accepts has a @LockMove@ handler: no ability, item, field condition or move of its own, and among the conditions
@@ -2781,7 +2818,8 @@ fractionalPriority dex = property $ do
   if not ready then success else do
     assert (acFractional ac' `elem` [-1, 0, 1])
     (acPriority ac' - acFractional ac') `mod` priorityScale === 0
-    case item of
+    -- (slice 10g: an item that the holder ignores (Klutz, Magic Room, Embargo) has no FractionalPriority handler run, battle.ts 881, so the event draws nothing and changes nothing)
+    if ignoringItem dex b m then draws === 0 >> acFractional ac' === 0 >> b' === b else case item of
       "quickclaw" -> draws === 1 >> b' === b
       "custapberry" -> do
         draws === 0

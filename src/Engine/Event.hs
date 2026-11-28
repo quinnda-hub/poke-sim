@@ -723,7 +723,7 @@ condName c = case c of
 -- move. A property checks the dex for a @LockMove@ handler anywhere else. 'Engine.Choice.hardLocked' and 'Engine.Dispatch.getLockedMove' read it, so
 -- the event is only run for a Pokemon that holds one; a new listener must be added here.
 lockVolatiles :: [CondId]
-lockVolatiles = [CLockedMove, CTwoTurnMove, CMustRecharge]
+lockVolatiles = [CLockedMove, CTwoTurnMove, CMustRecharge, CRollout, CUproar {- slice 10g: `onLockMove: 'rollout'` and `'uproar'` -}]
 
 -- | The slice 10 conditions that have no body yet. 'Engine.Dex' builds each from the export as it does any other (the entry exists, or the move's or the
 -- item's @condition@ block does, or it is bare), but the condition is unsupported until every handler the export lists for it has a body
@@ -738,8 +738,7 @@ pendingCondIds =
   -- slice 10c (CMicleBerry has its body now; CLeppaBerry is Mystery Berry's, a Past item, and stays)
   , CLeppaBerry
   -- slice 10f: written (the volatiles of 'nativeBody')
-  -- slice 10g
-  , CTrapped, CTrapper, CNoRetreat, CPerishSong, CRollout, CSilkTrap, CSyrupBomb, CTarShot, CTorment, CUproar, CYawn
+  -- slice 10g: none left (the bodies of its volatiles are in 'nativeBody')
   -- slice 10h
   , CGastroAcid, CPowerTrick
   -- slice 10i
@@ -2040,6 +2039,101 @@ data NativeId
   | NNoGuardInvulnerability
   | NNoGuardAccuracy
   -- ^ noguard @onAnyInvulnerability@ (priority 1) and @onAnyAccuracy@ (abilities.ts 2971-2983).
+  -- slice 10g (trapping, side guards, rooms, weather suppression, the wind abilities)
+  | NWeatherSuppressStart
+  -- ^ airlock, cloudnine @onSwitchIn@ and @onStart@ (data/abilities.ts 90-100, 543-553): `abilityState.ending = false` ('esA' 0), then `eachEvent('WeatherChange')`.
+  | NWeatherSuppressEnd
+  -- ^ airlock, cloudnine @onEnd@: `abilityState.ending = true` ('esA' 1), then `eachEvent('WeatherChange')`.
+  | NKlutzStart
+  -- ^ klutz @onStart@ (data/abilities.ts 2279): `singleEvent('End', pokemon.getItem(), pokemon.itemState, pokemon)`.
+  | NDrySkinWeather
+  -- ^ dryskin @onWeather@ (data/abilities.ts 1098): rain heals an eighth of the maximum HP, sun costs one.
+  | NFoeTrapPokemon
+  -- ^ shadowtag, arenatrap, magnetpull @onFoeTrapPokemon@ (data/abilities.ts 4157, 196, 2517): the holder's foe is trapped, hidden (`tryTrap(true)`), under the ability's own condition.
+  | NFoeMaybeTrapPokemon
+  -- ^ the same three abilities' @onFoeMaybeTrapPokemon@: it only writes `pokemon.maybeTrapped`, which is no state ('Engine.Turn.endTurn').
+  | NWindPowerDamagingHit
+  -- ^ windpower @onDamagingHit@ (data/abilities.ts 5512, order 1): a wind move that hit the holder gives it the @charge@ volatile.
+  | NWindPowerSideStart
+  -- ^ windpower @onSideConditionStart@: Tailwind on the holder's side gives it @charge@.
+  | NWindRiderStart
+  -- ^ windrider @onStart@ (data/abilities.ts 5530): Tailwind on the holder's side raises its Attack.
+  | NWindRiderTryHit
+  -- ^ windrider @onTryHit@: a wind move from another Pokemon raises Attack and is blocked.
+  | NWindRiderSideStart
+  -- ^ windrider @onSideConditionStart@: Tailwind on the holder's side raises its Attack.
+  | NMeanLookTryImmunity
+  -- ^ meanlook @onTryImmunity@ (data/moves.ts 11499): `target.runTrappingImmunity()`.
+  | NMeanLookHit
+  -- ^ meanlook @onHit@: `target.addVolatile('trapped', source, move, 'trapper')`.
+  | NSpiritShackleSecondaryHit
+  -- ^ spiritshackle's secondary @onHit@ (data/moves.ts 17627): `source.isActive && target.runTrappingImmunity()` then the same linked volatile.
+  | NNoRetreatTry
+  -- ^ noretreat @onTry@ (data/moves.ts 12797): fails for a user that already has the volatile.
+  | NNoRetreatStart
+  -- ^ the @noretreat@ volatile's @onStart@: `pokemon.addVolatile('trapped')`, failing the volatile when that fails.
+  | NTrappedTrap
+  -- ^ the @trapped@ volatile's @onTrapPokemon@ (data/conditions.ts 212): `pokemon.tryTrap()`.
+  | NPerishSongHitField
+  -- ^ perishsong @onHitField@ (data/moves.ts 13238): the volatile on every Pokemon in play that the song reaches.
+  | NPerishSongEnd
+  -- ^ the @perishsong@ volatile's @onEnd@: `target.faint()`.
+  | NYawnTryHit
+  -- ^ yawn @onTryHit@ (data/moves.ts 21144): fails for a target with a status or immune to sleep.
+  | NYawnStart
+  -- ^ the @yawn@ volatile's @onStart@: keeps `effectState.source` ('esA').
+  | NYawnEnd
+  -- ^ the @yawn@ volatile's @onEnd@: `target.trySetStatus('slp', this.effectState.source)`.
+  | NTormentDisable
+  -- ^ the @torment@ volatile's @onDisableMove@ (data/moves.ts 19708): the last move used (not Struggle) is disabled.
+  | NUproarTryHit
+  -- ^ uproar @onTryHit@ (data/moves.ts 20217): every sleeping Pokemon in play wakes.
+  | NUproarResidual
+  -- ^ the @uproar@ volatile's @onResidual@: Throat Chop or a Struggle ends it.
+  | NUproarSetStatus
+  -- ^ the @uproar@ volatile's @onAnySetStatus@: sleep is refused to every Pokemon in play.
+  | NRolloutPower
+  -- ^ rollout @basePowerCallback@ (data/moves.ts 15368): doubles for each earlier hit, and counts this one in the volatile.
+  | NRolloutModifyMove
+  -- ^ rollout @onModifyMove@: `pokemon.addVolatile('rollout')` on the first use.
+  | NRolloutAfterMove
+  -- ^ rollout @onAfterMove@: only the Gen 7 and 8 storage, never met in Gen 9.
+  | NRolloutStart
+  -- ^ the @rollout@ volatile's @onStart@: `hitCount = contactHitCount = 0` ('esA', 'esB').
+  | NRolloutResidual
+  -- ^ the @rollout@ volatile's @onResidual@: Struggle ends the lock.
+  | NSyrupBombStart
+  -- ^ the @syrupbomb@ volatile's @onStart@: keeps `effectState.source` ('esA').
+  | NSyrupBombUpdate
+  -- ^ the volatile's @onUpdate@: it goes when its source is no longer active.
+  | NSyrupBombResidual
+  -- ^ the volatile's @onResidual@ (order 14): the Speed drops by one stage, the source being the user.
+  | NTarShotStart
+  -- ^ the @tarshot@ volatile's @onStart@: a Terastallized Pokemon refuses it.
+  | NTarShotEffectiveness
+  -- ^ the volatile's @onEffectiveness@ (priority -2): a Fire move is one step more effective against the Pokemon's first type ('Engine.Damage.moveTypeMod').
+  | NMistTryBoost
+  -- ^ mist @condition.onTryBoost@: negative stages from another Pokemon are removed.
+  | NSafeguardSetStatus
+  -- ^ safeguard @condition.onSetStatus@.
+  | NSafeguardTryAddVolatile
+  -- ^ safeguard @condition.onTryAddVolatile@.
+  | NSideGuardTry
+  -- ^ quickguard, wideguard @onTry@ (data/moves.ts 14494, 20815): `!!this.queue.willAct()`.
+  | NSideGuardHitSide
+  -- ^ quickguard, wideguard @onHitSide@: `source.addVolatile('stall')`.
+  | NQuickGuardTryHit
+  -- ^ quickguard @condition.onTryHit@ (priority 4): a move with positive priority is blocked.
+  | NWideGuardTryHit
+  -- ^ wideguard @condition.onTryHit@ (priority 4): a spread move is blocked.
+  | NMagneticFluxHitSide
+  -- ^ magneticflux @onHitSide@ (data/moves.ts 10833): Plus and Minus holders of the user's side gain a stage of Defense and Special Defense.
+  | NSilkTrapTryHit
+  -- ^ silktrap @condition.onTryHit@ (priority 3).
+  | NMagicRoomStart
+  -- ^ magicroom @condition.onFieldStart@ (data/moves.ts 10761): `singleEvent('End', item)` for each Pokemon in play.
+  | NWonderRoomModifyMove
+  -- ^ wonderroom @condition.onModifyMove@: it swaps the override of Def and SpD, which 'Engine.Turn.getDamage' reads.
   deriving (Eq, Show)
 
 -- | slice 10a. The parameters of the shared natives above.
@@ -2086,6 +2180,8 @@ nativeBody CMinimize PSource EvModifyDamage = Just (BNative NMinimizeSourceModif
 nativeBody CGlaiveRush PSource EvModifyDamage = Just (BNative NGlaiveRushSourceModifyDamage)
 nativeBody CLockOn PSource EvInvulnerability = Just (BNative NLockOnInvulnerability)
 nativeBody CLockOn PSource EvAccuracy = Just (BNative NLockOnAccuracy)
+-- slice 10g. uproar's @condition.onAnySetStatus@ (data/moves.ts 20254): the one volatile handler on another prefix.
+nativeBody CUproar PAny EvSetStatus = Just (BNative NUproarSetStatus)
 nativeBody c POwn e = BNative <$> case (c, e) of
   (CBrn, EvStart) -> Just NLogOnly
   (CBrn, EvResidual) -> Just NBrnResidual
@@ -2277,6 +2373,33 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CPartiallyTrapped, EvTrapPokemon) -> Just NPartiallyTrappedTrap
   -- slice 10e: the gem volatile (data/conditions.ts 467-475)
   (CGem, EvBasePower) -> Just NGemBasePower
+  -- slice 10g. trapped (data/conditions.ts 208-217: onStart logs, onTrapPokemon traps; trapper has no handler) and the volatiles of the moves (data/moves.ts @condition@
+  -- blocks, the line is the move's): noretreat 12797, perishsong 13238, yawn 21144, torment 19708, uproar 20217 (onLockMove is a constant), rollout 15368
+  -- (onLockMove is a constant), syrupbomb 18768, tarshot 18952, silktrap 16409 (its @onHit@ is for Z and Max moves only). A handler that only logs is 'NLogOnly'.
+  (CTrapped, EvStart) -> Just NLogOnly
+  (CTrapped, EvTrapPokemon) -> Just NTrappedTrap
+  (CNoRetreat, EvStart) -> Just NNoRetreatStart
+  (CPerishSong, EvEnd) -> Just NPerishSongEnd
+  (CPerishSong, EvResidual) -> Just NLogOnly
+  (CYawn, EvStart) -> Just NYawnStart
+  (CYawn, EvEnd) -> Just NYawnEnd
+  (CTorment, EvStart) -> Just NLogOnly
+  (CTorment, EvEnd) -> Just NLogOnly
+  (CTorment, EvDisableMove) -> Just NTormentDisable
+  (CUproar, EvStart) -> Just NLogOnly
+  (CUproar, EvResidual) -> Just NUproarResidual
+  (CUproar, EvEnd) -> Just NLogOnly
+  (CRollout, EvStart) -> Just NRolloutStart
+  (CRollout, EvResidual) -> Just NRolloutResidual
+  (CSyrupBomb, EvStart) -> Just NSyrupBombStart
+  (CSyrupBomb, EvUpdate) -> Just NSyrupBombUpdate
+  (CSyrupBomb, EvResidual) -> Just NSyrupBombResidual
+  (CSyrupBomb, EvEnd) -> Just NLogOnly
+  (CTarShot, EvStart) -> Just NTarShotStart
+  (CTarShot, EvEffectiveness) -> Just NTarShotEffectiveness
+  (CSilkTrap, EvStart) -> Just NLogOnly
+  (CSilkTrap, EvTryHit) -> Just NSilkTrapTryHit
+  (CSilkTrap, EvHit) -> Just NInertZMaxHit
   _ -> Nothing
 nativeBody _ _ _ = Nothing
 

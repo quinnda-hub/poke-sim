@@ -338,6 +338,10 @@ data MoveRule = MoveRule
   -- ^ slice 10f: @hasSheerForceBoost@ (Electro Shot, Order Up, ...): read by Sheer Force only (abilities.ts 4205, 4216; LATENT(10e): not accepted yet), so it changes nothing here.
   -- ^ @move.ignoreAbility@ of the dex (Moongeist Beam, Sunsteel Strike, Photon Geyser): the move in use starts with it ('Engine.Dex.mvIgnoreAbility'), as an
   -- ActiveMove copies it from the dex move. 'executable' refuses a move that has it until the phase that owns those moves has traces.
+  -- slice 10g
+  , mrSpreadTarget :: !Bool
+  -- ^ The move's own @target@ is @allAdjacent@ or @allAdjacentFoes@ (both fold into 'TargetFoe', which is the one foe in singles): Wide Guard's @onTryHit@ reads the string
+  -- (data/moves.ts 20835). Data only, no rule kind: the translation of the target is unchanged.
   }
   deriving (Eq, Show)
 
@@ -411,6 +415,8 @@ plainRule = MoveRule
   , mrOhko = NoOhko
   , mrIgnoreAbility = False
   , mrSheerForceBoost = False
+  -- slice 10g
+  , mrSpreadTarget = False
   }
 
 -- | The part of the vocabulary the engine can run in the current phase (phases 1 to 3: HP effects, stat stages
@@ -474,6 +480,10 @@ executable r
               -- the move's own onHitField alone (Court Change, Haze)
               ([], [EOwnHitField], TargetAll, Nothing, Nothing, Nothing, Nothing) -> True
               ([], [], t, Just _, Nothing, Nothing, Nothing) -> t == TargetFoeSide || t == TargetAllySide
+              -- slice 10g: a side condition with the move's own onHitSide (Quick Guard, Wide Guard), or the onHitSide alone (Magnetic Flux), on the user's side
+              ([], [EOwnHitSide], TargetAllySide, _, Nothing, Nothing, Nothing) -> True
+              -- slice 10g: boosts and then the move's own volatile, on the user (No Retreat) or the foe (Tar Shot)
+              ([], [EBoost _, EOwnVolatile], t, Nothing, Nothing, Nothing, Nothing) -> t == TargetFoe || t == TargetSelf
               ([], [], TargetAll, Nothing, Just _, Nothing, Nothing) -> True
               ([], [], TargetAll, Nothing, Nothing, Just _, Nothing) -> True
               ([], [], TargetAll, Nothing, Nothing, Nothing, Just _) -> True
@@ -800,6 +810,8 @@ moveRule condOf ownRejected (Object o) = do
     , mrOhko = ohko
     , mrIgnoreAbility = ignoreAbility
     , mrSheerForceBoost = maybe False truthy (look "hasSheerForceBoost")
+    -- slice 10g
+    , mrSpreadTarget = case look "target" of Just (String t) -> t `elem` ["allAdjacentFoes", "allAdjacent"]; _ -> False
     }
   where
     -- a flag that is true or absent

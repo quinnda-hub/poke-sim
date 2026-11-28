@@ -502,8 +502,31 @@ abilityBodies ty wx name = case name of
   -- galvanize (1598) and pixilate (3297): onModifyType (priority -1) and onBasePower (priority 23), one body each for the two
   "galvanize" -> Just [(POwn, EvModifyType, BNative NTypeChangerModifyType), (POwn, EvBasePower, BNative NTypeChangerBasePower)]
   "pixilate" -> Just [(POwn, EvModifyType, BNative NTypeChangerModifyType), (POwn, EvBasePower, BNative NTypeChangerBasePower)]
+  -- slice 10g (data/abilities.ts, the line is the ability's)
+  -- airlock (76), cloudnine (543): onSwitchIn, onStart and onEnd; the suppression itself is Field#suppressingWeather
+  "airlock" -> weatherSuppressor
+  "cloudnine" -> weatherSuppressor
+  -- klutz (2279): onStart (the SwitchIn, priority 1 from the export); the suppression itself is Pokemon#ignoringItem
+  "klutz" -> Just [(POwn, EvStart, BNative NKlutzStart)]
+  -- dryskin (1098): onTryHit is waterabsorb's, onSourceBasePower (priority 17) chainModify(1.25) against a Fire move, onWeather
+  "dryskin" -> do
+    i <- ty "Fire"
+    Just [ (POwn, EvTryHit, BNative NWaterAbsorbTryHit), (PSource, EvBasePower, BRule (RChainModify 5 4 [CMoveType i]))
+         , (POwn, EvWeather, BNative NDrySkinWeather) ]
+  -- shadowtag (4157), arenatrap (196), magnetpull (2517): onFoeTrapPokemon and onFoeMaybeTrapPokemon (the second only writes maybeTrapped)
+  "shadowtag" -> foeTrapper
+  "arenatrap" -> foeTrapper
+  "magnetpull" -> foeTrapper
+  -- windpower (5512): onDamagingHit (order 1), onSideConditionStart; windrider (5530): onStart, onTryHit, onSideConditionStart
+  "windpower" -> Just [(POwn, EvDamagingHit, BNative NWindPowerDamagingHit), (POwn, EvSideConditionStart, BNative NWindPowerSideStart)]
+  "windrider" ->
+    Just [ (POwn, EvStart, BNative NWindRiderStart), (POwn, EvTryHit, BNative NWindRiderTryHit)
+         , (POwn, EvSideConditionStart, BNative NWindRiderSideStart) ]
   _ -> Nothing
   where
+    -- slice 10g
+    weatherSuppressor = Just [(POwn, EvSwitchIn, BNative NWeatherSuppressStart), (POwn, EvStart, BNative NWeatherSuppressStart), (POwn, EvEnd, BNative NWeatherSuppressEnd)]
+    foeTrapper = Just [(PFoe, EvTrapPokemon, BNative NFoeTrapPokemon), (PFoe, EvMaybeTrapPokemon, BNative NFoeMaybeTrapPokemon)]
     speed ws = do
       ids <- traverse wx ws
       Just [(POwn, EvModifySpe, BRule (RChainModify 2 1 [CWeather ids]))]
@@ -861,6 +884,22 @@ fieldCondBodies name = case name of
                   , (POwn, EvBasePower, BNative NMistyTerrainPower) ])
   "psychicterrain" ->
     Just (terrain [(POwn, EvTryHit, BNative NPsychicTerrainTryHit), (POwn, EvBasePower, BNative NPsychicTerrainPower)])
+  -- slice 10g (data/moves.ts @condition@ blocks, the line is the move's). mist (12081): onTryBoost, onSideStart and onSideEnd log; safeguard (15579):
+  -- durationCallback (5; Persistent is not a legal Gen 9 ability), onSetStatus, onTryAddVolatile, the side logs; quickguard (14494), wideguard (20815): onTryHit
+  -- (priority 4 from the export), onSideStart logs; magicroom (10761): durationCallback, onFieldStart, onFieldRestart removes it, onFieldEnd logs; wonderroom
+  -- (20982): the same with onModifyMove for onFieldStart's log. Their countdowns are the duration key.
+  "mist" -> Just [(POwn, EvTryBoost, BNative NMistTryBoost), (PSide, EvStart, BNative NLogOnly), (PSide, EvEnd, BNative NLogOnly)]
+  "safeguard" ->
+    Just [ (POwn, EvDurationCallback, BNative NTrickRoomDuration), (POwn, EvSetStatus, BNative NSafeguardSetStatus)
+         , (POwn, EvTryAddVolatile, BNative NSafeguardTryAddVolatile), (PSide, EvStart, BNative NLogOnly), (PSide, EvEnd, BNative NLogOnly) ]
+  "quickguard" -> Just [(POwn, EvTryHit, BNative NQuickGuardTryHit), (PSide, EvStart, BNative NLogOnly)]
+  "wideguard" -> Just [(POwn, EvTryHit, BNative NWideGuardTryHit), (PSide, EvStart, BNative NLogOnly)]
+  "magicroom" ->
+    Just [ (POwn, EvDurationCallback, BNative NTrickRoomDuration), (PField, EvStart, BNative NMagicRoomStart)
+         , (PField, EvRestart, BNative NTrickRoomRestart), (PField, EvEnd, BNative NLogOnly) ]
+  "wonderroom" ->
+    Just [ (POwn, EvDurationCallback, BNative NTrickRoomDuration), (POwn, EvModifyMove, BNative NWonderRoomModifyMove)
+         , (PField, EvStart, BNative NLogOnly), (PField, EvRestart, BNative NTrickRoomRestart), (PField, EvEnd, BNative NLogOnly) ]
   -- slice 9c. fairylock (data/moves.ts 5056): onFieldStart logs, onTrapPokemon traps; the countdown is the duration key
   "fairylock" -> Just [(PField, EvStart, BNative NLogOnly), (POwn, EvTrapPokemon, BNative NFairyLockTrap)]
   -- slice 10f. gravity (data/moves.ts 7770): durationCallback (5: Persistent is no legal ability), onFieldStart (grounds the Pokemon in play: removes Fly, Bounce, Magnet
@@ -1130,6 +1169,21 @@ moveBodies name = case name of
   "lockon" -> Just [(POwn, EvTryHit, BNative NLockOnTryHit), (POwn, EvHit, BNative NLockOnHit)]
   "followme" -> Just [(POwn, EvTry, BNative NFollowMeTry)]
   "furycutter" -> Just [(POwn, EvBasePowerCallback, BNative NFuryCutterPower)]
+  -- slice 10g (data/moves.ts, the line is the move's). meanlook (11499): onTryImmunity, onHit; spiritshackle (17627): the secondary's onHit; noretreat (12797): onTry
+  -- (its volatile is the move's own); perishsong (13238): onHitField; yawn (21144): onTryHit; uproar (20217): onTryHit; rollout (15368): basePowerCallback,
+  -- onModifyMove, onAfterMove; quickguard (14494), wideguard (20815): onTry, onHitSide; magneticflux (10833): onHitSide; silktrap (16409): the stalling move's
+  -- onPrepareHit and onHit
+  "meanlook" -> Just [(POwn, EvTryImmunity, BNative NMeanLookTryImmunity), (POwn, EvHit, BNative NMeanLookHit)]
+  "spiritshackle" -> Just [(POwn, EvSecondaryHit, BNative NSpiritShackleSecondaryHit)]
+  "noretreat" -> Just [(POwn, EvTry, BNative NNoRetreatTry)]
+  "perishsong" -> Just [(POwn, EvHitField, BNative NPerishSongHitField)]
+  "yawn" -> Just [(POwn, EvTryHit, BNative NYawnTryHit)]
+  "uproar" -> Just [(POwn, EvTryHit, BNative NUproarTryHit)]
+  "rollout" -> Just [(POwn, EvBasePowerCallback, BNative NRolloutPower), (POwn, EvModifyMove, BNative NRolloutModifyMove), (POwn, EvAfterMove, BNative NRolloutAfterMove)]
+  "quickguard" -> Just [(POwn, EvTry, BNative NSideGuardTry), (POwn, EvHitSide, BNative NSideGuardHitSide)]
+  "wideguard" -> Just [(POwn, EvTry, BNative NSideGuardTry), (POwn, EvHitSide, BNative NSideGuardHitSide)]
+  "magneticflux" -> Just [(POwn, EvHitSide, BNative NMagneticFluxHitSide)]
+  "silktrap" -> Just stallingMove
   _ -> Nothing
   where
     -- slice 9f: the handlers counter and mirrorcoat share

@@ -324,21 +324,30 @@ typeMod dx atkType m
 -- LATENT: Tera Shell and Terastallization (the other parts of @runEffectiveness@) are not supported.
 moveTypeMod :: Dex -> MoveData -> Mon -> Int
 moveTypeMod dx mv m = case moveSpec mv POwn EvEffectiveness of
-  Nothing -> typeMod dx (mvType mv) m
+  Nothing
+    | tarShot -> if mvType mv == noType then 0 else max (-6) (min 6 (one0 t1 + 1 + (if t2 == noType then 0 else one0 t2)))
+    | otherwise -> typeMod dx (mvType mv) m
   Just spec
     | mvType mv == noType -> 0
     | otherwise -> max (-6) (min 6 (one t1 + (if t2 == noType then 0 else one t2)))
     where
-      (t1, t2) = monTypes dx m
       one t =
         let base = case typeEffect dx t (mvType mv) of
               1 -> 1
               2 -> -1
               _ -> 0
-         in case hsBody spec of
+         in (case hsBody spec of
               Just (BNative n) -> effectiveness n t base
-              _ -> base
+              _ -> base) + (if tarShot && t == t1 then 1 else 0)
   where
+    -- slice 10g. tarshot.condition.onEffectiveness(typeMod, target, type, move) (data/moves.ts 18964-18969), priority -2 (after the move's own): `move.type !== 'Fire'` returns, and so
+    -- does a type that is not `target.getTypes()[0]`; else `typeMod + 1`. The target's volatile is the listener ('Engine.Damage.hitTypeMod' reads this one function).
+    tarShot = not (SV.null (monVolatiles m)) && SV.any (\(Volatile i _) -> i == fromEnum CTarShot) (monVolatiles m) && typeIsNamed dx (mvType mv) "Fire"
+    (t1, t2) = monTypes dx m
+    one0 t = case typeEffect dx t (mvType mv) of
+      1 -> 1
+      2 -> -1
+      _ -> 0 :: Int
     flying = typeIdNamed dx "Flying"
     -- freezedry.onEffectiveness(typeMod, target, type): `if (type === 'Water') return 1`
     effectiveness n t base = case n of
