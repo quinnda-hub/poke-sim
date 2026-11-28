@@ -1539,7 +1539,8 @@ noTargetMoves dex = property $ do
           monStatus m' === monStatus m
           -- (a Choice item's @onModifyMove@ adds the choicelock volatile while the move's ModifyMove event runs, before the no-target failure: battle-actions.ts 495, 529-532; items.ts 971-1040)
           -- (a volatile with a duration, Taunt's or Encore's, counts it down in the step's residual and may end in it: battle.ts @endTurn@ / @residualEvent@, so only the ones with none are held)
-          let volatileIds x = [i | Volatile i st <- SV.toList (monVolatiles x), i /= fromEnum CChoiceLock, esDuration st == 0]
+          -- (slice 10i, stacking: and Truant's volatile, which its holder's BeforeMove adds when the move is attempted, abilities.ts 5191-5196: `pokemon.addVolatile('truant')`, before the no-target failure)
+          let volatileIds x = [i | Volatile i st <- SV.toList (monVolatiles x), i /= fromEnum CChoiceLock, i /= fromEnum CTruant, esDuration st == 0]
           volatileIds m' === volatileIds m
         else success
     _ -> success
