@@ -2975,10 +2975,13 @@ runNative dx n c relay = do
       | otherwise -> keep
     -- aromaveil.onAllyTryAddVolatile(status, target, source, effect) (234): `['attract', 'disable', 'encore', 'healblock', 'taunt', 'torment'].includes(status.id)` -> null.
     -- The holder is the target's ally or the target itself (`alliesAndSelf`); the `-block` line (for a move's effect) is a log. Breakable.
+    -- LATENT(10f): `disable` (the Disable move and Cursed Body's volatile); LATENT(10g): `torment`. Both ids are in the list and refuse once their moves are accepted.
     NAromaVeilTryAddVolatile
       | relay `elem` map RText ["attract", "disable", "encore", "healblock", "taunt", "torment"] -> returning stop
       | otherwise -> keep
     -- comatose.onSetStatus (588): `return false` for every status (the `-immune` line is for a move's own status). onStart only logs.
+    -- LATENT(10j): Dream Eater (moves.ts 4267) and Infernal Parade (9553); LATENT(10k): Snore (17167); not in any phase's list: Nightmare (12720) and Wake-Up Slap (20476): each reads
+    -- `hasAbility('comatose')` as Rest, Sleep Talk, Hex and Bad Dreams do, when it is accepted.
     NComatoseSetStatus -> returning stop
     -- cursedbody.onDamagingHit (784): `if (source.volatiles['disable']) return;` (no draw), then for a move that is not Max, not a future move and not Struggle,
     -- `randomChance(3, 10)` -> `source.addVolatile('disable', this.effectState.target)` (the source is the holder, the effect the ability).
