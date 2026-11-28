@@ -3894,7 +3894,11 @@ the design's lists is a `mvTotalDamage` field on `MoveData` (the copy in use), w
   holder with a negative stage at a move request (no exemption: no Klutz, Embargo or Magic Room is accepted). The `gem` volatile (duration 1, never at a move request) and the
   `partiallytrapped` divisor (6 or 8, duration up to 8) joined the volatile invariant.
 - Edited: the handler-set property knows an effect with `onAnySwitchIn` has no switch-in `onStart` (battle.ts 1025-1036); the Fling property allows the flinch volatile and
-  White Herb's effect.
+  White Herb's effect. The Magic Bounce property holds a Blunder Policy holder whose item went to the item and the Speed stage alone: the bounced use is the holder's own, and
+  its accuracy step can miss (battle-actions.ts 814-816); every other holder is held to no change, as before.
+- `moveEdits` compares the draws of Sheer Force only when the target ends the move in the same state with and without it. With 1.3 times the damage the target can faint where the
+  plain move leaves it standing, and the closing `Update` then sorts one active Pokemon, which draws no speed tie (battle.ts `eachEvent`, `speedSort`): a difference in draws that
+  is not the secondaries'.
 
 **Set.** `slice10e`, 1500 battles (`gen-slice10e.js`, from the pool of this phase): 116,558 decision points, 282,039 draws, all matched. 19 scripted kinds and 10% plain play
 with the entries sprinkled. Tally from Showdown's log (every trigger the generator names is non-zero but one): Sheer Force negated 2540 moves (Life Orb 539, Throat Spray 65,
