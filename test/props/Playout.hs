@@ -32,6 +32,7 @@ module Playout
   , updateTrigger
   , updateBerryItems
   , berryTriggersAfter
+  , berryMayEat
   , genEatTeams
   -- slice 9i
   , genItemTeams
@@ -465,9 +466,9 @@ genSlotTeams dx = (,) <$> genTeam <*> genTeam
 berryItems :: Dex -> [T.Text]
 berryItems dx = [i | i <- ["sitrusberry", "lumberry", "chestoberry", "custapberry", "keeberry", "lansatberry", "salacberry", "quickclaw"] ++ resistBerryItems dx, i `elem` supportedItems dx]
 
--- | slice 9h: the resist berries (slice 10c: the other twelve join them, which differ only in the type).
+-- | slice 9h: the resist berries.
 resistBerryItems :: Dex -> [T.Text]
-resistBerryItems dx = [i | i <- ["shucaberry", "colburberry", "tangaberry", "chopleberry", "roseliberry"] ++ resistBerries10c, i `elem` supportedItems dx]
+resistBerryItems dx = [i | i <- ["shucaberry", "colburberry", "tangaberry", "chopleberry", "roseliberry"], i `elem` supportedItems dx]
 
 -- | slice 10c: the twelve resist berries of the phase.
 resistBerries10c :: [T.Text]
@@ -477,10 +478,19 @@ resistBerries10c = ["babiriberry", "chartiberry", "cobaberry", "habanberry", "ka
 -- Pluck and Fling eat), as the engine accepts them. Their effects draw (Starf Berry, the confusion berries), so the 9h properties that count draws leave them out.
 berryItems10c :: Dex -> [T.Text]
 berryItems10c dx =
-  [ i | i <- [ "chilanberry", "cheriberry", "aspearberry", "rawstberry", "pechaberry", "persimberry", "ganlonberry", "liechiberry", "petayaberry", "apicotberry", "starfberry"
+  [ i | i <- resistBerries10c ++ [ "chilanberry", "cheriberry", "aspearberry", "rawstberry", "pechaberry", "persimberry", "ganlonberry", "liechiberry", "petayaberry", "apicotberry", "starfberry"
              , "micleberry", "oranberry", "aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry", "leppaberry", "enigmaberry", "jabocaberry", "rowapberry"
              , "marangaberry", "grepaberry", "hondewberry", "kelpsyberry", "pomegberry", "qualotberry", "tamatoberry" ]
       , i `elem` supportedItems dx ]
+
+-- | slice 10c: whether a berry may be eaten in a step in which the Pokemon pays @cost@ HP: its Update berry's trigger holds once the cost is paid ('berryTriggersAfter'), a Cud Chew
+-- holder remembers a berry (eaten again at the Residual, abilities.ts 742-766), or a Harvest holder with no item has a berry as its @lastItem@ (brought back at the Residual,
+-- abilities.ts 1801-1816, and eaten by the Update that follows).
+berryMayEat :: Dex -> Mon -> Int -> Bool
+berryMayEat dx m cost =
+  berryTriggersAfter dx m cost
+    || (abilityId dx (monAbility m) == "cudchew" && esA (monAbilityState m) >= 0)
+    || (abilityId dx (monAbility m) == "harvest" && monItem m == noItem && monLastItem m /= noItem && maybe False cnIsBerry (dxItems dx V.!? monLastItem m))
 
 -- | slice 10c: the berries with an @onUpdate@ trigger ('updateTrigger').
 updateBerryItems :: [T.Text]
@@ -1512,7 +1522,9 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     holdsLeppa m = monItem m /= noItem && itemId dx (monItem m) == "leppaberry"
     -- (a Cud Chew holder eats its remembered berry again two turns later, abilities.ts 742-766: the berry is in the ability state, not the item slot)
     chewsLeppa m0 = abilityId dx (monAbility m0) == "cudchew" && esA (monAbilityState m0) >= 0 && itemId dx (esA (monAbilityState m0)) == "leppaberry"
-    leppaGain p m0 d = d < 0 && d >= -20 && (holdsLeppa m0 || chewsLeppa m0 || (sHasActive (sideOf (otherP p) b) && holdsLeppa (activeMon (otherP p) b)))
+    -- (Recycle and Harvest hand the Pokemon its `lastItem` back, and the Update that follows may eat it)
+    recallsLeppa m0 = monItem m0 == noItem && monLastItem m0 /= noItem && itemId dx (monLastItem m0) == "leppaberry"
+    leppaGain p m0 d = d < 0 && d >= -20 && (holdsLeppa m0 || chewsLeppa m0 || recallsLeppa m0 || (sHasActive (sideOf (otherP p) b) && holdsLeppa (activeMon (otherP p) b)))
     ppDrops = [ (p, msPP ms - msPP ms')
               | p <- [P1, P2]
               , (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b')))

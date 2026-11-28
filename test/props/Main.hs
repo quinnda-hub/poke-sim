@@ -712,7 +712,7 @@ selfCostMoves dex = property $ do
           -- a berry the cost can trigger eats in the same step (items.ts 5768 sitrusberry onUpdate, hp <= maxhp / 2; 5510 salacberry and 3265 lansatberry, hp <= maxhp / 4)
           -- (slice 10c: every Update berry, by its own trigger once the cost is paid: Belly Drum's is half the maximum HP, Clangorous Soul's 33%)
           triggerBerry = case costChoices of
-            (_, mid) : _ -> berryTriggersAfter dex m (if mid == "bellydrum" then max 1 (monMaxHp m `quot` 2) else max 1 (monMaxHp m * 33 `quot` 100))
+            (_, mid) : _ -> berryMayEat dex m (if mid == "bellydrum" then max 1 (monMaxHp m `quot` 2) else max 1 (monMaxHp m * 33 `quot` 100))
             [] -> False
           -- a confused or infatuated holder may not move at all: confusion's onBeforeMove hurts it 1 time in 3 instead (conditions.ts 179-196), attract's stops it half the time
           -- (moves.ts 706); its HP is then not the move's cost
@@ -983,7 +983,7 @@ substituteCost dex = property $ do
           switches = [c | c@(Switch _) <- legalChoices b foe]
           residualItem = itemId dex (monItem m) `elem` ["leftovers", "blacksludge", "flameorb", "toxicorb", "stickybarb"]
           -- (slice 10c: an Update berry whose trigger holds once the quarter is paid eats in the same step and heals or boosts)
-          triggersBerry = berryTriggersAfter dex m (monMaxHp m `quot` 4)
+          triggersBerry = berryMayEat dex m (monMaxHp m `quot` 4)
           -- the volatiles with a Residual that takes HP from the holder: the step compares the HP after the whole turn, like the items above
           -- (moves.ts 10209 leechseed, 3269 curse, 15636 saltcure; conditions.ts 233-234 partiallytrapped)
           residualVolatile = any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped]) (SV.toList (monVolatiles m))
@@ -2484,7 +2484,9 @@ fractionalPriority dex = property $ do
       nMoves = SV.length (monMoves (monOf b0 a))
   slot <- forAll (Gen.int (Range.linear (-2) (nMoves - 1)))
   let itemIx = if T.null item then noItem else fromMaybe (-1) (M.lookup item (dxItemIx dex))
-      b = modifyMon a (\x -> x {monItem = itemIx, monItemState = noEffectState, monHp = max 1 (monMaxHp x * hpPct `quot` 100), monAbility = abilityIx dex "noability", monBaseAbility = abilityIx dex "noability"}) b0
+      -- (slice 10c: a foe's Unnerve refuses Custap Berry's eat, so the foe has none)
+      b = modifyMon (activeActor (other who) b0) (\x -> x {monAbility = abilityIx dex "noability", monBaseAbility = abilityIx dex "noability"})
+            (modifyMon a (\x -> x {monItem = itemIx, monItemState = noEffectState, monHp = max 1 (monMaxHp x * hpPct `quot` 100), monAbility = abilityIx dex "noability", monBaseAbility = abilityIx dex "noability"}) b0)
       m = monOf b a
       ac = Action {acKind = KMove, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just a, acArg = slot, acPranksterBoosted = False, acFractional = 0}
       (((ac', b'), draws)) = runCounter (runStateT (resolveAction dex ac) b)
@@ -2744,7 +2746,8 @@ eatEffects dex = property $ do
         , monAbilityState = noEffectState, monBoosts = noBoosts {bsAtk = stage, bsDef = stage, bsSpa = stage, bsSpd = stage, bsSpe = stage}
         , monVolatiles = SV.fromList [Volatile (fromEnum CConfusion) noEffectState {esA = 3} | confused]
         , monMoves = SV.imap (\i ms -> if i == 0 then ms {msPP = min pp0 (msMaxPP ms)} else ms {msPP = msMaxPP ms}) (monMoves x) }
-      b1 = modifyMon f (withAbility dex "noability") (modifyMon a (modTurn (\t -> t {mtPendingStaleness = StaleInternal, mtStaleness = StaleNone}) . prepare) b0)
+      -- (no terrain or weather: Misty Terrain refuses a grounded Pokemon's confusion, conditions.ts mistyterrain.onTryAddVolatile)
+      b1 = (modifyMon f (withAbility dex "noability") (modifyMon a (modTurn (\t -> t {mtPendingStaleness = StaleInternal, mtStaleness = StaleNone}) . prepare) b0)) {bField = noField}
       b = modifySide aSide (\sd -> sd {sSetSpreads = SV.imap (\i sp -> if i == aOrig then sp {spNature = natureIx} else sp) (sSetSpreads sd)}) b1
       m = monOf b a
       ok0 = awaiting b0 && monActive m && not (monFainted m) && monHp m > 0 && monActive (monOf b f) && not (monFainted (monOf b f))
