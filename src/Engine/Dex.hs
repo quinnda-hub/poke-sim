@@ -832,9 +832,7 @@ moveOf tix condLookup conds v = do
         -- slice 9f: counter and mirrorcoat add their own volatile in the beforeTurnMove action
         Nothing | ident == "counter", not (cnSupported (conds V.! fromEnum CCounter)) -> Just ("condition counter is not supported: " <> fromMaybe "" (cnReject (conds V.! fromEnum CCounter)))
         Nothing | ident == "mirrorcoat", not (cnSupported (conds V.! fromEnum CMirrorCoat)) -> Just ("condition mirrorcoat is not supported: " <> fromMaybe "" (cnReject (conds V.! fromEnum CMirrorCoat)))
-        -- slice 9g, stacked on 9b. Axe Kick has its onMoveFail body (9g) and its confusion secondary (9b), so both phases together would accept it, but no trace set
-        -- has it: it stays rejected until 9j records one (LATENT(9j): delete this line with that set)
-        Nothing | ident == "axekick" -> Just "axekick: no trace set covers the move yet (LATENT(9j))"
+        -- slice 9j: Axe Kick (9g's onMoveFail body and 9b's confusion secondary together) is accepted; the combined set holds it
         -- slice 9h: Fling adds its volatile in onPrepareHit
         Nothing | ident == "fling", not (cnSupported (conds V.! fromEnum CFling)) -> Just ("condition fling is not supported: " <> fromMaybe "" (cnReject (conds V.! fromEnum CFling)))
         -- slice 7a: a move that adds its own volatile (the protect family) also adds stall, so both conditions must be supported

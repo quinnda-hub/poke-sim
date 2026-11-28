@@ -1115,6 +1115,13 @@ data NativeId
   -- ^ sweetveil @onAllySetStatus@: sleep is blocked (LATENT(sleep): no sleep status).
   | NSweetVeilTryAddVolatile
   -- ^ sweetveil @onAllyTryAddVolatile@: yawn is blocked (LATENT(sleep): Yawn is not accepted).
+  -- slice 9j
+  | NInsomniaUpdate
+  -- ^ insomnia @onUpdate@: a sleeping holder is cured (a Worry Seed on a sleeper, a Skill Swap that hands it the ability).
+  | NInsomniaSetStatus
+  -- ^ insomnia @onSetStatus@: sleep is refused.
+  | NInsomniaTryAddVolatile
+  -- ^ insomnia @onTryAddVolatile@: yawn is refused (Yawn is not accepted).
   -- slice 8d
   | NFlameBodyDamagingHit
   -- ^ flamebody @onDamagingHit@: a contact move burns its user on a 3 in 10 draw.

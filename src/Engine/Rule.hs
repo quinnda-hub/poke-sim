@@ -466,7 +466,6 @@ inertFlags =
   , ("noassist", "read by Assist, which is rejected")
   , ("failcopycat", "read by Copycat, which is rejected")
   , ("failmefirst", "read by Me First, which is rejected")
-  , ("nosleeptalk", "read by Sleep Talk, which is rejected")
   , ("failinstruct", "read by Instruct, which is rejected")
   , ("failmimic", "read by Mimic, which is rejected")
   , ("nosketch", "read by Sketch, which is rejected")
@@ -474,7 +473,6 @@ inertFlags =
   , ("snatch", "read by Snatch, which is rejected")
   , ("dance", "read by Dancer only")
   , ("nonsky", "only blocks hitting a Pokemon held by Sky Drop, which is rejected")
-  , ("heal", "only blocked by Heal Block, which is rejected")
   , ("minimize", "only matters against a Pokemon that used Minimize, which is rejected")
   , ("gravity", "only matters under Gravity, which is rejected")
   -- slice 9d

@@ -100,6 +100,7 @@ module Engine.Dispatch
   -- slice 9g
   , moveFail
   , moveAfterMove
+  , futureMoveCause
   , crashCause
   , faintMon
   ) where
@@ -2677,6 +2678,17 @@ runNative dx n c relay = do
     NPurifyingSaltTryAddVolatile
       | relay == RText "yawn" -> returning stop
       | otherwise -> keep
+    -- slice 9j. insomnia.onUpdate(pokemon) (data/abilities.ts 2170-2175): a sleeping holder logs `-activate` and `cureStatus()`s. Its onSetStatus refuses `slp` (the
+    -- `-immune` line is only for a move's own status), and its onTryAddVolatile refuses yawn (Yawn is not accepted). Breakable: the gate is the dispatcher's.
+    NInsomniaUpdate -> do
+      when (monStatus m == StatusSlp) (modify' (cureStatus holder))
+      keep
+    NInsomniaSetStatus
+      | relay == RText "slp" -> returning stop
+      | otherwise -> keep
+    NInsomniaTryAddVolatile
+      | relay == RText "yawn" -> returning stop
+      | otherwise -> keep
     -- waterbubble.onSetStatus(status, target, source, effect): `status.id !== 'brn'` returns; a burn is refused (false)
     NWaterBubbleSetStatus
       | relay == RText "brn" -> returning stop
@@ -2974,7 +2986,7 @@ runNative dx n c relay = do
         then modify' (cureStatus holder) >> keep
         else if maybe False (mrSleepUsable . mvRule) (cMove c) then keep else returning stop
     -- confusion.onStart(target, source, sourceEffect) (data/conditions.ts 163-175): `time = this.random(min, 6)` with `min = sourceEffect?.id === 'axekick'
-    -- ? 3 : 2`, the volatile state's 'esA' (the key record.js writes). The effect is the move that added it ('cMove'). LATENT(9d): the fatigue of Outrage
+    -- ? 3 : 2`, the volatile state's 'esA' (the key record.js writes). The effect is the move that added it ('cMove'). The fatigue of Outrage
     -- (`sourceEffect.id === 'lockedmove'`) only changes the log line.
     NConfusionStart -> do
       t <- roll (if maybe False ((== "axekick") . mvId) (cMove c) then 3 else 2) 6
@@ -3630,7 +3642,8 @@ runNative9c dx n c relay = do
     NCurseResidual -> damageKeep (max 1 (monMaxHp m `quot` 4))
     -- destinybond.onFaint(target, source, effect) (3496-3507): `if (!source?.hp || !effect || target.isAlly(source)) return;` then, for a move that is not
     -- a future move, `source.faint()`: no source and no effect for the new queue entry (battle.ts: the faint queue takes it, and `resolveFaints` goes on to it).
-    -- The effect is the move when it is 'moveCause' (the faint queue keeps it). LATENT(9e): a Future Sight hit has the `futuremove` flag, which Destiny Bond ignores.
+    -- The effect is the move when it is 'moveCause' (the faint queue keeps it); a Future Sight hit has the `futuremove` flag, which Destiny Bond ignores: its cause is
+    -- 'futureMoveCause' (slice 9j), which this test does not match.
     -- LATENT(9g): an Explosion or Memento user faints by `faint(pokemon, pokemon, move)` (battle-actions.ts 562): its own queue entry has the move as effect and itself as source, so
     -- a Destiny Bond holder that the explosion knocks out takes the user (already queued) with it by the same test, and a user holding Destiny Bond reads its own faint here.
     NDestinyBondFaint -> case (cSource c, cEffect c) of
@@ -4033,9 +4046,10 @@ moveOwnHitOwn dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
     modify' (\b -> let t = monOf b target in applyDamage target (Just user) moveCause (max 1 (monMaxHp t `quot` 4)) b)
     pure (HitOk, mv)
   -- slice 9c. curse.onHit(target, source) (data/moves.ts 3295-3297), the Ghost path (the other path deleted it): `this.directDamage(source.maxhp / 2, source, source)`:
-  -- floor, at least 1, with no Damage event (battle.ts 2216-2240), the effect empty (so it is no Move for Destiny Bond or Moxie)
+  -- floor, at least 1, with no Damage event (battle.ts 2225-2243). slice 9j: the effect is the running one (`effect ||= this.effect`, 2225-2228), the Curse move, as
+  -- for the other direct damage of a move ('moveCause'): a user it knocks out is queued with the move as the cause.
   Just (BNative NCurseHit) -> do
-    modify' (\b -> let u = monOf b user in applyDamage user (Just user) Nothing (max 1 (monMaxHp u `quot` 2)) b)
+    modify' (\b -> let u = monOf b user in applyDamage user (Just user) moveCause (max 1 (monMaxHp u `quot` 2)) b)
     pure (HitOk, mv)
   _ -> (\r -> (r, mv)) <$> moveOwnHitResult dx user target mv
 
@@ -4808,6 +4822,11 @@ applyMoveEdits es mv0 = foldl' edit mv0 es
 -- | The effect of a boost caused by the move in use ('boostMon').
 moveCause :: Maybe EffectKey
 moveCause = Just (EffectKey EffMove 0)
+
+-- | slice 9j. The effect of the damage of a future move's delayed hit (Future Sight): a Move all the same (every reader tests the kind), but one with the
+-- @futuremove@ flag, which Destiny Bond's and Grudge's @onFaint@ ignore (data/moves.ts 3505, 7906). It is index 1 of the move kind.
+futureMoveCause :: Maybe EffectKey
+futureMoveCause = Just (EffectKey EffMove 1)
 
 -- | slice 9g. The effect of a crash move's damage to its user ('EffCrash').
 crashCause :: Maybe EffectKey

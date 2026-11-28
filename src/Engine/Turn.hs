@@ -1245,12 +1245,18 @@ statusMoveHit dx user tgt mv0 = do
       -- on the foe (`getRandomTarget`). It is called by Sleep Talk: no PP of its own, the Pressure PP off Sleep Talk's slot, and it takes the move in use's
       -- priority and prankster flag (useMoveInner 474-476: `move.priority = activeMove.priority; if (!move.hasBounced) move.pranksterBoosted =
       -- activeMove.pranksterBoosted`). It sets the move result itself (`useMove` 434-438), so the outer use keeps that result.
-      -- LATENT(9d): a called charge, locked or recharge move (Solar Beam, Outrage, Hyper Beam) has no accepted move to run yet.
+      -- (slice 9j: Sleep Talk never calls a charge move, `flags['charge']` in its filter; it can call a locked or recharge move: the called move sets the lock or the recharge itself)
       case r of
         HitCallMove ix -> do
           bNow <- get
           let foe = activeActor (other (playerOfActor user)) bNow
-          useMove (bFormat bNow) dx (PPOf (mvId mv0)) user foe ((moveData dx ix) {mvPriority = mvPriority mv0, mvPranksterBoosted = mvPranksterBoosted mv0})
+          let called = (moveData dx ix) {mvPriority = mvPriority mv0, mvPranksterBoosted = mvPranksterBoosted mv0}
+          useMove (bFormat bNow) dx (PPOf (mvId mv0)) user foe called
+          -- slice 9j. runMove's tail (battle-actions.ts 365-368) reads `if (this.battle.activeMove) move = this.battle.activeMove`: after Sleep Talk the active move is
+          -- the one it called, so the called move's own `onAfterMove` (Sparkling Aria's volatile and burn cure) runs, and Sleep Talk's has none. It runs here, right
+          -- after the nested use, not after the rest of Sleep Talk's own steps (a Throat Spray holder's AfterMoveSecondarySelf, the Update): the engine keeps no
+          -- active-move object to read at the tail. The one effect, Sparkling Aria's, touches the target's volatile and burn only.
+          moveAfterMove dx user foe called
         _ -> pure ()
       pure (r /= HitFail, m)
     -- slice 7a, runMoveEffects (battle-actions.ts 1294-1296, 1338): `target.addVolatile(moveData.volatileStatus, source, move)` (the move's own
@@ -1667,7 +1673,7 @@ hitTarget fmt dx user target mv = do
   -- psn and tox, and Sturdy and Endure return a damage.
   -- A hit on a Substitute ('hitSubstitute') is no spreadDamage (its target is null there: the damage is
   -- `target.volatiles['substitute'].hp -= damage`), so no Damage event runs for it.
-  mdealt <- damageMon dx target (Just user) (Just mv') moveCause dmg
+  mdealt <- damageMon dx target (Just user) (Just mv') (if mrFutureMove (mvRule mv') then futureMoveCause else moveCause) dmg
   case mdealt of
     Nothing -> pure (Nothing, mv', False)
     Just dealt -> hitTargetRest dx user target mv mv' dealt
