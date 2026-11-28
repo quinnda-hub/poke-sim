@@ -1507,7 +1507,8 @@ filletAwayCost dex = property $ do
           works = 2 * monHp m > monMaxHp m && monMaxHp m /= 1 && raised /= before
           quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
       cover 5 "Fillet Away was tried in isolation" True
-      if quiet b' && activeActor p b' == a && monActive m' && monHp m' > 0 && monStatus m' == StatusNone && abilityId dex (monAbility m') == abilityId dex (monAbility m)
+      -- (slice 10c, stacking: an Update berry whose trigger holds once the half is paid eats in the same step and heals or boosts, items.ts onUpdate: 'berryMayEat', as 'selfCostMoves')
+      if quiet b' && activeActor p b' == a && monActive m' && monHp m' > 0 && monStatus m' == StatusNone && abilityId dex (monAbility m') == abilityId dex (monAbility m) && not (berryMayEat dex m (max 1 (monMaxHp m `quot` 2)))
         then
           if works
             then (monHp m' === monHp m - max 1 (monMaxHp m `quot` 2)) >> (after === raised)
@@ -1538,7 +1539,9 @@ noTargetMoves dex = property $ do
           ppOf m' === map (subtract 1) (ppOf m)
           monHp m' === monHp m
           -- (slice 10d, stacking: a Moody holder's Residual raises one stat by 2 and lowers another by 1, abilities.ts 2702-2727)
-          if abilityId dex (monAbility m) == "moody" then success else monBoosts m' === monBoosts m
+          -- (slice 10i, stacking: and a foe that brings Intimidate or Supersweet Syrup in lowers the user's Attack or evasion at its switch-in, abilities.ts Intimidate, 4713-4730)
+          let foeLowers = any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "supersweetsyrup"]) (SV.toList (sMons (sideOf (other p) b)))
+          if abilityId dex (monAbility m) == "moody" || foeLowers then success else monBoosts m' === monBoosts m
           monStatus m' === monStatus m
           -- (a Choice item's @onModifyMove@ adds the choicelock volatile while the move's ModifyMove event runs, before the no-target failure: battle-actions.ts 495, 529-532; items.ts 971-1040)
           -- (a volatile with a duration, Taunt's or Encore's, counts it down in the step's residual and may end in it: battle.ts @endTurn@ / @residualEvent@, so only the ones with none are held)
