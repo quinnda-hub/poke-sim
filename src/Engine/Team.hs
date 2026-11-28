@@ -120,8 +120,10 @@ parseSet dx (Object o) = do
     Just (String "") -> Right Nothing
     Just (String t) -> maybe (Left ("unknown teraType " ++ T.unpack t)) (Right . Just) (V.elemIndex t (dxTypeNames dx))
     Just _ -> Left "teraType must be a string"
-  -- slice 10 base: a set the validator would change is not a team member
-  -- checkFormeItem dx species item
+  -- slice 10 base: a set the validator would change is not a team member ('checkFormeItem'). NOT APPLIED YET: 264 recorded traces (167 of slice 9a, 97 of
+  -- slice 9j) hold teams it refuses (Ogerpon-Wellspring or -Cornerstone without its mask, an Ogerpon holding a mask, Arceus holding a plate), so the lead
+  -- decides between re-recording those sets and a narrower rule. A property tests the function itself. To apply it, add `checkFormeItem dx species item` here;
+  -- the team generators of test/props/Playout.hs then need consistent species and item pairs.
   pure (SetSpec species moves nature evs ivs level ability item gender teraType)
   where
     str k = case KM.lookup k o of

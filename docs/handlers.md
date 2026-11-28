@@ -3452,3 +3452,60 @@ It has two parts, built in parallel from the top of slice 9, then stacked with b
   - Pair each forme with its item.
   - Unvalidated teams are fine; illegal pairings are not (team acceptance rejects them).
   - Teams may hold Ubers and OU-banned entries.
+
+### 10-base-a findings
+
+**What base-a adds.** State, formes, the trace contract, the export and the team check; no entry and no behaviour. The corpus replays with the same decision points and
+draws (numbers in the PR).
+
+**Set spreads and formes.**
+- `sSetSpreads :: SV.Vector SetSpread` on the `Side` (by orig): level, nature index, EVs and IVs, strict and immutable. `Engine.Team.spreadStats` is `battle.spreadModify`
+  (`statModify` for HP too); `buildMon` and the forme code both use it.
+- `Mon` gains `monBaseSpecies`, `monBaseStoredStats`, `monLastMoveUsed`, `monAddedType`. `Engine.Dispatch.setSpeciesMon` is `setSpecies` (species, types, `addedType`
+  cleared, stats, `baseStoredStats`, cached speed); `updateMaxHpMon` is `updateMaxHp` (it compares with `monMaxHp`, there being no Dynamax); `formeChange dx a ns source
+  permanent` is `formeChange`: a non-permanent change stops after `setSpecies`, a permanent one sets `baseSpecies`, runs `updateMaxHp`, then the ability part as
+  9a had it. 9a's callers (Disguise, Ogerpon's Tera forme) pass `True` and give the results they gave; the recomputation changes nothing for them because every forme they
+  change to has the same base stats.
+- `revertForme` is `clearVolatile`'s `setSpecies(baseSpecies)`, used by the switch-out and the faint. **Deviation from the design's wording:** Showdown 0.11.11 does not
+  restore `storedStats` from `baseStoredStats` there (pokemon.ts 1581 recomputes from `baseSpecies`; `baseStoredStats` is read only by `getMoveRequestData` and gen 1).
+  `revertForme` takes `baseStoredStats` when the species is already the base (the same numbers, no recomputation: the hot path of a switch-out) and recomputes when the
+  faint path's `formeRegression` has moved `baseSpecies`. A property keeps `baseStoredStats` equal to the base species' stats from the set at every decision point.
+- `regressForme` still reads `formeRegression` from the species (a battle-only Ogerpon forme); no flag was added, as no other forme sets it yet (Terapagos, 10i, will).
+  On a regressed faint `updateMaxHp` now runs after `clearVolatile`, as battle.ts 2618-2623 does.
+
+**Move memory** (nothing reads it yet), each written where Showdown writes it:
+- `msUsed` on the move slot: every `deductPP`, before the PP test (`runMove`); reset for each slot at switch-in (battle-actions.ts 159-161).
+- `monLastMoveUsed` (an `Engine.Dex` move index, -1 for null): the start of `useMoveInner` (battle-actions.ts 455), cleared by both clear-volatile sites.
+- `hurtThisTurn` and `timesAttacked` in `MonTurn` (`timesAttacked` is not per turn; it sits there to keep `Mon` small): `hurtThisTurn` is the HP left after `damageMon`
+  when the damage dealt is not 0 (battle.ts 2155; the direct damage paths do not write it, as in Showdown), reset at `endTurn` except turn 1 and by `clearVolatile`.
+  `timesAttacked` is `hit - 1` of the hit loop's exit, added where `gotAttacked` runs (`hitLoop` now returns the count: a break at the top of hit k leaves k - 1, the
+  user fainting after hit k leaves k).
+- `bLastMove`: `clearActiveMove` without `failed` stores the move in use; `clearActiveMoveFailed` (new) does not. Four call sites use it as Showdown's `clearActiveMove(true)`
+  (the residual action, a `BeforeMove` stop, a PP failure, the stop after `MoveAborted`). -1 is null, and also the `recharge` placeholder, which has no dex index.
+- `bLastSuccessfulMoveThisTurn`: after the chosen move's `useMove` (which now returns its `moveResult`), the move in use if it did something, else -1; reset at `endTurn`.
+- `faintedThisTurn` and `faintedLastTurn` are fields of the **side** in Showdown (side.ts 192-193), not the battle as the design says: `sFaintedThisTurn` and `sFaintedLastTurn`
+  (orig or -1), written in `resolveFaints` (battle.ts 2625) and rotated at the end of each side's pass in `endTurn` (1786-1787).
+- The `???` type is `Engine.Dex.noType` (-1), which Struggle and a typeless move already use; no id was added to the type table. `addedType` is `monAddedType` (-1 for none),
+  cleared by `setSpecies`; `Engine.Damage.monTypes` (a pair) does not read it, so the phase that sets it must widen that.
+
+**The trace contract.** `record.js` `legalChoices(side, opts)` now takes the `Side`. It drops the switches when the active Pokemon's `trapped` is truthy, drops a move whose
+slot is truthy-disabled, lists the fainted members during a Revival Blessing revive request, and lists every move of the request when every slot is disabled or out of PP
+(`getMoves()` is empty, so every `move N` is Struggle: side.ts 719-728; the design did not name this case, which Imprison on the last Pokemon produces: without it a side with
+no legal choice made the recorder loop forever). Proof: 100 traces from each of slice 0 (`gen-slice0.js local/record/base-a-check/slice0 100`), slice 6 and slice 8g
+(`gen-slice6.js ... 100 local/traces/slice6-pool.json`, `gen-slice8g.js ... 100 local/traces/slice8g-pool.json`) match `trace-pack unpack` of the packed originals: 100 of 100
+each, compared as JSON with keys sorted (the originals' bytes are gone: `unpack` rebuilds each object through aeson, so a byte comparison could only be made after sorting). A hand-made
+scenario shows the three new cases: with a bench the request already shows a trap and a disable (`restrictData` is false), so the hidden forms matter for the last Pokemon, whose
+legal list previously showed disabled moves as enabled.
+
+**The export.** `nfe` is out of `DROP` in `export-dex.js`; regenerating `data/gen9` adds one line per species (1518 insertions: 988 `false`, 530 `true`) and nothing else. `spNfe`,
+`spRequiredItems` (the forme's `requiredItems`, or its `requiredItem`) and `cnForcedForme` (an item's `forcedForme`, as an id) are read from it.
+
+**Team acceptance: not applied.** `Engine.Team.checkFormeItem` is the check (a forme with `requiredItems` must hold one of them; a base species holding an item whose `forcedForme`
+is a forme of it is refused), tested against the species and item data by a property. **It is not called from `parseTeam`: 264 recorded traces hold teams it refuses** (167 of
+slice 9a and 97 of slice 9j): Ogerpon-Wellspring or -Cornerstone without its mask, an Ogerpon base holding a mask, Arceus holding a plate. The brief says to stop there; the one
+line that applies it is in `parseTeam`, with a comment, and `test/props/Playout.hs`'s generators (which pick species and item independently and `error` on a rejected team) would
+need consistent pairs.
+
+**Tests.** The base's two property edits: Magic Bounce's holder masks `monLastMoveUsed` (the bounced use is the holder's own); Disguise's property wears its species through
+`setSpeciesMon` and `updateMaxHpMon` instead of overwriting `monSpecies`, since a forme change now recomputes the maximum HP from the set. New: the acceptance property, the
+revert property, and a decision-point invariant on `baseStoredStats`.

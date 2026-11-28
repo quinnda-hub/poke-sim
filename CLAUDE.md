@@ -134,8 +134,9 @@ by nothing else.
   read-only), the packed trace corpus and the pool files (`local/traces`,
   about 255 MB for the current 23,800 battles), and JSON sets being recorded
   (`local/record`). Write throwaway scripts elsewhere.
-- Scope is bounded by Gen 9 OU usage. Do not implement mechanics for other
-  generations or build a generation-agnostic framework.
+- Scope is everything legal in Gen 9 (Showdown's gen9 dex, Ubers and OU bans
+  included). Do not implement mechanics for other generations or build a
+  generation-agnostic framework.
 
 ## Further reading
 
