@@ -1498,7 +1498,9 @@ filletAwayCost dex = property $ do
       b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
       let m' = monOf b' (activeActor p b')
           contrary = hasAbility dex b a "contrary"
-          move s v = if contrary then max (-6) (s - v) else min 6 (s + v)
+          -- (slice 10a, stacking: Simple doubles every change, abilities.ts 4285-4297, as in 'selfCostMoves')
+          simple = hasAbility dex b a "simple"
+          move s v = let v' = if simple then 2 * v else v in if contrary then max (-6) (s - v') else min 6 (s + v')
           before = [boostOf st (monBoosts m) | st <- [BAtk, BSpa, BSpe]]
           after = [boostOf st (monBoosts m') | st <- [BAtk, BSpa, BSpe]]
           raised = map (`move` 2) before
