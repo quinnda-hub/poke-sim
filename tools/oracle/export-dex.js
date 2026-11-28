@@ -23,7 +23,7 @@ const DROP = new Set([
 	'desc', 'shortDesc', 'contestType', 'zMove', 'maxMove', 'fullname', 'effectType',
 	'exists', 'sourceEffect', 'rating', 'spritenum', 'color', 'heightm', 'eggGroups',
 	'cosmeticFormes', 'otherFormes', 'formeOrder', 'canHatch', 'evos', 'prevo', 'evoType',
-	'evoLevel', 'evoItem', 'evoMove', 'evoCondition', 'evoRegion', 'nfe', 'spriteid',
+	'evoLevel', 'evoItem', 'evoMove', 'evoCondition', 'evoRegion', 'spriteid',
 	'bst', 'naturalGift',
 ]);
 
