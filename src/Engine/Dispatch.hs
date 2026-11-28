@@ -5899,9 +5899,9 @@ resolveFaints dx checkWinIfNoFaints checkWin' = do
 regressForme :: Dex -> Mon -> Mon
 regressForme dx m
   | spBaseSpecies sp == "Ogerpon", spBattleOnly sp /= "" =
-      m { monBaseSpecies = M.findWithDefault (monSpecies m) (spBattleOnly sp) (dxSpeciesIx dx)
-        , monBaseAbility = monSetAbility m
-        , monAbility = monSetAbility m }
+      -- (slice 10c: the ability goes back through 'revertAbility', so the Embody Aspect state of the Tera forme does not outlive it as a Cud Chew memory)
+      revertAbility m { monBaseSpecies = M.findWithDefault (monSpecies m) (spBattleOnly sp) (dxSpeciesIx dx)
+        , monBaseAbility = monSetAbility m }
   | otherwise = revertAbility m
   where
     sp = speciesData dx (monSpecies m)
