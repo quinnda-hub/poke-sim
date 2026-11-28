@@ -1158,7 +1158,7 @@ selfCostMoves dex = property $ do
           quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
       case (costChoices, switches) of
         -- (slice 10i: a Truant holder with the volatile loses the move at BeforeMove: abilities.ts 5193-5202)
-        ((c, mid) : _, sw : _) | monStatus m == StatusNone, not (hardLocked m), not residualItem, not residualVolatile, not triggerBerry, not slotPending, not mayBeStopped, abilityId dex (monAbility m) /= "speedboost", abilityId dex (monAbility m) /= "moody" {- slice 10d: Moody moves two stages at the Residual, abilities.ts 2702-2727 -}, not foeDisturbs, not (hasVolatileOf CTruant m) -> do
+        ((c, mid) : _, sw : _) | monStatus m == StatusNone, not (hardLocked m), not residualItem, not residualVolatile, not triggerBerry, not slotPending, not mayBeStopped, abilityId dex (monAbility m) /= "speedboost", abilityId dex (monAbility m) /= "moody" {- slice 10d: Moody moves two stages at the Residual, abilities.ts 2702-2727 -}, not foeDisturbs, not (hasVolatileOf CTruant m), not (hasVolatileOf CEncore m {- slice 10i: moves.ts 4760, Encore's onOverrideAction swaps the chosen move for the encored one -}) -> do
           let cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
           b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
           let m' = monOf b' (activeActor p b')
@@ -1477,7 +1477,7 @@ substituteCost dex = property $ do
           mayBeStopped = any (\(Volatile i _) -> i `elem` map fromEnum [CConfusion, CAttract]) (SV.toList (monVolatiles m))
       case (subChoices, switches) of
         -- (slice 10i: a Truant holder that carries the volatile loses its move at BeforeMove, so no Substitute is made: abilities.ts 5193-5202)
-        (c : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, not triggersBerry, not slotPending, not (hardLocked m), not mayBeStopped, not (hasVolatileOf CTruant m) -> do
+        (c : _, sw : _) | monStatus m == StatusNone, not residualItem, not residualVolatile, not triggersBerry, not slotPending, not (hardLocked m), not mayBeStopped, not (hasVolatileOf CTruant m), not (hasVolatileOf CEncore m {- slice 10i: moves.ts 4760, Encore's onOverrideAction swaps the chosen move for the encored one -}) -> do
           let cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
           b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
           let m' = monOf b' (activeActor p b')
