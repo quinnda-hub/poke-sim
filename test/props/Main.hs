@@ -1674,7 +1674,8 @@ transformCopies dex = property $ do
         monAbility m1 === monAbility t0
         if starts then success else monBoosts m1 === monBoosts t0
         monTransformed m1 === True
-        monBaseMoves m1 === monMoves m0
+        -- (slice 10h, stacking: the base slots are `baseMoveSlots`, in which a slot Mimic replaced is the original one: 'baseMoveSlotsOf')
+        monBaseMoves m1 === baseMoveSlotsOf m0
         [msMove ms | ms <- SV.toList (monMoves m1)] === [msMove ms | ms <- SV.toList (monMoves t0)]
         assert (and [msPP ms == msMaxPP ms && msMaxPP ms == min 5 (mvPP (dxMoves dex V.! msMove ms)) && not (msDisabled ms) && not (msUsed ms) | ms <- SV.toList (monMoves m1)])
         monNoTera m1 === (bigTera && not (sTeraUsed (sideOf who b0)))
@@ -3357,11 +3358,13 @@ moveEdits dex = property $ do
         else success
       -- Stench, King's Rock, Razor Fang
       if hit && all drawFreeSecondary secs && mrHits rule == OneHit
-        then mapM_ (\f -> do
+        then mapM_ (\(f, isItem) -> do
           let (_, drawsF, hitsF, _) = run f
-              added = if any flinches secs then 0 else 1
+              -- (slice 10g, stacking: an ignored item (a Magic Room in the played battle, Klutz, Embargo) has no handlers, so a King's Rock or Razor Fang adds no flinch draw: battle.ts 881)
+              ignored = isItem && (let b1 = prepared f in ignoringItem dex b1 (monOf b1 user))
+              added = if any flinches secs || ignored then 0 else 1
           hitsF === hitsP
-          drawsF === drawsP + added) [holding "stench", holdingItem "kingsrock", holdingItem "razorfang"]
+          drawsF === drawsP + added) [(holding "stench", False), (holdingItem "kingsrock", True), (holdingItem "razorfang", True)]
         else success
 
 -- | slice 10e. Focus Band (items.ts 2265-2276, @onDamage@ at priority -40): `this.randomChance(1, 10) && damage >= target.hp && effect?.effectType === 'Move'`. The draw

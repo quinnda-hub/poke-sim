@@ -76,6 +76,7 @@ module Playout
   , unnervedBy -- slice 10i
   , statEditsAllowed
   , abilityMoverIn
+  , callerIn
   , genTenITeams
   , playTenI
   , TenISeen (..)
@@ -2078,7 +2079,7 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     instructAny = any (\x -> any (\ms -> mvId (dxMoves dx V.! msMove ms) == "instruct") (SV.toList (monMoves x))) (concatMap (SV.toList . sMons) [bP1 b, bP2 b])
     dropLimit p = maximum ([if foeHasPressure p then 2 else 1] ++ [(if instructAny then 10 else 5) | eerieHit p] ++ [(if instructAny then 12 else 6) | spiteBy p] ++ [if foeHasPressure p then 4 else 2 | instructAgainst p] ++ [12 | transformIn dx b {- a copier's Eerie Spell, Spite or Instruct runs from slots that 'eerieHit' and 'spiteBy' do not see (the slots were replaced in the step), pokemon.ts 1331-1346 -}])
     pressureOk = case [(p, d) | (p, d) <- ppDrops, (d < 0 && not (lunarWaiting p)) || d > dropLimit p] of
-      [] -> case [p | (p, ds, wasActive) <- ppDropsOfMon, not (null ds), not (lunarWaiting p && (not wasActive || all (< 0) ds)), not wasActive || (length ds > 1 && not (eerieHit p && length ds == 2) && not (spiteBy p) && not (instructAgainst p && length ds == 2))] of
+      [] -> case [p | (p, ds, wasActive) <- ppDropsOfMon, not (null ds), not (lunarWaiting p && (not wasActive || all (< 0) ds)), not wasActive || (length ds > 1 && not (eerieHit p && length ds == 2) && not (spiteBy p) && not (instructAgainst p && length ds == 2) && not (transformIn dx b))] of
         [] -> Right ()
         p : _ -> Left (show p ++ ": a Pokemon that was not in play at the start of the step, or that used one move, lost PP in more than one slot or at all: " ++ show [(q, ds, wasActive) | (q, ds, wasActive) <- ppDropsOfMon, not (null ds)]
           ++ " " ++ show [(q, [(mvId (dxMoves dx V.! msMove ms), msPP ms, msPP ms') | (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1))], chose q) | q <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf q b))) (SV.toList (sMons (sideOf q b'))), monActive m0])
@@ -2973,7 +2974,8 @@ checkBattle dx b = do
             -- Sketch put the copied move in the user's slot (moves.ts 11848, 16557), so the move that stays is Mimic's or Sketch's own id; slice 10x: and a Transform replaces the slots,
             -- the base ones being 'monBaseMoves')
             | i == fromEnum CDisable = livePlay && esDuration st >= 1 && esDuration st <= 5 && (knows m (esA st) || esA st `elem` [ix | n <- ["mimic", "sketch"], Just ix <- [M.lookup n (dxMoveIx dx)]] || any ((== esA st) . msMove) (SV.toList (monBaseMoves m)))
-            | i == fromEnum CFuryCutter = livePlay && esDuration st >= 1 && esDuration st <= 2 && esA st `elem` [1, 2, 4] && knowsNamed "furycutter"
+            -- (slice 10x, stacking: Copycat calls the last move used, Instruct repeats it and Transform, Mimic and Sketch copy it, so a Pokemon that does not (or no longer) know Fury Cutter can run it: 'callerIn')
+            | i == fromEnum CFuryCutter = livePlay && esDuration st >= 1 && esDuration st <= 2 && esA st `elem` [1, 2, 4] && (knowsNamed "furycutter" || callerIn dx b)
             | i == fromEnum CLockOn = livePlay && esDuration st >= 1 && esDuration st <= 2 && esA st >= 0 && esA st < 16
             | i == fromEnum CAllySwitch = livePlay && esDuration st >= 1 && esDuration st <= 2 && esA st `elem` [3, 9, 27, 81, 243, 729]
             -- slice 10g (the line is data/moves.ts or data/conditions.ts). trapped (conditions.ts 208) has no duration; its link ('esB', an 'actorCode') is checked beside the other Pokemon
@@ -3572,7 +3574,7 @@ state10b dx b = mapM_ one [(p, i) | p <- [P1, P2], i <- [0 .. SV.length (sMons (
           slots = [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m)]
       if crowned && not ("crowned" `T.isSuffixOf` spId (speciesData dx (monSpecies m))) then Left (who ++ "holds its Rusted item and is not Crowned") else Right ()
       if crowned && "ironhead" `elem` slots then Left (who ++ "a Crowned Pokemon kept Iron Head") else Right ()
-      if baseOf m == "Arceus" && monActive m && not (monTerastallized m) && abilityId dx (monAbility m) == "multitype" && not (any (\(Volatile v _) -> v == fromEnum CRoost) (SV.toList (monVolatiles m)))
+      if baseOf m == "Arceus" && monActive m && not (monTerastallized m) && not (monTransformed m) && abilityId dx (monAbility m) == "multitype" && not (any (\(Volatile v _) -> v == fromEnum CRoost) (SV.toList (monVolatiles m)))
         then do
           -- (slice 10h: `getTypes()` appends `addedType` (pokemon.ts 2166: Forest's Curse, Trick-or-Treat): the plate's type is first and alone before it)
           let (t1, t2, t3) = monTypes dx m
@@ -4007,6 +4009,13 @@ abilityMoverIn dx b =
   or [mvId (dxMoves dx V.! msMove ms) `elem` ["skillswap", "roleplay", "entrainment", "doodle"] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x)]
     || or [abilityId dx (monBaseAbility x) == "trace" | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd)]
     -- (slice 10x: a Transform or an Imposter copies the ability, whose Start spends the boost on the copy (pokemon.ts 1363, abilities.ts 855); the flag outlives the copy)
+    || transformIn dx b
+
+-- | slice 10x, stacking. Whether a move that runs another Pokemon's or an earlier move can be at work in the battle: a member knows Copycat, Instruct, Transform, Mimic or Sketch (or
+-- knew one: 'monBaseMoves'), or has Imposter (moves.ts copycat, instruct, transform, mimic, sketch).
+callerIn :: Dex -> Battle -> Bool
+callerIn dx b =
+  or [mvId (dxMoves dx V.! msMove ms) `elem` ["copycat", "instruct", "transform", "mimic", "sketch"] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
     || transformIn dx b
 
 -- | slice 10x. Whether a Transform or an Imposter can be at work in the battle: a member knows Transform (or knew it: 'monBaseMoves'), or has Imposter as its set ability.
