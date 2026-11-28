@@ -3509,3 +3509,9 @@ need consistent pairs.
 **Tests.** The base's two property edits: Magic Bounce's holder masks `monLastMoveUsed` (the bounced use is the holder's own); Disguise's property wears its species through
 `setSpeciesMon` and `updateMaxHpMon` instead of overwriting `monSpecies`, since a forme change now recomputes the maximum HP from the set. New: the acceptance property, the
 revert property, and a decision-point invariant on `baseStoredStats`.
+
+**Speed.** Against the top of slice 9 (efb6353, built in a scratch worktree), `taskset -c 2`, 5 s, three interleaved rounds, battles/s: slice6 595 to 579 (-2.6%), slice8g 607
+to 591 (-2.6%), slice9j 583 to 569 (-2.4%). The cost is `revertForme` (a record update at each switch-out) and the extra `Mon` and `MoveSlot` fields.
+
+**A flaky property that is not the base's.** "Smack Down grounds whatever the types and ability ..." (`groundedHolds`) fails about 1 run in 25 at 2000 tests on the top of slice 9
+too: `someBattle` can reach a Pokemon that Smack Down has already grounded, and the property then expects a Magnet Rise lift. Not touched.
