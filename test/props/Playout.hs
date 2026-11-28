@@ -71,6 +71,8 @@ module Playout
   , playTraps
   , TrapSeen (..)
   , unnervedBy -- slice 10i
+  , statEditsAllowed
+  , abilityMoverIn
   , genTenITeams
   , playTenI
   , TenISeen (..)
@@ -2183,7 +2185,8 @@ checkBattle dx b = do
           abilityNow = abilityId dx (monAbility m)
           members = concatMap (SV.toList . sMons) [bP1 b, bP2 b]
           holdsEver n x = any (\f -> abilityId dx (f x) == n) [monAbility, monSetAbility, monBaseAbility]
-          skillSwapIn = or [mvId (dxMoves dx V.! msMove ms) == "skillswap" | x <- members, ms <- SV.toList (monMoves x)]
+          -- (slice 10h, stacking: Role Play, Entrainment, Doodle and Trace move an ability too: 'abilityMoverIn')
+          skillSwapIn = abilityMoverIn dx b
           flagOk n flag = not flag || holdsEver n m || (skillSwapIn && any (holdsEver n) members)
           speciesOk = case fam of
             "Minior" -> id' base == setId && id' cur `elem` [setId, "miniormeteor"]
@@ -2199,7 +2202,8 @@ checkBattle dx b = do
       if monBaseAbility m == monSetAbility m || (monBaseSpecies m /= spSpecies spread && abilityId dx (monBaseAbility m) == spAbility0 base) then Right ()
         else Left (who ++ "the base ability is neither the set's nor the base species' first")
       if speciesOk then Right () else Left (who ++ "species " ++ T.unpack (id' cur) ++ " with base " ++ T.unpack (id' base) ++ " is no forme of " ++ T.unpack setId)
-      if monStats m == snd (spreadStats (bFormat b) dx spread cur) then Right () else Left (who ++ "stored stats are not the current species' from the set")
+      -- (slice 10h and 10i: the current species' stats from the set, up to the stats a move of the battle writes: 'statEditsAllowed')
+      if statEditsAllowed dx b m (snd (spreadStats (bFormat b) dx spread cur)) then Right () else Left (who ++ "stored stats are not the current species' from the set")
       if spMaxHp base /= 0 || monMaxHp m == fst (spreadStats (bFormat b) dx spread base) then Right () else Left (who ++ "maximum HP is not the base species' from the set")
       needs "miniormeteor" "shieldsdown"
       needs "eiscuenoice" "iceface"
@@ -2228,13 +2232,8 @@ checkBattle dx b = do
           expected = snd (spreadStats (bFormat b) dx spread (speciesData dx (monSpecies m)))
       if spLevel spread == monLevel m then Right () else Left (who ++ "the set's level is not the Pokemon's")
       if monBaseStoredStats m == expected then Right () else Left (who ++ "baseStoredStats " ++ show (monBaseStoredStats m) ++ " is not the species' " ++ show expected)
-      -- slice 10h. The stored stats of a Pokemon in play may differ from the set's: Power Split (Attack, Special Attack), Guard Split (Defense, Special Defense), Speed Swap (Speed)
-      -- and Power Trick (Attack, Defense) write them (moves.ts 13764, 7955, 17434, 13816), and only a Pokemon in play: `clearVolatile`'s `setSpecies(baseSpecies)` (pokemon.ts 1581)
-      -- recomputes them at the switch-out and the faint. A stat may differ only when some Pokemon of the battle knows a move that writes it.
-      let writable = [s' | (mvs, ss) <- statWriters, any (\x -> any (\ms -> mvId (dxMoves dx V.! msMove ms) `elem` mvs) (SV.toList (monMoves x))) (concatMap (SV.toList . sMons) [bP1 b, bP2 b]), s' <- ss]
-          statWriters = [(["powersplit"], ["atk", "spa"]), (["guardsplit"], ["def", "spd"]), (["speedswap"], ["spe"]), (["powertrick"], ["atk", "def"])] :: [([T.Text], [T.Text])]
-          differing = [n | (n, f) <- [("atk", stAtk), ("def", stDef), ("spa", stSpa), ("spd", stSpd), ("spe", stSpe)], f (monStats m) /= f (monBaseStoredStats m)] :: [T.Text]
-          statsOk = null differing || (monActive m && not (monFainted m) && all (`elem` writable) differing)
+      -- slice 10h. The stored stats of a Pokemon in play may differ from the set's, by the moves that write them ('statEditsAllowed')
+      let statsOk = statEditsAllowed dx b m (monBaseStoredStats m)
       if monSpecies m /= monBaseSpecies m || statsOk then Right () else Left (who ++ "a base-species Pokemon's stored stats differ from baseStoredStats" ++ (if monActive m then " beyond what a stat move in the battle writes" else " while benched or fainted"))
       if monActive m || monSpeed m == stSpe (monStats m) then Right () else Left (who ++ "a benched Pokemon's cached speed is not its stored Spe")
     -- slice 9i. The held items' state at a decision point. An active Air Balloon holder is never grounded (pokemon.ts 2181; a popped balloon is
@@ -2461,8 +2460,7 @@ checkBattle dx b = do
       -- no single state tells apart) and some Pokemon in the battle has it as its set, base or current ability)
       let shield x = any (\f -> abilityId dx (f x) == "dauntlessshield") [monAbility, monSetAbility, monBaseAbility]
           -- (slice 10h: Role Play, Entrainment, Doodle and Trace copy an ability too: abilities.ts 5120, moves.ts 15328, 4865, 3819)
-          skillSwapIn = or [mvId (dxMoves dx V.! msMove ms) `elem` ["skillswap", "roleplay", "entrainment", "doodle"] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x)]
-            || or [abilityId dx (monBaseAbility x) == "trace" | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd)]
+          skillSwapIn = abilityMoverIn dx b
       if monShieldBoost m && not (shield m || (skillSwapIn && any shield (concatMap (SV.toList . sMons) [bP1 b, bP2 b]))) then bad "a Dauntless Shield boost on another ability" else Right ()
       if monFainted m && monHp m /= 0 then bad "fainted with hp > 0" else Right ()
       -- slice 9 base: the per-turn state (docs/handlers.md, 9-base findings). `endTurn` (battle.ts 1690-1727) puts it in order for the Pokemon
@@ -3632,3 +3630,21 @@ tenIStep dx b b' = mconcat [one (p, i) | p <- [P1, P2], i <- [0 .. SV.length (sM
               , tsBoost = fromEnum (inPlay && gained > 0 && abil m1 `elem` ["competitive", "soulheart", "steadfast", "angerpoint", "chillingneigh", "grimneigh", "asoneglastrier", "asonespectrier"])
               }
       _ -> mempty
+
+-- | slice 10h (shared at stacking by 'formeStats' and 'tenIRules'). Whether a Pokemon's stored stats are the expected ones, or differ only in stats that a move of the battle
+-- writes, and only for a Pokemon in play: Power Split (Attack, Special Attack), Guard Split (Defense, Special Defense), Speed Swap (Speed) and Power Trick (Attack, Defense) write
+-- them (moves.ts 13764, 7955, 17434, 13816), and `clearVolatile`'s `setSpecies(baseSpecies)` (pokemon.ts 1581) recomputes them at the switch-out and the faint. A stat may differ
+-- only when some Pokemon of the battle knows a move that writes it.
+statEditsAllowed :: Dex -> Battle -> Mon -> Stats -> Bool
+statEditsAllowed dx b m expected = null differing || (monActive m && not (monFainted m) && all (`elem` writable) differing)
+  where
+    writable = [s' | (mvs, ss) <- statWriters, any (\x -> any (\ms -> mvId (dxMoves dx V.! msMove ms) `elem` mvs) (SV.toList (monMoves x))) (concatMap (SV.toList . sMons) [bP1 b, bP2 b]), s' <- ss]
+    statWriters = [(["powersplit"], ["atk", "spa"]), (["guardsplit"], ["def", "spd"]), (["speedswap"], ["spe"]), (["powertrick"], ["atk", "def"])] :: [([T.Text], [T.Text])]
+    differing = [n | (n, f) <- [("atk", stAtk), ("def", stDef), ("spa", stSpa), ("spd", stSpd), ("spe", stSpe)], f (monStats m) /= f expected] :: [T.Text]
+
+-- | slice 10h (shared at stacking by 'tenIRules' and the Dauntless Shield rule). Whether an ability can move between the Pokemon of the battle: a member knows Skill Swap, Role Play,
+-- Entrainment or Doodle (moves.ts 15328, 4865, 3819), or has Trace as its base ability (abilities.ts 5120).
+abilityMoverIn :: Dex -> Battle -> Bool
+abilityMoverIn dx b =
+  or [mvId (dxMoves dx V.! msMove ms) `elem` ["skillswap", "roleplay", "entrainment", "doodle"] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x)]
+    || or [abilityId dx (monBaseAbility x) == "trace" | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd)]
