@@ -4431,10 +4431,12 @@ Copycat used 1888, calling 1781 (17 with no last move, 90 refused by `failcopyca
 Two filters in the generator, both because the parity test replays only what the legal list holds: a battle with a state of the `record.js` quirk above is recorded again (120 times), and one whose script chose
 something outside the list is too (a `terastallize` for a locked move, which Showdown ignores and the list leaves out).
 
-**Open at the end of the phase (not settled).** The long props suite did not pass five runs in a row. The failures seen:
-- "random playouts over the slot teams" (a `slot teams` playout with Healing Wish or Lunar Dance waiting in a slot at the same time as a revive), 3 times in about 6 long runs, with two messages: the revive's `checkStep` found the revived member's HP full and the member active after the step (`HP 341 of 341 is not half`, `monActive` true at the end,
-  slot conditions `healingwish` and `revivalblessing` at the start), and the slot step found `lunardance` gone while the slot's occupant stayed. Both have a waiting Healing Wish or Lunar Dance beside a revive. The parity traces never hold the state. Cause not found: the open question is whether the revive step switches a member in
-  (Showdown's `instaswitch` of battle.ts 2824-2829 for a target at an active position, not run here) or whether the checker lacks a case. `checkStep` carries a long footnote for it.
-- "random playouts over teams heavy in self-switch moves ..." once in 11 runs: a level-23 Shedinja holding Metronome in play without the volatile. The team has none of the phase's entries.
-- "Smack Down grounds ..." once, the flake the base findings already name.
+**The slot-teams failure, settled.** It was the checker, not the engine. A hand-made Showdown trace (60 seeds: Healing Wish user faints, a full-HP member comes in and the wish keeps waiting, it uses Revival Blessing, the foe's Roar follows) matches the engine on
+all 60, and in 20 of them the Roar drags the revived member in and the waiting Healing Wish heals it to full. `getRandomSwitchable` samples every unfainted member, the revived one included (battle.ts 1584-1587). So the revive step's HP test now allows a target that is
+in play at the step's end, and the slot step's drag exemption (`forcing`) also holds when a Copycat user is in play and any member of the battle knows a forcing move (Copycat calls the battle's last move). `instaswitch` of battle.ts 2824-2830 is `target.position < active.length`:
+in singles that is position 0, the user's own slot, and the user is alive there, so the target (fainted) never is: not run, and it cannot be.
+Other checker cases found on the way, each narrowed with its Showdown line: a locked Pokemon under Instruct (the lock's last turn ends after its first use, conditions.ts 274-276, so the second use costs PP), a sleeper under Instruct, Knock Off's taker (`target.takeItem()` has no source),
+a Recycled Lum or Chesto Berry after a Rest, a benched Supreme Overlord holder after a Transform, and a Smack Down already on the Pokemon.
 
+**Still open: the long props suite did not pass five runs in a row.** Failures seen that are not settled: "Belly Drum and Clangorous Soul" (HP after the use 279, where the cost gives 161; once), "damage abilities" (Sniper's damage falls to a third with the ability; 2 in 80 runs of that property, and the moves are False Surrender and Torch Song, none of this phase),
+and the Metronome holder without its volatile once in 11 runs (its message now carries the battle's result, to tell a finished battle).

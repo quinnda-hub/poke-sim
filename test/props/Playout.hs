@@ -1729,7 +1729,10 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
               let bouncer = any (\m -> abilityId dx (monAbility m) == "magicbounce") [m0, m1]
               if moveRequest && not bouncer && monMoveLastTurnResult m1 /= MoveNull then Left (who ++ "the recharge turn's result is not null") else Right ()
             else Right ()
-          if (ran CLockedMove || ran CTwoTurnMove) && ppOf m0 /= ppOf m1 && not (spiteUsed dx b b') && not eerieOn then Left (who ++ "a locked move cost PP") else Right ()
+          -- (slice 10x: Instruct makes the locked Pokemon move twice in a turn, and a lock's last turn ends after its first use (lockedmove.onAfterMove, data/conditions.ts 274-276: `duration === 1`
+          -- removes the volatile), so the second use is an ordinary one that costs PP)
+          let instructed = any (\ms -> mvId (dxMoves dx V.! msMove ms) == "instruct") (SV.toList (monMoves (activeMon (if p == P1 then P2 else P1) b)))
+          if (ran CLockedMove || ran CTwoTurnMove) && ppOf m0 /= ppOf m1 && not (spiteUsed dx b b') && not eerieOn && not instructed then Left (who ++ "a locked move cost PP") else Right ()
           if ran CTwoTurnMove && moveRequest && (holds m1 CTwoTurnMove || any (holds m1) ([CMeteorBeam, CSolarBeam, CSolarBlade, CPhantomForce] ++ [CFly, CBounce, CDig, CDive, CFreezeShock, CIceBurn, CElectroShot] {- slice 10f -} ++ [CShadowForce, CSkyAttack] {- slice 10k -}))
             then Left (who ++ "a charging Pokemon still holds twoturnmove or its move's volatile at a move request after its second turn") else Right ()
           pure mempty
@@ -1920,7 +1923,7 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         let sleepRule mvd = EStatus Slp `elem` mrOnHit (mvRule mvd)
             foeSleepMove = usedBy (otherP p) sleepRule || usedBy p sleepRule
             reslept = foeSleepMove && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
-        if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest && not freshRest && not freshSpore && not freshSleep && not reslept
+        if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest && not freshRest && not freshSpore && not freshSleep && not reslept && not (instructAgainst p {- slice 10x: an instructed Rest or Sleep Talk is a use the choice does not show -})
           then do
             if esA (monStatusState m1) > esA (monStatusState m0) || esA (monStatusState m1) < esA (monStatusState m0) - (if instructAgainst p then 4 else 2) {- slice 10x: Instruct makes its target move twice -} || esB (monStatusState m1) /= esB (monStatusState m0)
               then Left (who ++ "the sleep counter went up or down by more than a turn's step (Early Bird's two), or its start time changed, while it stayed asleep: " ++ show (monStatusState m0, monStatusState m1, chose p, itemId dx (monItem m0), itemId dx (monLastItem m1), abilityId dx (monAbility m0), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m0)])) else Right ()
@@ -2102,6 +2105,10 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
             , monActive m0 || monActive m1 || monHp m0 /= monHp m1 || monItem m0 /= monItem m1 ]
     -- (a later forced switch in the same step, a Roar after a Red Card, can bring the attacker back in)
     forcing = any (any (`elem` ["roar", "whirlwind", "dragontail", "circlethrow"]) . knownMoves) inPlay
+      -- slice 10x: Copycat calls the battle's last move, which may be a Roar or Dragon Tail used by a Pokemon that has since left (moves.ts 2861-2870); an Instruct or Imposter copy
+      -- repeats or copies one in the same way, and each drags (a revived member can come in: battle.ts 1584-1587 samples every unfainted member)
+      || (any (("copycat" `elem`) . knownMoves) inPlay
+          && any (\x -> any (`elem` ["roar", "whirlwind", "dragontail", "circlethrow"]) [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]) (concatMap (SV.toList . sMons) [bP1 b, bP2 b]))
     switchOuts = mconcat <$> mapM switchOut [(p, i) | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1]]
     switchOut (p, i) = case (sMons (sideOf p b) SV.!? i, sMons (sideOf p b') SV.!? i) of
       (Just m0, Just m1) -> do
@@ -2267,7 +2274,9 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         -- (a battle that ended in the step, a foe's Life Orb or Rocky Helmet after the revive, has nothing more to say)
         if bResult b' /= Ongoing then Right () else do
          if not (monFainted m1) && monStatus m1 == StatusNone then Right () else Left (who ++ "still fainted or with a status")
-         if monHp m1 == max 1 (monMaxHp m1 `quot` 2) then Right () else Left (who ++ "HP " ++ show (monHp m1) ++ " of " ++ show (monMaxHp m1) ++ " is not half, truncated " ++ show (monActive m1, monActive m0, U.toList (sSlots (sideOf p b)), U.toList (sSlots (sideOf p b')), [(monHp x, monFainted x, monActive x) | x <- SV.toList (sMons (sideOf p b))], [(monHp x, monFainted x, monActive x) | x <- SV.toList (sMons (sideOf p b'))], [(q, chose q) | q <- [P1, P2]], bTurn b, bTurn b', request b', [cnId c | CondEntry ci _ <- SV.toList (sSlotConds (sideOf p b)), Just c <- [dxFieldConds dx V.!? ci]]))
+         -- (a member that came in during the rest of the turn, dragged in by a Roar that samples every unfainted member (battle.ts 1584-1587), has its waiting Healing Wish or Lunar Dance
+         -- or the hit that follows: a hand-made trace with a Roar after the Blessing, 20 of 60 with the revived member dragged in, matches the engine)
+         if monActive m1 || monHp m1 == max 1 (monMaxHp m1 `quot` 2) then Right () else Left (who ++ "HP " ++ show (monHp m1) ++ " of " ++ show (monMaxHp m1) ++ " is not half, truncated " ++ show (monActive m1, monActive m0, U.toList (sSlots (sideOf p b)), U.toList (sSlots (sideOf p b')), [(monHp x, monFainted x, monActive x) | x <- SV.toList (sMons (sideOf p b))], [(monHp x, monFainted x, monActive x) | x <- SV.toList (sMons (sideOf p b'))], [(q, chose q) | q <- [P1, P2]], bTurn b, bTurn b', request b', [cnId c | CondEntry ci _ <- SV.toList (sSlotConds (sideOf p b)), Just c <- [dxFieldConds dx V.!? ci]]))
          -- (less the members that fainted in the rest of the turn: the user at the Residual, for one)
          let newFaints = length [() | (n0, n1) <- pairs p, not (monFainted n0), monFainted n1]
          if sLeft (sideOf p b') == sLeft (sideOf p b) + 1 - newFaints then Right () else Left (who ++ "pokemonLeft did not rise by one, less the faints of the step")
