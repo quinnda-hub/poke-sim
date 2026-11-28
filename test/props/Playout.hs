@@ -1585,6 +1585,16 @@ checkStep dx b b' cs = lockStepOk dx b b' >>= \lk -> mappend lk <$> checkStep9 d
 --   abort) removed it at the Residual.
 --
 -- The covers read what each of them saw.
+-- | slice 10k. A Pokemon of either side that knows Spite lost PP in a slot in the step: it used Spite (or Sleep Talk called it), which takes up to 4 PP from the slot of its
+-- target's last move (data/moves.ts 17646-17660), whatever that Pokemon is doing, and which a Magic Bounce holder sends back at its user (abilities.ts 2441; Spite is
+-- `reflectable`). The one other step that takes PP from a slot that its Pokemon did not use.
+spiteUsed :: Dex -> Battle -> Battle -> Bool
+spiteUsed dx b b' = or
+  [ True
+  | q <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf q b))) (SV.toList (sMons (sideOf q b')))
+  , any (\ms -> mvId (dxMoves dx V.! msMove ms) == "spite") (SV.toList (monMoves m0))
+  , any (\(ms, ms') -> msPP ms' < msPP ms) (zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1))) ]
+
 lockStepOk :: Dex -> Battle -> Battle -> Either String Seen
 lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
   where
@@ -1602,15 +1612,16 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
               ran c = startsTurn && holds m0 c
           if ran CMustRecharge
             then do
-              if (ppOf m0 == ppOf m1 || eerieOn) && monLastMove m0 == monLastMove m1 then Right () else Left (who ++ "a recharging Pokemon spent PP or changed its last move")
+              -- (slice 10k: or the foe's Spite took PP from the slot of its last move: 'spiteUsed')
+              if (ppOf m0 == ppOf m1 || eerieOn || spiteUsed dx b b') && monLastMove m0 == monLastMove m1 then Right () else Left (who ++ "a recharging Pokemon spent PP or changed its last move")
               if holds m1 CMustRecharge && moveRequest then Left (who ++ "a recharging Pokemon still holds mustrecharge at a move request") else Right ()
               -- (a Magic Bounce holder's bounce of a foe's move is its own `useMove`, which rewrites its `moveThisTurnResult` after the recharge
               -- wrote null: battle-actions.ts 434-438, the base's Magic Bounce property)
               let bouncer = any (\m -> abilityId dx (monAbility m) == "magicbounce") [m0, m1]
               if moveRequest && not bouncer && monMoveLastTurnResult m1 /= MoveNull then Left (who ++ "the recharge turn's result is not null") else Right ()
             else Right ()
-          if (ran CLockedMove || ran CTwoTurnMove) && ppOf m0 /= ppOf m1 && not eerieOn then Left (who ++ "a locked move cost PP") else Right ()
-          if ran CTwoTurnMove && moveRequest && (holds m1 CTwoTurnMove || any (holds m1) ([CMeteorBeam, CSolarBeam, CSolarBlade, CPhantomForce] ++ [CFly, CBounce, CDig, CDive, CFreezeShock, CIceBurn, CElectroShot] {- slice 10f -}))
+          if (ran CLockedMove || ran CTwoTurnMove) && ppOf m0 /= ppOf m1 && not (spiteUsed dx b b') && not eerieOn then Left (who ++ "a locked move cost PP") else Right ()
+          if ran CTwoTurnMove && moveRequest && (holds m1 CTwoTurnMove || any (holds m1) ([CMeteorBeam, CSolarBeam, CSolarBlade, CPhantomForce] ++ [CFly, CBounce, CDig, CDive, CFreezeShock, CIceBurn, CElectroShot] {- slice 10f -} ++ [CShadowForce, CSkyAttack] {- slice 10k -}))
             then Left (who ++ "a charging Pokemon still holds twoturnmove or its move's volatile at a move request after its second turn") else Right ()
           pure mempty
             { seenRechargeRan = fromEnum (ran CMustRecharge)
@@ -1764,7 +1775,8 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     asleepStep (p, i) = case (sMons (sideOf p b) SV.!? i, sMons (sideOf p b') SV.!? i) of
       (Just m0, Just m1) | monActive m0 && monActive m1 && not (monFainted m0) && not (monFainted m1) -> do
         let who = show p ++ " member " ++ show i ++ ": "
-            sleepTalkSlots = [j | (j, ms) <- zip [0 :: Int ..] (SV.toList (monMoves m0)), mvId (dxMoves dx V.! msMove ms) == "sleeptalk"]
+            -- (slice 10k: Snore is `sleepUsable` too, data/moves.ts 17156, so a sleeper goes on with it: conditions.ts slp onBeforeMove, `move.sleepUsable`)
+            sleepTalkSlots = [j | (j, ms) <- zip [0 :: Int ..] (SV.toList (monMoves m0)), let mvd = dxMoves dx V.! msMove ms, mvId mvd == "sleeptalk" || mrSleepUsable (mvRule mvd)]
             lost = [j | (j, ms, ms') <- zip3 [0 :: Int ..] (SV.toList (monMoves m0)) (SV.toList (monMoves m1)), msPP ms' < msPP ms]
         -- (a sleeper whose counter reaches 0 wakes in its BeforeMove and then goes on with its move: a Rest puts it to sleep again with a new counter,
         -- and the PP of Rest's slot is the one that went down; so a side that chose Rest is left out)
@@ -1793,9 +1805,9 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         -- (slice 10k: the sleeper wakes at its own BeforeMove (conditions.ts slp onBeforeMove, `pokemon.cureStatus()`) and a later sleep move of the foe, which knows one
         -- (a rule with the status `slp`: Spore, Sleep Powder, Sing, Hypnosis, data/moves.ts 17755, 16855, 16509), puts it to sleep again in the same step: a new status state
         -- (a new effect order) with its own `random(2, 5)` start time, conditions.ts slp onStart)
-        -- (the foe's Pokemon in play at either end of the step: a foe that switched in first uses it)
-        let knowsSleepMove bb = sHasActive (sideOf (otherP p) bb) && any (\ms -> EStatus Slp `elem` mrOnHit (mvRule (dxMoves dx V.! msMove ms))) (SV.toList (monMoves (activeMon (otherP p) bb)))
-            foeSleepMove = knowsSleepMove b || knowsSleepMove b'
+        -- (a Pokemon of either side that used a move it knows with the status: the foe's, even a foe that switched in first, or the sleeper's own, a Magic Bounce holder's reflection)
+        let sleepRule mvd = EStatus Slp `elem` mrOnHit (mvRule mvd)
+            foeSleepMove = usedBy (otherP p) sleepRule || usedBy p sleepRule
             reslept = foeSleepMove && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
         if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest && not freshRest && not freshSpore && not freshSleep && not reslept
           then do
@@ -1921,9 +1933,14 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     -- slice 10k. Spite (data/moves.ts 17646-17660): `target.deductPP(move.id, 4)` takes up to 4 PP from the slot of its target's last move, on top of that Pokemon's own use
     -- of a move in the step (1, or 2 under Pressure), and that slot need not be the one it uses in the step. So a side whose foe's active Pokemon knows Spite and lost PP in
     -- the step (it used a move: Spite, or one that called it, Sleep Talk's) may lose up to 6 PP in a slot, and in two slots. It covers that case only.
-    spiteBy p = or [ True | (m0, m1) <- zip (SV.toList (sMons (sideOf (otherP p) b))) (SV.toList (sMons (sideOf (otherP p) b'))), monActive m0
-                         , any (\ms -> mvId (dxMoves dx V.! msMove ms) == "spite") (SV.toList (monMoves m0))
-                         , any (\(ms, ms') -> msPP ms' < msPP ms) (zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1))) ]
+    -- ('usedBy q pred': a Pokemon of side q, in play or not at the start, knows a move with @pred@ and lost PP in some slot: it used a move in the step, a Spite or a
+    -- Sleep Talk's call of it included. A foe that came in mid-step through a pivot or a forced switch counts.)
+    usedBy q predicate = or [ True | (m0, m1) <- zip (SV.toList (sMons (sideOf q b))) (SV.toList (sMons (sideOf q b')))
+                                   , any (\ms -> predicate (dxMoves dx V.! msMove ms)) (SV.toList (monMoves m0))
+                                   , any (\(ms, ms') -> msPP ms' < msPP ms) (zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1))) ]
+    -- (Spite and the sleep moves are `reflectable`: a Magic Bounce holder sends one back at its user, whose own slot Spite then takes the PP from and whom the sleep move
+    -- then puts to sleep, abilities.ts 2441 magicbounce onTryHit; so a user of the move on either side counts)
+    spiteBy _ = spiteUsed dx b b'
     pressureOk = case [(p, d) | (p, d) <- ppDrops, (d < 0 && not (lunarWaiting p)) || (d > 2 && not ((eerieHit p && d <= 5) || (spiteBy p && d <= 6))) || (d == 2 && not (foeHasPressure p) && not (eerieHit p) && not (spiteBy p))] of
       [] -> case [p | (p, ds, wasActive) <- ppDropsOfMon, not (null ds), not (lunarWaiting p && (not wasActive || all (< 0) ds)), not wasActive || (length ds > 1 && not (eerieHit p && length ds == 2) && not (spiteBy p))] of
         [] -> Right ()

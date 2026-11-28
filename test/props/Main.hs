@@ -2047,11 +2047,12 @@ movesSupported dex movesV = withTests 1 $ property $ do
     _ -> footnote "moves.json is not an object" >> failure
   let ownNames nm v = case v of
         -- (slice 9b: `secondaries.0.onHit` is the export's second name for `secondary.onHit`: one handler)
+        -- (slice 10k: Metal Burst's `onModifyTarget` (data/moves.ts 11680) is the same: `runEvent('ModifyTarget')` of `useMoveInner` sets the target to the foe that hit the user)
         -- (slice 10j: the handlers that singles never reaches, filtered by name in 'Engine.Dex.effectFor': comeuppance.onModifyTarget, whose slot is the foe's (battle-actions.ts 480);
         -- helpinghand.onTryHit, which needs a target that `adjacentAlly` never finds (529-532); happyhour.onTryHit, never run for a move on `allySide` (1102-1103))
         Object o | Just (Array hs) <- KM.lookup "handlers" o ->
           [ h | String h <- V.toList hs, not ("condition." `T.isPrefixOf` h), h /= "secondaries.0.onHit"
-              , not ((nm == "comeuppance" && h == "onModifyTarget") || (nm `elem` ["helpinghand", "happyhour"] && h == "onTryHit")) ]
+              , not ((nm `elem` ["comeuppance", "metalburst"] && h == "onModifyTarget") || (nm `elem` ["helpinghand", "happyhour"] && h == "onTryHit")) ]
         _ -> []
       byKey = sortOn (\(p, e) -> (fromEnum p, fromEnum e))
   mapM_ (\(k, v) -> do
@@ -2658,7 +2659,7 @@ powerCallbacks dex = property $ do
   if maxhp >= 25 then reversalAt 1 === 200 else success
   let bs = modifySide up (\sd -> sd {sTotalFainted = fainted}) b0
   powerAt bs (mvOf "lastrespects") === 50 + 50 * fainted
-  let stocked = modifyMon user (\x -> x {monVolatiles = SV.snoc (monVolatiles x) (Volatile (fromEnum CStockpile) (noEffectState {esA = layers}))}) b0
+  let stocked = modifyMon user (\x -> x {monVolatiles = SV.snoc (SV.filter (\(Volatile i _) -> i /= fromEnum CStockpile) (monVolatiles x)) (Volatile (fromEnum CStockpile) (noEffectState {esA = layers}))}) b0
   powerAt stocked (mvOf "spitup") === 100 * layers
   powerAt b0 ((mvOf "triplekick") {mvHit = hit}) === 10 * hit
   -- Metal Burst: with one damaging hit on record, then none

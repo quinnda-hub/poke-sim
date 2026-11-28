@@ -399,7 +399,8 @@ function install() {
 		const r = setStatus.call(this, status, source, sourceEffect, ...rest);
 		if (t && id === 'slp' && fx && ['spore', 'sleeppowder', 'sing', 'hypnosis'].includes(fx.id)) bump(r ? 'sleepApplied' : 'sleepImmune');
 		if (t && fx && fx.id === 'toxicthread' && r) bump('toxicThreadOk');
-		if (t && r && !sourceEffect && this.battle.activeMove && this.battle.activeMove.id === 'triattack') bump({ brn: 'triAttackBrn', par: 'triAttackPar', frz: 'triAttackFrz' }[this.status]);
+		const tri = { brn: 'triAttackBrn', par: 'triAttackPar', frz: 'triAttackFrz' }[this.status];
+		if (t && r && tri && !sourceEffect && this.battle.activeMove && this.battle.activeMove.id === 'triattack') bump(tri);
 		return r;
 	};
 	const runImmunity = Pokemon.prototype.runStatusImmunity;
