@@ -941,6 +941,9 @@ moveOf tix condLookup conds v = do
                   Just ("condition twoturnmove or " <> ident <> " is not supported: " <> fromMaybe "" (cnReject cn))
         -- slice 9e: Future Sight's onTry adds the futuremove slot condition, so the move is supported when the condition is
         Nothing | ident `elem` ["futuresight", "doomdesire"], Left why <- condLookup "futuremove" -> Just why
+        -- slice 10k, stacking: Splash (10k's) has a body ('NSplashTry', its Gravity check) and, with 10j's no-effect self shape, a rule that runs, but no trace set lists it: 10k's tree
+        -- had no shape for it, and the stacked sets (10j: Celebrate, Happy Hour) do not hold it. It stays out until 10z records it (a set must list every accepted move).
+        Nothing | ident == "splash" -> Just "slice 10z records it"
         -- slice 7a: a move that adds its own volatile (the protect family) also adds stall, so both conditions must be supported
         Nothing | EOwnVolatile `elem` mrOnHit rule, any ((== ident) . condName) [minBound .. maxBound :: CondId]
                 , cn <- conds V.! fromEnum CStall, not (cnSupported cn) ->
