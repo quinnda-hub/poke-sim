@@ -2383,7 +2383,73 @@ must pass with the same draws and the same decision points.
 
 ### 9-base findings
 
-(The base writes this.)
+**Locks and the request.** `LockMove` is a priority event, and the engine already ran one: `Engine.Event.eventSort` and `eventFastExit` name the
+events that sort with `compareRedirectOrder` and stop at the first returned value (`WeatherModifyDamage` was the only one). `EvLockMove` joined
+both lists, so no new helper was needed: `Engine.Dispatch.getLockedMove` is `runEvent` on it, with no value (`RNone`, Showdown's `true`) read as
+no lock and an `RText` id as the lock. It runs where Showdown asks: when the request is made (`endTurn`, below), when a move choice is queued
+(`step`, for a legal choice only, so bad input still runs nothing) and in `runMove` after `BeforeMove`, where a lock skips the PP check and PP
+deduction and `useMove` gets `fromPPless` (no Pressure PP: the source effect is `lockedmove`, which has no `pp`). `legalChoices` is pure and has
+no `Dex`, so it cannot run the event: `Engine.Choice.hardLocked` reads whether the active Pokemon holds `CLockedMove`, `CTwoTurnMove` or
+`CMustRecharge`, which are exactly `LockMove`'s listeners on the whitelist. A new listener must be added there. A hard lock offers `move 1` alone,
+no Tera and no switch; Struggle is the next case of the same guard (`mustStruggle`). `choiceActions` queues the locked move by id (slot found in
+`monMoves`) or `acArg = -2` for `recharge`, which `runMovePrio` does not run: its `case` ignores any slot below -1, so -2 falls through to
+`pure ()` (9d decides what `recharge` does; `Queue.moveInSlot` and Sucker Punch's `onTry` no longer read -2 as Struggle). A locked move that is
+in no slot (Sleep Talk calling Outrage) has no slot to name and the choice is refused: LATENT(9d x 9b). Surprise: Showdown's `useMoveInner` also
+sets `move.ignoreAbility = sourceEffect.ignoreAbility` for a locked use (battle-actions.ts 470-471), which would clear a move's own flag; noted
+at `runMovePrio`.
+
+**Trapping.** `monTrapped` is reset and `EvTrapPokemon` run for each active Pokemon in `endTurn`, at battle.ts 1742-1744's place (after the
+attackedBy pruning, before the `fainted` skip), and a hard lock sets it at request time, where `getMoveRequestData` does (`endTurn` runs
+`getLockedMove` for each active Pokemon after the clause). `legalChoices` offers no switch to a trapped Pokemon at a move request; a forced
+switch is unaffected. `MaybeTrapPokemon` and the `FoeMaybeTrapPokemon` loop are not run (comment at `endTurn`): nothing on the whitelist listens
+to them, `maybeTrapped` is not read by record.js's choices, and neither draws. `tryTrap` follows Showdown, which differs from the design's wording:
+pokemon.ts 1630 calls `runTrappingImmunity()` (a Ghost type, gen >= 6), not `runStatusImmunity('trapped')`. No `hidden` value (no
+`MaybeTrapPokemon` ability is on the whitelist).
+
+**Heal sites.** All go through `battleHeal` (`TryHeal`, the early returns in battle.ts order, `Heal` after the HP is restored), with the target,
+source and effect Showdown's `heal` defaults to: a move's `heal` (Recover and kin, `statusMoveHit`: a falsy result fails the move, with no
+selfDrops); the weather heals, Shore Up, Jungle Healing, Lunar Blessing, Strength Sap (`moveOwnHitResult`); the drain heal of a damaging hit
+(`hitTargetRest`) and of a hit on a Substitute (`hitSubstitute`: effect `EffDrain`, new, as `EffRecoil` is); Leftovers; Black Sludge on a Poison
+type; Grassy Terrain's residual heal; Water Absorb; Poison Heal. Direct, as Showdown: Regenerator (`pokemon.heal`) and Pain Split (`sethp`).
+There is no Shell Bell, Heal Block listener or other heal on the engine yet. `battleHeal` returns a Bool where Showdown returns the amount;
+the one difference is a `TryHeal` result of exactly 0, which `runMoveEffects` counts as a success (no handler returns it).
+
+**Per-turn state.** Written where Showdown writes it: `moveThisTurnResult` in `runMovePrio` (a BeforeMove stop and a PP failure write false;
+LATENT(9d): a handler that returns null has no relay value yet), in `useMove` (undefined first, then the move's result unless the use wrote
+null itself: battle-actions.ts 434-438; a nested use such as Magic Bounce's rewrites the bouncer's), and at the two nulls the engine models
+(a Protect-style `TryHit` that returns NOT_FAIL, `RText ""`, and a side or field move that returns NOT_FAIL); `useMoveWith`, `sideMove`,
+`statusMove` and `moveHitSide` now return the move's result for that (`moveHitSide` combines its effects' results as `combineResults` does).
+`moveLastTurnResult` and `newlySwitched` at `endTurn`; both and `attackedBy` and `volatileStaleness` again in `clearVolatileTurnState`, which the
+switch-out and the faint use (a Pokemon starts with `newlySwitched` true: the constructor calls `clearVolatile`). `attackedBy` is pushed after
+the hit loop, where `gotAttacked` is called (battle-actions.ts 1055-1062), with the last hit's damage (`hitLoop` now returns it); `endTurn`
+clears `thisTurn` and drops the entries of attackers no longer active (1720-1727). `statsRaisedThisTurn` and `statsLoweredThisTurn`: `boostMon`
+after `AfterBoost`, from the capped table; `usedItemThisTurn`: `useItem`; all three reset at `endTurn` (not at turn 1) and when the Pokemon
+leaves the field (battle-actions.ts 140-142); `activeMoveActions`: `runMovePrio`, and 0 at switch-in. Berserk's `getLastAttackedBy` now reads
+`monAttackedBy` (same results: for a single-hit move the last hit's damage is the total; the parity corpus confirms it). Sites beyond the
+design's, which phases write: `usedItemThisTurn` in Fling (moves.ts 5783) and Natural Gift (12599), `moveThisTurnResult` in Heal Block
+(8304, 8344), `activeMoveActions--` in Sky Drop (16754). `pokemon.moveThisTurn` and `hurtThisTurn` are still not in the state.
+
+**Staleness and the clause.** `Staleness` is `StaleNone | StaleInternal | StaleExternal`; `volatileStaleness` is a `Bool` (it is only
+`'external'`). `setItem` sets `pendingStaleness` to internal (`RESTORATIVE_BERRIES.has('leppaberry')` is always true; external needs a source that
+no call passes: Trick calls `setItem(myItem)` bare), `takeItem` clears it, `clearVolatileTurnState` clears `volatileStaleness`, and the eat path
+(9h) promotes the pending one (`-- LATENT(9h)` above `useItem`, where the eat path belongs: pokemon.ts 1810-1819). `endTurn` builds `trappedBySide` and
+`stalenessBySide` per side in battle.ts's order and runs `endlessBattleClause`: nothing through turn 100, the turn limit past 1000, then every
+side stale with one external, then the switch test, then the berry-cycling losers (battle.ts 1820-1918), which it ends with a win for the foe of
+the one loser or a tie. Details that are easy to get wrong: a trapped side breaks the `canSwitch` loop and leaves later entries unset, but
+`every` skips holes and the broken entry is already false, so any trapped side makes the test fail; the loser test reassigns `berry` for each
+Pokemon and only accumulates `cycle`, so it is "some Pokemon holds a berry and it or an earlier one cycles", in team order (`sSlots`). BLOCKER for
+exactness, unreachable until 9h: it reads `pokemon.set.item`, the item the Pokemon started with, and the state keeps only `monItem`, the
+current one (`LATENT(9h)` at `endlessBattleClause`). 9h or the lead should add the set's item to the Mon.
+
+**Pre-added entries.** `StatusSlp` is in `MonStatus` (the parity snapshot's status-name case needed one line for it:
+`test/parity/Compare.hs`). The 22 new `CondId`s need data for the table to build: fourteen are move `condition` blocks (`moveOf'` in `Engine.Dex`) and five are `conditions.json`
+entries, `CMeteorBeam`, `CSolarBeam` and `CSolarBlade` have none in Showdown (`dex.conditions.get` gives `{exists: false}`),
+so `Engine.Dex.conditionFor` makes them bare conditions. The property that every `CondId` is supported leaves out `Engine.Event.pendingCondIds`,
+which each phase edits (its own line) when it writes its bodies. `nativeBody`'s keys for them are the phases'.
+
+**Other.** The new events are `LockMove`, `TrapPokemon`, `TryHeal`, `Heal` and `ModifyCritRatio` (read in `getDamage` before the crit roll,
+with `critDenominator` doing Showdown's clamp to 0..4). Three existing property tests masked a new field because a real change now shows in it:
+Magic Bounce's holder (`moveThisTurnResult`), Sap Sipper (`statsRaisedThisTurn`), the item moves (`pendingStaleness`).
 
 ### 9a findings
 

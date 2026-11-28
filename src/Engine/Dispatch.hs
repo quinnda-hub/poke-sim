@@ -308,6 +308,9 @@ bestStatIx m = fst (foldl pick (0, 0) (zip [0 ..] values))
 effectiveTerrain :: Battle -> Maybe Int
 effectiveTerrain b = if fTerrain (bField b) == noCond then Nothing else Just (fTerrain (bField b))
 
+-- LATENT(9h): the eat path (@eatItem@, pokemon.ts 1790-1831) does not exist yet. It belongs next to 'useItem', and after @runEvent('EatItem')@ it
+-- promotes a pending staleness for a restorative berry (1810-1820): `internal` sets @staleness@ to internal unless it is already external,
+-- `external` sets it external, and either way @pendingStaleness@ is cleared. It also sets @usedItemThisTurn@, @lastItem@ and @ateBerry@.
 -- | @pokemon.useItem(source, sourceEffect)@ (pokemon.ts 1833-1871) as far as the supported items reach. A fainted or
 -- inactive Pokemon, or one with no item, cannot; nor one an item tells to eat a different item than it holds.
 -- @runEvent('UseItem')@ (Eject Pack's @onUseItem@) can refuse it. Then the item's @boosts@ go through @battle.boost@ (source the
