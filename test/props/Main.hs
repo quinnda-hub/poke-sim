@@ -58,6 +58,10 @@ import Engine.Dex (speciesData)
 import qualified Data.Set as Set
 -- slice 10c
 import Engine.Dex (NatureData (..))
+-- slice 10h
+import Engine.Dex (moveData, typeEffect)
+import Engine.Dispatch (moveStatusTryHit, singleEvent, Owner (..))
+import Engine.Damage (unknownType)
 
 main :: IO ()
 main = do
@@ -117,7 +121,9 @@ main = do
             , ("random playouts over the edit teams", editPlayouts dex), ("Sheer Force, Serene Grace, Skill Link and the flinch edits", moveEdits dex), ("Focus Band", focusBand dex), ("Big Root", bigRoot dex)
             , ("Grip Claw and Binding Band", bindingItems dex)
             -- slice 10g
-            , ("random playouts over the trap teams", trapPlayouts dex) ] ]
+            , ("random playouts over the trap teams", trapPlayouts dex)
+            -- slice 10h
+            , ("random playouts over the rewrite teams", rewritePlayouts dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $ sel $
@@ -322,6 +328,17 @@ main = do
         -- slice 10g
         , ("random playouts over small teams heavy in the trapping, guard, room and weather entries of slice 10g (Shadow Tag, Arena Trap, Magnet Pull, Mean Look, Spirit Shackle, No Retreat, Perish Song, Yawn, Torment, Uproar, Rollout, Syrup Bomb, Tar Shot, Mist, Safeguard, Quick Guard, Wide Guard, Silk Trap, Magic Room, Wonder Room, Air Lock, Cloud Nine, Dry Skin, Klutz, Wind Rider) keep the invariants: a trapped or trapper volatile is linked to a Pokemon in play that links back, a Pokemon is trapped exactly when a trap holds, and the perish and yawn countdowns end as they should",
             stat (trapPlayouts dex))
+        -- slice 10h
+        , ("random playouts over small teams heavy in the type, ability, stat and move-slot rewrites (Soak, Forest's Curse, Role Play, Trace, Power Split, Power Trick, Mimic, Sketch and the rest) keep the invariants, and reach them",
+            stat (rewritePlayouts dex))
+        , ("Soak, Magic Powder, Forest's Curse, Conversion, Conversion 2 and Reflect Type: the types and the added type are what Showdown's setType and addType leave, a refusal changes nothing, and the draws are Conversion 2's one sample",
+            withTests (fromIntegral n) (typeMovesHold dex))
+        , ("Guard Split, Power Split, Speed Swap, Guard Swap, Heart Swap and Acupressure change exactly the stats or stages they name, as Showdown's formulas say; Power Trick undoes itself on a second use, and a switch-out gives the set's stats back",
+            withTests (fromIntegral n) (statMovesHold dex))
+        , ("Mimic and Sketch rewrite the user's first slot of the move as the target's last move (Mimic's undone at the switch-out, Sketch's permanent), and fail for exactly the moves Showdown's checks refuse",
+            withTests (fromIntegral n) (slotMovesHold dex))
+        , ("Role Play, Entrainment, Doodle, Simple Beam, Gastro Acid, Trace and Lingering Aroma copy or set an ability exactly where their checks allow, leave the base ability alone, and Trace draws once",
+            withTests (fromIntegral n) (abilityMovesHold dex))
         ] ++ allCases
     , checkSequential $ Group "arithmetic (against JavaScript semantics)" $ sel
         [ ("roundDiv is Math.round(n / d)", withTests (fromIntegral n) propRoundDiv)
@@ -696,19 +713,355 @@ skillSwapHolds dex = property $ do
       ok === expectOk
       monBaseAbility (monOf b2 source) === monBaseAbility (monOf b1 source)
       monBaseAbility (monOf b2 target) === monBaseAbility (monOf b1 target)
-      if expectOk
+      -- (slice 10h: a Pokemon that Skill Swap gives Trace runs Trace's Start, which copies the foe's ability at once, abilities.ts 5122-5153: the exchange is then not the end state)
+      let traceIx = abilityIx dex "trace"
+      if expectOk && ab1 /= traceIx && ab2 /= traceIx
         then do
           monAbility (monOf b2 source) === ab2
           monAbility (monOf b2 target) === ab1
           ok2 === True
           monAbility (monOf b3 source) === ab1
           monAbility (monOf b3 target) === ab2
-        else do
+        else if expectOk then success else do
           monAbility (monOf b2 source) === ab1
           monAbility (monOf b2 target) === ab2
       cover 10 "a swap happened" expectOk
       cover 3 "a swap failed" (not expectOk)
 
+
+-- ---------------------------------------------------------------------------
+-- slice 10h: type, ability, stat and move-slot rewrites
+
+-- | slice 10h. 'playouts' over 'genRewriteTeams': 'checkBattle' and 'checkStep' hold every invariant (the exemptions for the rewrites are in "Playout", each cited), and the
+-- covers keep the generator reaching each kind of rewrite.
+rewritePlayouts :: Dex -> Property
+rewritePlayouts dex = property $ do
+  (t1, t2) <- forAll (genRewriteTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playChecked dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      cover 25 "a Pokemon used a type move (Soak, Magic Powder, Conversion, Conversion 2, Reflect Type, Double Shock, Forest's Curse)" (seenTypeMove seen > 0)
+      cover 20 "a Pokemon used an ability move (Role Play, Entrainment, Doodle, Simple Beam, Gastro Acid)" (seenAbilityMove seen > 0)
+      cover 25 "a Pokemon used a stat move (Guard Split, Power Split, Speed Swap, Power Trick, Guard Swap, Heart Swap, Acupressure)" (seenStatMove seen > 0)
+      cover 15 "a Pokemon used Mimic, Sketch or Last Resort" (seenSlotMove seen > 0)
+      cover 20 "a Pokemon used Rage Fist, Retaliate, Tera Blast or Tera Starstorm" (seenPowerMove seen > 0)
+      cover 2.5 "a Pokemon in play held an added type after a step" (seenAddedType seen > 0)
+      cover 1.5 "a Pokemon had a Mimic slot after a step" (seenMimicked seen > 0)
+      cover 12 "a Pokemon in play held stored stats other than its set's after a step" (seenStatsRewritten seen > 0)
+      cover 5 "a Pokemon whose ability is Trace held another ability after a step" (seenTraced seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | slice 10h. The state of a rewrite test: a played battle with both Pokemon in play and nothing queued, the user (the player to move) and its target (the foe).
+rewriteSetup :: Dex -> PropertyT IO (Maybe (Battle, Actor, Actor))
+rewriteSetup dex = do
+  r <- reachedBattle dex
+  pure (case r of
+    Nothing -> Nothing
+    Just (b, who) -> Just (b {bQueue = SV.empty}, activeActor who b, activeActor (other who) b))
+
+-- | A move of the dex by id.
+dexMoveNamed :: Dex -> T.Text -> MoveData
+dexMoveNamed dex name = fromMaybe (error (T.unpack name ++ " is not in the dex")) (V.find ((== name) . mvId) (dxMoves dex))
+
+-- | A move's own @onHit@, run on a battle: the result, the draws made and the battle after.
+hitOf :: Dex -> Battle -> Actor -> Actor -> MoveData -> (HitResult, Int, Battle)
+hitOf dex b user target mv = let (((res, _), b'), draws) = runCounter (runStateT (moveOwnHit dex user target mv) b) in (res, draws, b')
+
+-- | slice 10h. The type moves against Showdown's @setType@ (pokemon.ts 2131-2151: refused for a Terastallized Pokemon and for Arceus and Silvally, else the types are the list and
+-- @addedType@ is cleared), @addType@ (2153-2158: refused when Terastallized) and the moves' own checks (data/moves.ts): a refusal or a failed check changes nothing and draws nothing,
+-- and Conversion 2's one @sample@ is the only draw. The expected types come from the type table and the moves' types, never from the engine's handlers.
+typeMovesHold :: Dex -> Property
+typeMovesHold dex = property $ do
+  setup <- rewriteSetup dex
+  case setup of
+    Nothing -> success
+    Just (b00, user, target) -> do
+      name <- forAll (Gen.element ["soak", "magicpowder", "forestscurse", "conversion", "conversion2", "reflecttype"])
+      tera <- forAll Gen.bool
+      withAdded <- forAll Gen.bool
+      lastUsed <- forAll (Gen.int (Range.linear (-1) (V.length (dxMoves dex) - 1)))
+      let mv = dexMoveNamed dex name
+          ty n = fromMaybe (-1) (V.elemIndex n (dxTypeNames dex))
+          grass = ty "Grass"
+          subject = if name `elem` ["soak", "magicpowder", "forestscurse"] then target else user
+          other' = if subject == target then user else target
+          prep x = x {monTerastallized = tera && not (monFainted x), monAddedType = if withAdded && monAddedType x == noType then grass else monAddedType x}
+          b0 = modifyMon target (\x -> x {monLastMoveUsed = lastUsed}) (modifyMon subject prep b00)
+          before = monOf b0 subject
+          (t1, t2, t3) = monTypes dex before
+          sp = speciesData dex (monSpecies before)
+          refused = monTerastallized before || spId sp `elem` ["arceus", "silvally"] || spBaseSpecies sp `elem` ["Arceus", "Silvally"]
+          slot0 = case SV.uncons (monMoves (monOf b0 user)) of Just (ms, _) -> Just (mvType (moveData dex (msMove ms))); Nothing -> Nothing
+          -- (Conversion is a move on the user: its hit's target is the user)
+          (res, draws, b1) = hitOf dex b0 user (if name == "conversion" then user else target) mv
+          after = monOf b1 subject
+          typesAfter = monTypes dex after
+          unchanged = b1 === b0
+          lm = if lastUsed < 0 then Nothing else Just (dexMoveNamed' lastUsed)
+          dexMoveNamed' i = moveData dex i
+          attackType = case lm of Just m | mvId m /= "struggle" -> mvType m; _ -> -1
+          possible = [i | attackType >= 0, i <- [0 .. V.length (dxTypeNames dex) - 1], i `notElem` [t1, t2, t3], let c = typeEffect dex i attackType, c == 2 || c == 3]
+      case name of
+        _ | name == "soak" || name == "magicpowder" -> do
+          let want = ty (if name == "soak" then "Water" else "Psychic")
+          if (t1, t2, t3) == (want, noType, noType) || refused
+            then res === HitFail >> unchanged
+            else res === HitOk >> typesAfter === (want, noType, noType) >> monAddedType after === noType
+          draws === 0
+        "forestscurse" -> do
+          let has = grass `elem` [t1, t2, t3]
+          if has || monTerastallized before
+            then res === HitFail >> unchanged
+            else do
+              res === HitOk
+              (monType1 after, monType2 after) === (monType1 before, monType2 before)
+              monAddedType after === grass
+          draws === 0
+        "conversion" -> case slot0 of
+          Just want
+            | want `elem` [t1, t2, t3] || refused -> res === HitFail >> unchanged
+            | otherwise -> res === HitOk >> typesAfter === (want, noType, noType) >> monAddedType after === noType
+          Nothing -> res === HitFail
+        "conversion2" -> do
+          if null possible
+            then res === HitFail >> unchanged >> draws === 0
+            else do
+              draws === 1
+              if refused then res === HitFail >> unchanged else res === HitOk >> typesAfter === (head possible, noType, noType)
+        _ -> do
+          -- reflecttype: the user takes the target's types (without the added one and `???`), Normal when it has only an added type, else fails; the added type is copied
+          let targetM = monOf b0 other'
+              copied = [t | t <- (let (a, b', _) = monTypes dex targetM in if monTerastallized targetM && not (typeIsNamed dex (monTeraType targetM) "Stellar") then [monTeraType targetM] else [a | a /= noType] ++ [b' | b' /= noType]), t /= unknownType]
+              ts' = if null copied && monAddedType targetM /= noType then [ty "Normal"] else copied
+              userM = monOf b0 user
+              userRefused = monTerastallized userM || spBaseSpecies (speciesData dex (monSpecies userM)) `elem` ["Arceus", "Silvally"] || spId (speciesData dex (monSpecies userM)) `elem` ["arceus", "silvally"]
+          if userRefused || null ts'
+            then res === HitFail >> unchanged
+            else do
+              res === HitOk
+              monAddedType (monOf b1 user) === monAddedType targetM
+              [t | t <- (let (a, b', _) = typesStored (monOf b1 user) in [a, b']), t /= noType] === take 2 ts'
+          draws === 0
+  where
+    typesStored m = (monType1 m, monType2 m, noType)
+
+-- | slice 10h. The stat moves against their Showdown formulas (data/moves.ts 7955 Guard Split, 13764 Power Split, 17434 Speed Swap, 7978 Guard Swap, 8453 Heart Swap, 137
+-- Acupressure, 13816 Power Trick): exactly the named stats or stages change, to the floor of the average or to the other's, a second swap undoes the first, Acupressure's one
+-- draw picks the first stat below +6 (the counter's draw is its lowest value), and Power Trick's volatile swaps Attack and Defense and swaps them back; the set's stats return at the
+-- switch-out (@setSpecies(baseSpecies)@, pokemon.ts 1581).
+statMovesHold :: Dex -> Property
+statMovesHold dex = property $ do
+  setup <- rewriteSetup dex
+  case setup of
+    Nothing -> success
+    Just (b00, user, target) -> do
+      name <- forAll (Gen.element ["guardsplit", "powersplit", "speedswap", "guardswap", "heartswap", "acupressure", "powertrick"])
+      let stage = Gen.int (Range.linear (-6) 6)
+          genBoosts' = Boosts <$> stage <*> stage <*> stage <*> stage <*> stage <*> stage <*> stage
+      bu <- forAll genBoosts'
+      bt <- forAll genBoosts'
+      let noAbility = fromMaybe (-1) (M.lookup "noability" (dxAbilityIx dex))
+          b0 = modifyMon target (\x -> x {monBoosts = bt, monAbility = noAbility, monVolatiles = SV.empty}) (modifyMon user (\x -> x {monBoosts = bu, monAbility = noAbility, monVolatiles = SV.empty}) b00)
+          mv = dexMoveNamed dex name
+          u0 = monOf b0 user
+          t0 = monOf b0 target
+          (res, draws, b1) = hitOf dex b0 user target mv
+          u1 = monOf b1 user
+          t1 = monOf b1 target
+          (res2, _, b2) = hitOf dex b1 user target mv
+          stats x = [stAtk x, stDef x, stSpa x, stSpd x, stSpe x]
+          avg a b' = (a + b') `div` 2
+          others keep m0 m1 = [v | (i, v) <- zip [0 :: Int ..] (stats (monStats m1)), i `notElem` keep] === [v | (i, v) <- zip [0 :: Int ..] (stats (monStats m0)), i `notElem` keep]
+          boostsList x = [bsAtk x, bsDef x, bsSpa x, bsSpd x, bsSpe x, bsAccuracy x, bsEvasion x]
+      case name of
+        "guardsplit" -> do
+          res === HitOk
+          draws === 0
+          [stDef (monStats u1), stDef (monStats t1)] === replicate 2 (avg (stDef (monStats u0)) (stDef (monStats t0)))
+          [stSpd (monStats u1), stSpd (monStats t1)] === replicate 2 (avg (stSpd (monStats u0)) (stSpd (monStats t0)))
+          others [1, 3] u0 u1 >> others [1, 3] t0 t1
+          monBoosts u1 === monBoosts u0
+        "powersplit" -> do
+          res === HitOk
+          draws === 0
+          [stAtk (monStats u1), stAtk (monStats t1)] === replicate 2 (avg (stAtk (monStats u0)) (stAtk (monStats t0)))
+          [stSpa (monStats u1), stSpa (monStats t1)] === replicate 2 (avg (stSpa (monStats u0)) (stSpa (monStats t0)))
+          others [0, 2] u0 u1 >> others [0, 2] t0 t1
+        "speedswap" -> do
+          res === HitOk
+          draws === 0
+          stSpe (monStats u1) === stSpe (monStats t0)
+          stSpe (monStats t1) === stSpe (monStats u0)
+          others [4] u0 u1 >> others [4] t0 t1
+          -- the cached speed is not refreshed (pokemon.speed is the cache; updateSpeed does it)
+          monSpeed u1 === monSpeed u0
+          res2 === HitOk
+          monStats (monOf b2 user) === monStats u0
+          monStats (monOf b2 target) === monStats t0
+        "guardswap" -> do
+          res === HitOk
+          draws === 0
+          (bsDef (monBoosts u1), bsSpd (monBoosts u1)) === (bsDef bt, bsSpd bt)
+          (bsDef (monBoosts t1), bsSpd (monBoosts t1)) === (bsDef bu, bsSpd bu)
+          [boostsList (monBoosts u1) !! i | i <- [0, 2, 4, 5, 6]] === [boostsList bu !! i | i <- [0, 2, 4, 5, 6]]
+          monStats u1 === monStats u0
+        "heartswap" -> do
+          res === HitOk
+          draws === 0
+          monBoosts u1 === bt
+          monBoosts t1 === bu
+          monBoosts (monOf b2 user) === bu
+          monBoosts (monOf b2 target) === bt
+        "acupressure" -> do
+          let below = [i | (i, v) <- zip [0 :: Int ..] (boostsList bu), v < 6]
+              (resA, drawsA, bA) = hitOf dex b0 user user mv
+              uA = monOf bA user
+          case below of
+            [] -> resA === HitFail >> drawsA === 0 >> bA === b0
+            i : _ -> do
+              resA === HitOk
+              drawsA === 1
+              boostsList (monBoosts uA) === [if j == i then min 6 (v + 2) else v | (j, v) <- zip [0 ..] (boostsList bu)]
+        _ -> do
+          -- powertrick: the volatile's start swaps Attack and Defense, a second use removes it and swaps them back; a switch-out gives the set's stats back
+          let runV bb = fst (runCounter (runStateT (addVolatile dex user CPowerTrick) bb))
+              (okV, bV1) = runV b0
+              uV1 = monOf bV1 user
+              (_, bV2) = runV bV1
+              reverted = revertForme (bFormat bV1) dex (setSpreadOf bV1 user) uV1
+          okV === True
+          (stAtk (monStats uV1), stDef (monStats uV1)) === (stDef (monStats u0), stAtk (monStats u0))
+          monVolatiles (monOf bV2 user) === monVolatiles u0
+          monStats (monOf bV2 user) === monStats u0
+          monStats reverted === monBaseStoredStats uV1
+
+-- | slice 10h. Mimic (data/moves.ts 11848) and Sketch (16557): the target's last move is copied into the user's first slot of the move (`source.moves.indexOf('mimic')`) when it is
+-- not null, not a move the user knows, and has no @failmimic@ (@nosketch@): the slot has the move's own PP (`pp: move.pp, maxpp: move.pp`) and is not disabled or used. Mimic's slot goes
+-- back at the switch-out, with the slots as they were (`this.moveSlots = this.baseMoveSlots.slice()`, pokemon.ts 1541); Sketch's stays (it writes @baseMoveSlots@ too).
+slotMovesHold :: Dex -> Property
+slotMovesHold dex = property $ do
+  setup <- rewriteSetup dex
+  case setup of
+    Nothing -> success
+    Just (b00, user, target) -> do
+      name <- forAll (Gen.element ["mimic", "sketch"])
+      let n = SV.length (monMoves (monOf b00 user))
+          candidates = [i | (i, m) <- zip [0 ..] (V.toList (dxMoves dex)), mvSupported m, mvId m /= name]
+      slot <- forAll (Gen.int (Range.linear 0 (n - 1)))
+      lm <- forAll (Gen.frequency [(1, pure (-1)), (8, Gen.element candidates)])
+      let mv = dexMoveNamed dex name
+          mvIx = fromMaybe (-1) (M.lookup name (dxMoveIx dex))
+          flag = if name == "mimic" then FlFailMimic else FlNoSketch
+          setSlot x = x {monMoves = monMoves x SV.// [(slot, (monMoves x SV.! slot) {msMove = mvIx})], monTurn = (monTurn x) {mtBaseMoves = SV.empty, mtMimicMask = 0}}
+          b0 = modifyMon target (\x -> x {monLastMove = lm}) (modifyMon user setSlot b00)
+          u0 = monOf b0 user
+          (res, draws, b1) = hitOf dex b0 user target mv
+          u1 = monOf b1 user
+          known = SV.any ((== lm) . msMove) (monMoves u0)
+          firstSlot = fromMaybe (-1) (SV.findIndex ((== mvIx) . msMove) (monMoves u0))
+          copies = lm >= 0 && not known && not (moveHasFlag flag (mvRule (moveData dex lm)))
+          restored = clearVolatileTurnState u1
+      draws === 0
+      if copies
+        then do
+          res === HitOk
+          let new = monMoves u1 SV.! firstSlot
+          (msMove new, msPP new, msMaxPP new, msDisabled new, msUsed new) === (lm, mvPP (moveData dex lm), mvPP (moveData dex lm), False, False)
+          [ms | (i, ms) <- zip [0 ..] (SV.toList (monMoves u1)), i /= firstSlot] === [ms | (i, ms) <- zip [0 ..] (SV.toList (monMoves u0)), i /= firstSlot]
+          if name == "mimic"
+            then do
+              monMoves restored === monMoves u0
+              (SV.null (mtBaseMoves (monTurn restored)), mtMimicMask (monTurn restored)) === (True, 0)
+            else do
+              monMoves restored === monMoves u1
+              SV.length (mtBaseMoves (monTurn restored)) === 0
+        else res === HitFail >> (b1 === b0)
+
+-- | slice 10h. The ability moves and abilities against their Showdown checks (data/moves.ts 15328 Role Play, 4865 Entrainment, 3819 Doodle, 16486 Simple Beam, 6432 Gastro Acid;
+-- data/abilities.ts 5120 Trace, 2388 Lingering Aroma; pokemon.ts 1930 setAbility): each fails exactly where a check says (same ability, @failroleplay@, @cantsuppress@, @noentrain@, Truant,
+-- Simple; setAbility refuses a @cantsuppress@ ability on either side), changes nothing then, and otherwise sets the ability and leaves the base ability. Gastro Acid's volatile makes the
+-- ability ignored; Trace samples once among the foes it can copy; Lingering Aroma spreads to a contact attacker.
+abilityMovesHold :: Dex -> Property
+abilityMovesHold dex = property $ do
+  setup <- rewriteSetup dex
+  case setup of
+    Nothing -> success
+    Just (b00, user, target) -> do
+      name <- forAll (Gen.element ["roleplay", "entrainment", "doodle", "simplebeam", "gastroacid", "trace", "lingeringaroma"])
+      abU <- forAll (Gen.element [0 .. V.length (dxAbilities dex) - 1])
+      abT <- forAll (Gen.element [0 .. V.length (dxAbilities dex) - 1])
+      let flagOf i f = maybe False (\cn -> f `elem` cnFlags cn) (dxAbilities dex V.!? i)
+          idOf i = abilityId dex i
+          ix n = fromMaybe (-1) (M.lookup n (dxAbilityIx dex))
+          clean x = x {monItem = noItem, monVolatiles = SV.empty, monTerastallized = False}
+          b0 = modifyMon target (\x -> (clean x) {monAbility = abT, monAbilityState = noEffectState}) (modifyMon user (\x -> (clean x) {monAbility = abU, monAbilityState = noEffectState}) b00)
+          abilityOnly = name `elem` ["trace", "lingeringaroma"]
+          mv = dexMoveNamed dex (if abilityOnly then "protect" else name)
+          u0 = monOf b0 user
+          t0 = monOf b0 target
+          alive = monHp u0 > 0 && monHp t0 > 0
+          -- the move's @onTryHit@ first (a falsy result fails the move before its hit), then its @onHit@
+          tryOk = fst (fst (fst (runCounter (runStateT (moveStatusTryHit dex user target mv) b0))))
+          (res, draws, b1) = hitOf dex b0 user target mv
+          (resF, _, bF) = if abilityOnly then (HitOk, 0, b0) else if tryOk then (res, draws, b1) else (HitFail, 0, b0)
+          u1 = monOf bF user
+          t1 = monOf bF target
+          cant i = flagOf i "cantsuppress"
+      -- (no draw is asserted for the moves: the ability that lands may start something that sorts a tie, as Drizzle's rain does)
+      monBaseAbility u1 === monBaseAbility u0
+      monBaseAbility t1 === monBaseAbility t0
+      case name of
+        "roleplay" -> do
+          let ok = abU /= abT && not (flagOf abT "failroleplay") && not (cant abU) && not (cant abT) && alive
+          if ok then resF === HitOk >> monAbility u1 === abT >> monAbility t1 === abT else (monAbility u1, monAbility t1) === (abU, abT)
+        "entrainment" -> do
+          let ok = abU /= abT && not (cant abT) && idOf abT /= "truant" && not (flagOf abU "noentrain") && not (cant abU) && alive
+          if ok
+            then resF === HitOk >> monAbility t1 === abU >> monAbility u1 === abU >> assert (monVolatileStaleness t1)
+            else (monAbility u1, monAbility t1) === (abU, abT)
+        "doodle" -> do
+          -- (the move has no onTryHit: the whole of it is its onHit, which `-fail`s with NOT_FAIL)
+          let (resD, _, bD) = hitOf dex b0 user target mv
+              ok = not (flagOf abT "failroleplay") && abU /= abT && not (cant abU) && not (cant abT) && alive
+          if ok then resD === HitOk >> monAbility (monOf bD user) === abT else resD === HitNotFail >> (monAbility (monOf bD user), monAbility (monOf bD target)) === (abU, abT)
+        "simplebeam" -> do
+          let ok = not (cant abT) && idOf abT /= "simple" && idOf abT /= "truant" && alive
+          if ok then resF === HitOk >> monAbility t1 === ix "simple" >> monAbility u1 === abU else (monAbility u1, monAbility t1) === (abU, abT)
+        "gastroacid" -> do
+          let blocked = cant abT
+          tryOk === not blocked
+          if blocked
+            then bF === b0
+            else do
+              let (added, bG) = runCounter' (addVolatile dex target CGastroAcid) b0
+                  runCounter' act bb = fst (runCounter (runStateT act bb))
+              added === True
+              ignoringAbility dex bG target === True
+              hasAbility dex bG target (idOf abT) === False
+              monAbility (monOf bG target) === abT
+        "trace" -> do
+          -- the holder is the user; its ability state's seek flag is set by the Start event, which runs Update at once
+          let b2 = modifyMon user (\x -> x {monAbility = ix "trace"}) b0
+              ((_, b3), d) = runCounter (runStateT (singleEvent dex EvStart (EffectKey EffAbility (ix "trace")) (OwnMon user) Nothing Nothing RNone) b2)
+              possible = alive && not (flagOf abT "notrace") && idOf abT /= "noability"
+              u3 = monOf b3 user
+          -- (the copied ability's own Start may draw too: at least the one sample)
+          if possible
+            then assert (d >= 1) >> monAbility u3 === abT
+            else d === 0 >> monAbility u3 === ix "trace"
+          monBaseAbility u3 === monBaseAbility u0
+        _ -> do
+          -- lingeringaroma: the holder is the target, hit by a contact move of the user
+          let b2 = modifyMon target (\x -> x {monAbility = ix "lingeringaroma", monAbilityState = noEffectState}) b0
+              contacts = [m | m <- V.toList (dxMoves dex), mvSupported m, mrContact (mvRule m), not (mvStatus m)]
+          cm <- forAll (Gen.element (if null contacts then [mv] else contacts))
+          let ((_, b3), _) = runCounter (runStateT (runEvent dex EvDamagingHit target (Just user) (Just cm) (RInt 1)) b2)
+              u3 = monOf b3 user
+              spreads = not (cant abU) && idOf abU /= "lingeringaroma" && mrContact (mvRule cm) && monHp u0 > 0
+          if spreads then monAbility u3 === ix "lingeringaroma" else monAbility u3 === abU
 
 -- | slice 9d. 'playouts' over 'genLockTeams': 'checkBattle' holds each lock volatile to its state (durations, the move it names, a charge's pairing of
 -- @twoturnmove@ with its move's volatile, a hard lock that traps) and 'checkStep' ('lockStepOk') the turns of a locked Pokemon (a recharging one spends
@@ -2922,6 +3275,7 @@ multitypeTypes dex = property $ do
           itemIx = if T.null plate then noItem else fromMaybe noItem (M.lookup plate (dxItemIx dex))
           m = worn
             { monAbility = abilityIx dex ab, monItem = itemIx, monActive = inPlay
+            , monAddedType = noType -- (slice 10h: `getTypes()` appends an added type, pokemon.ts 2166; a played battle can hand over a Pokemon with one)
             , monVolatiles = if roost then SV.singleton (Volatile (fromEnum CRoost) noEffectState) else SV.empty
             , monTerastallized = tera /= Nothing, monTeraType = maybe (monTeraType worn) (\t -> fromMaybe 0 (V.elemIndex t (dxTypeNames dex))) tera }
           sp = speciesData dex spIx
@@ -2932,8 +3286,8 @@ multitypeTypes dex = property $ do
             | otherwise = stored
           afterRoost = if roost then (case filter (/= "Flying") viaCondition of [] -> ["Normal"]; ts -> ts) else viaCondition
           expected = maybe afterRoost (: []) tera
-          (t1, t2) = monTypes dex m
-          got = [dxTypeNames dex V.! t | t <- [t1, t2], t /= noType]
+          (t1, t2, t3) = monTypes dex m
+          got = [dxTypeNames dex V.! t | t <- [t1, t2, t3], t /= noType]
       footnote (T.unpack spName ++ " " ++ T.unpack ab ++ " " ++ show plate ++ ", roost " ++ show roost ++ ", in play " ++ show inPlay ++ ", tera " ++ show tera)
       got === expected
       cover 8 "an Arceus with Multitype had its plate's type, not its forme's"
@@ -3322,7 +3676,8 @@ revertFormeUndoes dex = property $ do
   monBaseSpecies m1 === monBaseSpecies m0
   -- (the Pokemon as clearVolatile alone leaves it: a Libero or Protean type is undone by it too)
   m2 === revertForme fmt dex spread m0
-  monSpeed m2 === stSpe (monStats m0)
+  -- (slice 10h: the cached speed is the reverted stats' Spe; it is not m0's, whose stored stats a Power Split, Guard Split, Speed Swap or Power Trick may have written)
+  monSpeed m2 === stSpe (monStats m2)
   cover 30 "another species" (ns /= monSpecies m0)
 
 -- | A battle a few steps in with both active Pokemon in play with HP, for the slot-condition properties, with what could touch the slot conditions'

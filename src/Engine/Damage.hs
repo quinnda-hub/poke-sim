@@ -9,6 +9,9 @@ module Engine.Damage
   , statusKey
   , monTypes
   , monTypesPreTera
+  , monTypesStored
+  , unknownType
+  , slotEffect
   , teraFloor
   , isStellar
   , stellarBoosts
@@ -74,12 +77,23 @@ critDenominator ratio = case max 0 (min 4 ratio) of
 -- A Terastallized Pokemon returns @[terastallized]@ before the event (2161-2163), unless its Tera type is Stellar, which
 -- keeps its types and runs the event as usual. Roost's volatile does not apply to a Terastallized Pokemon, and cannot be added
 -- (data/moves.ts 15449).
--- LATENT: @addedType@ (Trick-or-Treat) is appended after the event (2167) and is not modelled. @setType@ (Soak, Burn Up)
--- would overwrite 'monType1'/'monType2'.
-monTypes :: Dex -> Mon -> (Int, Int)
+-- slice 10h: the triple is @getTypes()@, @addedType@ (Forest's Curse, Trick-or-Treat) appended after the event (2167) in the first free slot, 'noType' when there is
+-- none. A Terastallized Pokemon returns its Tera type alone, with no added type.
+monTypes :: Dex -> Mon -> (Int, Int, Int)
 monTypes dx m
-  | monTerastallized m && not (isStellar dx m) = (monTeraType m, noType)
+  | monTerastallized m && not (isStellar dx m) = (monTeraType m, noType, noType)
   | otherwise = monTypesPreTera dx m
+
+-- | slice 10h. The @???@ type of a Pokemon's own type list (Double Shock turns an Electric type into it: data/moves.ts 3960). A type slot holds a type id, 'noType' for
+-- a slot with no type (the second, of a single-typed Pokemon; the third, with no added type), or 'unknownType': the type @???@ is no entry of the type table, and the
+-- type chart treats it as neutral (dex.ts @getEffectiveness@: `if (!typeData) return 0`). Every reader of a slot that indexes the table tests @>= 0@.
+unknownType :: Int
+unknownType = -2
+
+-- | A type slot's effectiveness code against an attacking type: 0 for a slot that is no table entry ('noType', 'unknownType').
+slotEffect :: Dex -> Int -> Int -> Int
+slotEffect dx t atkType = if t < 0 then 0 else typeEffect dx t atkType
+{-# INLINE slotEffect #-}
 
 -- | @pokemon.terastallized === 'Stellar'@.
 isStellar :: Dex -> Mon -> Bool
@@ -94,8 +108,17 @@ stellarBoosts dx m mv =
 
 -- | @pokemon.getTypes(false, true)@ (@preterastallized@): the stored types through the @Type@ event, as 'monTypes' computes
 -- them for a Pokemon that has not Terastallized.
-monTypesPreTera :: Dex -> Mon -> (Int, Int)
-monTypesPreTera dx m
+monTypesPreTera :: Dex -> Mon -> (Int, Int, Int)
+monTypesPreTera dx m = withAdded (monTypesStored dx m)
+  where
+    withAdded (a, b)
+      | monAddedType m == noType = (a, b, noType)
+      | b == noType = (a, monAddedType m, noType)
+      | otherwise = (a, b, monAddedType m)
+
+-- | @getTypes(true, true)@ without the Tera step: the stored types through the @Type@ event, with no @addedType@.
+monTypesStored :: Dex -> Mon -> (Int, Int)
+monTypesStored dx m
   | SV.null vs = base
   | otherwise = SV.foldl' apply base vs
   where
@@ -132,9 +155,9 @@ isImmuneNeg negateImmunity dx b a atkType
   | atkType == noType = False
   | typeIsNamed dx atkType "Ground" = not (isGroundedWith negateImmunity dx b a)
   | negateImmunity = False
-  | otherwise = typeEffect dx t1 atkType == 3 || (t2 /= noType && typeEffect dx t2 atkType == 3)
+  | otherwise = slotEffect dx t1 atkType == 3 || slotEffect dx t2 atkType == 3 || slotEffect dx t3 atkType == 3
   where
-    (t1, t2) = monTypes dx (monOf b a)
+    (t1, t2, t3) = monTypes dx (monOf b a)
 
 -- | 'isImmuneNeg' with no @NegateImmunity@ listener in play: the readers that cannot run the event (a pure helper, as 'disguiseGuards').
 -- Slice 10b: the one listener of @NegateImmunity@ in a legal Gen 9 battle is Ring Target's constant @false@ (items.ts 5257; Foresight's and Miracle Eye's @onNegateImmunity@
@@ -145,9 +168,9 @@ isImmune dx b a = isImmuneNeg (hasItemNamed dx b "ringtarget" (monOf b a)) dx b 
 
 -- | Whether a Pokemon has the type with this name (@pokemon.hasType@, which reads @getTypes()@: 'monTypes').
 hasTypeNamed :: Dex -> T.Text -> Mon -> Bool
-hasTypeNamed dx name m = typeIsNamed dx t1 name || typeIsNamed dx t2 name
+hasTypeNamed dx name m = typeIsNamed dx t1 name || typeIsNamed dx t2 name || typeIsNamed dx t3 name
   where
-    (t1, t2) = monTypes dx m
+    (t1, t2, t3) = monTypes dx m
 
 -- | Whether a Pokemon holds the item with this id (@pokemon.hasItem@, pokemon.ts 1917-1925): its item is that one and it is not 'ignoringItem'. Every test of a
 -- Pokemon's item outside the dispatcher's handler collection goes through here; the name is tested first, so the gate costs nothing for any other item.
@@ -216,12 +239,12 @@ isGrounded = isGroundedWith False
 -- 1. a Pokemon not in play (gen >= 5): ignored;
 -- 2. LATENT: @notransform@ and @transformed@: Transform is not supported, so no Pokemon is transformed;
 -- 3. a @cantsuppress@ ability is never ignored from here on (Comatose, Disguise, Zen Mode; none is supported yet, the flag is read from the data);
--- 4. LATENT: Gastro Acid (@volatiles['gastroacid']@) is not supported;
+-- 4. Gastro Acid (@volatiles['gastroacid']@): ignored (slice 10h);
 -- 5. an Ability Shield holder, or a Neutralizing Gas holder, is not ignored (a gas does not suppress itself, so 'hasAbility' of the
 --    holder is true while the gas is up);
 -- 6. else ignored when a Pokemon in play (not fainted: @getAllActive@) has the ability Neutralizing Gas and that ability is not ending
 --    (@abilityState.ending@: 'esA' of its ability state is 1; set when the gas leaves, before its @onEnd@ restarts the others' abilities).
---    The gastroacid, @transformed@ and @commanding@ qualifiers of the clause are LATENT (none of them exists).
+--    The gastroacid qualifier of the clause is slice 10h's (a gassed-out gas holder does not count); the @transformed@ and @commanding@ ones are LATENT.
 ignoringAbility :: Dex -> Battle -> Actor -> Bool
 ignoringAbility dx b a = ignoringAbilityMon dx b (monOf b a)
 
@@ -230,11 +253,13 @@ ignoringAbilityMon :: Dex -> Battle -> Mon -> Bool
 ignoringAbilityMon dx b m
   | not (monActive m) = True
   | cantSuppress = False
+  | gastro m = True -- pokemon.ts 886: `if (this.volatiles['gastroacid']) return true`
   | otherwise = any gas [Actor p (activeOrig s) | p <- [P1, P2], let s = sideOf p b, sHasActive s] && not (isGas m) && not (hasItemNamed dx b "abilityshield" m)
   where
+    gastro x = not (SV.null (monVolatiles x)) && SV.any (\(Volatile i _) -> i == fromEnum CGastroAcid) (monVolatiles x)
     cantSuppress = maybe False cnCantSuppress (dxAbilities dx V.!? monAbility m)
     isGas x = abilityId dx (monAbility x) == "neutralizinggas"
-    gas o = let x = monOf b o in isGas x && not (monFainted x) && esA (monAbilityState x) /= 1
+    gas o = let x = monOf b o in isGas x && not (monFainted x) && not (gastro x) && esA (monAbilityState x) /= 1
 
 -- Outside @runEvent@ Showdown asks @suppressingAbility@ in @Pokemon#isGrounded@ (Levitate: 'isGrounded', above), in
 -- @runEffectiveness@ (pokemon.ts 2241: Tera Shell), in Heal Bell's and Aromatherapy's @onHit@ (data/moves.ts 571, 8260) and in six
@@ -285,10 +310,10 @@ typeIsNamed dx t name = t >= 0 && t < V.length (dxTypeNames dx) && dxTypeNames d
 -- LATENT: Misty Terrain and Safeguard (@SetStatus@, @TryAddVolatile@), and the ability checks of @setStatus@
 -- (Corrosion), are not modelled; Overcoat's @Immunity@ (powder, sandstorm) comes with phase 3d.
 typeImmuneTo :: Dex -> T.Text -> Mon -> Bool
-typeImmuneTo dx key m = any immune [t1, t2]
+typeImmuneTo dx key m = any immune [t1, t2, t3]
   where
-    (t1, t2) = monTypes dx m
-    immune t = t /= noType && key `elem` (dxTypeImmune dx V.! t)
+    (t1, t2, t3) = monTypes dx m
+    immune t = t >= 0 && key `elem` (dxTypeImmune dx V.! t)
 
 -- | The key @setStatus@ passes to @runStatusImmunity@ for a status.
 statusKey :: StatusId -> T.Text
@@ -304,10 +329,13 @@ statusKey st = case st of
 typeMod :: Dex -> Int -> Mon -> Int
 typeMod dx atkType m
   | atkType == noType = 0 -- dex.getEffectiveness: an unknown source type is neutral
-  | otherwise = max (-6) (min 6 (one t1 + (if t2 == noType then 0 else one t2)))
+  -- slice 10h. pokemon.ts 2232-2233: `if (this.terastallized && move.type === 'Stellar') totalTypeMod = 1` (Tera Blast and Tera Starstorm of a Stellar Pokemon: a flat
+  -- super-effective hit on a Terastallized target, whatever its type)
+  | monTerastallized m && typeIsNamed dx atkType "Stellar" = 1
+  | otherwise = max (-6) (min 6 (one t1 + one t2 + one t3))
   where
-    (t1, t2) = monTypes dx m
-    one t = case typeEffect dx t atkType of
+    (t1, t2, t3) = monTypes dx m
+    one t = case slotEffect dx t atkType of
       1 -> 1
       2 -> -1
       _ -> 0
@@ -325,14 +353,18 @@ typeMod dx atkType m
 moveTypeMod :: Dex -> MoveData -> Mon -> Int
 moveTypeMod dx mv m = case moveSpec mv POwn EvEffectiveness of
   Nothing
-    | tarShot -> if mvType mv == noType then 0 else max (-6) (min 6 (one0 t1 + 1 + (if t2 == noType then 0 else one0 t2)))
+    | tarShot -> if mvType mv == noType then 0 else max (-6) (min 6 (one0 t1 + 1 + one0 t2 + one0 t3))
     | otherwise -> typeMod dx (mvType mv) m
   Just spec
     | mvType mv == noType -> 0
-    | otherwise -> max (-6) (min 6 (one t1 + (if t2 == noType then 0 else one t2)))
+    -- slice 10h: the Stellar clause of 'typeMod' (pokemon.ts 2232-2233), before the per-type events
+    | monTerastallized m && typeIsNamed dx (mvType mv) "Stellar" -> 1
+    | otherwise -> max (-6) (min 6 (one t1 + one t2 + one t3))
     where
-      one t =
-        let base = case typeEffect dx t (mvType mv) of
+      -- an empty slot is no type: no @Effectiveness@ event runs for it
+      one t | t == noType = 0
+            | otherwise =
+        let base = case slotEffect dx t (mvType mv) of
               1 -> 1
               2 -> -1
               _ -> 0
@@ -343,8 +375,8 @@ moveTypeMod dx mv m = case moveSpec mv POwn EvEffectiveness of
     -- slice 10g. tarshot.condition.onEffectiveness(typeMod, target, type, move) (data/moves.ts 18964-18969), priority -2 (after the move's own): `move.type !== 'Fire'` returns, and so
     -- does a type that is not `target.getTypes()[0]`; else `typeMod + 1`. The target's volatile is the listener ('Engine.Damage.hitTypeMod' reads this one function).
     tarShot = not (SV.null (monVolatiles m)) && SV.any (\(Volatile i _) -> i == fromEnum CTarShot) (monVolatiles m) && typeIsNamed dx (mvType mv) "Fire"
-    (t1, t2) = monTypes dx m
-    one0 t = case typeEffect dx t (mvType mv) of
+    (t1, t2, t3) = monTypes dx m
+    one0 t = case slotEffect dx t (mvType mv) of
       1 -> 1
       2 -> -1
       _ -> 0 :: Int
@@ -353,7 +385,7 @@ moveTypeMod dx mv m = case moveSpec mv POwn EvEffectiveness of
     effectiveness n t base = case n of
       NFreezeDryEffectiveness | typeIsNamed dx t "Water" -> 1
       -- flyingpress.onEffectiveness(typeMod, target, type, move): `typeMod + this.dex.getEffectiveness('Flying', type)`
-      NFlyingPressEffectiveness -> base + maybe 0 (\f -> case typeEffect dx t f of 1 -> 1; 2 -> -1; _ -> 0) flying
+      NFlyingPressEffectiveness -> base + maybe 0 (\f -> case slotEffect dx t f of 1 -> 1; 2 -> -1; _ -> 0) flying
       _ -> base
 
 -- | slice 9a. The type effectiveness of a hit on the target as @getDamage@ stores it (@getMoveHitData(move).typeMod@, battle-actions.ts 1854-1857):
@@ -410,10 +442,10 @@ baseDamage f level power atk def =
 -- go through @getTypes()@ ('monTypes', 'monTypesPreTera'). The caller handles the typeless move.
 -- LATENT(doubles): @move.forceSTAB@ is not read (10a: nor in Adaptability's body); only the Pledge combinations set it (moves.ts 5419-5424, 7618-7623, 20562), which need an ally.
 stabIsSTAB :: Dex -> Mon -> MoveData -> Bool
-stabIsSTAB dx attacker mv = ty /= noType && (ty == at1 || ty == at2 || ty == pt1 || ty == pt2)
+stabIsSTAB dx attacker mv = ty /= noType && (ty == at1 || ty == at2 || ty == at3 || ty == pt1 || ty == pt2 || ty == pt3)
   where
-    (at1, at2) = monTypes dx attacker
-    (pt1, pt2) = monTypesPreTera dx attacker
+    (at1, at2, at3) = monTypes dx attacker
+    (pt1, pt2, pt3) = monTypesPreTera dx attacker
     ty = mvType mv
 
 -- | The @stab@ of @modifyDamage@ before the @ModifySTAB@ event (battle-actions.ts 1826-1846, the non-Stellar branch), scaled by 4096 ('Engine.Event.EvModifySTAB'):
@@ -424,9 +456,9 @@ stabModifier dx attacker mv
   | teraStab = 8192
   | otherwise = 6144
   where
-    (pt1, pt2) = monTypesPreTera dx attacker
+    (pt1, pt2, pt3) = monTypesPreTera dx attacker
     ty = mvType mv
-    teraStab = monTerastallized attacker && monTeraType attacker == ty && (ty == pt1 || ty == pt2)
+    teraStab = monTerastallized attacker && monTeraType attacker == ty && (ty == pt1 || ty == pt2 || ty == pt3)
 
 -- | @modifyDamage@ (battle-actions.ts ~1790-1890) from after the @WeatherModifyDamage@ event, up to the @ModifyDamage@
 -- event: crit, random factor, STAB, type effectiveness and the burn. 'finalDamage' is the rest. The caller adds 2 to
@@ -475,7 +507,7 @@ teraFloor dx user mv power
     dexPriority = maybe (mvPriority mv) (mvPriority . moveData dx) (M.lookup (mvId mv) (dxMoveIx dx))
     ofType
       | isStellar dx user = mvType mv == noType || not (testBit (monStellarBoosted user) (mvType mv))
-      | otherwise = mvType mv /= noType && mvType mv == fst (monTypes dx user)
+      | otherwise = mvType mv /= noType && (let (u1, u2, u3) = monTypes dx user in mvType mv `elem` [u1, u2, u3])
     hasCallback = case moveSpec mv POwn EvBasePowerCallback of
       Just _ -> True
       Nothing -> False

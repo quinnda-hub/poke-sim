@@ -18,7 +18,7 @@ import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
 import Engine
-import Engine.Damage (monTypes)
+import Engine.Damage (monTypes, unknownType)
 import Engine.Dex
 import Engine.Event (condName)
 import Engine.State
@@ -196,10 +196,11 @@ diffMon dex path orig m ev =
               (n : _) -> n
               [] -> T.pack ("<volatile " ++ show i ++ ">")
       ]
-    typeName t = T.unpack (dxTypeNames dex V.! t)
-    -- record.js snapshots `p.getTypes()` (the Type event applied), so the engine's getTypes is compared, not the stored types
-    (ty1, ty2) = monTypes dex m
-    types = typeName ty1 : [typeName ty2 | ty2 /= noType]
+    -- slice 10h: `???` is the type slot 'unknownType'
+    typeName t = if t == unknownType then "???" else T.unpack (dxTypeNames dex V.! t)
+    -- record.js snapshots `p.getTypes()` (the Type event applied, then `addedType`), so the engine's getTypes is compared, not the stored types
+    (ty1, ty2, ty3) = monTypes dex m
+    types = typeName ty1 : [typeName t | t <- [ty2, ty3], t /= noType]
     genderName g = case g of GenderM -> "M"; GenderF -> "F"; GenderNone -> ""
     statusName s = case s of
       StatusNone -> ""

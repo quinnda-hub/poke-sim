@@ -73,6 +73,7 @@ module Engine.State
   , willMove
   ) where
 
+import Data.Bits (testBit)
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
@@ -402,12 +403,19 @@ data MonTurn = MonTurn
   -- (@clearVolatile@ does not touch it). It lives here with the other rarely-read fields. Nothing reads it yet.
   , mtAteBerry :: !Bool
   -- ^ @pokemon.ateBerry@ (pokemon.ts 127, 450): set by @eatItem@, Bug Bite's and Fling's @onHit@. Nothing on the whitelist reads it (Belch is not on it).
+  -- slice 10h. @baseMoveSlots@ against @moveSlots@ (pokemon.ts 66, 1541). In Showdown the two arrays share their slot objects, so a PP deduction, a disable or
+  -- @used@ on a slot shows in both, and only Mimic (which replaces @moveSlots[i]@ with a new object) and Sketch (which replaces both) make them differ.
+  -- 'monMoves' is @moveSlots@. When no slot has been replaced the base is empty (the two are the same objects). When Mimic replaces slot i it saves the Pokemon's
+  -- slots here (the replaced slot as it was) and sets bit i of 'mtMimicMask'; the other slots of 'monMoves' stay the live ones. 'clearVolatileTurnState' puts the
+  -- saved slot back for every bit and empties both (@this.moveSlots = this.baseMoveSlots.slice()@). Sketch changes 'monMoves' only, plus the base when it is not empty.
+  , mtBaseMoves :: !(SV.Vector MoveSlot)
+  , mtMimicMask :: !Int
   }
   deriving (Eq, Show)
 
 -- | A fresh 'MonTurn' as the constructor and @clearVolatile@ leave it (pokemon.ts 479-496, 1565-1576).
 freshTurn :: MonTurn
-freshTurn = MonTurn MoveUndefined MoveUndefined True SV.empty False False 0 False StaleNone StaleNone False noItem (-1) 0 False
+freshTurn = MonTurn MoveUndefined MoveUndefined True SV.empty False False 0 False StaleNone StaleNone False noItem (-1) 0 False SV.empty 0
 
 -- | Update the per-turn record of a Pokemon.
 modTurn :: (MonTurn -> MonTurn) -> Mon -> Mon
@@ -455,14 +463,25 @@ lastAttackedBy m = monAttackedBy m SV.!? (SV.length (monAttackedBy m) - 1)
 -- @attackedBy@ emptied, @newlySwitched@ true and @volatileStaleness@ cleared (1565-1576). Used where the engine clears a Pokemon's volatile
 -- state: a switch-out and a faint.
 clearVolatileTurnState :: Mon -> Mon
-clearVolatileTurnState = modTurn (\t -> t
+clearVolatileTurnState m0 = restoreMoveSlots (modTurn (\t -> t
   { mtMoveThisTurnResult = MoveUndefined
   , mtMoveLastTurnResult = MoveUndefined
   , mtAttackedBy = SV.empty
   , mtNewlySwitched = True
   , mtVolatileStaleness = False
   , mtHurtThisTurn = -1 -- slice 10 base: `this.hurtThisTurn = null` (pokemon.ts 1572)
-  })
+  }) m0)
+
+-- | slice 10h. @this.moveSlots = this.baseMoveSlots.slice()@ (pokemon.ts 1541): a slot Mimic replaced goes back to the object it was, and the base is the live slots again.
+restoreMoveSlots :: Mon -> Mon
+restoreMoveSlots m
+  | SV.null base && mask == 0 = m
+  | otherwise = (modTurn (\tn -> tn {mtBaseMoves = SV.empty, mtMimicMask = 0}) m) {monMoves = moves'}
+  where
+    t = monTurn m
+    base = mtBaseMoves t
+    mask = mtMimicMask t
+    moves' = SV.imap (\j s -> if testBit mask j then base SV.! j else s) (monMoves m)
 
 -- | One side.
 data Side = Side

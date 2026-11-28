@@ -424,7 +424,7 @@ terastallize dx a@(Actor p _) = do
       ogerpon = spBaseSpecies sp == "Ogerpon"
       teraName = dxTypeNames dx V.! monTeraType m
   unless (ogerpon && teraName `notElem` ["Fire", "Grass", "Rock", "Water"]) $ do
-    modify' (modifySide p (\s -> s {sTeraUsed = True}) . modifyMon a (\x -> x {monTerastallized = True}))
+    modify' (modifySide p (\s -> s {sTeraUsed = True}) . modifyMon a (\x -> x {monTerastallized = True, monAddedType = noType {- battle-actions.ts 2007: `pokemon.addedType = ''` -}}))
     when ogerpon (formeChangeTera dx a)
     void (runEvent dx EvAfterTerastallization a Nothing Nothing RNone)
 
@@ -1637,6 +1637,9 @@ hitEffects dx user target mv onSub dealt = do
     -- slice 10 base: the move's own volatile on the user (Glaive Rush, Uproar), the same step through 'moveVolatile'
     EOwnSelfVolatile -> forM_ (moveVolatile (mvId mv)) (\c -> void (addVolatileSrc dx user c (Just user) (Just mv) moveCause))
     _ -> pure ()
+  -- slice 10h. a `self` with an `onHit` and no boosts (Double Shock): `moveHit(source, source, move, moveData.self, ...)`, no chance draw (battle-actions.ts 1390-1392),
+  -- whose runMoveEffects calls `singleEvent('Hit', moveData.self, {}, source, source, move)`
+  moveSelfHit dx user mv
   -- secondaries: for each, random(100); below the chance it hits the target (moveHit with isSecondary), then
   -- its `self` effects (selfDrops with isSecondary draws nothing)
   -- slice 8d, @secondaries@ (battle-actions.ts 1401): `runEvent('ModifySecondaries', target, source, moveData, secondaries.slice())` once per hit,
