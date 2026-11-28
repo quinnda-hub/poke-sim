@@ -1941,11 +1941,7 @@ checkBattle dx b = do
       -- Eject Pack (slice 6d): its `eject` (the item state's esA, 1 when set) is set by a drop and cleared by the next AfterMove, SwitchIn
       -- or Residual event of the same action, used or not, and by the item's End on switch-out and faint. So no Pokemon, on the field or
       -- off it, has it set at a decision point
-      -- (slice 9j: a drop that comes after the item's own `onAnySwitchIn` leaves it set. A Pokemon that switched in at the end of a turn (a faint's replacement) is lowered by Sticky Web
-      -- or Intimidate after the SwitchIn event has passed the pack (items.ts ejectpack: only onAnySwitchIn, onAnyAfterMove and onResidual clear it), and no AfterMove or Residual
-      -- follows before the next request. So an active holder with a stage below 0 may hold it set; one with none cannot, since `eject` is set only by a drop.)
-      let anyDrop = any (< 0) [bsAtk (monBoosts m), bsDef (monBoosts m), bsSpa (monBoosts m), bsSpd (monBoosts m), bsSpe (monBoosts m), bsAccuracy (monBoosts m), bsEvasion (monBoosts m)]
-      if monItem m /= noItem && itemId dx (monItem m) == "ejectpack" && esA (monItemState m) /= -1 && not (monActive m && anyDrop) then bad "an Eject Pack with eject set at a decision point" else Right ()
+      if monItem m /= noItem && itemId dx (monItem m) == "ejectpack" && esA (monItemState m) /= -1 then bad "an Eject Pack with eject set at a decision point" else Right ()
       -- slice 8d: Berserk's checkedBerserk (the ability state's esA) is a flag: -1 before its first Damage or AfterMoveSecondary event, then 0 or 1
       if abilityId dx (monAbility m) == "berserk" && esA (monAbilityState m) `notElem` [-1, 0, 1]
         then bad ("Berserk's checkedBerserk is " ++ show (esA (monAbilityState m))) else Right ()
