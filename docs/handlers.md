@@ -4346,3 +4346,15 @@ Parity: 1,200 of 1,200 traces, 108,392 decision points, 228,701 draws; the whole
 | Others | Spite deducted 590, failed 14; Tri Attack burn 18, paralysis 25, freeze 14; Wildbolt and Sandsear Storm in rain 261; Triple Kick's third hit 493 |
 
 Never succeeded: Rage Powder (it always fails in singles). Never triggered: Metal Burst on a Substitute.
+
+
+### 10x findings
+
+**Revive request (proposal, awaiting the lead's decision).** Showdown's revive request is an ordinary `forceSwitch` request (the move sets `selfSwitch`, so
+`switchFlag = 'revivalblessing'`; battle-actions.ts 1371 lets it through even when `canSwitch` is 0, and battle.ts 2943-2951 keeps the request for it). Proposed shape:
+- No new `RequestKind` and no new `Choice`. The request is `Awaiting SwitchRequest`; the choice is `Switch n` (side.ts 943-987 takes the slot number as `switch N`), and the
+  trace's request kind stays `switch` (`Compare.hs` is unchanged).
+- `legalChoices` in a `SwitchRequest` lists, when the side's slot holds the `revivalblessing` slot condition (side.ts 943, 969, 976), `Switch (i + 1)` for each fainted
+  member and no live one. This reads `sSlotConds` by the condition's id, so `legalChoices` stays pure.
+- `choiceActions` turns that `Switch n` into a new queue action kind `KRevivalBlessing` (battle-queue.ts 180: order 6, no new sort), whose body is battle.ts 2822-2838;
+  `switchRequests` keeps the flag and skips `runPursuitActivation` for it.
