@@ -773,6 +773,9 @@ selfCostMoves dex = property $ do
               stepStage s = if contrary then max (-6) (s - 1) else if simple then min 6 (s + 2) else min 6 (s + 1)
               stats = [BAtk, BDef, BSpa, BSpd, BSpe]
               stages x = [boostOf st (monBoosts x) | st <- stats]
+              -- (slice 10e: a White Herb holder that the cost leaves with a negative stage, a Contrary holder's, resets it at the move's AfterMove: items.ts 7682-7740,
+              -- onAnyAfterMove)
+              herb = hasItemNamed dex b "whiteherb" m
               hpHalf = monMaxHp m `quot` 2
               hpSoul = max 1 (monMaxHp m * 33 `quot` 100)
               (works, cost, expected)
@@ -789,7 +792,7 @@ selfCostMoves dex = property $ do
           if quiet b && quiet b' && bTurn b' > bTurn b && monActive m' && monHp m' > 0 && monStatus m' == StatusNone
             then
               if works
-                then (monHp m' === monHp m - cost) >> (stages m' === expected)
+                then (monHp m' === monHp m - cost) >> (stages m' === (if herb then map (max 0) expected else expected))
                 else (monHp m' === monHp m) >> (stages m' === stages m)
             else success
         _ -> success
@@ -1935,8 +1938,13 @@ magicBounceHolds dex = property $ do
               hBefore = monOf b0 holder
               hAfter = monOf b' holder
               policyUsed = hasItemNamed dex b0 "blunderpolicy" hBefore && monItem hAfter == noItem
+              -- (slice 10e: a bounced Attract makes the user fall for the holder, and the user's Destiny Knot (items.ts 1402-1410) attracts the holder back: the holder
+              -- then carries the one volatile `attract`, and nothing else differs)
+              knot = hasItemNamed dex b0 "destinyknot" (monOf b0 user) && mvId (dxMoves dex V.! msMove ms) == "attract"
+              withoutAttract x = x {monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CAttract) (monVolatiles x)}
           if policyUsed
             then assert (bsSpe (monBoosts hAfter) /= bsSpe (monBoosts hBefore) || abs (bsSpe (monBoosts hBefore)) == 6)
+            else if knot then bounced (withoutAttract hAfter) === bounced hBefore
             else bounced hAfter === bounced hBefore
           holderSide b' === holderSide b0
           cover 20 "the bounced move changed the user or its side" landed
@@ -2661,7 +2669,8 @@ recycleAndBugBite dex = property $ do
   who <- forAll Gen.enumBounded
   let user = activeActor who b0
       target = activeActor (other who) b0
-      startItems = ["boosterenergy", "electricseed", "grassyseed", "mistyseed", "psychicseed"]
+      -- (slice 10e: Room Service and White Herb too: Recycle's `setItem` runs their onStart, which uses them at once under Trick Room or with a negative stage: items.ts 5334, 7682)
+      startItems = ["boosterenergy", "electricseed", "grassyseed", "mistyseed", "psychicseed", "roomservice", "whiteherb"]
       plainItems = [i | i <- supportedItems dex, i `notElem` startItems, i `notElem` berryItems10c dex] -- (slice 10c: the other berries draw (Starf Berry, the confusion berries): 'eatEffects')
       ixOf name = fromMaybe (-1) (M.lookup name (dxItemIx dex))
       moveNamed name = dxMoves dex V.! fromMaybe 0 (M.lookup name (dxMoveIx dex))
