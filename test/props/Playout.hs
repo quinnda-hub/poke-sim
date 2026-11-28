@@ -1737,8 +1737,11 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         -- (slice 10j: a sleeper whose counter reached 0 woke at its BeforeMove, and a foe's Hypnosis, Dark Void or Dire Claw, which run later in the step, put it to sleep again:
         -- a new state, `time` equal to `startTime` (conditions.ts 52-69), which only a Pokemon whose foe knows one of those moves can have. Slice 10i: and a foe's Relic Song
         -- (moves.ts 14939, `secondary: {chance: 10, status: 'slp'}`) does the same)
-        let freshSleep = esA (monStatusState m1) == esB (monStatusState m1) && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
-              && or [mvId (dxMoves dx V.! msMove ms) `elem` ["hypnosis", "darkvoid", "direclaw", "relicsong"] | x <- SV.toList (sMons (sideOf (otherP p) b)), ms <- SV.toList (monMoves x)]
+        -- (slice 10j: or its own Hypnosis or Dark Void, sent back by a Magic Bounce holder on the foe's team: abilities.ts 2440-2460)
+        let knowsSleep names sd = or [mvId (dxMoves dx V.! msMove ms) `elem` names | x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x)]
+            bounceOn sd = any (\x -> any (\f -> abilityId dx (f x) == "magicbounce") [monAbility, monSetAbility, monBaseAbility]) (SV.toList (sMons sd))
+            freshSleep = esA (monStatusState m1) == esB (monStatusState m1) && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
+              && (knowsSleep ["hypnosis", "darkvoid", "direclaw", "relicsong"] (sideOf (otherP p) b) || (knowsSleep ["hypnosis", "darkvoid"] (sideOf p b) && bounceOn (sideOf (otherP p) b)))
         if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest && not freshRest && not freshSpore && not freshSleep
           then do
             if esA (monStatusState m1) > esA (monStatusState m0) || esA (monStatusState m1) < esA (monStatusState m0) - 2 || esB (monStatusState m1) /= esB (monStatusState m0)
@@ -1877,7 +1880,8 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     knownMoves m = [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m)]
     inPlay = [monOf b (activeActor p b) | p <- [P1, P2], sHasActive (sideOf p b)]
     -- (slice 9h: Fling takes the user's own item: its volatile removes it at the Update after the hit, data/moves.ts 5774-5782)
-    removers = ["knockoff", "thief", "trick", "switcheroo", "fling"]
+    -- (slice 10j: Covet takes the target's item as Thief does, data/moves.ts 3102-3131)
+    removers = ["knockoff", "thief", "trick", "switcheroo", "fling", "covet"]
     -- (slice 8d: Magician and Pickpocket take an item too, but only a holder that was in play during the step: active at its start or at its
     -- end, which includes one that came in during it (a pivot's replacement or a drag). A Pokemon that came in and left again inside one step
     -- cannot be told from the two states, but a switch-in during a step ends it at the next request, and a drag leaves the dragged one in play.)
@@ -3017,7 +3021,7 @@ formeStep dx b b' = mconcat <$> mapM one [(p, i) | p <- [P1, P2], i <- [0 .. SV.
     isMask it = it `elem` ["wellspringmask", "cornerstonemask"]
     isPlate it = it `elem` ["earthplate", "splashplate"]
     itemOf m = if monItem m == noItem then "" else itemId dx (monItem m)
-    takers = ["knockoff", "thief", "trick", "switcheroo"]
+    takers = ["knockoff", "thief", "trick", "switcheroo", "covet"] -- (slice 10j: Covet is Thief's body)
     knows m = any (\ms -> mvId (dxMoves dx V.! msMove ms) `elem` takers) (SV.toList (monMoves m))
     one (p, i) = case (sMons (sideOf p b) SV.!? i, sMons (sideOf p b') SV.!? i) of
       (Just m0, Just m1) -> do
