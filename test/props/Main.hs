@@ -819,7 +819,8 @@ selfCostMoves dex = property $ do
                     , [if contrary then max (-6) (atk0 - 12) else 6] ++ drop 1 (stages m) )
                 | otherwise =
                     -- a Throat Spray holder uses the item after the sound move Clangorous Soul: its `boosts` (spa 1) go through the same boost (items.ts 6333-6347, moves.ts 2509)
-                    let throat = itemId dex (monItem m) == "throatspray"
+                    -- (slice 10g: an ignored item (Klutz, Magic Room, Embargo) has no handler run, battle.ts 881: no Throat Spray boost then)
+                    let throat = itemId dex (monItem m) == "throatspray" && not (ignoringItem dex b m)
                         next = [if throat && st == BSpa then stepStage (stepStage v) else stepStage v | (st, v) <- zip stats (stages m)]
                      in (100 * monHp m > 33 * monMaxHp m && monMaxHp m /= 1 && next /= stages m, hpSoul, next)
           cover 5 "Belly Drum or Clangorous Soul was tried in isolation" True

@@ -3200,7 +3200,7 @@ trapState dx b = TrapSeen (M.fromListWith (+) (
 -- (a switch request after a faint or a pivot) changes no duration. A step that starts or ends at a switch request is not checked: the Residual can have run before the
 -- request (a faint at the Residual) or not yet, and the turn counter says only when `endTurn` came, so only a step from one move request to the next counts a full turn.
 trapStep :: Dex -> Battle -> Battle -> Either String TrapSeen
-trapStep _ b b' = (<> faintSeen) <$> (if fullTurn then mconcat <$> mapM one [(p, i) | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1]] else Right mempty)
+trapStep dx b b' = (<> faintSeen) <$> (if fullTurn then mconcat <$> mapM one [(p, i) | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1]] else Right mempty)
   where
     -- (what the step went through, for the coverage statement: the faint comes with a switch request, so it is read apart from the full-turn check)
     faintSeen = TrapSeen (M.fromList
@@ -3209,7 +3209,12 @@ trapStep _ b b' = (<> faintSeen) <$> (if fullTurn then mconcat <$> mapM one [(p,
                             , monActive m0, monHp m0 > 0, monFainted m1, Volatile vi st <- SV.toList (monVolatiles m0), vi == fromEnum CPerishSong, esDuration st == 1 ]
       , n > 0 ])
     isMove bb = case request bb of Awaiting MoveRequest _ _ -> True; _ -> False
-    fullTurn = isMove b && isMove b'
+    -- A Pokemon can leave and come back inside one turn, with its volatiles cleared (`clearVolatile`, pokemon.ts 1530-1582): it switches out by choice and a forcing move
+    -- (Roar, Whirlwind, Dragon Tail, Circle Throw: battle-actions.ts @dragIn@) or a Red Card drags it back from its side's only other Pokemon. A step with such a
+    -- move or item in play is not checked.
+    mayDragBack = or [ any (\ms -> mvId (dxMoves dx V.! msMove ms) `elem` ["roar", "whirlwind", "dragontail", "circlethrow"]) (SV.toList (monMoves m)) || (monItem m /= noItem && itemId dx (monItem m) == "redcard")
+                     | p <- [P1, P2], sHasActive (sideOf p b), let m = activeMon p b ]
+    fullTurn = isMove b && isMove b' && not mayDragBack
     ended = bTurn b' > bTurn b
     one (p, i) = case (sMons (sideOf p b) SV.!? i, sMons (sideOf p b') SV.!? i) of
       (Just m0, Just m1) | monActive m0 && monHp m0 > 0 && monActive m1 && monHp m1 > 0 || (monActive m0 && monHp m0 > 0 && monFainted m1) -> do
