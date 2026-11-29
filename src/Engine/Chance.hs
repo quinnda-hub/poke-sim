@@ -1,4 +1,4 @@
-{-# LANGUAGE BangPatterns, UnboxedTuples #-}
+{-# LANGUAGE BangPatterns, PatternSynonyms, UnboxedTuples #-}
 -- | The single source of randomness for the engine.
 --
 -- Every random draw is a call to 'roll', mirroring Pokemon Showdown's
@@ -27,7 +27,8 @@ module Engine.Chance
   ) where
 
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (StateT (..))
+import Control.Monad.Trans.State.Strict (StateT)
+import GHC.Exts (oneShot)
 import System.Random.SplitMix (SMGen, nextWord64)
 import Data.Bits (shiftR)
 
@@ -111,7 +112,24 @@ speedSortWith cmp xs0 = case xs0 of
             (_, _, acc) -> acc
 
 -- ---------------------------------------------------------------------------
--- Replay
+-- Replay and Sample: the one-shot state monad trick
+--
+-- Both interpreters are newtypes over a function from the state, and each wraps
+-- its function in 'oneShot' in the builder of a pattern synonym, as GHC does for
+-- its own state monads (GHC.Utils.Monad.State.Strict, and the Note [The one-shot
+-- state monad trick] in GHC.Utils.Monad). The mark tells the simplifier that
+-- the lambda is applied at most once, so it may move work that sits between two
+-- binds inside the lambda (and eta-expand past it) instead of allocating a
+-- closure for the rest of the computation. It changes what GHC may inline and
+-- not what the program computes. Its one hazard is work that sits outside the
+-- lambda being redone each time the same action value is run; neither
+-- interpreter's callers keep an action and run it twice.
+--
+-- The raw constructors ('Replay'' and 'Sample'') are not exported and are used
+-- only by the two pattern synonyms. The instances are written by hand, never
+-- derived, because a derived instance would use the raw constructor and lose the
+-- mark. Every method is @INLINE@ so that the default '>>' (and the specialiser's
+-- copies of these binds) carry the mark too.
 
 -- | One recorded draw: requested range and result.
 data Draw = Draw !Int !Int !Int
@@ -133,29 +151,53 @@ data ReplayState = ReplayState
   deriving (Show)
 
 -- | Replays recorded draws, failing at the first divergence.
-newtype Replay a = Replay (StateT ReplayState (Either Divergence) a)
+newtype Replay a = Replay' (ReplayState -> Either Divergence (a, ReplayState))
+
+-- | The one-shot builder; see the section comment.
+pattern Replay :: (ReplayState -> Either Divergence (a, ReplayState)) -> Replay a
+pattern Replay m <- Replay' m
+  where
+    Replay m = Replay' (oneShot m)
+{-# COMPLETE Replay #-}
 
 instance Functor Replay where
-  fmap f (Replay m) = Replay (fmap f m)
+  fmap f (Replay m) = Replay (\s -> case m s of
+    Left d -> Left d
+    Right (a, s') -> Right (f a, s'))
+  {-# INLINE fmap #-}
 
 instance Applicative Replay where
-  pure = Replay . pure
-  Replay f <*> Replay a = Replay (f <*> a)
+  pure a = Replay (\s -> Right (a, s))
+  {-# INLINE pure #-}
+  Replay f <*> Replay g = Replay (\s -> case f s of
+    Left d -> Left d
+    Right (h, s') -> case g s' of
+      Left d -> Left d
+      Right (a, s'') -> Right (h a, s''))
+  {-# INLINE (<*>) #-}
+  Replay f *> Replay g = Replay (\s -> case f s of
+    Left d -> Left d
+    Right (_, s') -> g s')
+  {-# INLINE (*>) #-}
 
 instance Monad Replay where
-  Replay m >>= f = Replay (m >>= \a -> let Replay r = f a in r)
+  Replay m >>= f = Replay (\s -> case m s of
+    Left d -> Left d
+    Right (a, s') -> let Replay h = f a in h s')
+  {-# INLINE (>>=) #-}
 
 instance MonadChance Replay where
-  roll lo hi = Replay (StateT go)
+  roll lo hi = Replay go
     where
       go (ReplayState [] i) = Left (Exhausted i (lo, hi))
       go (ReplayState (Draw dlo dhi r : rest) i)
         | dlo /= lo || dhi /= hi = Left (RangeMismatch i (dlo, dhi) (lo, hi))
         | otherwise = Right (r, ReplayState rest (i + 1))
+  {-# INLINE roll #-}
 
 -- | Run a replay computation from the given state.
 runReplay :: ReplayState -> Replay a -> Either Divergence (a, ReplayState)
-runReplay s (Replay m) = runStateT m s
+runReplay s (Replay m) = m s
 
 -- | Initial replay state from a full draw list.
 replayStateOf :: [Draw] -> ReplayState
@@ -165,7 +207,14 @@ replayStateOf ds = ReplayState ds 0
 -- Sampling
 
 -- | Fast sampling interpreter over a splitmix generator.
-newtype Sample a = Sample (SMGen -> (# a, SMGen #))
+newtype Sample a = Sample' (SMGen -> (# a, SMGen #))
+
+-- | The one-shot builder; see the section comment.
+pattern Sample :: (SMGen -> (# a, SMGen #)) -> Sample a
+pattern Sample m <- Sample' m
+  where
+    Sample m = Sample' (oneShot m)
+{-# COMPLETE Sample #-}
 
 instance Functor Sample where
   fmap f (Sample g) = Sample (\s -> case g s of (# a, s' #) -> (# f a, s' #))
@@ -177,6 +226,9 @@ instance Applicative Sample where
   Sample f <*> Sample g = Sample (\s -> case f s of
     (# h, s' #) -> case g s' of (# a, s'' #) -> (# h a, s'' #))
   {-# INLINE (<*>) #-}
+  Sample f *> Sample g = Sample (\s -> case f s of
+    (# _, s' #) -> g s')
+  {-# INLINE (*>) #-}
 
 instance Monad Sample where
   Sample g >>= f = Sample (\s -> case g s of

@@ -16,14 +16,14 @@ module Engine.Queue
   , cancelAction
   ) where
 
-import Control.Monad.Trans.State.Strict (get, modify')
 import qualified Data.Vector.Strict as SV
 
 import Engine.Chance (MonadChance (..), speedSortWith)
 import Engine.Damage (hasAbility)
 import Engine.Dex
-import Engine.Dispatch (Eng, getActionSpeed, movePriorityEvent, runEvent)
+import Engine.Dispatch (getActionSpeed, movePriorityEvent, runEvent)
 import Engine.Event (EventId (..), Relay (..), SortKey (..), compareKey, priorityScale, speedScale)
+import Engine.Monad (Eng, get, modify')
 import Engine.State
 
 -- | Showdown's @orders@ table (battle-queue.ts @resolveAction@).

@@ -83,6 +83,7 @@ library
                       Engine.Event,
                       Engine.Format,
                       Engine.Modifier,
+                      Engine.Monad,
                       Engine.Queue,
                       Engine.Rule,
                       Engine.State,

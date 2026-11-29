@@ -12,7 +12,7 @@ import Data.Bits (shiftR)
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import Control.Monad (foldM, void)
-import Control.Monad.Trans.State.Strict (State, evalStateT, execStateT, modify', runState, runStateT, state)
+import Control.Monad.Trans.State.Strict (State, modify', runState, state)
 import Data.Functor.Identity (runIdentity)
 import Data.Either (isLeft)
 import Data.List (group, isInfixOf, nub, sort, sortOn, (\\))
@@ -50,6 +50,8 @@ import Engine.State
 import Engine.Modifier (baseMod, chain, chainModify, finalModify, modify, modifyBy)
 import Engine.Stats (actionSpeed, boostedStat, finalSpeed, parSpe)
 import Engine.Turn (copyVolatileFrom, endlessBattleClause, getDamage, roundDiv, runMove, stagedAccuracy)
+import Engine.Monad (evalEng, execEng, runEng)
+import qualified Engine.Monad as EM
 import Playout
 -- slice 9a
 import Engine.Dispatch (eachEvent, revertForme, setSpeciesMon, setSpreadOf, updateMaxHpMon)
@@ -568,7 +570,7 @@ callbackMoves dex = property $ do
     Finished _ -> success
     Awaiting {} | not (monActive (monOf b0 user) && monActive (monOf b0 target) && u > 0 && t > 0) -> success
     Awaiting {} -> do
-      let b' = fst (runSample (mkSMGen seed) (execStateT (runMove (bFormat bA) dex user 0) bA))
+      let b' = fst (runSample (mkSMGen seed) (execEng (runMove (bFormat bA) dex user 0) bA))
       cover 10 "the move took HP from the target" (gap > 0)
       cover 15 "the move did nothing" (gap == 0)
       monHp (monOf b' user) === u
@@ -667,7 +669,7 @@ healBlockHolds dex = property $ do
   let blocked = Volatile (fromEnum CHealBlock) noEffectState {esDuration = 3}
       b = modifyMon a (\x -> x {monHp = if monFainted x then monHp x else hp, monVolatiles = SV.snoc (SV.filter (\(Volatile i _) -> i /= fromEnum CHealBlock) (monVolatiles x)) blocked}) b00
       source = if withSource then Just (activeActor (if who == P1 then P2 else P1) b) else Nothing
-      (((ok, b'), draws)) = runCounter (runStateT (battleHeal dex a source Nothing Nothing amount) b)
+      (((ok, b'), draws)) = runCounter (runEng (battleHeal dex a source Nothing Nothing amount) b)
   ok === False
   b' === b
   draws === 0
@@ -715,7 +717,7 @@ destinyBondHolds dex = property $ do
           bond = Volatile (fromEnum CDestinyBond) noEffectState
           b1 = modifyMon target (\x -> x {monVolatiles = SV.snoc (monVolatiles x) bond}) b0 {bQueue = SV.empty}
           queued = applyDamage target (if withSource then Just src else Nothing) cause (monHp (monOf b1 target)) b1
-          (((), b')) = fst (runCounter (runStateT (resolveFaints dex False True) queued))
+          (((), b')) = fst (runCounter (runEng (resolveFaints dex False True) queued))
           srcAfter = monOf b' src
           takes = cause == moveCause && withSource && monHp (monOf b1 src) > 0
       assert (monFainted (monOf b' target))
@@ -736,7 +738,7 @@ healBellHolds dex = property $ do
       n = SV.length (sMons (sideOf up b0))
       b1 = foldl (\bb (o, st) -> modifyMon (Actor up o) (\x -> if monFainted x then x else x {monStatus = st, monStatusState = if st == StatusSlp then noEffectState {esA = 2, esB = 3} else noEffectState}) bb) b0 (zip [0 .. n - 1] statuses)
       mv = fromMaybe (error "healbell is not in the dex") (V.find ((== "healbell") . mvId) (dxMoves dex))
-      (((res, _), b')) = fst (runCounter (runStateT (moveOwnHit dex user user mv) b1))
+      (((res, _), b')) = fst (runCounter (runEng (moveOwnHit dex user user mv) b1))
       before o = monOf b1 (Actor up o)
       after o = monOf b' (Actor up o)
       curable o = monHp (before o) > 0 && monStatus (before o) /= StatusNone
@@ -763,7 +765,7 @@ skillSwapHolds dex = property $ do
           -- holder on either side that has the item (`hasItem`: not ignored) fails the swap)
           shielded x = hasItemByName dex b1 "abilityshield" (monOf b1 x)
           expectOk = not (monFainted (monOf b1 source) || monFainted (monOf b1 target) || fails ab1 || fails ab2 || shielded source || shielded target)
-          run bb = fst (runCounter (runStateT (skillSwap dex source target) bb))
+          run bb = fst (runCounter (runEng (skillSwap dex source target) bb))
           (ok, b2) = run b1
           (ok2, b3) = run b2
       ok === expectOk
@@ -824,7 +826,7 @@ dexMoveNamed dex name = fromMaybe (error (T.unpack name ++ " is not in the dex")
 
 -- | A move's own @onHit@, run on a battle: the result, the draws made and the battle after.
 hitOf :: Dex -> Battle -> Actor -> Actor -> MoveData -> (HitResult, Int, Battle)
-hitOf dex b user target mv = let (((res, _), b'), draws) = runCounter (runStateT (moveOwnHit dex user target mv) b) in (res, draws, b')
+hitOf dex b user target mv = let (((res, _), b'), draws) = runCounter (runEng (moveOwnHit dex user target mv) b) in (res, draws, b')
 
 -- | slice 10h. The type moves against Showdown's @setType@ (pokemon.ts 2131-2151: refused for a Terastallized Pokemon and for Arceus and Silvally, else the types are the list and
 -- @addedType@ is cleared), @addType@ (2153-2158: refused when Terastallized) and the moves' own checks (data/moves.ts): a refusal or a failed check changes nothing and draws nothing,
@@ -985,7 +987,7 @@ statMovesHold dex = property $ do
               boostsList (monBoosts uA) === [if j == i then min 6 (v + 2) else v | (j, v) <- zip [0 ..] (boostsList bu)]
         _ -> do
           -- powertrick: the volatile's start swaps Attack and Defense, a second use removes it and swaps them back; a switch-out gives the set's stats back
-          let runV bb = fst (runCounter (runStateT (addVolatile dex user CPowerTrick) bb))
+          let runV bb = fst (runCounter (runEng (addVolatile dex user CPowerTrick) bb))
               (okV, bV1) = runV b0
               uV1 = monOf bV1 user
               (_, bV2) = runV bV1
@@ -1063,7 +1065,7 @@ abilityMovesHold dex = property $ do
           t0 = monOf b0 target
           alive = monHp u0 > 0 && monHp t0 > 0
           -- the move's @onTryHit@ first (a falsy result fails the move before its hit), then its @onHit@
-          tryOk = fst (fst (fst (runCounter (runStateT (moveStatusTryHit dex user target mv) b0))))
+          tryOk = fst (fst (fst (runCounter (runEng (moveStatusTryHit dex user target mv) b0))))
           (res, draws, b1) = hitOf dex b0 user target mv
           (resF, _, bF) = if abilityOnly then (HitOk, 0, b0) else if tryOk then (res, draws, b1) else (HitFail, 0, b0)
           u1 = monOf bF user
@@ -1096,7 +1098,7 @@ abilityMovesHold dex = property $ do
             then bF === b0
             else do
               let (added, bG) = runCounter' (addVolatile dex target CGastroAcid) b0
-                  runCounter' act bb = fst (runCounter (runStateT act bb))
+                  runCounter' act bb = fst (runCounter (runEng act bb))
               added === True
               ignoringAbility dex bG target === True
               hasAbilityByName dex bG target (idOf abT) === False
@@ -1104,7 +1106,7 @@ abilityMovesHold dex = property $ do
         "trace" -> do
           -- the holder is the user; its ability state's seek flag is set by the Start event, which runs Update at once
           let b2 = modifyMon user (\x -> x {monAbility = ix "trace"}) b0
-              ((_, b3), d) = runCounter (runStateT (singleEvent dex EvStart (EffectKey EffAbility (ix "trace")) (OwnMon user) Nothing Nothing RNone) b2)
+              ((_, b3), d) = runCounter (runEng (singleEvent dex EvStart (EffectKey EffAbility (ix "trace")) (OwnMon user) Nothing Nothing RNone) b2)
               possible = alive && not (flagOf abT "notrace") && idOf abT /= "noability"
               u3 = monOf b3 user
           -- (the copied ability's own Start may draw too: at least the one sample)
@@ -1118,7 +1120,7 @@ abilityMovesHold dex = property $ do
           let b2 = modifyMon target (\x -> x {monAbility = ix "lingeringaroma", monAbilityState = noEffectState}) b0
               contacts = [m | m <- V.toList (dxMoves dex), mvSupported m, mrContact (mvRule m), not (mvStatus m)]
           cm <- forAll (Gen.element (if null contacts then [mv] else contacts))
-          let ((_, b3), _) = runCounter (runStateT (runEvent dex EvDamagingHit target (Just user) (Just cm) (RInt 1)) b2)
+          let ((_, b3), _) = runCounter (runEng (runEvent dex EvDamagingHit target (Just user) (Just cm) (RInt 1)) b2)
               u3 = monOf b3 user
               -- (an attacker with Neutralizing Gas makes the holder's ability ignored, `ignoringAbility` pokemon.ts 891, so its handler does not run)
               spreads = not (cant abU) && idOf abU /= "lingeringaroma" && idOf abU /= "neutralizinggas" && mrContact (mvRule cm) && monHp u0 > 0
@@ -1357,7 +1359,7 @@ modifierAbilities dex = property $ do
       ix name = fromMaybe (-1) (M.lookup name (dxAbilityIx dex))
       clean m = m {monAbility = ix "noability", monAbilityState = noEffectState, monItem = noItem, monItemState = noEffectState, monStatus = StatusNone, monStatusState = noEffectState, monVolatiles = SV.empty, monBoosts = noBoosts}
       base = modifyMon target clean (modifyMon user clean b0)
-      dmg st = fst (fst (runTape draws (evalStateT (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1) False False noType)})))
+      dmg st = fst (fst (runTape draws (evalEng (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1) False False noType)})))
       with a name = modifyMon a (\m -> m {monAbility = ix name})
       full = modifyMon target (\m -> m {monHp = monMaxHp m})
       below = modifyMon target (\m -> m {monHp = max 1 (monMaxHp m - 1)})
@@ -1438,7 +1440,7 @@ quickFeetSpeed dex = property $ do
       -- (no Trick Room: it turns the speed round, battle.ts getActionSpeed)
       prep ab st0 = let st1 = modifyMon a (\m -> m {monAbility = ix ab, monAbilityState = noEffectState, monItem = noItem, monStatus = status, monVolatiles = SV.empty}) st0
                      in st1 {bField = (bField st1) {fPseudo = SV.empty}}
-      speed st = fst (runTape draws (evalStateT (getActionSpeed dex a) st))
+      speed st = fst (runTape draws (evalEng (getActionSpeed dex a) st))
       (plain, quick) = (speed (prep "noability" b0), speed (prep "quickfeet" b0))
   footnote (show status ++ ": " ++ show plain ++ " -> " ++ show quick)
   case request b0 of
@@ -1686,7 +1688,7 @@ transformCopies dex = property $ do
     Finished _ -> success
     Awaiting {} | not (monActive m0 && monActive t0) -> success
     Awaiting {} -> do
-      let (r, b1) = fst (runSample (mkSMGen seed) (runStateT (transformInto dex user target Nothing) b0))
+      let (r, b1) = fst (runSample (mkSMGen seed) (runEng (transformInto dex user target Nothing) b0))
           tsp = speciesData dex (monSpecies t0)
           hasVol c m = any (\(Volatile i _) -> i == fromEnum c) (SV.toList (monVolatiles m))
           bigTera = spBaseSpecies tsp `elem` ["Ogerpon", "Terapagos"]
@@ -1747,7 +1749,7 @@ fusionDoubles dex = property $ do
       stripped m = m {monStatus = StatusNone, monVolatiles = SV.empty, monAbility = fromMaybe 0 (M.lookup "noability" (dxAbilityIx dex)), monItem = noItem, monBoosts = noBoosts}
       bA = (modifyMon user (\m -> (stripped m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) (modifyMon target stripped b0)) {bQueue = SV.empty}
       hp0 = monHp (monOf bA target)
-      loss l = hp0 - monHp (monOf (fst (runSample (mkSMGen seed) (execStateT (runMove (bFormat bA) dex user 0) bA {bLastSuccessfulMoveThisTurn = l}))) target)
+      loss l = hp0 - monHp (monOf (fst (runSample (mkSMGen seed) (execEng (runMove (bFormat bA) dex user 0) bA {bLastSuccessfulMoveThisTurn = l}))) target)
   case request b0 of
     Finished _ -> success
     Awaiting {} | not (monActive (monOf b0 user) && monActive (monOf b0 target) && monHp (monOf b0 user) > 0 && hp0 > 0) -> success
@@ -1963,7 +1965,7 @@ copyVolatiles dex conditionsV movesV abilitiesV itemsV = property $ do
         oldMon = (monOf b old) {monVolatiles = vols, monBoosts = noBoosts {bsAtk = atkB, bsSpe = speB}}
         newMon = (monOf b newA) {monVolatiles = SV.empty, monBoosts = noBoosts}
         b0 = modifyMon old (const oldMon) (modifyMon newA (const newMon) b)
-        (res, draws) = runCounter (execStateT (copyVolatileFrom dex shed old newA) b0)
+        (res, draws) = runCounter (execEng (copyVolatileFrom dex shed old newA) b0)
     b1 <- pure res
     draws === 0
     -- Showdown's lookup of a condition by id
@@ -2539,7 +2541,7 @@ oneVsOne dex a b = do
 callbackPower :: Dex -> T.Text -> Battle -> Int
 callbackPower dex move b = case V.find ((== move) . mvId) (dxMoves dex) of
   -- (slice 9f: the callback runs in a chance monad, as Electro Ball's reads the Speed events, and returns the move in use too)
-  Just mv -> fst (fst (runSample (mkSMGen 1) (evalStateT (basePowerCallback dex (Actor P1 0) (Actor P2 0) mv) b)))
+  Just mv -> fst (fst (runSample (mkSMGen 1) (evalEng (basePowerCallback dex (Actor P1 0) (Actor P2 0) mv) b)))
   Nothing -> 0
 
 -- | Low Kick, Grass Knot and Heavy Slam compare weights (@weighthg@, tenths of a kilogram): the base power never decreases as
@@ -2620,7 +2622,7 @@ fieldMoves dex = property $ do
         [a, b', c, d, e, f, g] -> Boosts a b' c d e f g
         _ -> noBoosts
       user = activeActor who b0
-  let ((_, bs), _) = runCounter (runStateT (foldM (\() (p, i) -> () <$ addSideCondition dex p i (activeActor p b0)) () adds) b0)
+  let ((_, bs), _) = runCounter (runEng (foldM (\() (p, i) -> () <$ addSideCondition dex p i (activeActor p b0)) () adds) b0)
   let b = withStages bs
       conds p bb = [(i, st) | CondEntry i st <- SV.toList (sConds (sideOf p bb))]
       listedHere p bb = [e | e@(i, _) <- conds p bb, maybe False (\c -> cnId c `elem` listed) (dxFieldConds dex V.!? i)]
@@ -2630,7 +2632,7 @@ fieldMoves dex = property $ do
   case moveNamed "courtchange" of
     Nothing -> footnote "courtchange is not in the dex" >> failure
     Just mv -> do
-      let ((res, b'), draws) = runCounter (runStateT (moveFieldHit dex user mv) b)
+      let ((res, b'), draws) = runCounter (runEng (moveFieldHit dex user mv) b)
       draws === 0
       conds who b' === kept who b ++ listedHere foe b
       conds foe b' === kept foe b ++ listedHere who b
@@ -2643,7 +2645,7 @@ fieldMoves dex = property $ do
   case moveNamed "haze" of
     Nothing -> footnote "haze is not in the dex" >> failure
     Just mv -> do
-      let ((_, b'), draws) = runCounter (runStateT (moveFieldHit dex user mv) b)
+      let ((_, b'), draws) = runCounter (runEng (moveFieldHit dex user mv) b)
           inPlay = [(a, True) | p <- [P1, P2], sHasActive (sideOf p b), let a = activeActor p b, not (monFainted (monOf b a))]
           cleared bb = foldr (\(a, _) -> modifyMon a (\m -> m {monBoosts = noBoosts})) bb inPlay
       draws === 0
@@ -2728,7 +2730,7 @@ itemMoves dex = property $ do
         Nothing -> footnote "knockoff is not in the dex" >> failure
         Just mv -> do
           let koB = b {bActiveMove = Just (MoveInUse user False (M.findWithDefault (-1) "knockoff" (dxMoveIx dex)) False False noType)}
-              (((), b'), draws) = runCounter (runStateT (moveAfterHit dex user target mv) koB)
+              (((), b'), draws) = runCounter (runEng (moveAfterHit dex user target mv) koB)
           draws === 0
           monOf b' user === monOf b user
           assert ((present b' \\ present b) == [])
@@ -2746,7 +2748,7 @@ itemMoves dex = property $ do
       case moveNamed "thief" of
         Nothing -> footnote "thief is not in the dex" >> failure
         Just mv -> do
-          let (((), b'), draws) = runCounter (runStateT (moveAfterHit dex user target mv) b)
+          let (((), b'), draws) = runCounter (runEng (moveAfterHit dex user target mv) b)
           draws === 0
           assert ((present b' \\ present b) == [])
           if itemOf b user /= noItem
@@ -2764,7 +2766,7 @@ itemMoves dex = property $ do
       mapM_ (\name -> case moveNamed name of
         Nothing -> footnote (T.unpack name ++ " is not in the dex") >> failure
         Just mv -> do
-          let ((res, b'), draws) = runCounter (runStateT (fst <$> moveOwnHit dex user target mv) b)
+          let ((res, b'), draws) = runCounter (runEng (fst <$> moveOwnHit dex user target mv) b)
               noneToSwap = itemOf b user == noItem && itemOf b target == noItem
               refused = holdsBoosterParadox b user || holdsBoosterParadox b target
                 || (booster b user && isParadox b target) || (booster b target && isParadox b user) || trickGuard b
@@ -2819,7 +2821,7 @@ magicBounceHolds dex = property $ do
       -- (slice 10z: a bounced Attract that the user's Destiny Knot sends back (items.ts 1402-1410) attracts the holder, whose Mental Herb then cures it and is used up: items.ts mentalherb
       -- `onUpdate`; the 'knot' case below compares the holder without the volatile, and the item's use is a change of its own)
       , not (mvId (dxMoves dex V.! msMove ms) == "attract" && hasItemByName dex b0 "mentalherb" (monOf b0 holder) && hasItemByName dex b0 "destinyknot" (monOf b0 user)) -> do
-          let (((), b'), _) = runSample (mkSMGen seed) (runStateT (runMove (bFormat b0) dex user 0) b0)
+          let (((), b'), _) = runSample (mkSMGen seed) (runEng (runMove (bFormat b0) dex user 0) b0)
               holderSide x = sConds (sideOf (other who) x)
               userSide x = sConds (sideOf who x)
               m0 = monOf b0 user
@@ -2893,9 +2895,9 @@ stageMoves dex = property $ do
       mv = fromMaybe (error (T.unpack name ++ " is not in the dex")) (V.find ((== name) . mvId) (dxMoves dex))
       setUp a bs focus bb =
         let bb1 = modifyMon a (\x -> x {monBoosts = bs, monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CFocusEnergy) (monVolatiles x)}) bb
-         in if focus then snd (fst (runCounter (runStateT (addVolatile dex a CFocusEnergy) bb1))) else bb1
+         in if focus then snd (fst (runCounter (runEng (addVolatile dex a CFocusEnergy) bb1))) else bb1
       b1 = setUp target tb targetFocus (setUp user ub userFocus b0) {bQueue = SV.empty}
-      (((res, _), b')) = fst (runCounter (runStateT (moveOwnHit dex user target mv) b1))
+      (((res, _), b')) = fst (runCounter (runEng (moveOwnHit dex user target mv) b1))
       before a = monOf b1 a
       after a = monOf b' a
       focused a bb = hasVolatileId' CFocusEnergy (monOf bb a)
@@ -2934,7 +2936,7 @@ powerCallbacks dex = property $ do
       Actor up _ = user
       maxhp = monMaxHp (monOf b0 user)
       mvOf name = fromMaybe (error (T.unpack name ++ " is not in the dex")) (V.find ((== name) . mvId) (dxMoves dex))
-      powerAt bb mvd = case fst (runCounter (runStateT (basePowerCallback dex user target mvd) bb)) of ((p, _), _) -> p
+      powerAt bb mvd = case fst (runCounter (runEng (basePowerCallback dex user target mvd) bb)) of ((p, _), _) -> p
       withHp h = modifyMon user (\x -> x {monHp = h})
       reversalAt h = powerAt (withHp h b0) (mvOf "reversal")
   h1 <- forAll (Gen.int (Range.linear 1 maxhp))
@@ -2952,7 +2954,7 @@ powerCallbacks dex = property $ do
   let attacker = Attacker {atSource = target, atDamage = dealt, atNumeric = True, atThisTurn = True, atMove = 0, atSlot = if up == P1 then P2 else P1}
       withHit = modifyMon user (modTurn (\tn -> tn {mtAttackedBy = SV.singleton attacker})) b0
       without = modifyMon user (modTurn (\tn -> tn {mtAttackedBy = SV.empty})) b0
-      damageOf bb = fst (runCounter (runStateT (damageCallback (mvOf "metalburst") user target) bb))
+      damageOf bb = fst (runCounter (runEng (damageCallback (mvOf "metalburst") user target) bb))
       expected = if dealt == 0 then 1 else floor (fromIntegral dealt * (3 / 2 :: Rational) :: Rational) :: Int
   fst (damageOf withHit) === Just expected
   fst (damageOf without) === Just 0
@@ -2970,7 +2972,7 @@ spiteHolds dex = property $ do
   pps <- forAll (Gen.list (Range.singleton (length slots)) (Gen.int (Range.linear 0 40)))
   let b1 = modifyMon target (\x -> x {monLastMove = lastIx, monMoves = SV.fromList [ms {msPP = pp, msUsed = False} | (ms, pp) <- zip slots pps]}) b0
       mv = fromMaybe (error "spite is not in the dex") (V.find ((== "spite") . mvId) (dxMoves dex))
-      (((res, _), b')) = fst (runCounter (runStateT (moveOwnHit dex user target mv) b1))
+      (((res, _), b')) = fst (runCounter (runEng (moveOwnHit dex user target mv) b1))
       slotsBefore = SV.toList (monMoves (monOf b1 target))
       slotsAfter = SV.toList (monMoves (monOf b' target))
       -- the first slot of the move: Showdown's getMoveData finds the first by id
@@ -3029,7 +3031,7 @@ healPath dex = property $ do
       m = monOf b a
       can = monHp m > 0 && monActive m && monHp m < monMaxHp m && amount > 0
       expected = if can then modifyMon a (\x -> x {monHp = min (monMaxHp x) (monHp x + amount)}) b else b
-      (((ok, b'), draws)) = runCounter (runStateT (battleHeal dex a Nothing Nothing Nothing amount) b)
+      (((ok, b'), draws)) = runCounter (runEng (battleHeal dex a Nothing Nothing Nothing amount) b)
   ok === can
   b' === expected
   draws === 0
@@ -3052,7 +3054,7 @@ endlessClause dex = property $ do
       canSwitch' (p, tr) = not tr && any (\m -> not (monFainted m) && monStaleness m == StaleNone && not (monVolatileStaleness m)) (sideMons p)
       triggers = turn > 100 && turn <= 1000 && all (/= StaleNone) stale && StaleExternal `elem` stale && not (all canSwitch' (zip [P1, P2] trapped))
       ended = turn > 1000 || triggers
-      (r, b') = runIdentity (runStateT (endlessBattleClause dex trapped stale) b)
+      (r, b') = runIdentity (runEng (endlessBattleClause dex trapped stale) b)
   r === ended
   (bResult b' /= Ongoing) === ended
   if turn > 1000 then bResult b' === Tied else success
@@ -3096,14 +3098,14 @@ punchMoves dex = property $ do
           withQueue q = (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.fromList q}
           bA = withQueue interleaved
           bB = withQueue [a | a <- interleaved, acKind a == KMove, acActor a == Just target]
-          tryOf bb = fst (runCounter (evalStateT (moveTry dex user target mv) bb))
+          tryOf bb = fst (runCounter (evalEng (moveTry dex user target mv) bb))
       tryOf bA === tryOf bB
       cover 10 "onTry fails" (not (tryOf bA))
       cover 10 "onTry passes" (tryOf bA)
       if tryOf bA
         then success
         else do
-          let (((), b'), draws) = runTape [] (runStateT (runMove (bFormat bA) dex user 0) bA)
+          let (((), b'), draws) = runTape [] (runEng (runMove (bFormat bA) dex user 0) bA)
           -- (speed-tie shuffles of the events before Try (BeforeMove, ModifyMove ...) are draws of a few values; the accuracy roll, the
           -- crit roll and the damage roll, random(100), random(24) and random(16), are never made)
           footnote (show draws)
@@ -3145,7 +3147,7 @@ damageAbilities dex = property $ do
       clean m = m {monAbility = ix "noability", monAbilityState = noEffectState, monItem = noItem, monItemState = noEffectState, monStatus = StatusNone, monStatusState = noEffectState, monVolatiles = SV.empty}
       base = modifyMon target (\m -> (clean m) {monBoosts = boostsT}) (modifyMon user (\m -> (clean m) {monBoosts = boostsU}) b0)
       -- the damage of a state, with the move in use set as the move loop does
-      dmg st = fst (fst (runTape draws (evalStateT (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1) False False noType)})))
+      dmg st = fst (fst (runTape draws (evalEng (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1) False False noType)})))
       with a name = modifyMon a (\m -> m {monAbility = ix name})
       -- the target at full HP, and one below it (when it has an HP to lose)
       full = modifyMon target (\m -> m {monHp = monMaxHp m})
@@ -3292,7 +3294,7 @@ damageGuards dex = property $ do
       -- (the amount is drawn around the HP, so that it is sometimes less, sometimes exactly, sometimes more)
       amount <- forAll (Gen.frequency [(1, pure 0), (3, Gen.int (Range.linear 1 (max 1 hp0))), (2, pure hp0), (3, Gen.int (Range.linear hp0 (2 * hp0)))])
       let start name = modifyMon target (\m -> (withAbility dex name m) {monHp = hp0}) b0
-          run name = let ((res, b'), _) = runCounter (runStateT (damageMon dex target Nothing Nothing (Just cause) amount) (start name))
+          run name = let ((res, b'), _) = runCounter (runEng (damageMon dex target Nothing Nothing (Just cause) amount) (start name))
                       in (res, monHp (monOf b' target))
           (resG, hpG) = run guardName
           (resN, hpN) = run "noability"
@@ -3372,7 +3374,7 @@ immunityAbilities dex = property $ do
       let -- (slice 10g: the user has no volatiles: a confused or infatuated one has draws and a self-hit of its own before the move runs, conditions.ts confusion and attract onBeforeMove)
           clean m = (withAbility dex "noability" m) {monStatus = StatusNone, monVolatiles = SV.empty}
           b1 = modifyMon target (withAbility dex ability) (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.empty}
-          (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b1) dex user 0) b1)
+          (((), b'), draws) = runTape [] (runEng (runMove (bFormat b1) dex user 0) b1)
           t0 = monOf b1 target
           t1 = monOf b' target
           atk m = boostOf BAtk (monBoosts m)
@@ -3415,7 +3417,7 @@ shellArmor dex = property $ do
           clean m = (withAbility dex "noability" m) {monStatus = StatusNone, monVolatiles = SV.empty}
           prepared name = modifyMon target (\m -> (withAbility dex name m) {monHp = monMaxHp m}) (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.empty}
           run name = let b1 = prepared name
-                         (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b1) dex user 0) b1)
+                         (((), b'), draws) = runTape [] (runEng (runMove (bFormat b1) dex user 0) b1)
                       in (monMaxHp (monOf b1 target) - monHp (monOf b' target), draws, monHp (monOf b' target) > 0)
           (lossShell, drawsShell, aliveShell) = run "shellarmor"
           (lossPlain, drawsPlain, alivePlain) = run "noability"
@@ -3470,7 +3472,7 @@ moveEdits dex = property $ do
           prepared f = modifyMon target (\m -> (withAbility dex "noability" m) {monHp = monMaxHp m})
             (modifyMon user (\m -> f ((withAbility dex "noability" m) {monStatus = StatusNone, monMoves = SV.singleton (MoveSlot ix 5 5 False False)})) b0) {bQueue = SV.empty}
           runD f = let b1 = prepared f
-                       (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b1) dex user 0) b1)
+                       (((), b'), draws) = runTape [] (runEng (runMove (bFormat b1) dex user 0) b1)
                        hits = monTimesAttacked (monOf b' target) - monTimesAttacked (monOf b1 target)
                     in (monMaxHp (monOf b1 target) - monHp (monOf b' target), draws, hits, monHp (monOf b' target) > 0)
           run f = let (l, ds, h, al) = runD f in (l, length ds, h, al)
@@ -3547,7 +3549,7 @@ focusBand dex = property $ do
             1 -> Just (EffectKey EffCrash 0)
             _ -> Nothing
           run item = let b1 = prepare item
-                         (((), b'), draws) = runTape [if lucky then 0 else 5] (runStateT (damageMon dex a (Just src) (Just (dxStruggle dex)) cause amount >>= \_ -> pure ()) b1)
+                         (((), b'), draws) = runTape [if lucky then 0 else 5] (runEng (damageMon dex a (Just src) (Just (dxStruggle dex)) cause amount >>= \_ -> pure ()) b1)
                       in (monHp (monOf b' a), length draws)
           (hpBand, drawsBand) = run band
           (hpPlain, drawsPlain) = run noItem
@@ -3575,7 +3577,7 @@ bigRoot dex = property $ do
   let cause = if listed then drainCause else Just (EffectKey EffVolatile (fromEnum CFocusEnergy))
       prepare item = modifyMon a (\m -> (withAbility dex "noability" m) {monHp = hp, monItem = item}) b00
       run item = let b1 = prepare item
-                     (((), b'), draws) = runTape [] (runStateT (battleHeal dex a Nothing Nothing cause amount >>= \_ -> pure ()) b1)
+                     (((), b'), draws) = runTape [] (runEng (battleHeal dex a Nothing Nothing cause amount >>= \_ -> pure ()) b1)
                   in (monHp (monOf b' a) - hp, length draws)
       room = monMaxHp m0 - hp
       boosted = modify (bFormat b00) amount (chainModify (bFormat b00) baseMod (5324, 4096)) :: Int
@@ -3603,7 +3605,7 @@ bindingItems dex = property $ do
       let item = if T.null held then noItem else fromMaybe noItem (M.lookup held (dxItemIx dex))
           b1 = modifyMon victim (\m -> m {monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CPartiallyTrapped) (monVolatiles m)})
                  (modifyMon binder (\m -> (withAbility dex "noability" m) {monItem = item}) b0)
-          ((ok, b'), draws) = runTape [] (runStateT (addVolatileSrc dex victim CPartiallyTrapped (Just binder) Nothing Nothing) b1)
+          ((ok, b'), draws) = runTape [] (runEng (addVolatileSrc dex victim CPartiallyTrapped (Just binder) Nothing Nothing) b1)
       if not ok then success else do
         let st = case [x | Volatile i x <- SV.toList (monVolatiles (monOf b' victim)), i == fromEnum CPartiallyTrapped] of { (x : _) -> Just x; [] -> Nothing }
         footnote ("held " ++ show held ++ ", state " ++ show (fmap (\x -> (esA x, esB x, esDuration x)) st) ++ ", draws " ++ show draws)
@@ -3670,7 +3672,7 @@ eatPath dex = property $ do
       ok0 = awaiting b0 && monActive m && not (monFainted m) && monHp m > 0
       -- (slice 10i: a foe with As One refuses every berry, `onFoeTryEatItem`: abilities.ts 249-272)
       refused = not force && ((berry == "sitrusberry" && ab == "berserk" && berserkFlag == 0 && hasAbilityByName dex b a "berserk") || unnervedBy dex b who)
-      ((ate, b'), draws) = runCounter (runStateT (eatItem dex a force (Just a) Nothing) b)
+      ((ate, b'), draws) = runCounter (runEng (eatItem dex a force (Just a) Nothing) b)
       m' = monOf b' a
       restorative = berry == "sitrusberry"
       stages = ab `elem` ["unburden", "berserk", "noability", "levitate", "sturdy"]
@@ -3738,7 +3740,7 @@ recycleAndBugBite dex = property $ do
   if not ready then success else do
     -- Recycle, on the user
     let recycle = moveNamed "recycle"
-        (((res, bR), dR)) = runCounter (runStateT (moveOwnHit dex user user recycle) b)
+        (((res, bR), dR)) = runCounter (runEng (moveOwnHit dex user user recycle) b)
         canRecycle = monItem um == noItem && monLastItem um /= noItem
     dR === 0
     if canRecycle
@@ -3751,7 +3753,7 @@ recycleAndBugBite dex = property $ do
         bR === b
     -- Bug Bite, from the user at the target
     let bite = moveNamed "bugbite"
-        (((_, bB), dB)) = runCounter (runStateT (moveOwnHit dex user target bite) b)
+        (((_, bB), dB)) = runCounter (runEng (moveOwnHit dex user target bite) b)
         tm = monOf b target
         berries = [ixOf i | i <- filter (/= "quickclaw") (berryItems dex)]
         -- (slice 10i: Sticky Hold refuses the taking, `onTakeItem` with a source other than the holder: abilities.ts 4623-4636)
@@ -3792,7 +3794,7 @@ fractionalPriority dex = property $ do
             (modifyMon a (\x -> x {monItem = itemIx, monItemState = noEffectState, monHp = max 1 (monMaxHp x * hpPct `quot` 100), monAbility = abilityIx dex "noability", monBaseAbility = abilityIx dex "noability"}) b0)
       m = monOf b a
       ac = Action {acKind = KMove, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just a, acArg = slot, acPranksterBoosted = False, acFractional = 0, acSource = -1}
-      (((ac', b'), draws)) = runCounter (runStateT (resolveAction dex ac) b)
+      (((ac', b'), draws)) = runCounter (runEng (resolveAction dex ac) b)
       -- (slice 10i: a foe with As One keeps the berry uneaten, `onFoeTryEatItem`: abilities.ts 249-272)
       custapEats = item == "custapberry" && monHp m * 4 <= monMaxHp m && not (unnervedBy dex b who)
       ready = awaiting b0 && monActive m && not (monFainted m) && monHp m > 0
@@ -3922,7 +3924,7 @@ shedShellTrap dex = property $ do
           wear m = m { monTrapped = False, monItem = if shell then fromMaybe noItem (M.lookup "shedshell" (dxItemIx dex)) else noItem
                      , monVolatiles = if bound then SV.singleton (Volatile (fromEnum CPartiallyTrapped) noEffectState {esA = code}) else SV.empty }
           b1 = modifyMon target wear b0
-          (((), b2), _) = runCounter (runStateT (void (runEvent dex EvTrapPokemon target Nothing Nothing RNone)) b1)
+          (((), b2), _) = runCounter (runEng (void (runEvent dex EvTrapPokemon target Nothing Nothing RNone)) b1)
           ghost = hasTypeNamed dex "Ghost" (monOf b1 target)
           -- Fairy Lock in the field traps too (`onTrapPokemon` of the pseudo-weather, conditions.ts 'fairylock'), whoever holds the item
           fairyUp = any (\(CondEntry i _) -> Just i == M.lookup "fairylock" (dxFieldIx dex)) (SV.toList (fPseudo (bField b0)))
@@ -4008,7 +4010,7 @@ updateTriggers dex = property $ do
       -- hold a Magic Room)
       refused = foeAb == "unnerve" || ignoringItem dex b m || (healing && (blocked || (ab `elem` ["berserk", "angershell"] && flag == 0)))
       triggered = updateTrigger berry m gluttonous confused
-      ((_, b'), _) = runCounter (runStateT (runEvent dex EvUpdate a Nothing Nothing RNone) b)
+      ((_, b'), _) = runCounter (runEng (runEvent dex EvUpdate a Nothing Nothing RNone) b)
       eaten = monItem (monOf b' a) == noItem
   if not ok0 then success else do
     eaten === (triggered && not refused)
@@ -4076,7 +4078,7 @@ eatEffects dex = property $ do
       expectedHp = if monHp m >= monMaxHp m then monMaxHp m else
         (let h1 = capHp (monHp m + eatHeal) in if h1 >= monMaxHp m then monMaxHp m else capHp (h1 + cheek))
       expectedDraws = if berry == "starfberry" && stage < 6 then 1 else if confuses then 1 else 0 :: Int
-      ((ate, b'), draws) = runCounter (runStateT (eatItem dex a True (Just a) Nothing) b)
+      ((ate, b'), draws) = runCounter (runEng (eatItem dex a True (Just a) Nothing) b)
       m' = monOf b' a
       raise st = max (-6) (min 6 (stage + st))
       boostedBy = lookup berry [("ganlonberry", bsDef), ("liechiberry", bsAtk), ("petayaberry", bsSpa), ("apicotberry", bsSpd), ("marangaberry", bsSpd)]
@@ -4237,7 +4239,7 @@ disguiseDamage dex = property $ do
           hp0 = monHp (mk "disguise")
       amount <- forAll (Gen.frequency [(3, Gen.int (Range.linear 1 (max 1 hp0))), (3, Gen.int (Range.linear hp0 (2 * hp0 + 1)))])
       let start name = modifyMon target (const (mk name)) b0
-          run name = let (((res, _), b'), _) = runCounter (runStateT ((,) <$> damageMon dex target Nothing Nothing (Just cause) amount <*> pure ()) (start name))
+          run name = let (((res, _), b'), _) = runCounter (runEng ((,) <$> damageMon dex target Nothing Nothing (Just cause) amount <*> pure ()) (start name))
                       in (res, monOf b' target)
           (resD, mD) = run "disguise"
           (resN, mN) = run "noability"
@@ -4250,8 +4252,8 @@ disguiseDamage dex = property $ do
           monHp mD === hp0
           esA (monAbilityState mD) === 1
           -- the Update that follows
-          let (((), b2), _) = runCounter (runStateT (eachEvent dex EvUpdate) (modifyMon target (const mD) (start "disguise")))
-              (((), b3), _) = runCounter (runStateT (eachEvent dex EvUpdate) b2)
+          let (((), b2), _) = runCounter (runEng (eachEvent dex EvUpdate) (modifyMon target (const mD) (start "disguise")))
+              (((), b3), _) = runCounter (runEng (eachEvent dex EvUpdate) b2)
               m2 = monOf b2 target
               eighth = monMaxHp (mk "disguise") `quot` 8
               bustedId = if spName == "mimikyutotem" then "mimikyubustedtotem" else "mimikyubusted"
@@ -4381,9 +4383,9 @@ wishTiming dex = property $ do
             again1 <- addSlotCondition dex who wid user
             pure (ok1, again1)
           start = modifyMon holder (\m -> m {monHp = hp0}) b1 {bTurn = t0}
-          ((ok, again), bSet) = fst (runCounter (runStateT setUp start))
+          ((ok, again), bSet) = fst (runCounter (runEng setUp start))
           amount = max 1 (monMaxHp (monOf b0 user) `quot` 2)
-          residual b t = runCounter (runStateT (fieldEvent dex EvResidual Nothing) b {bTurn = t})
+          residual b t = runCounter (runEng (fieldEvent dex EvResidual Nothing) b {bTurn = t})
           -- the turns after the Wish: when it is due, the first t with (t - 1) mod 256 > (t0 - 1) mod 256
           due t = (t - 1) `mod` 256 > (t0 - 1) `mod` 256
           go _ [] = success
@@ -4426,14 +4428,14 @@ futureTiming dex = property $ do
           holder = activeActor who b1
           b2 = if faintedHolder then modifyMon holder (\m -> m {monFainted = True, monHp = 0, monActive = False}) b1 else b1
           -- (the stand-in raises the source's Attack by 2 for Doom Desire, 1 for Future Sight)
-          hit src tgt hm = modify' (modifyMon src (\m -> m {monBoosts = (monBoosts m) {bsAtk = bsAtk (monBoosts m) + (if mvId hm == "doomdesire" then 2 else 1)}}) . modifyMon tgt (\m -> m {monBoosts = (monBoosts m) {bsSpe = bsSpe (monBoosts m) + 1}}))
+          hit src tgt hm = EM.modify' (modifyMon src (\m -> m {monBoosts = (monBoosts m) {bsAtk = bsAtk (monBoosts m) + (if mvId hm == "doomdesire" then 2 else 1)}}) . modifyMon tgt (\m -> m {monBoosts = (monBoosts m) {bsSpe = bsSpe (monBoosts m) + 1}}))
           setMove = dxMoves dex V.! M.findWithDefault 0 fm (dxMoveIx dex)
           setUp = do
             ok1 <- futureSightTry dex user holder setMove
             again1 <- futureSightTry dex user holder setMove
             pure (ok1, again1)
-          ((ok, again), bSet) = fst (runCounter (runStateT setUp b2 {bTurn = t0}))
-          residual b t = runCounter (runStateT (fieldEventWith dex (Just hit) EvResidual Nothing) b {bTurn = t})
+          ((ok, again), bSet) = fst (runCounter (runEng setUp b2 {bTurn = t0}))
+          residual b t = runCounter (runEng (fieldEventWith dex (Just hit) EvResidual Nothing) b {bTurn = t})
           due t = (t - 1) `mod` 256 >= t0 + 1
           go _ [] = success
           go (b, done) (t : ts) = do
@@ -4478,7 +4480,7 @@ healingWishSwap dex = property $ do
           run = do
             _ <- addSlotCondition dex who cid holder
             fieldEvent dex EvSwitchIn (Just [holder])
-          (((), b'), draws) = runCounter (runStateT run shaped)
+          (((), b'), draws) = runCounter (runEng run shaped)
           m' = monOf b' holder
       draws === 0
       (slotStateOf dex name who b' == Nothing) === needs
@@ -4520,7 +4522,7 @@ absorbs10d dex = property $ do
           eligible = [(i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), mvSupported mv, mrTarget (mvRule mv) == TargetFoe, typeIsNamed dex (mvType mv) ty, not (mrCrashDamage (mvRule mv))]
       (ix, mv) <- forAll (Gen.element eligible)
       let b1 = modifyMon target (withAbility dex ability) (modifyMon user (\m -> (clean10d dex m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.empty}
-          (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b1) dex user 0) b1)
+          (((), b'), draws) = runTape [] (runEng (runMove (bFormat b1) dex user 0) b1)
           t0 = monOf b1 target
           t1 = monOf b' target
           norm x = modTurn (\t -> t {mtStatsRaisedThisTurn = False}) x {monHp = 0, monBoosts = setBoostOf stat 0 (monBoosts x)}
@@ -4547,7 +4549,7 @@ corrosionHolds dex = property $ do
           tgt = activeActor who b0
           tIx = fromMaybe (-1) (V.findIndex (== ty) (dxTypeNames dex))
           prep ab = modifyMon src (withAbility dex ab) (modifyMon tgt (\m -> (clean10d dex m) {monType1 = tIx, monType2 = noType}) b0) {bQueue = SV.empty}
-          run ab = fst (runTape [] (runStateT (trySetStatusFx dex tgt st (Just src) Nothing) (prep ab)))
+          run ab = fst (runTape [] (runEng (trySetStatusFx dex tgt st (Just src) Nothing) (prep ab)))
           (okC, bC) = run "corrosion"
           (ok0, bN) = run "noability"
           blocked = ty `elem` ["Poison", "Steel"]
@@ -4575,7 +4577,7 @@ statusGuards10d dex = property $ do
           tgt = activeActor who b0
           untyped m = (clean10d dex m) {monType1 = noType, monType2 = noType}
           prep ab = modifyMon src (withAbility dex "noability") (modifyMon tgt (\m -> withAbility dex ab (untyped m)) b0) {bQueue = SV.empty}
-          set ab = fst (runTape [] (runStateT (trySetStatusFx dex tgt st (Just src) Nothing) (prep ab)))
+          set ab = fst (runTape [] (runEng (trySetStatusFx dex tgt st (Just src) Nothing) (prep ab)))
           (okG, bG) = set ability
           (ok0, bN) = set "noability"
           asMon s = case s of Brn -> StatusBrn; Par -> StatusPar; Psn -> StatusPsn; Tox -> StatusTox; Frz -> StatusFrz; Slp -> StatusSlp
@@ -4585,7 +4587,7 @@ statusGuards10d dex = property $ do
         else okG === ok0 >> withAbility dex "noability" (monOf bG tgt) === withAbility dex "noability" (monOf bN tgt)
       -- Update: a holder that has the status (it got the ability afterwards) is cured of what the ability cures and of nothing else
       let ill ab = modifyMon src (withAbility dex "noability") (modifyMon tgt (\m -> (withAbility dex ab (untyped m)) {monStatus = asMon st}) b0)
-          after ab = snd (fst (runTape [] (runStateT (eachEvent dex EvUpdate) (ill ab) {bQueue = SV.empty})))
+          after ab = snd (fst (runTape [] (runEng (eachEvent dex EvUpdate) (ill ab) {bQueue = SV.empty})))
           cured = monStatus (monOf (after ability) tgt) == StatusNone
       cured === (st `elem` cures)
       monStatus (monOf (after "noability") tgt) === asMon st
@@ -4594,15 +4596,15 @@ statusGuards10d dex = property $ do
         [ ("owntempo" :: T.Text, CConfusion, [CConfusion]), ("oblivious", CAttract, [CAttract, CTaunt]) ])
       held <- forAll (Gen.element vols)
       let vtgt ab = modifyMon src (withAbility dex "noability") (modifyMon tgt (\m -> withAbility dex ab (untyped m)) b0) {bQueue = SV.empty}
-          added ab = fst (runTape [] (runStateT (addVolatile dex tgt vol) (vtgt ab)))
+          added ab = fst (runTape [] (runEng (addVolatile dex tgt vol) (vtgt ab)))
           (vOk, vB) = added vab
           hasVol c m = any (\(Volatile i _) -> i == fromEnum c) (SV.toList (monVolatiles m))
           -- the volatile is added the way a move adds it (with its source: Attract's state names it), by a foe of the opposite gender, before the ability arrives
           withVol ab =
             let b1 = modifyMon tgt (\m -> m {monGender = GenderM}) (modifyMon src (\m -> m {monGender = GenderF}) (vtgt "noability"))
-                bV = snd (fst (runTape [] (runStateT (addVolatileSrc dex tgt held (Just src) Nothing Nothing) b1)))
+                bV = snd (fst (runTape [] (runEng (addVolatileSrc dex tgt held (Just src) Nothing Nothing) b1)))
              in modifyMon tgt (\m -> m {monAbility = abilityIx dex ab, monBaseAbility = abilityIx dex ab}) bV
-          afterV ab = snd (fst (runTape [] (runStateT (eachEvent dex EvUpdate) (withVol ab))))
+          afterV ab = snd (fst (runTape [] (runEng (eachEvent dex EvUpdate) (withVol ab))))
       footnote (T.unpack vab ++ " against the volatile " ++ show vol ++ ": " ++ show vOk)
       vOk === False
       assert (not (hasVol vol (monOf vB tgt)))
@@ -4625,7 +4627,7 @@ liquidOoze10d dex = property $ do
       let healer = activeActor (other who) b0
           holder = activeActor who b0
           b1 = modifyMon holder (withAbility dex (if ooze then "liquidooze" else "noability")) (modifyMon healer (clean10d dex) b0) {bQueue = SV.empty}
-          ((res, b'), draws) = runTape [] (runStateT (battleHeal dex healer (Just holder) Nothing cause amount) b1)
+          ((res, b'), draws) = runTape [] (runEng (battleHeal dex healer (Just holder) Nothing cause amount) b1)
           h0 = monHp (monOf b1 healer)
           h1 = monHp (monOf b' healer)
       draws === []
@@ -4658,7 +4660,7 @@ moveStoppers10d dex = property $ do
         let prepared m = (clean10d dex m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}
             b1 = modifyMon holderIs (withAbility dex ability) (modifyMon target (clean10d dex) (modifyMon user prepared b0)) {bQueue = SV.empty}
             b2 = if holderIs == user then modifyMon user (\m -> (withAbility dex ability m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b1 else b1
-            (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b2) dex user 0) b2)
+            (((), b'), draws) = runTape [] (runEng (runMove (bFormat b2) dex user 0) b2)
         footnote (T.unpack (mvId mv) ++ " against " ++ T.unpack ability ++ ", draws " ++ show draws)
         draws === []
         monOf b' target === monOf b2 target
@@ -4678,7 +4680,7 @@ rockHead10d dex = property $ do
         (ix, mv) <- forAll (Gen.element eligible)
         seeds <- forAll (Gen.list (Range.singleton 40) (Gen.int (Range.linear 0 1000)))
         let b1 = modifyMon target (clean10d dex) (modifyMon user (\m -> (withAbility dex "rockhead" (clean10d dex m)) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.empty}
-            (((), b'), _) = runTape seeds (runStateT (runMove (bFormat b1) dex user 0) b1)
+            (((), b'), _) = runTape seeds (runEng (runMove (bFormat b1) dex user 0) b1)
         footnote (T.unpack (mvId mv))
         monHp (monOf b' user) === monHp (monOf b1 user)
 
@@ -4699,7 +4701,7 @@ moody10d dex = property $ do
           bs0 = foldl (\bs (s, v) -> setBoostOf s v bs) (monBoosts (monOf b0 holder)) (zip stats vals)
           quiet = quietField10d (b0 {bQueue = SV.empty})
           b1 = modifyMon foe (clean10d dex) (modifyMon holder (\m -> (withAbility dex "moody" (clean10d dex m)) {monBoosts = bs0}) quiet)
-          (((), b'), draws) = runTape seeds (runStateT (fieldEvent dex EvResidual Nothing) b1)
+          (((), b'), draws) = runTape seeds (runEng (fieldEvent dex EvResidual Nothing) b1)
           after = monBoosts (monOf b' holder)
           deltas = [(s, boostOf s after - boostOf s bs0) | s <- stats]
           ups = length [() | s <- stats, boostOf s bs0 < 6]
@@ -4740,7 +4742,7 @@ pickup10d dex = property $ do
           withItem m = if holds then m {monItem = case candidates of (i : _) -> i; [] -> noItem} else m {monItem = noItem}
           b1 = modifyMon foe (\m -> modTurn (\t -> t {mtLastItem = lastIt, mtUsedItemThisTurn = used}) (clean10d dex m))
                  (modifyMon holder (\m -> withItem ((withAbility dex "pickup" (clean10d dex m)) {monItem = noItem})) quiet)
-          (((), b'), draws) = runTape [] (runStateT (fieldEvent dex EvResidual Nothing) b1)
+          (((), b'), draws) = runTape [] (runEng (fieldEvent dex EvResidual Nothing) b1)
           picks = length [() | d <- draws, d == (0, 1)]
           takes = not holds && used && lastIt /= noItem
       footnote ("last item " ++ show lastIt ++ ", used " ++ show used ++ ", holds " ++ show holds ++ ", draws " ++ show draws)
