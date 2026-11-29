@@ -1764,6 +1764,8 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
               moveRequest = case request b' of Awaiting MoveRequest _ _ -> True; _ -> False
               -- (a step that starts at a switch request is the rest of a turn: the lock was made in it, and its turn comes at the next move request)
               startsTurn = case request b of Awaiting MoveRequest _ _ -> True; _ -> False
+              -- (a foe in the middle of a Petal Dance runs it through `runMove` again each turn, and a lock costs no PP, so no slot of the foe shows the use: its `lockedmove` names it)
+              foeLockedDance = sHasActive (sideOf (other p) b) && or [moveHasFlag FlDance (mvRule (dxMoves dx V.! esB st)) | Volatile vi st <- SV.toList (monVolatiles (activeMon (other p) b)), vi == fromEnum CLockedMove, esB st >= 0]
               ran c = startsTurn && holds m0 c
           if ran CMustRecharge
             then do
@@ -1775,8 +1777,8 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
               let bouncer = any (\m -> abilityId dx (monAbility m) == "magicbounce") [m0, m1]
                   -- (slice 10z: a Dancer holder that recharges runs a dance move of the foe's through `runMove` first (battle-actions.ts 374-401), a use that writes its own
                   -- `moveThisTurnResult` (the mustrecharge `BeforeMove` stops it with null, `useMove` writes the rest) before the recharge action does)
-                  dancing = any (\m -> abilityId dx (monAbility m) == "dancer") [m0, m1] && usesMove dx b b' (other p) (moveHasFlag FlDance . mvRule)
-              if moveRequest && not bouncer && not dancing && monMoveLastTurnResult m1 /= MoveNull then Left (who ++ "the recharge turn's result is not null") else Right ()
+                  dancing = any (\m -> abilityId dx (monAbility m) == "dancer") [m0, m1] && (usesMove dx b b' (other p) (moveHasFlag FlDance . mvRule) || foeLockedDance)
+              if moveRequest && not bouncer && not dancing && monMoveLastTurnResult m1 /= MoveNull then Left (who ++ "the recharge turn's result is not null (the Pokemon's moves and ability, the foe's, the result: " ++ show ([mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m0)], abilityId dx (monAbility m0), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves (activeMon (other p) b))], abilityId dx (monAbility (activeMon (other p) b)), monMoveLastTurnResult m1) ++ ")") else Right ()
             else Right ()
           -- (slice 10x: Instruct makes the locked Pokemon move twice in a turn, and a lock's last turn ends after its first use (lockedmove.onAfterMove, data/conditions.ts 274-276: `duration === 1`
           -- removes the volatile), so the second use is an ordinary one that costs PP)
@@ -1786,7 +1788,7 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
           -- Pokemon's own move in the turn is then a fresh first turn that costs PP and charges again)
           -- (a copied dance move also runs the holder's AfterMove, where a lock on its last turn ends (`lockedmove.onAfterMove`, data/conditions.ts 270-274: duration 1): the holder's own
           -- Outrage in the turn is then a fresh first use, which costs PP and locks again)
-          let dancerAborted = abilityId dx (monAbility m0) == "dancer" && usesMove dx b b' (other p) (moveHasFlag FlDance . mvRule)
+          let dancerAborted = abilityId dx (monAbility m0) == "dancer" && (usesMove dx b b' (other p) (moveHasFlag FlDance . mvRule) || foeLockedDance)
           if (ran CLockedMove || ran CTwoTurnMove) && ppSpent && not (spiteUsed dx b b') && not eerieOn && not instructed && not dancerAborted then Left (who ++ "a locked move cost PP: " ++ show ([(mvId (dxMoves dx V.! msMove ms), msPP ms, msPP ms') | (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1))], [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves (activeMon (other p) b))], [abilityId dx (monAbility x) | x <- [m0, m1, activeMon (other p) b]], [condName (toEnum vi) | Volatile vi _ <- SV.toList (monVolatiles m0)], [condName (toEnum vi) | Volatile vi _ <- SV.toList (monVolatiles m1)], [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monBaseMoves m0)])) else Right ()
           if ran CTwoTurnMove && moveRequest && not dancerAborted && (holds m1 CTwoTurnMove || any (holds m1) ([CMeteorBeam, CSolarBeam, CSolarBlade, CPhantomForce] ++ [CFly, CBounce, CDig, CDive, CFreezeShock, CIceBurn, CElectroShot] {- slice 10f -} ++ [CShadowForce, CSkyAttack] {- slice 10k -}))
             then Left (who ++ "a charging Pokemon still holds twoturnmove or its move's volatile at a move request after its second turn") else Right ()

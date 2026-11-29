@@ -3154,7 +3154,10 @@ damageAbilities dex = property $ do
       -- an ability on one Pokemon: the damage is at or above, or at or below, the damage without it
       -- (a damage of 32768 or more may have wrapped: `finalModify` truncates to 16 bits, `tr(baseDamage, 16)`, battle-actions.ts 1899 and 1917, so one that went past 65535 comes out
       -- small while the same hit with a halving ability does not, and the comparison of the two says nothing)
-      wrapRisk d0 d1 = d0 >= 32768 || d1 >= 32768
+      -- (slice 10z: and the unwrapped damage can pass 65535 while its wrapped value stays small: an offensive stage of +5 or more against a defensive one of -5 or less, 12 times the stat
+      -- ratio or more, so that a Sniper critical hit (1.5 times) of 91288 comes out as 25752 -> 5860: the same truncation, `tr(baseDamage, 16)`, battle-actions.ts 1899, 1917)
+      extremeStages = max (bsAtk boostsU) (bsSpa boostsU) >= 5 && min (bsDef boostsT) (bsSpd boostsT) <= -5
+      wrapRisk d0 d1 = d0 >= 32768 || d1 >= 32768 || extremeStages
       atLeast st a name = let (d0, d1) = (dmg st, dmg (with a name st)) in footnote (T.unpack name ++ ": " ++ show d0 ++ " -> " ++ show d1) >> assert (d1 >= d0 || wrapRisk d0 d1)
       atMost st a name = let (d0, d1) = (dmg st, dmg (with a name st)) in footnote (T.unpack name ++ ": " ++ show d0 ++ " -> " ++ show d1) >> assert (d1 <= d0 || wrapRisk d0 d1)
       same st a name = let (d0, d1) = (dmg st, dmg (with a name st)) in footnote (T.unpack name ++ ": " ++ show d0 ++ " -> " ++ show d1) >> d1 === d0
