@@ -665,7 +665,8 @@ on one laptop core.
 | Target | 50,000 | 600 | Comfortable search on one machine |
 | Stretch | 100,000 | 1,200 | Deeper search and more sampled worlds |
 
-- **Why these numbers.** Self-play training needs little: about a billion
+- **Why these numbers** (the first estimate; the playout budget below works
+  it out in full). Self-play training needs little: about a billion
   steps a week is under 2,000 steps/s in all, and a batched network on the
   GPU is the tighter limit, at about 5,000 steps/s per core across the
   workstation's 20 cores. Test-time search sets the bar. A search of
@@ -682,6 +683,250 @@ on one laptop core.
 At slice 9 the engine runs about 48,000 steps/s and 615 battles/s on
 `banana`, above the floor and the 600 battles/s target, a little below the
 50,000 steps/s target.
+
+**Playout budget** (worked out by the lead on 2026-11-28). It asks how many
+engine steps the bot can use, for the candidate method of
+[research.md](research.md): a transformer trained by self-play, with
+network-guided search at test time. The reference scale is Jaxcalibur's
+published one. The engine is taken at 47,000 steps/s per P-core (slice 9j
+teams, measured) and 376,000 across eight P-cores, which assumes the per-core
+figure holds with every core busy. That is not measured.
+
+| Use | Engine steps needed | What the engine supplies at slice 9 | The limit |
+|---|---|---|---|
+| Search with the network, at the reference scale (20,480 rollouts to depth 4) | 41,000 to 82,000 per move | 3.8 M in a 10 s move on eight cores, 46 to 92 times the need | The GPU |
+| Self-play training, at the reference scale (100 M games in a week) | About 13,000 per second, at 78 steps per game | 47,000 per second on one core, 3.6 times the need | The GPU |
+| Search with no network (the cheap baseline) | As many as there are | 3.8 M per 10 s move: 376,000 rollouts of ten steps, or 94,000 playouts to the end of the game | The engine |
+
+- **Time per move.** Showdown's ladder timer (`server/room-battle.ts` at the
+  pin) gives a 150 s bank and adds 10 s per turn, up to 150 s. That sustains
+  about 10 s per decision, or 13 to 17 s if the bank is spent evenly over a
+  game of 20 to 50 turns.
+- **Search with the network.** The reference search takes about a second of
+  one core. Its network evaluations are what took Jaxcalibur "a few seconds
+  on a GPU".
+- **Training.** The engine alone could play 100 M games in under six hours on
+  eight cores. Jaxcalibur took a week on an H100 because the network was the
+  limit, and this project's card is slower. If it sustains a quarter of that
+  rate, the same run takes four weeks and uses 7% of one core for simulation.
+- **Search with no network** is the one use the speed pass helps directly: 1.5
+  to 1.8 times more rollouts per move.
+
+The engine becomes the limit in three cases, none of them the candidate
+method on this hardware:
+
+- Search inside training. At 800 simulations per move, 100 M games need about
+  300 days of eight cores, and the network evaluations are out of reach of one
+  card long before that.
+- Rented GPU capacity. Eight cores can feed about 30 times Jaxcalibur's
+  training rate, so the engine binds at around 30 H100s.
+- A change of method to rollout-heavy search with no network.
+
+Not known:
+
+- The GPU's throughput, which sets the real budget. Whether PyTorch or JAX
+  runs on this card at all is unverified ([research.md](research.md), "Not
+  verified"). Measuring batched inference for a transformer of about 8.5 M
+  parameters is the first thing to do on the bot side.
+- Game length under trained play. The 78 steps per game are from random play
+  and are probably too many.
+- The costs around the engine: building the network's input for each
+  decision, constructing sampled worlds, hashing states.
+- How many games OU needs. Ten times Random Battles' count still leaves the
+  engine with room.
+- What slice 10 costs in steps/s.
+
+What this means for the speed pass, recommended by the lead and agreed by the
+owner on 2026-11-28 (decision 5 of the plan below): do the compiler upgrade
+and phase 1, which are cheap; treat phases 2 and 4 as optional; do not start
+phase 5 for the bot's sake.
+
+**Plan for the speed pass** (drafted by the lead and approved by the owner on
+2026-11-28). The gains below are the lead's estimates from first profiles at
+the top of slice 9 (by symbol, by source line and of allocation, taken on
+`banana` on 2026-11-28), one spike, and a research round on high-performance
+Haskell. Phase 0 measures again, properly, at the top of slice 10. The
+implementers' brief is [speed-pass-brief.md](speed-pass-brief.md). The
+profiles, the spike and the three research reports are in
+`local/research/speed/`.
+
+*The reference.* pikapro is a Rust engine with the same parity contract
+(`local/research/pikapro/REPORT.md`). It publishes about 9,780 Gen 9 singles
+battles/s on one Apple M4 Pro core and 1.58 M instructions per gen9ou battle.
+Those are its own figures; the clone here has never been built. The report put
+it at 7 to 10 times this engine per core per step at slice 6, after a hardware
+normalisation it marks unverified. Throughput on slice 6 teams has since fallen
+from 89,800 to 55,000 steps/s, so by the same estimate the gap is about 11 to
+16 times at slice 9, and slice 10 adds to it.
+
+*What to expect.* Matching pikapro is not the goal. It mutates an 8 kB flat
+state in place, allocates nothing per step and gains 14 to 39% from
+profile-guided optimisation, which GHC does not have. This engine allocated 80
+to 85 kB per step at slice 6c and allocates 151 kB at slice 9.
+
+| | Against main at the top of slice 9 | Depends on |
+|---|---|---|
+| Planned | 1.25 to 1.45 times: 59,000 to 68,000 steps/s on slice 9j teams, before slice 10's cost | The compiler and phase 1. Of this, 1.11 is measured |
+| With the optional phases | 1.5 to 1.8 times: 70,000 to 86,000 steps/s | Phases 2 and 4, not scheduled |
+| Not planned | 4 to 5 times was the earlier aim; nothing measured supports it | Phase 5 |
+| pikapro | 11 to 16 times or more | Not planned |
+
+The first draft of this plan committed to 2 times. The playout budget above
+replaced that: the candidate bot method cannot use the extra speed on this
+hardware, so the owner scoped the pass to its cheap parts (decision 5).
+
+*Where the time goes* (slice 9j teams, main `2ddc128`, one P-core): 230,000
+instructions and 151 kB per decision step, 17.9 M instructions per battle
+against pikapro's published 1.58 M. There are 65 event points and 8 handler
+runs per step.
+
+- No function dominates. The `eventHeard` scan is about 14% of the time and
+  handler collection about 13%; `Text` comparisons about 2.5%; sorting 1.4%.
+- Of the bytes allocated, 43% are thunks (two thirds of them never entered),
+  27% function closures and 31% data. Copying the state is therefore not the
+  main cost.
+- Half of all allocation is in two functions: `runEventFullMove` allocates
+  about 825 bytes per event point whether or not anything listens, and
+  `runNative` about 3,100 bytes per handler run before it picks a branch.
+- The first of those is the state monad's arity: GHC cannot see that the
+  chance monad's lambda is applied once, so it allocates a closure where work
+  sits between two binds. Marking `Sample`'s lambdas `oneShot` (ten lines,
+  not merged) measured 8.3% more steps/s and 16% less allocation.
+- GHC 9.10.3 in place of 9.4.8, with no source change, measured 7 to 9% more
+  steps/s and 18% less allocation, and the fast tier passes on it. The two
+  gains overlap: on 9.10.3 the `oneShot` patch adds 2.5 to 4%, and both
+  together are 11 to 12%.
+
+*What is already done.* Part of the report's first technique is in the engine:
+the battle-wide test of whether anything listens to an event (`eventHeard`),
+the mask per prefix, and the sort shortcuts for up to two handlers. What is
+left of it is memoising that test, which today rescans the status, every
+volatile, the ability, the item, the slot, both sides and the field at each
+event point, and running a lone handler without a sort.
+
+*What the research round found* (2026-11-28; reports under
+`local/research/speed/hs-monad`, `hs-alloc` and `hs-practice`):
+
+- The one-shot change is what GHC does for its own state monads, and
+  `transformers` has no such variant. It cannot change what a program
+  computes. Its hazard is redoing work when one action value is run more than
+  once, which a standalone probe reproduced for a one-shot `Eng`.
+- GHC 9.4.8 can leave a function unspecialised under this build's flags (GHC
+  issue 21286, fixed in 9.6.1). The allocation profile shows four engine
+  functions affected, of which only `checkWin` is hot; the cost today is
+  under 1% of allocation.
+- GHC moves a `let` into a `case` branch only when one branch alone uses it,
+  which is why `runNative` allocates its shared helpers on every call.
+  Top-level helpers with explicit arguments avoid it.
+- No published measurement shows a large gain for code like this from a newer
+  GHC, the LLVM back end or a runtime flag: a few percent each at most.
+- Haskell interpreters and virtual machines that published performance work
+  ended with mutable unboxed state inside `ST` or `IO` and fixed laziness and
+  closures first. Haskell chess engines keep an immutable position and copy
+  it. Nobody has published a flat state copied per step under search in
+  Haskell, so phase 5 remains an extrapolation.
+- Careful authors report about 2 times C for branchy Haskell with mutable
+  unboxed state. For this engine that suggests an end point of 2 to 4 times
+  pikapro's cost, against about 11 times today. That is an inference from
+  other workloads, not a measurement.
+- A later reading (2026-11-29, `local/research/speed/hs-blog-0xd34df00d`) of
+  one author's measured write-ups, all on GHC 8.6 to 9.8.2 and on loops over
+  bytes and arrays, changed no decision. It gave the specialisation audit a
+  way to see why a function was not inlined, and added one build experiment:
+  making the specialisations in `Engine.Dispatch`, where the functions are
+  defined, in place of the use site in `Engine.Turn`.
+
+*Phases.* One PR per phase, or per item of phase 1. Phases 0, 0b and 1 are
+planned. Phases 2 and 4 are written up in the brief and not scheduled; phase 3
+and phase 5 are not planned (decision 5).
+
+| Phase | Status | Work | Kind of change | Estimate for the phase alone |
+|---|---|---|---|---|
+| 0. Measure | Planned | Below. No change to engine behaviour | Benchmark and tools | |
+| 0b. GHC 9.10.3 | Planned, first | Owner's decision, 2026-11-28. The toolchain moves from 9.4.8 before anything else, and the profiles are taken again on it | Toolchain | 1.07 to 1.09 times, measured |
+| 1. Cheap wins | Planned | Below | Fits the current design | 1.03 times measured on 9.10.3 for part of the first item; 1.15 to 1.35 times for all of it |
+| 2. Stored event masks | Optional | Each Pokémon, side and the field stores the mask of events its effects listen to, kept up to date where effects are added and removed | State layout | Up to 1.15 times |
+| 3. Volatile bitset | Not planned | A presence bitset beside the ordered volatile list, so a membership test is one bit test | State layout | Not measured |
+| 4. Handler lookup and collection | Optional | One pass per Pokémon instead of one per prefix, and no list walk to find a handler. Compiling rules at load is an option, to be weighed against the polymorphic monad | Localised redesign | About 1.08 times |
+| 5. State representation | Not planned | A flat or mutable state inside one step. Copying the state is not the main cost today, and the bot does not need the speed | Deep rewrite | Not estimated |
+
+Phase 0, measurement:
+
+- **Benchmark harness.** A fixed-work mode (a set number of battles from a fixed
+  seed), so that `perf stat` gives exact instructions per step, with start-up
+  counted apart. Allocation per step and the GC share. A frozen team set that
+  uses the engine's full coverage, drawn from the campaign's corpus.
+- **Profile.** Instructions by function and allocation by closure. A census
+  of event points (how many run per step and how many have zero, one, or two
+  or more handlers) sizes phases 2 and 4 and waits for them.
+- **Specialisation audit.** Whether `Engine.Dispatch` (5,098 lines, two
+  `INLINABLE` pragmas, no `SPECIALIZE`) runs through `MonadChance` dictionaries
+  anywhere on the hot path.
+- **pikapro on the workstation.** Build it and count its instructions per
+  decision step on gen9ou, so that the reference is a figure from the same
+  machine and per step, not per battle.
+- **Scaling across cores.** Eight pinned playout processes at once. At this
+  allocation rate the per-core figure may fall when every core runs, and search
+  will use every core.
+- **Build experiments**, measured and not adopted without a gain of 3%: a
+  short list of optimisation flags, the nursery size, a GHC later than
+  9.10.3, and `-fllvm` last (it needs an LLVM older than the workstation's,
+  or GHC 9.14.2).
+
+Phase 1, cheap wins, largest first:
+
+- **One-shot chance monads** (decided): `oneShot` on `Sample` and `Replay`,
+  applied through a pattern synonym so that no instance can miss it.
+- **One-shot `Eng`** (an experiment): the engine's own newtype in place of
+  `StateT`, in the `Engine.Monad` module that section 9 of
+  [architecture.md](architecture.md) designed. That section's experiment kept
+  `StateT` over two other candidates; neither used `oneShot`. It is kept only
+  if it beats the item above beyond noise, after an audit for actions that
+  are run more than once. The chance monad stays a parameter.
+- **The dispatcher's entry allocation.** `runNative` allocates nothing before
+  it picks its branch; an event point that nobody listens to allocates
+  nothing. Strictness is added at named sites, not by turning `Strict` on for
+  a module.
+- `INLINABLE` on the functions the specialisation audit finds.
+- Text off the hot path (about 2.5% of the time): ability, item and condition
+  ids resolved once into the dex, and a move's index on its dex record in
+  place of about ten `Map Text Int` lookups per move.
+- `endTurn` (2.8%) rebuilds each active Pokémon's move slots and attacker list
+  every turn whether or not they change.
+- The speed sort for three or more handlers works on lists with `!!` and
+  rebuilds the list at each swap (sorting is 1.4% in all).
+- `step` and `legalChoices` (about 2%).
+
+*Gates for every phase.* The long tier passes with the same draw counts. The
+benchmark is run interleaved against the base on a pinned workstation core,
+three rounds, with instructions per step beside steps/s. A phase that stores
+derived data adds a hedgehog property that the stored value equals the
+recomputed one.
+
+*Decisions* (owner, 2026-11-28):
+
+1. Derived fields in the battle state are allowed for phases 2 and 3. Each
+   comes with the property above and a debug build that checks it at every
+   event point.
+2. Dense move ids are reopened only as an index on the dex's move record, not
+   in the battle state.
+3. The chance monad stays a parameter through phase 4. Phase 5 is where it
+   meets in-place mutation; the fallback of section 9 of
+   [architecture.md](architecture.md) (a fused monad and prefix replay) is
+   decided then.
+4. No draws are skipped. That stays a separate, labelled mode outside this
+   pass.
+5. The pass is scoped by the playout budget. Phases 0, 0b and 1 are planned.
+   Phases 2 and 4 are optional: they stay written up in the brief and start
+   only on the owner's word. The case the lead expects to raise them is a
+   use the engine limits, of which search with no network is the known one.
+   Phase 5 is not started for the bot's sake. Decisions 1 and 3 apply to the
+   optional phases if they are taken up.
+
+*Order.* The pass follows slice 10 and the campaign: the campaign's corpus is
+the safety net for rewriting `Engine.Dispatch` and supplies the benchmark
+teams. Two parts of phase 0 depend on neither and can start earlier, the
+harness changes (`bench/Main.hs` only) and the pikapro measurement.
 
 Alongside:
 
