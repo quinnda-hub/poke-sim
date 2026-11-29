@@ -43,7 +43,23 @@ allocated per step, which do not depend on how busy the machine is.
 
 The reference is pikapro, a Rust engine with the same contract
 (`local/research/pikapro/REPORT.md`). The owner does not expect to match it.
-The commitment is 2 times the baseline of work package 0.
+
+Scope (owner, 2026-11-28). The roadmap's playout budget shows that the
+candidate bot method cannot use more engine speed on this hardware: the GPU
+is its limit. So the pass is its cheap parts:
+
+| Work package | Status |
+|---|---|
+| 0, measurement | Planned, except its event census (item 6), which waits for work package 2 |
+| 0b, GHC 9.10.3 | Planned, first |
+| 1, cheap wins | Planned |
+| 2, stored event masks | Optional: written up below, not scheduled, started only on the owner's word |
+| 4, handler lookup and collection | Optional, the same |
+| 3, volatile bits | Not planned |
+| 5, state representation | Not planned |
+
+The lead's estimate for the planned packages is 1.25 to 1.45 times main, of
+which 1.11 is measured. The optional ones would bring it to 1.5 to 1.8.
 
 ## 2. Rules
 
@@ -364,12 +380,13 @@ Entry counts of top-level functions are right. On 9.4.8 use plain `-ticky`.
   what the other items are worth.
 - Then the dispatcher's entry allocation (1b) and the one-shot monads (1a):
   half of all allocation is in two functions.
-- Then the stored masks (work package 2, about 14% of the time) and
-  collection (work package 4, about 13%).
-- The lead's estimate for all of that, compiler included, is 1.5 to 1.8
-  times main on 9.4.8: on slice 9j teams, 70,000 to 86,000 steps/s against
-  47,000 to 48,000. Of that, 1.11 is measured (the compiler with the
-  one-shot patch). Two times is plausible and not shown.
+- The lead's estimate for those, compiler included, is 1.25 to 1.45 times
+  main on 9.4.8: on slice 9j teams, 59,000 to 68,000 steps/s against 47,000
+  to 48,000. Of that, 1.11 is measured (the compiler with the one-shot
+  patch).
+- The stored masks (work package 2, about 14% of the time) and collection
+  (work package 4, about 13%) are optional. With them the estimate is 1.5 to
+  1.8 times, 70,000 to 86,000 steps/s.
 
 ## 6. Work package 0: measurement
 
@@ -403,7 +420,9 @@ Deliver:
    function allocates. To learn which thunk or closure is allocated, add
    `-ticky-allocd -ticky-dyn-thunk` once work package 0b is in (the flag
    works from 9.10), and name the closures from `-ddump-stg-final`.
-6. **Event census.** A cabal flag `census`, off by default, under which the
+6. **Event census** (not now: it sizes work packages 2 and 4, which are
+   optional, and is done as the first step of work package 2 if that is
+   taken up). A cabal flag `census`, off by default, under which the
    dispatcher counts, per `EventId`: calls of `runEventFullMove`, how many
    passed `eventHeard`, and the number of handlers collected (0, 1, 2, 3 or
    more) and run. Also counts of `singleEvent`, `eachEvent`, `fieldEventWith`,
@@ -689,8 +708,8 @@ cost the test and nothing else. At main it also pays for:
   first and return the stage. The same for any other caller that builds a
   relay value only to get it back.
 - `eventHeard` scanning the same Pokémon up to three times (as the target, as
-  the source, and as its side's active Pokémon). Work package 2 replaces the
-  scan; if 2 is scheduled next, skip this.
+  the source, and as its side's active Pokémon). Work package 2 would
+  replace the scan, but it is optional and not scheduled, so do this.
 
 **1f. Allocation in collection.** `Handler` holds a boxed `SortKey` of five
 `Int`s: add `{-# UNPACK #-}`. When exactly one handler is collected, no sort
@@ -720,6 +739,9 @@ builds `legalChoices` and searches it; the benchmark calls `request` and
 functions; their types are the public interface.
 
 ## 8. Work package 2: stored event masks
+
+Optional (section 1): not scheduled. Do not start it without the owner's
+word. If it is taken up, work package 0's event census comes first.
 
 Tier: hard, with a reviewer briefed on stale masks. This adds derived fields
 to the state, which the owner approved on 2026-11-28 (decision 1) on the
@@ -787,9 +809,12 @@ benchmark and instructions per step before and after on all three team sets.
 
 ## 9. Work packages 3 and 4
 
+Work package 4 is optional and work package 3 is not planned (section 1):
+neither is scheduled, and neither starts without the owner's word.
+
 Each is hard tier. Work package 4 is justified by the baseline profile
-(collection is about 13% of the time). Work package 3 is not yet: do not start
-it without a number from work package 0 or a later profile.
+(collection is about 13% of the time). Work package 3 is not: it would also
+need a number from a later profile.
 
 **3. Volatile presence bits.** `monVolBits`, 64 bits by `CondId` (57
 constructors at the top of slice 10; a property must check the bound), beside
@@ -821,8 +846,10 @@ they are one change.
 
 ## 10. Work package 5: state representation (lead only)
 
-Not for delegation until the lead and owner decide. The question is whether
-copying the state dominates what is left after work packages 1 to 4. At main
+Not planned (section 1). The notes below are kept for the day the question
+is reopened. Not for delegation until the lead and owner decide. The question
+is whether copying the state dominates what is left after work packages 1 to
+4. At main
 it does not: constructors and arrays together are 31% of allocation, and that
 includes handlers, lists and relay values. Work package 0's census gives the
 inputs to ask again later: `modifyMon` and `modifySide` calls per step, and
@@ -867,20 +894,21 @@ What comparable projects did (`hs-practice/REPORT.md`):
   compiler, one implementer. Work package 0's harness items (1 to 3) do not
   depend on the compiler and can go either side of it. Its pikapro item can
   run beside it as a researcher: no shared paths.
-- Then by measured share, unless work package 0's numbers at the top of slice
-  10 say otherwise: 1a and 1b (the monad and the entry allocation), work
-  package 2 (the scan, about 14%), work package 4 (collection, about 13%),
-  then the rest of work package 1.
+- Then work package 1: 1a and 1b first (the monad and the entry allocation),
+  then the rest by measured share, unless work package 0's numbers at the top
+  of slice 10 say otherwise.
 - 1a changes every engine module's imports in its second step, so it runs
   alone and first. 1b follows it.
-- Work package 2 takes one implementer and a reviewer. Work package 4 edits
-  the same functions and follows it, with the same implementer if possible.
+- The pass ends there. Work packages 2 and 4 are optional (section 1). If
+  the owner takes them up: work package 2 takes one implementer and a
+  reviewer, and work package 4 edits the same functions and follows it, with
+  the same implementer if possible.
 - In the rest of work package 1: 1c touches many lines across
   `Engine.Dispatch` and `Engine.Turn`, so it runs alone. 1d owns
   `Engine.Chance`, `Engine.Queue` and a test file and can run beside anything
   once 1a's first step is in. 1e to 1h edit the dispatcher's core and belong
-  to one implementer; 1e's `eventHeard` item is dropped once work package 2
-  is in.
+  to one implementer. 1e's `eventHeard` item stays in scope while work
+  package 2 is not scheduled.
 - One PR per work package, with 1a, 1b, 1c and 1d each their own.
 - Parallel implementers need the owner's approval for that split, with
   worktrees, as in slices 8 to 10.
