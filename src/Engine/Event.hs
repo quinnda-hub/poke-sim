@@ -1742,6 +1742,33 @@ data NativeId
   | NHeavyMetalWeight
   | NLightMetalWeight
   -- ^ lightmetal @onModifyWeight@ (floatstone's, 10b, is the same body).
+  -- slice 10b
+  | NOriginPower
+  -- ^ adamantorb, adamantcrystal, lustrousorb, lustrousglobe, griseousorb, griseouscore @onBasePower@ (priority 15): the species by item id.
+  | NSpeciesTakeItem
+  -- ^ adamantcrystal, lustrousglobe, griseouscore, rustedsword, rustedshield @onTakeItem@: a holder or taker of the item's species refuses.
+  | NMuscleBand
+  -- ^ muscleband @onBasePower@ (priority 16): a Physical move.
+  | NBrightPowder
+  -- ^ brightpowder @onModifyAccuracy@ (priority -2).
+  | NZoomLens
+  -- ^ zoomlens @onSourceModifyAccuracy@ (priority -2): the target is not about to move.
+  | NEviolite
+  -- ^ eviolite @onModifyDef@ and @onModifySpD@ (priority 2): the holder's base species is not fully evolved.
+  | NFloatStone
+  -- ^ floatstone @onModifyWeight@.
+  | NIronBallEffectiveness
+  -- ^ ironball @onEffectiveness@: read by 'Engine.Damage.hitTypeMod', not run as an event.
+  | NShedShellTrap
+  -- ^ shedshell @onTrapPokemon@ (priority -10).
+  | NAbilityShieldSetAbility
+  -- ^ abilityshield @onSetAbility@: null.
+  | NUmbrellaStart
+  -- ^ utilityumbrella @onStart@.
+  | NUmbrellaUpdate
+  -- ^ utilityumbrella @onUpdate@.
+  | NUmbrellaEnd
+  -- ^ utilityumbrella @onEnd@.
   deriving (Eq, Show)
 
 -- | slice 10a. The parameters of the shared natives above.

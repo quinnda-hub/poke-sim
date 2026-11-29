@@ -96,10 +96,22 @@ stellarBoosts dx m mv =
 -- them for a Pokemon that has not Terastallized.
 monTypesPreTera :: Dex -> Mon -> (Int, Int)
 monTypesPreTera dx m
-  | SV.null vs = (monType1 m, monType2 m)
-  | otherwise = SV.foldl' apply (monType1 m, monType2 m) vs
+  | SV.null vs = base
+  | otherwise = SV.foldl' apply base vs
   where
     vs = monVolatiles m
+    -- slice 10b. The species condition's Type listener (priority 1, so before Roost's -1): the @arceus@ condition of an Arceus forme as base species (conditions.ts 856-870,
+    -- inherited by every forme: dex-species.ts 528-535): `if (pokemon.transformed || pokemon.ability !== 'multitype' && this.gen >= 8) return types`; else the type of the
+    -- plate in `pokemon.getItem()` (the raw item: no 'ignoringItem'), or Normal without one. The raw ability is tested ('monAbility', not 'hasAbility': the ability being ignored
+    -- changes nothing, and Multitype is cantsuppress). LATENT(10x): `pokemon.transformed` returns the types unchanged; no Pokemon transforms yet.
+    -- The Silvally condition is not modelled: RKS System has no legal holder, so its listener always returns the types it was given.
+    -- A Pokemon out of play has no handlers for a @runEvent@ on itself (battle.ts 1075-1084: `target.isActive || source?.isActive`, and the Type event has no source), so its
+    -- types are the stored ones: a benched Arceus, and every Pokemon before the first switch-in, shows its forme's own type (the snapshots read them).
+    base
+      | monActive m, monAbility m == dxMultitype dx, spBaseSpecies (speciesData dx (monBaseSpecies m)) == "Arceus" =
+          let plate = if monItem m == noItem then noType else dxPlateType dx V.! monItem m
+           in (if plate /= noType then plate else fromMaybe noType (typeIdNamed dx "Normal"), noType)
+      | otherwise = (monType1 m, monType2 m)
     apply ts (Volatile i _) = case condSpec (conditionOf dx (toEnum i :: CondId)) POwn EvType >>= hsBody of
       -- roost.onType(types): `types.filter(type => type !== 'Flying')`; an empty result is ['Normal'] (getTypes)
       Just (BNative NRoostType) -> withoutFlying ts
@@ -125,9 +137,11 @@ isImmuneNeg negateImmunity dx b a atkType
     (t1, t2) = monTypes dx (monOf b a)
 
 -- | 'isImmuneNeg' with no @NegateImmunity@ listener in play: the readers that cannot run the event (a pure helper, as 'disguiseGuards').
--- LATENT(10b): Ring Target and Foresight-like listeners negate the immunity there too (Disguise's @runImmunity@ runs the event); no listener exists until 10b.
+-- Slice 10b: the one listener of @NegateImmunity@ in a legal Gen 9 battle is Ring Target's constant @false@ (items.ts 5257; Foresight's and Miracle Eye's @onNegateImmunity@
+-- are Past moves), so the verdict is the holder's item, which the item gate of @runEvent@ reads through 'hasItemNamed'. The event itself is
+-- 'Engine.Dispatch.isImmuneEv'.
 isImmune :: Dex -> Battle -> Actor -> Int -> Bool
-isImmune = isImmuneNeg False
+isImmune dx b a = isImmuneNeg (hasItemNamed dx b "ringtarget" (monOf b a)) dx b a
 
 -- | Whether a Pokemon has the type with this name (@pokemon.hasType@, which reads @getTypes()@: 'monTypes').
 hasTypeNamed :: Dex -> T.Text -> Mon -> Bool
@@ -340,7 +354,21 @@ moveTypeMod dx mv m = case moveSpec mv POwn EvEffectiveness of
 hitTypeMod :: Dex -> Battle -> Actor -> MoveData -> Int
 hitTypeMod dx b target mv
   | not (mvStatus mv), disguiseGuards dx b target mv = 0
+  | ironBallLevels = 0
   | otherwise = moveTypeMod dx mv (monOf b target)
+  where
+    m = monOf b target
+    -- slice 10b. ironball.onEffectiveness(typeMod, target, type, move) (items.ts 3062-3075), run once per defending type by `runEvent('Effectiveness')` (pokemon.ts 2238), with
+    -- the holder the event's target: `if (!target) return; if (target.volatiles['ingrain'] || target.volatiles['smackdown'] || gravity) return;` and a Ground move against a
+    -- Flying holder returns 0 for each of its types, whatever the chart said (a Flying/Electric holder takes neutral damage from Ground, a Flying/Grass one too).
+    -- (The Terastallized Stellar branch is not reached by a Ground move. Disguise's 0 above is the same result.)
+    ironBallLevels =
+      dxIronBall dx >= 0 && monItem m == dxIronBall dx && not (mvStatus mv)
+        && hasItemNamed dx b "ironball" m
+        && not (hasV CIngrain || hasV CSmackDown || gravity)
+        && mvType mv /= noType && typeIsNamed dx (mvType mv) "Ground" && hasTypeNamed dx "Flying" m
+    hasV c = not (SV.null (monVolatiles m)) && SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
+    gravity = dxGravity dx >= 0 && not (SV.null (fPseudo (bField b))) && SV.any (\(CondEntry i _) -> i == dxGravity dx) (fPseudo (bField b))
 
 -- | The common guards of Disguise's @onCriticalHit@ and @onEffectiveness@ (data/abilities.ts 978-1000): the holder is an intact-species Mimikyu
 -- (@['mimikyu', 'mimikyutotem'].includes(target.species.id)@), the hit is not on its Substitute (`hitSub = target.volatiles['substitute'] &&

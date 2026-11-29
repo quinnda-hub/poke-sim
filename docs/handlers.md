@@ -3627,3 +3627,84 @@ divergence on the way was the one below, in the first 300.
 
 **LATENT notes left in the source.** `LATENT(doubles)` for Adaptability's `forceSTAB` (Pledge combinations), Storm Drain's redirect, the Ruin marks (more than one foe); Megalauncher's
 Heal Pulse and the Plus and Minus readers in Gear Up and Magnetic Flux are other phases' moves, and read the ability by name (moves.ts 8416, 6496, 10844). Simple Beam (10h) gives Simple.
+### 10b findings
+
+**What it adds.** 112 items (the 68 data items as `Just []`, the 15 plates, Hearthflame Mask, the six orbs and crystals, the Rusted Sword and Shield, the six power items,
+Razor Claw, Muscle Band, Bright Powder, Zoom Lens, Safety Goggles, Eviolite, Iron Ball, Float Stone, Utility Umbrella, Protective Pads, Ability Shield, Ring Target, Lagging
+Tail, Shed Shell), the ability Multitype and 19 species (the 15 Arceus formes, the three Origin formes, Ogerpon-Hearthflame). Shaymin-Sky stays out: its freeze and Serene
+Grace are 10i's and 10e's, and the phase notes give its rejection to 10i.
+
+**The `arceus` species condition** is `Engine.Damage.monTypesPreTera`. It is not an effect the engine holds. It runs before the volatiles, as its priority 1 comes before Roost's -1:
+- the Pokemon is in play (`monActive`: a Pokemon out of play has no handlers for a `runEvent` on itself, battle.ts 1075, so a benched Arceus shows its forme's type, which the
+  snapshot reads);
+- the raw ability is Multitype (`pokemon.ability`, not `hasAbility`) and the base species is Arceus;
+- the type is the item's `onPlate`, or Normal. `dxPlateType` and `dxMultitype` are the two new `Dex` fields it reads, and `dxIronBall` is the third.
+Terastallization returns before the event (`monTypes` handles it first). `onlyRoostListensToType` checks that Roost is the one other listener, at priority -1.
+Sky Plate with Roost on an Arceus-Flying gives Normal, because the plate's Flying is removed after it is set. Silvally's condition only returns the types it is given
+(RKS System has no legal holder), so it is not modelled. LATENT(10x): `pokemon.transformed` returns the types unchanged.
+
+**Rusted Sword and Shield** are `battleStartSpecies` (conditions.ts 886-940), run by base-b's start action for every Pokemon: a Zacian or Zamazenta that holds its item (the raw
+item) is set to the Crowned forme with `setSpeciesMon`, `monBaseSpecies` becomes the Crowned forme, the ability is set with 9c's `setAbility` in its forme-change form and becomes
+the base ability, and the first Iron Head slot becomes Behemoth Blade or Bash with the PP of 3 PP Ups (8). It is no `formeChange`: Showdown does not call `updateMaxHp` there and
+sets the ability whatever it was. The Zamazenta traces pass, with Dauntless Shield's Start run on a Pokemon out of play as Showdown runs it.
+**Zacian is not in the set.** Its crowned ability, Intrepid Sword, is 10i's: its Start boost of +1 Attack is missing from the engine, so every Zacian with the sword diverges at
+its first switch-in (traces 16, 40 and 44 of a first recording failed on exactly `boosts.atk`, and nothing else). The set puts the sword on a Pokemon of another species, so the
+item is on a team but the forme change is only seen for Zamazenta. `SLICE10B_ZACIAN=1 node tools/oracle/gen-slice10b.js ...` builds the Zacian teams; 10z should record them once
+10i is in. LATENT(10i) is in `battleStartSpecies`.
+
+**Items.**
+- The orbs and crystals are one native, `NOriginPower`, and the crystals, the globe, the core and the two Rusted items share `NSpeciesTakeItem`: each reads the item id and
+  compares the base species name (`baseSpecies.num` is the same for every forme of a species). Both use `monBaseSpecies`, so a Transformed Pokemon (10x) will be right. The plates
+  use the existing `NPlateTakeItem`; Hearthflame Mask is one line like the other masks.
+- Iron Ball's `onEffectiveness` is read in `Engine.Damage.hitTypeMod`, as Disguise's is (the type chart is pure). It returns 0 for **every** type of a Flying holder that a Ground
+  move hits (unless Ingrain, Smack Down or Gravity), so a Flying/Electric holder takes neutral damage, not super-effective. `moveEventsOnlyOfMoves` exempts it. Smack Down's
+  `onStart` reads Iron Ball. `isGroundedWith` already had the item.
+- Ring Target is the constant `onNegateImmunity: false`, translated by base-b. `isImmune`, which the Disguise guard uses, now asks for the holder's item (the one listener in a legal
+  battle: Foresight and Miracle Eye are Past moves); that settles base-b's LATENT(10b).
+- Eviolite reads `spNfe` of the base species. Float Stone halves `ModifyWeight`. Zoom Lens reads `willMove` of the event's target. Safety Goggles reuses Overcoat's two bodies.
+- Utility Umbrella's `onStart`, `onUpdate` and `onEnd` run `WeatherChange` on the holder when the field's effective weather is a sun or rain; `inactive` is `esA` of the item state.
+  Protosynthesis is the one listener. LATENT(10g): Magic Room.
+- Shed Shell's `onTrapPokemon` clears `monTrapped`, after the trappers (priority -10). Its `onMaybeTrapPokemon` has a body that does nothing (`maybeTrapped` is not in the state);
+  Showdown runs it in singles, so it takes part in the sort.
+- Ability Shield's `onSetAbility` returns null; the dispatcher already exempts `SetAbility` from `ignoringItem`, and `ignoringAbility`, `suppressingAbility` and Neutralizing Gas
+  already read the item. LATENT(10h): Trace and Gastro Acid.
+- Protective Pads, Ring Target and Lagging Tail are `Just []`: the pads are read by `checkMoveMakesContact`, the other two are constants that `effectFor` turns into handlers.
+
+**One change outside the items: a hit with no damage number.** Flower Sweet flings at power 0, and `getDamage` returns `undefined` for it before the crit roll
+(battle-actions.ts 1678), so Showdown draws neither the crit roll nor the damage roll, skips `spreadDamage`, `DamagingHit`, `AfterHit` and `timesAttacked`, and still runs the
+move's own steps and `gotAttacked`. The engine had clamped the power to 1. `getDamage` now returns `noDamageHit` (-1) for Fling with a power of 0 (only Fling can be exactly 0: the engine floors Eruption's and Water Spout's callbacks, which Showdown does not,
+so their fraction below 1 reads as 0 here and must still clamp to 1; the first version of this edit broke four traces of 9f and 9j on exactly that); `hitTarget` goes straight to the
+rest of the hit, `hitSubstitute` treats it as a failed `onTryPrimaryHit`, and `hitEffects` and `afterHits` read -1 as "not a number". Nothing else has an exact power of 0. This is
+a small edit of the hit step in `Engine.Turn`, not a new event point or sort.
+
+**Surprises.**
+- `chainModify` returns nothing, so the generator counts an item's modifier by wrapping `chainModify`, not the handler's result.
+- Showdown ignores `terastallize` on a locked move although the request does not list it. A scripted choice that carries it is accepted and the trace's own `legal` list would not
+  hold it; the generator records that step again without the flag.
+- The first snapshot of a battle is taken in team preview, with no Pokemon in play, so every Type event there has no handler: the stored types are shown.
+
+**Existing properties that the items reach**, each changed by the exact case:
+- `moveEventsOnlyOfMoves`: Iron Ball's `onEffectiveness` is the second exemption, after Disguise's (items.ts 3062-3075; `hitTypeMod` reads it).
+- `effectsSupported`: Ring Target and Lagging Tail list their constant as a body (`BConst`), so that the table names every handler the effect runs.
+- `itemMoves` (Knock Off, Thief, Trick): the crystals, globe, core and Rusted items refuse for their species like the plates (`boundItems10b`); the property wears the species as the
+  base species too (`monBaseSpecies`), which these items read.
+- `groundedHolds` (Smack Down, Magnet Rise): an Iron Ball holder is grounded whatever lifts it, and so is a Pokemon that already has Smack Down (pokemon.ts 2170-2182 asks both
+  before Magnet Rise). The second case was the property's known flake.
+- `fractionalPriority`: Lagging Tail adds -0.1 (a cover for it; the Custap Berry covers got an even share of HP above and below a quarter, as the cover under it failed about 1 run in 60).
+
+**Failures that are not 10b's.** Two rare ones showed in the fast tier and involve no 10b entry. Neither is settled here.
+- `random playouts over the slot teams`: `P2 1: a volatile that breaks its invariant [(19,79,-1,0)]`, a Substitute (id 19) of 79 HP, once in a fast run (59 tests); 40 later runs of the
+  long variant ("every case of ...") are in the report. Base-a's findings record an unreproduced failure of this property too.
+- `random playouts over teams heavy in self-switch moves ...` (`Main.hs` 322): `P2: Supreme Overlord with fallen 1 and totalFainted 0`, once in 3037 tests. The teams are
+  old species. Libero's and Supreme Overlord's states both use `esA` (Libero's "used" is 1, Supreme Overlord's `fallen` is the same field), and Skill Swap moves an ability between
+  Pokemon; I think a stale 1 outlives the swap-back, but have not shown it.
+
+**Properties** (`test/props/Main.hs`, `Playout.hs`): `items10bPlayouts` (teams heavy in the new items and species, with `state10b` and `step10b`: a species-bound item stays with its
+species and a Pokemon of the species never gains one; a holder of a Rusted item is Crowned with no Iron Head slot once the battle has started; an Arceus in play with Multitype has
+its plate's type), `multitypeTypes` (the species condition on a worn species, ability, item and Roost: the order, Tera and a Pokemon out of play), `shedShellTrap` (the TrapPokemon event with and
+without the item, a binding volatile and Fairy Lock), `dataItems10b` (the 68 items are
+accepted with an empty handler list, and no accepted item with an empty list has an event key in the export). Exemptions added to existing invariants, each exact:
+- `checkBattle`'s type invariant: an Arceus in play with Multitype (conditions.ts 856-870), computed from the plate table of items.ts;
+- its trapped-flag invariant: a holder of a usable Shed Shell (items.ts 5657-5665);
+- its PP invariant: the slot that the crowned formes' battle-start swap turns from Iron Head into Behemoth Blade or Bash (conditions.ts 886-940), only for that move pair;
+- its base-ability invariant: the Crowned formes of Zacian and Zamazenta, as Ogerpon's Tera formes are (`pokemon.baseAbility = pokemon.ability`, conditions.ts 886-940).

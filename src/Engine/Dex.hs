@@ -302,6 +302,13 @@ data Dex = Dex
   -- ^ The item index of Utility Umbrella ('Engine.Dispatch.effectiveWeatherOf').
   , dxUmbrellaWeathers :: ![Int]
   -- ^ The field-condition ids of the weathers Utility Umbrella blocks: @sunnyday@, @raindance@, @desolateland@, @primordialsea@ (pokemon.ts 2221-2225).
+  -- slice 10b
+  , dxMultitype :: !Int
+  -- ^ The ability index of Multitype ('Engine.Damage.monTypesPreTera', the @arceus@ species condition).
+  , dxIronBall :: !Int
+  -- ^ The item index of Iron Ball ('Engine.Damage.hitTypeMod').
+  , dxPlateType :: !(V.Vector Int)
+  -- ^ By item index: the type id of the item's @onPlate@ ('noType' for an item with none), which the @arceus@ condition reads.
   }
 
 -- | Marker for a missing second type.
@@ -495,6 +502,13 @@ loadDex dir = do
       , dxGravity = fromMaybe (-1) (M.lookup "gravity" fieldIx)
       , dxUmbrella = fromMaybe (-1) (lookup "utilityumbrella" (zip (map fst itemEntries) [0 ..]))
       , dxUmbrellaWeathers = [i | n <- ["sunnyday", "raindance", "desolateland", "primordialsea"], Just i <- [M.lookup n fieldIx]]
+      -- slice 10b
+      , dxMultitype = fromMaybe (-1) (lookup "multitype" (zip (map fst abilityEntries) [0 ..]))
+      , dxIronBall = fromMaybe (-1) (lookup "ironball" (zip (map fst itemEntries) [0 ..]))
+      , dxPlateType = V.fromList [case v of
+                                    Object o | Just (String t) <- KM.lookup "onPlate" o -> fromMaybe noType (tyOf t)
+                                    _ -> noType
+                                 | (_, v) <- itemEntries]
       }
   where
     load f = do
@@ -827,8 +841,7 @@ speciesOf itemOk tix v = do
                -- Shaymin-Sky: its freeze (conditions.ts 92-94, @frz@ @onStart@) is a permanent forme change to Shaymin that recomputes
                -- the stats from the set's EVs, IVs and nature (pokemon.ts 1409-1445, @setSpecies@), which the state does not hold
                -- (a Mon keeps its computed stats only). LATENT, kept: accepted when 'Engine.Team' keeps the spread (Shaymin-Sky is in no pool: its freeze is a permanent forme change).
-               -- LATENT, kept: the @arceus@ species condition's @onType@ (conditions.ts 856-870, a Plate holder's type) is not modelled. Only Multitype reads it, and
-               -- Multitype is rejected (a property checks), so no accepted Pokemon can feel it.
+               -- (slice 10b: the @arceus@ species condition's @onType@, conditions.ts 856-870, is 'Engine.Damage.monTypesPreTera'; Multitype is accepted.)
                && ident /= "shayminsky")
   baseSp <- case v of
     Object o | Just (String b) <- KM.lookup "baseSpecies" o -> Right b
