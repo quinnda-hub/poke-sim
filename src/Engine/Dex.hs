@@ -23,6 +23,7 @@ module Engine.Dex
   , eventBits
   , prefixBits
   , hasEntry
+  , hasEntryIx
   , dexCondLookup
   , moveSpec
   , effectOf
@@ -225,10 +226,10 @@ data Condition = Condition
   , cnId :: !T.Text
   , cnItemBoosts :: ![(BoostStat, Int)]
   -- ^ An item's @boosts@ (the seeds): the stages @useItem@ raises (pokemon.ts 1857).
-  , cnEvents :: !EvMask
+  , cnEvents :: {-# UNPACK #-} !EvMask
   -- ^ The events 'cnHandlers' has an entry for, under any prefix, as a bit set over 'fromEnum' of the 'EventId'
   -- ('eventBits'). Derived from 'cnHandlers'; it lets 'condSpec' and the dispatcher answer "no handler" with one bit test.
-  , cnEventsBy :: !(U.Vector Word64)
+  , cnEventsBy :: {-# UNPACK #-} !(U.Vector Word64)
   -- ^ 'cnEvents' per prefix: the mask of prefix @p@ ('prefixMask') has bit @fromEnum e@ for every entry @(p, e, _)@ of 'cnHandlers'
   -- ('prefixBits'). It is stored flat, two words per prefix, so that a test reads two unboxed words: a boxed vector of 'EvMask' cost 3%
   -- of a replay's throughput. 'condSpec' and the collectors test it before scanning the list.
@@ -662,6 +663,11 @@ maskBy v p = EvMask (U.unsafeIndex v (2 * p)) (U.unsafeIndex v (2 * p + 1))
 hasEntry :: Condition -> Prefix -> EventId -> Bool
 hasEntry cn p e = evMaskHas (maskBy (cnEventsBy cn) (fromEnum p)) (evBit (fromEnum e))
 {-# INLINE hasEntry #-}
+
+-- | 'hasEntry' with the prefix as its 'fromEnum' and the event as its 'evBit': a caller testing many conditions for one prefix and event works those out once.
+hasEntryIx :: Condition -> Int -> EvMask -> Bool
+hasEntryIx cn pix q = evMaskHas (maskBy (cnEventsBy cn) pix) q
+{-# INLINE hasEntryIx #-}
 
 -- | Showdown's effectiveness code of an attacking type against a defending type.
 typeEffect :: Dex -> Int -> Int -> Int
