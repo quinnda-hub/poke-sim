@@ -3710,7 +3710,9 @@ state10b dx b = mapM_ one [(p, i) | p <- [P1, P2], i <- [0 .. SV.length (sMons (
           crowned = started && not (monTransformed m) && ((held == "rustedshield" && baseOf m == "Zamazenta") || (held == "rustedsword" && baseOf m == "Zacian"))
           slots = [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m)]
       if crowned && not ("crowned" `T.isSuffixOf` spId (speciesData dx (monSpecies m))) then Left (who ++ "holds its Rusted item and is not Crowned") else Right ()
-      if crowned && "ironhead" `elem` slots then Left (who ++ "a Crowned Pokemon kept Iron Head") else Right ()
+      -- (slice 10z: the swap takes the first slot of Iron Head only (`baseMoves.indexOf('ironhead')`, data/conditions.ts 897): a set that holds it twice, which no legal team does (a repeated
+      -- move), keeps the second, beside the Crowned move)
+      if crowned && "ironhead" `elem` slots && not (any (`elem` slots) ["behemothblade", "behemothbash"]) then Left (who ++ "a Crowned Pokemon kept Iron Head") else Right ()
       if baseOf m == "Arceus" && monActive m && not (monTerastallized m) && not (monTransformed m) && abilityId dx (monAbility m) == "multitype" && not (any (\(Volatile v _) -> v == fromEnum CRoost) (SV.toList (monVolatiles m)))
         then do
           -- (slice 10h: `getTypes()` appends `addedType` (pokemon.ts 2166: Forest's Curse, Trick-or-Treat): the plate's type is first and alone before it)

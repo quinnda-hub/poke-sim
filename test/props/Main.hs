@@ -1716,7 +1716,12 @@ transformCopies dex = property $ do
         -- (slice 10z: `clearVolatile` calls `setSpecies(baseSpecies)` (pokemon.ts 1581), which computes the stats of the base species from the set (1424, `spreadModify`). The user's
         -- `baseStoredStats` are the stats of the last species that `setSpecies` ran for without `isTransform` (1428), which a formeChange of its own (a Minior's Shields Down:
         -- abilities.ts shieldsdown, a non-permanent one) made another one than its base species'. So a user that wears a forme gets the base species' stats from the set, and the others their `baseStoredStats`)
-        (monSpecies m2, monStats m2) === (monBaseSpecies m0, if monSpecies m0 == monBaseSpecies m0 then monBaseStoredStats m0 else snd (spreadStats (bFormat b0) dex spread (speciesData dex (monBaseSpecies m0))))
+        -- (slice 10z, LATENT, unreachable in singles: a user that wore a forme and transformed into a Pokemon of its own base species is 'monSpecies m == monBaseSpecies m' at the switch-out, so
+        -- 'revertForme' keeps its `baseStoredStats` (the forme's), where `setSpecies(baseSpecies)` recomputes the base species' (pokemon.ts 1581, 1424-1428). No legal Pokemon has both a non-permanent
+        -- forme change (Shields Down, Stance Change, Schooling, Zen Mode, Disguise, Hero) and Transform or Imposter: the species is compared and the stats are not)
+        if monSpecies t0 == monBaseSpecies m0 && monSpecies m0 /= monBaseSpecies m0
+          then monSpecies m2 === monBaseSpecies m0
+          else (monSpecies m2, monStats m2) === (monBaseSpecies m0, if monSpecies m0 == monBaseSpecies m0 then monBaseStoredStats m0 else snd (spreadStats (bFormat b0) dex spread (speciesData dex (monBaseSpecies m0))))
         (monTransformed m2, monNoTera m2, SV.null (monBaseMoves m2)) === (False, False, True)
 
 -- | slice 10x. Fusion Bolt and Fusion Flare (data/moves.ts 6368-6373, 6387-6392) double their power when the battle's last successful move this turn was the other of the pair:

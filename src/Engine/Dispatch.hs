@@ -7202,6 +7202,8 @@ updateMaxHpMon fmt dx spread m
 -- and a faint): a non-permanent forme reverts, and the stored types, @addedType@, the stats and the cached speed are the base species' again. A Pokemon that is
 -- already its base species takes the stats of @baseStoredStats@ (the same ones, so no recomputation); one that is not (after the faint path's @formeRegression@
 -- moved @baseSpecies@) recomputes them from the set.
+-- LATENT (10z), unreachable in singles: a Pokemon that wore a forme (so its @baseStoredStats@ are the forme's) and then transformed into its own base species takes the first
+-- branch here, where Showdown recomputes the base species' stats; no legal Pokemon has both a non-permanent forme change and Transform or Imposter.
 revertForme :: Format -> Dex -> SetSpread -> Mon -> Mon
 revertForme fmt dx spread m
   | monSpecies m == monBaseSpecies m =
