@@ -1,7 +1,8 @@
 # Changelog
 
-Revision history for poke-sim. The project has no tagged releases: each entry is a
-slice of the engine, merged into main by pull request, newest first. Every slice
+Revision history for poke-sim, newest first. Each release is a git tag (`vA.B.C.D`,
+following the [Haskell PVP](https://pvp.haskell.org/)); within a release, each entry
+is a slice of the engine, merged into main by pull request. Every slice
 passes the long test tier, which replays every recorded Showdown battle with
 identical draws and state. PR numbers are those of
 [quinnda-hub/poke-sim](https://github.com/quinnda-hub/poke-sim). Design notes for
@@ -9,45 +10,62 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 ## Unreleased
 
-- **Random-team campaign (#67): Gen 9 singles parity declared.** 20,000 battles
-  from random legal teams across the whole dex, each side's team drawn from
-  whole-dex random sets that pass Showdown's `[Gen 9] Anything Goes` validator
-  (event-only species built from their events), Showdown's Gen 9 Random Battle
-  teams or its Battle Factory teams (`tools/oracle/gen-campaign.js`). No engine
-  divergence. Fixed two gaps in reading teams: a set with no nature is neutral
-  and the other optional set fields take Showdown's defaults (a new property
-  checks it), and the cosmetic formes Showdown builds on request are exported to
-  `data/gen9` (16 legal ones, so the engine accepts 912 species). The long tier
-  checks 75,669 battles, 6,415,206 decision points and 12,180,179 draws.
+Nothing yet.
 
-- **Slice 10 (#50 to #63 and #65):** the rest of Gen 9 singles, meaning
-  everything legal in Showdown's Gen 9 dex that slice 9 left out (20 species, 213
-  abilities, 170 items and 178 moves at the end of slice 9; 37 of those abilities
-  have no legal Gen 9 holder and stay rejected). A base and twelve phases (10a to
-  10k, 10x) were built in parallel and stacked, then the integration phase 10z
-  added Baton Pass, Shed Tail, Dancer, Block, Jaw Lock, Splash, Present, Round and
-  Metronome (with the four Unobtainable moves it can call) and found and fixed
-  sixteen engine divergences. The 14 new sets hold 18,469 traces; the long tier
-  checks 55,669 battles, 5,057,427 decision points and 9,514,459 draws. The
-  engine accepts 896 species, 688 moves, 274 abilities and 250 items.
+## 0.1.0.0 (2026-11-29): Gen 9 singles parity
 
-  - #65 Slice 10 codex fixes: Enigma Berry, Ice Face, Toxic Thread, Transform (400 battles).
-  - #63 Slice 10z: Baton Pass, Shed Tail, Dancer, Metronome, the combined set (3,000 battles), docs.
-  - #62 Slice 10x: Transform, Imposter, Illusion, Revival Blessing, Imprison, Copycat.
-  - #61 Slice 10k: one-off move bodies, second half.
-  - #60 Slice 10j: one-off move bodies, first half.
-  - #59 Slice 10i: formes with stats, boost, faint and switch-in abilities.
-  - #58 Slice 10h: type, ability, stat and move-slot rewrites.
-  - #57 Slice 10g: trapping, side guards, rooms and weather suppression.
-  - #56 Slice 10f: charge, two-turn, accuracy, grounding and OHKO moves.
-  - #55 Slice 10e: move edits, type changers and triggered items.
-  - #54 Slice 10d: status guards, on-hit reactions, absorbs and residual abilities.
-  - #53 Slice 10c: berries and eating.
-  - #52 Slice 10b: items for power, stats and formes, Multitype and the Arceus formes.
-  - #51 Slice 10a: modifier abilities.
-  - #50 Slice 10 base: design, state, event points, rule translation, the trace contract.
+The first tagged release, `v0.1.0.0`. The engine accepts everything legal in Gen 9
+singles (912 species, 688 moves, 274 abilities and 250 items, Ubers and OU bans
+included) and replays 75,669 recorded battles of Pokémon Showdown 0.11.11
+(commit `c7fa6f1`, format `gen9ou`) with identical draws, in the same order, and
+identical state at every decision point: 6,415,206 decision points and
+12,180,179 draws. One inexactness is recorded: a Metal Burst or Comeuppance hit
+into a Substitute can leave it at a fractional HP in Showdown, which neither the
+trace format nor the engine holds. The interface is a 0.x one: the bot will
+likely change it. It contains every entry below, from slice 0 on.
 
-## Slice 9: the rest of the whitelist (2026-11-28)
+### Random-team campaign: Gen 9 singles parity declared (2026-11-29)
+
+- #67 Random-team campaign: 20,000 battles from random legal teams across the
+  whole dex, each side's team drawn from whole-dex random sets that pass
+  Showdown's `[Gen 9] Anything Goes` validator (event-only species built from
+  their events), Showdown's Gen 9 Random Battle teams or its Battle Factory
+  teams (`tools/oracle/gen-campaign.js`). No engine divergence. Fixed two gaps
+  in reading teams: a set with no nature is neutral and the other optional set
+  fields take Showdown's defaults (a new property checks it), and the cosmetic
+  formes Showdown builds on request are exported to `data/gen9` (16 legal ones,
+  so the engine accepts 912 species). The long tier checks 75,669 battles,
+  6,415,206 decision points and 12,180,179 draws.
+
+### Slice 10: the rest of Gen 9 singles (2026-11-28 to 2026-11-29)
+
+Everything legal in Showdown's Gen 9 dex that slice 9 left out (20 species, 213
+abilities, 170 items and 178 moves at the end of slice 9; 37 of those abilities
+have no legal Gen 9 holder and stay rejected). A base and twelve phases (10a to
+10k, 10x) were built in parallel and stacked, then the integration phase 10z
+added Baton Pass, Shed Tail, Dancer, Block, Jaw Lock, Splash, Present, Round and
+Metronome (with the four Unobtainable moves it can call) and found and fixed
+sixteen engine divergences. The 14 new sets hold 18,469 traces; the long tier
+checks 55,669 battles, 5,057,427 decision points and 9,514,459 draws. The
+engine accepts 896 species, 688 moves, 274 abilities and 250 items.
+
+- #65 Slice 10 codex fixes: Enigma Berry, Ice Face, Toxic Thread, Transform (400 battles).
+- #63 Slice 10z: Baton Pass, Shed Tail, Dancer, Metronome, the combined set (3,000 battles), docs.
+- #62 Slice 10x: Transform, Imposter, Illusion, Revival Blessing, Imprison, Copycat.
+- #61 Slice 10k: one-off move bodies, second half.
+- #60 Slice 10j: one-off move bodies, first half.
+- #59 Slice 10i: formes with stats, boost, faint and switch-in abilities.
+- #58 Slice 10h: type, ability, stat and move-slot rewrites.
+- #57 Slice 10g: trapping, side guards, rooms and weather suppression.
+- #56 Slice 10f: charge, two-turn, accuracy, grounding and OHKO moves.
+- #55 Slice 10e: move edits, type changers and triggered items.
+- #54 Slice 10d: status guards, on-hit reactions, absorbs and residual abilities.
+- #53 Slice 10c: berries and eating.
+- #52 Slice 10b: items for power, stats and formes, Multitype and the Arceus formes.
+- #51 Slice 10a: modifier abilities.
+- #50 Slice 10 base: design, state, event points, rule translation, the trace contract.
+
+### Slice 9: the rest of the whitelist (2026-11-28)
 
 Everything on the Gen 9 OU usage whitelist is now accepted: 102 of 102 species,
 300 of 300 moves, 85 of 85 abilities, 71 of 71 items and 19 of 19 Tera types. The
@@ -66,7 +84,7 @@ draws.
 - #38 Slice 9a: formes.
 - #37 Slice 9 base: design, locks, trapping, one heal path, per-turn state.
 
-## Slice 8: abilities (2026-11-28)
+### Slice 8: abilities (2026-11-28)
 
 - #36 Slice 8g: the combined set (2,000 battles), statistical coverage checks.
 - #35 Slice 8f: Mold Breaker, Neutralizing Gas, Magic Bounce.
@@ -79,7 +97,7 @@ draws.
 - #29 Slice 8 base: design, boost and damage paths, the move in use, a 128-event
   mask.
 
-## Infrastructure (2026-11-27 to 2026-11-28)
+### Infrastructure (2026-11-27 to 2026-11-28)
 
 - #28 Property fix: 0 HP and not fainted is a fault only while the battle goes on.
 - #27 Trace format v2: packed lossless traces and a typed parity comparison. The
@@ -88,7 +106,7 @@ draws.
 - #25 Retired the legacy simulator.
 - #17 Research notes: Jaxcalibur and PokeRus.
 
-## Slice 7: volatile conditions (2026-11-27)
+### Slice 7: volatile conditions (2026-11-27)
 
 - #24 Slice 7f: the combined set (2,000 battles), and the slice 7 docs.
 - #23 Slice 7b: Substitute, the first escape hatch.
@@ -98,7 +116,7 @@ draws.
 - #19 Slice 7a: the protect family.
 - #18 Slice 7 base: design, queue helpers, volatile state in parity.
 
-## Slice 6: switching (2026-11-27)
+### Slice 6: switching (2026-11-27)
 
 - #16 Slice 6d: Eject Pack.
 - #15 Collect event handlers strictly and skip effects by prefix.
@@ -107,23 +125,23 @@ draws.
 - #12 Speed up the engine 2.9x and the parity test 2.7x.
 - #11 Slice 6a: moves that switch the user out.
 
-## Slice 5: Terastallization (2026-11-26 to 2026-11-27)
+### Slice 5: Terastallization (2026-11-26 to 2026-11-27)
 
 - #10 Slice 5b: the Stellar Tera type.
 - #9 Slice 5a: Terastallization without Stellar.
 
-## Slice 4: a move's own handlers (2026-11-26)
+### Slice 4: a move's own handlers (2026-11-26)
 
 - #8 Slice 4d: Knock Off and item removal.
 - #7 Slice 4c: removing and moving field state.
 - #6 Slice 4b: healing, Roost and the stat overrides.
 - #5 Slice 4a: a move's own handlers.
 
-## Slice 3: field state (2026-11-26)
+### Slice 3: field state (2026-11-26)
 
 - #4 Hazards, screens, Trick Room, weather and terrain.
 
-## Slices 0 to 2 (2026-11-25)
+### Slices 0 to 2 (2026-11-25)
 
 - #3 Slice 2: the event dispatcher, the first abilities and items.
 - #2 Slice 1: the rule vocabulary, stat stages and status conditions.
