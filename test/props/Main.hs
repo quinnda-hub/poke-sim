@@ -1589,7 +1589,12 @@ noTargetMoves dex = property $ do
           -- (slice 10i, stacking: and a foe that brings Intimidate or Supersweet Syrup in lowers the user's Attack or evasion at its switch-in, abilities.ts Intimidate, 4713-4730)
           -- (slice 10z: and a Mirror Herb holder copies the stage that a foe's Download raises as it switches in, abilities.ts download onStart, items.ts mirrorherb onFoeAfterBoost)
           let foeLowers = any (\x -> abilityId dex (monAbility x) `elem` (["intimidate", "supersweetsyrup", "mirrorarmor"] ++ [ab | itemId dex (monItem m) == "mirrorherb", ab <- ["download", "dauntlessshield", "intrepidsword"]])) (SV.toList (sMons (sideOf (other p) b)))
-          if abilityId dex (monAbility m) == "moody" || foeLowers then success else monBoosts m' === monBoosts m
+          footnote ("the user's ability and item, then the foe's members' abilities, items and moves: " ++ show (abilityId dex (monAbility m), itemId dex (monItem m))
+            ++ show [(abilityId dex (monAbility x), itemId dex (monItem x), [mvId (moveData dex (msMove ms)) | ms <- SV.toList (monMoves x)]) | x <- SV.toList (sMons (sideOf (other p) b))])
+          -- (slice 10z: and an Imposter foe that switches in transforms into the user and takes its ability, whose Start then runs for the copy: an Intimidate user's copy lowers the
+          -- user's Attack (abilities.ts imposter onSwitchIn, pokemon.ts 1373 `setAbility(pokemon.ability, this, null, true, true)`; the 10x set has it as `copiedAbilityStarted`))
+          let copiedStart = any (\x -> abilityId dex (monAbility x) == "imposter") (SV.toList (sMons (sideOf (other p) b))) && abilityId dex (monAbility m) `elem` ["intimidate", "supersweetsyrup"]
+          if abilityId dex (monAbility m) == "moody" || foeLowers || copiedStart then success else monBoosts m' === monBoosts m
           monStatus m' === monStatus m
           -- (a Choice item's @onModifyMove@ adds the choicelock volatile while the move's ModifyMove event runs, before the no-target failure: battle-actions.ts 495, 529-532; items.ts 971-1040)
           -- (a volatile with a duration, Taunt's or Encore's, counts it down in the step's residual and may end in it: battle.ts @endTurn@ / @residualEvent@, so only the ones with none are held)
