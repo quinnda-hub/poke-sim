@@ -1684,6 +1684,11 @@ usesMove dx b b' q wanted = or
            -- (slice 10z: Metronome calls any move that has the `metronome` flag, whoever knows it: moves.ts 11804-11815, `useMove(randomMove, pokemon)`, which spends no PP of its own)
            || (any (\(ms, ms') -> mvId (mvOf ms) == "metronome" && slotMayBeUsed m0 ms ms') slots && any (\mv -> moveHasFlag FlMetronome (mvRule mv) && wanted mv) (V.toList (dxMoves dx)))
       else any (wanted . mvOf) (SV.toList (monMoves m0) ++ SV.toList (monMoves m1) ++ SV.toList (monBaseMoves m0) ++ SV.toList (monBaseMoves m1))
+           -- (slice 10z: a transformed Pokemon's copy of Copycat, Sleep Talk or Metronome calls a move all the same, and the move it calls need not be one it knew: moves.ts 2861-2870,
+           -- 16889, 11803-11815)
+           || (any (\ms -> mvId (mvOf ms) `elem` ["sleeptalk", "copycat"]) (SV.toList (monMoves m0) ++ SV.toList (monMoves m1) ++ SV.toList (monBaseMoves m0) ++ SV.toList (monBaseMoves m1)) && knownInBattle)
+           || (any (\ms -> mvId (mvOf ms) == "metronome") (SV.toList (monMoves m0) ++ SV.toList (monMoves m1) ++ SV.toList (monBaseMoves m0) ++ SV.toList (monBaseMoves m1))
+               && any (\mv -> moveHasFlag FlMetronome (mvRule mv) && wanted mv) (V.toList (dxMoves dx)))
   | (m0, m1) <- zip (SV.toList (sMons (sideOf q b))) (SV.toList (sMons (sideOf q b')))
   , let slots = zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)) ]
   where
