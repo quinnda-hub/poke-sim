@@ -3274,7 +3274,11 @@ checkBattle dx b = do
           typeSetterIn = monActive m && not (monFainted m) && any (`elem` ["soak", "magicpowder", "conversion", "conversion2", "reflecttype", "doubleshock", "burnup" {- slice 10z: data/moves.ts 2111-2116 -}, "metronome" {- calls any of them: moves.ts 11804-11815 -}]) knownMoves'
           -- (slice 10x, stacking: a Transform copies the target's added type, pokemon.ts 1316-1317, and Copycat, Instruct, Mimic and Sketch run or copy the move: 'callerIn')
           addedIn = monAddedType m == noType || monTransformed m || (monActive m && not (monFainted m) && (any (`elem` ["forestscurse", "reflecttype"]) knownMoves' || callerIn dx b))
-          baseTypes = if liberoUsed || typeSetterIn then storedTypes else [t | t <- [spType1 sp, spType2 sp], t /= noType]
+          -- (slice 10 codex: a Transform into an Arceus copies `getTypes(true, true)` (pokemon.ts 1315-1316), which the arceus condition answered from the plate: the copy, whose species is
+          -- an Arceus forme, holds one stored type that is its species', Normal or a plate's, though it is no Arceus with Multitype now, `pokemon.transformed` (conditions.ts 859))
+          arceusCopy = monTransformed m && spBaseSpecies sp == "Arceus" && length storedTypes == 1
+            && all (\t -> t `elem` speciesTypes || Just t `elem` [V.elemIndex n (dxTypeNames dx) | n <- "Normal" : map snd plateTypes10b]) storedTypes
+          baseTypes = if liberoUsed || typeSetterIn || arceusCopy then storedTypes else [t | t <- [spType1 sp, spType2 sp], t /= noType]
           -- (slice 10x: a Transform copies the target's stored types, which a Libero or Protean target had changed (pokemon.ts 1316-1317): a copy holds one stored type that is not its species')
           storedTypes = [t | t <- [monType1 m, monType2 m], t /= noType]
           addedTypes = [monAddedType m | monAddedType m /= noType]

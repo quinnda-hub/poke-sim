@@ -10,6 +10,7 @@ module Engine.Damage
   , monTypes
   , monTypesPreTera
   , monTypesStored
+  , monTypesBase
   , unknownType
   , slotEffect
   , teraFloor
@@ -122,10 +123,17 @@ monTypesPreTera dx m = withAdded (monTypesStored dx m)
 -- | @getTypes(true, true)@ without the Tera step: the stored types through the @Type@ event, with no @addedType@.
 monTypesStored :: Dex -> Mon -> (Int, Int)
 monTypesStored dx m
-  | SV.null vs = base
-  | otherwise = SV.foldl' apply base vs
+  | SV.null vs = monTypesBase dx m
+  | otherwise = SV.foldl' (monTypesApply dx) (monTypesBase dx m) vs
   where
     vs = monVolatiles m
+
+-- | slice 10 codex. The types the @Type@ event hands to Roost's listener (priority -1): the stored types after the species condition's (@arceus@, priority 1), which
+-- is `roost.volatiles.typeWas` (moves.ts 15455-15456: `this.effectState.typeWas = types`) when the Pokemon roosts, and `getTypes(true, true)` otherwise.
+-- 'Engine.Dispatch.transformInto' copies this pair (pokemon.ts 1315-1316).
+monTypesBase :: Dex -> Mon -> (Int, Int)
+monTypesBase dx m = base
+  where
     -- slice 10b. The species condition's Type listener (priority 1, so before Roost's -1): the @arceus@ condition of an Arceus forme as base species (conditions.ts 856-870,
     -- inherited by every forme: dex-species.ts 528-535): `if (pokemon.transformed || pokemon.ability !== 'multitype' && this.gen >= 8) return types`; else the type of the
     -- plate in `pokemon.getItem()` (the raw item: no 'ignoringItem'), or Normal without one. The raw ability is tested ('monAbility', not 'hasAbility': the ability being ignored
@@ -138,10 +146,14 @@ monTypesStored dx m
           let plate = if monItem m == noItem then noType else dxPlateType dx V.! monItem m
            in (if plate /= noType then plate else fromMaybe noType (typeIdNamed dx "Normal"), noType)
       | otherwise = (monType1 m, monType2 m)
-    apply ts (Volatile i _) = case condSpec (conditionOf dx (toEnum i :: CondId)) POwn EvType >>= hsBody of
-      -- roost.onType(types): `types.filter(type => type !== 'Flying')`; an empty result is ['Normal'] (getTypes)
-      Just (BNative NRoostType) -> withoutFlying ts
-      _ -> ts
+
+-- (slice 10 codex: the volatiles' listeners, applied by 'monTypesStored')
+monTypesApply :: Dex -> (Int, Int) -> Volatile -> (Int, Int)
+monTypesApply dx ts (Volatile i _) = case condSpec (conditionOf dx (toEnum i :: CondId)) POwn EvType >>= hsBody of
+  -- roost.onType(types): `types.filter(type => type !== 'Flying')`; an empty result is ['Normal'] (getTypes)
+  Just (BNative NRoostType) -> withoutFlying ts
+  _ -> ts
+  where
     withoutFlying (t1, t2) =
       case [t | t <- [t1, t2], t /= noType, not (typeIsNamed dx t "Flying")] of
         [] -> (fromMaybe noType (typeIdNamed dx "Normal"), noType)

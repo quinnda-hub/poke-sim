@@ -1584,7 +1584,8 @@ statusMoveHit dx user tgt mv0 = do
     -- did not take fails the move, the boost already made staying; a status that took makes the move succeed whatever the boost did
     [EBoost bs, EStatus st] -> do
       void (boostMon dx (Just user) (Just mv0) moveCause tgt bs)
-      statused <- trySetStatusFx dx tgt st (Just user) moveCause
+      -- (slice 10 codex: with the move, as the single-status shape above: `target.trySetStatus(moveData.status, source, move)`, 1276, so Safeguard sees `infiltrates`)
+      statused <- trySetStatusFxMv dx tgt st (Just user) moveCause (Just mv0)
       pure (statused, mv0)
     -- runMoveEffects (battle-actions.ts 1319-1322): `if (moveData.forceSwitch) hitResult = !!canSwitch(target.side)`, the move's only
     -- effect (Roar, Whirlwind), so it did something only if the target's side can switch
@@ -2089,7 +2090,8 @@ hitTargetRest' dx user target mv mv' dealt = do
   -- after the move's own onHit: Sticky Barb moves to a contact attacker with no item. A hit on a Substitute has a null target and runs none.
   -- (A status move runs it too ('statusMoveHit'); the barb needs contact and no Gen 9 status move has it: LATENT, unreachable.)
   -- (slice 10i: the move carries the hit's crit, which 'getDamage' put on the copy it returned: Anger Point reads `getMoveHitData(move).crit`)
-  void (runEvent dx EvHit target (Just user) (Just moved {mvHitCrit = mvHitCrit mv'}) RNone)
+  -- (slice 10 codex: and the hit's typeMod, for Enigma Berry's `getMoveHitData(move).typeMod`: 0 for a fixed-damage hit, which returns before modifyDamage)
+  void (runEvent dx EvHit target (Just user) (Just moved {mvHitCrit = mvHitCrit mv', mvHitTypeMod = mvHitTypeMod mv'}) RNone)
   -- runMoveEffects' selfSwitch steps (1349-1353, 1369-1372): the hit landed, so the move did something (damage is a number)
   when (mvSelfSwitch moved) (setSelfSwitchFlag dx user moved)
   pure (Just dealt, mv', False)
