@@ -1883,10 +1883,10 @@ runNative dx n c relay = do
     NParBeforeMove -> do
       full <- randomChance 1 4
       returning (if full then stop else Keep)
-    -- frz.onBeforeMove: a defrost move returns (it thaws in ModifyMove; `burnup` has handlers and is not
-    -- supported); else randomChance(1, 5) cures the status and lets the move go on, and failing it is `cant`
+    -- frz.onBeforeMove: a defrost move returns (it thaws in ModifyMove), except Burn Up from a user that is not a Fire type (conditions.ts 98: `move.flags['defrost'] &&
+    -- !(move.id === 'burnup' && !pokemon.hasType('Fire'))`, slice 10z: Burn Up is accepted); else randomChance(1, 5) cures the status and lets the move go on, and failing it is `cant`
     NFrzBeforeMove
-      | defrost -> keep
+      | defrost && not (maybe False ((== "burnup") . mvId) (cMove c) && not (hasTypeNamed dx "Fire" m)) -> keep
       | otherwise -> do
           thawed <- randomChance 1 5
           if thawed then modify' (cureStatus holder) >> keep else returning stop
@@ -3052,7 +3052,7 @@ runNative dx n c relay = do
     -- It zeroes the stages that stat and accuracy reads see; the boost events (ChangeBoost, TryBoost, AfterEachBoost: Intimidate,
     -- Defiant, Contrary) see the real ones (slice 8g's set checks it against each). Breakable, so Mold Breaker skips it.
     NUnawareModifyBoost -> case (relay, bActiveMove b0) of
-      (RBoosts table, Just (MoveInUse active _ _ _))
+      (RBoosts table, Just (MoveInUse active _ _ _ _))
         | pokemon /= holder ->
             let activeTarget = activeActor (other (playerOf active)) b0
                 zeroed =
@@ -3795,12 +3795,13 @@ runNative dx n c relay = do
     NLansatEat -> void (addVolatileFx dx holder CFocusEnergy (Just (cKey c))) >> keep
     -- salacberry.onEat: `this.boost({ spe: 1 })`: the event's target, its source, the berry as the effect
     NSalacEat -> void (boostMon dx (cSource c) Nothing (Just (cKey c)) holder [(BSpe, 1)]) >> keep
-    -- keeberry.onAfterMoveSecondary(target, source, move): `move.category === 'Physical'` (`present` with a `heal` returns first: Present is not
-    -- on the whitelist) -> `target.eatItem()`. The event's target is an array in Showdown, so the eat's source is never the Pokemon itself.
+    -- keeberry.onAfterMoveSecondary(target, source, move): `move.category === 'Physical'` (`present` with a `heal` returns first: slice 10z, its heal is the move in use's
+    -- `mrOnHit`) -> `target.eatItem()`. The event's target is an array in Showdown, so the eat's source is never the Pokemon itself.
     -- slice 10c: marangaberry.onAfterMoveSecondary (3805) is the same for `move.category === 'Special'`, and its onEat boosts Special Defense
     NKeeAfterMoveSecondary -> do
       let special = itemId dx (itemIx (cKey c)) == "marangaberry"
-      when (maybe False (\mv -> if special then not (mvPhysical mv) && not (mvStatus mv) else mvPhysical mv) (cMove c)) (void (eatItem dx holder False Nothing (Just (cKey c))))
+      let presentHeal mv = mvId mv == "present" && not (null [() | EHeal _ _ <- mrOnHit (mvRule mv)])
+      when (maybe False (\mv -> if special then not (mvPhysical mv) && not (mvStatus mv) else mvPhysical mv && not (presentHeal mv)) (cMove c)) (void (eatItem dx holder False Nothing (Just (cKey c))))
       keep
     -- keeberry.onEat: `this.boost({ def: 1 })`
     NKeeEat -> void (boostMon dx (cSource c) Nothing (Just (cKey c)) holder [(if itemId dx (itemIx (cKey c)) == "marangaberry" then BSpd else BDef, 1)]) >> keep
@@ -3955,15 +3956,15 @@ runNative dx n c relay = do
     -- add (priority -1) are in the list by now and are doubled too, as Showdown's loop does. The draw count is unchanged: the threshold is.
     NSereneGraceModifyMove -> returning (Replace (RMoveEdits (edits ++ [MEMultiplySecondaryChance 2])))
     -- sheerforce.onModifyMove(move) (abilities.ts 4204-4213): `if (move.secondaries && !move.hasSheerForceBoost)` deletes the secondaries and `move.self` and sets
-    -- `hasSheerForce`. No accepted move has `hasSheerForceBoost` (moves.ts 4662, 13070): LATENT(10f): Electro Shot, LATENT(10k): Order Up, whose own boost is also read by
-    -- `onBasePower` below (`move.hasSheerForce || move.hasSheerForceBoost`). A move with no secondary is untouched, `self` included
+    -- `hasSheerForce`. A move with `hasSheerForceBoost` (Electro Shot, moves.ts 4662; Order Up, 13070: slice 10z records both with Sheer Force) is left alone here and its own
+    -- boost is read by `onBasePower` below (`move.hasSheerForce || move.hasSheerForceBoost`). A move with no secondary is untouched, `self` included
     -- (Close Combat keeps its drop). The secondaries' draws go with them.
     NSheerForceModifyMove -> case cMove c of
-      Just mv | not (null (mrSecondaries (mvRule mv))) -> returning (Replace (RMoveEdits (edits ++ [MESheerForce])))
+      Just mv | not (null (mrSecondaries (mvRule mv))), not (mrSheerForceBoost (mvRule mv)) -> returning (Replace (RMoveEdits (edits ++ [MESheerForce])))
       _ -> keep
     -- sheerforce.onBasePower (priority 21, abilities.ts 4214-4218): `move.hasSheerForce || move.hasSheerForceBoost` -> chainModify([5325, 4096])
     NSheerForceBasePower -> case cMove c of
-      Just mv | mvHasSheerForce mv -> chained (5325, 4096)
+      Just mv | mvHasSheerForce mv || mrSheerForceBoost (mvRule mv) -> chained (5325, 4096)
       _ -> keep
     -- skilllink.onModifyMove(move) (abilities.ts 4298-4311): `move.multihit = move.multihit[1]` for a ranged count (the [2, 5] moves: 5, so no sample draw and no Loaded Dice
     -- draw, which both live in the array branch of battle-actions.ts 928-936), and `delete move.multiaccuracy` (Triple Axel, Population Bomb)
@@ -4929,11 +4930,11 @@ runNative10f dx n c relay = do
     NMinimizeSourceModifyDamage -> if maybe False (moveHasFlag FlMinimize . mvRule) (cMove c) then chained (2, 1) else keep
     NMinimizeAccuracy -> if maybe False (moveHasFlag FlMinimize . mvRule) (cMove c) then returning (Replace (RBool True)) else keep
     -- disable.condition.onStart(pokemon, source, effect) (data/moves.ts 3669-3698): the duration loses one when the Pokemon has yet to move (`queue.willMove`) or is the
-    -- one moving now (Cursed Body: `pokemon === this.activePokemon && this.activeMove && !this.activeMove.isExternal`; LATENT(10z): a move run by Dancer or Instruct is
-    -- external, which the state does not say); a Pokemon with no last move, or whose last move has no PP left, is not disabled (false); else the move is remembered
+    -- one moving now (Cursed Body: `pokemon === this.activePokemon && this.activeMove && !this.activeMove.isExternal`: a move run by Dancer is
+    -- external, 'muExternal'); a Pokemon with no last move, or whose last move has no PP left, is not disabled (false); else the move is remembered
     -- (`effectState.move = pokemon.lastMove.id`, the state's esA, a dex index)
     NDisableStart -> do
-      let moving = maybe False ((== holder) . muUser) (bActiveMove b)
+      let moving = maybe False (\mu -> muUser mu == holder && not (muExternal mu)) (bActiveMove b)
           last' = monLastMove m
       when (isJust (willMove b holder) || moving) (setState (\st -> st {esDuration = esDuration st - 1}))
       if last' < 0 || any (\ms -> msMove ms == last' && msPP ms == 0) (monMoves m)
@@ -5421,7 +5422,7 @@ runNative10i dx n c relay = do
     _ -> keep
   where
     activeIsKnockOff bb = case bActiveMove bb of
-      Just (MoveInUse _ _ ix _) | ix >= 0 -> mvId (moveData dx ix) == "knockoff"
+      Just (MoveInUse _ _ ix _ _) | ix >= 0 -> mvId (moveData dx ix) == "knockoff"
       _ -> False
 
 -- ---------------------------------------------------------------------------
@@ -5517,6 +5518,9 @@ basePowerCallback dx user target mv = case moveSpec mv POwn EvBasePowerCallback 
          in modify' (modifyMon user (setEffectState rk st {esA = hc, esB = esB st + 1, esDuration = if hc < 5 then 2 else esDuration st}))
       _ -> pure ()
     pure (if hasVolatileId CDefenseCurl um then bp1 * 2 else bp1, mv)
+  -- slice 10z. round (data/moves.ts 15506-15512): `if (move.sourceEffect === 'round') return move.basePower * 2`, else `move.basePower`
+  Just (BNative NRoundPower) ->
+    pure (if mvSourceEffect mv >= 0 && mvSourceEffect mv == M.findWithDefault (-2) "round" (dxMoveIx dx) then mvPower mv * 2 else mvPower mv, mv)
   -- slice 10j. gyroball (data/moves.ts 8053): `Math.floor(25 * target.getStat('spe') / pokemon.getStat('spe')) + 1`, the target's Speed read first (each @getStat@ runs
   -- ModifyBoost and ModifySpe: 'getStatSpe'); `!isFinite(power)` (a user Speed of 0: Infinity or NaN) is 1; at most 150
   Just (BNative NGyroBallPower) -> do
@@ -5664,6 +5668,12 @@ singleMoveEvent dx ev user target mv = case moveSpec mv POwn ev >>= hsBody of
   -- `Math.floor(Math.floor(Math.floor(Math.floor(2 * level / 5 + 2) * 90 * atk) / def) / 50)`, the level the user's for both. Physical wins with the larger value, or on a tie
   -- with one `randomChance(1, 2)` (drawn only on a tie); then `move.category = 'Physical'; move.flags.contact = 1`.
   -- LATENT(10g): Wonder Room swaps def and spd in `getStat` unless unmodified, and for an unmodified call swaps only the stage (pokemon.ts 618-626).
+  -- slice 10z. present.onModifyMove(move, pokemon, target) (data/moves.ts 13933-13945): one `this.random(10)`: below 2 `move.heal = [1, 4]; move.infiltrates = true` (the hit heals the
+  -- target a quarter and ignores a Substitute: 'Engine.Turn.hitTargetRest'), below 6 `move.basePower = 40`, below 9 80, else 120
+  Just (BNative NPresentModifyMove) -> do
+    rand <- roll 0 10
+    pure (if rand < 2 then mv {mvRule = (mvRule mv) {mrOnHit = [EHeal 1 4]}, mvInfiltrates = True}
+          else mv {mvPower = if rand < 6 then 40 else if rand < 9 then 80 else 120})
   Just (BNative NShellSideArmModifyMove) | Just t <- target -> do
     b <- get
     let um = monOf b user
@@ -5914,6 +5924,38 @@ moveOwnHitOwn dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
     pure (HitOk, mv)
   -- allyswitch.onHit(pokemon) (data/moves.ts 319-337): in singles `success` is false: `-fail`, and `return this.NOT_FAIL` (a failure that is not a failure)
   Just (BNative NAllySwitchHit) -> pure (HitNotFail, mv)
+  -- slice 10z. jawlock.onHit(target, source, move) (data/moves.ts 9803-9808): `if (!source.runTrappingImmunity() || !target.runTrappingImmunity() || source.volatiles['trapped'] ||
+  -- target.volatiles['trapped']) return false` (a Ghost type, gen >= 6, is immune: pokemon.ts 2291-2297; a damaging move's false leaves the damage as it is, `combineResults`
+  -- prefers the number), then `source.addVolatile('trapped', target, move, 'trapper')` and `target.addVolatile('trapped', source, move, 'trapper')`: each holds `trapped` and
+  -- `trapper`, linked to the other ('addVolatileLinked', as Mean Look does for one). A target that fainted of the hit has no HP, so neither is added.
+  Just (BNative NJawLockHit) -> do
+    b <- get
+    let ghost a = hasTypeNamed dx "Ghost" (monOf b a)
+        trapped a = hasVolatileId CTrapped (monOf b a)
+    if ghost user || ghost target || trapped user || trapped target
+      then pure (HitFail, mv)
+      else do
+        void (addVolatileLinked dx user CTrapped target (Just mv) CTrapper)
+        void (addVolatileLinked dx target CTrapped user (Just mv) CTrapper)
+        pure (HitOk, mv)
+  -- slice 10z. corrosivegas.onHit(target, source) (data/moves.ts 2927-2934): `const item = target.takeItem(source)`; the log lines only differ. It returns nothing: the hit did something.
+  Just (BNative NCorrosiveGasHit) -> do
+    void (takeItem dx target (Just user))
+    pure (HitOk, mv)
+  -- slice 10z. batonpass.onHit(target) (data/moves.ts 1101-1107): `if (!this.canSwitch(target.side) || target.volatiles['commanded']) { attrLastMove('[still]'); add('-fail', target);
+  -- return this.NOT_FAIL }` (`commanded` needs Commander, a doubles ability). `runMoveEffects` then folds NOT_FAIL with the `selfSwitch` step's false (1349-1353) into false:
+  -- `combineResults('', false)` is false, as '' is falsy and `boolean` outranks `string`, so the move fails
+  Just (BNative NBatonPassHit) -> gets (\b -> (if canSwitch b (playerOf user) > 0 then HitOk else HitFail, mv))
+  -- slice 10z. shedtail.onHit(target) (data/moves.ts 16189-16191): `this.directDamage(Math.ceil(target.maxhp / 2))`: no Damage event, at least 1 (battle.ts 2224-2234)
+  Just (BNative NShedTailHit) -> do
+    modify' (\b -> let t = monOf b target in applyDamage target (Just user) moveCause (max 1 ((monMaxHp t + 1) `quot` 2)) b)
+    pure (HitOk, mv)
+  -- slice 10z. ESCAPE HATCH: metronome. metronome.onHit(pokemon) (data/moves.ts 11803-11815): `moves.sort((a, b) => a.num - b.num); randomMove = this.sample(moves).id`, one
+  -- `random(moves.length)` draw over every move with the @metronome@ flag and an empty or Unobtainable @isNonstandard@ ('Engine.Dex.dxMetronome'); `this.actions.useMove(randomMove,
+  -- pokemon)`, which 'Engine.Turn' runs as it runs Sleep Talk's pick (the called move has Metronome as its source effect: no PP of its own, the Pressure PP off Metronome's slot)
+  Just (BNative NMetronomeHit)
+    | not (U.null (dxMetronome dx)) -> (\i -> (HitCallMove (dxMetronome dx U.! i), mv)) <$> roll 0 (U.length (dxMetronome dx))
+    | otherwise -> pure (HitFail, mv)
   _ -> (\r -> (r, mv)) <$> moveOwnHitResult dx user target mv
 
 -- | The result of a move's @onHit@ body, for every body that changes nothing in the move in use.
@@ -6412,6 +6454,22 @@ moveTry dx user target mv = case moveSpec mv POwn EvTry >>= hsBody of
   Just (BNative NSpitUpTry) -> gets (\b -> hasVolatileId CStockpile (monOf b user))
   -- steelroller.onTry() (17900): `return !this.field.isTerrain('')`: a terrain must be up ('isTerrain' with an empty id is true when there is none)
   Just (BNative NSteelRollerTry) -> gets (isJust . effectiveTerrain)
+  -- slice 10z. round.onTry(source, target, move) (data/moves.ts 15518-15526): `for (const action of this.queue.list) { if (!action.pokemon || !action.move || action.maxMove || action.zmove)
+  -- continue; if (action.move.id === 'round') { this.queue.prioritizeAction(action, move); return } }`: the first queued move action of Round (the foe's, in singles; the move of
+  -- the slot it was chosen from, as `resolveAction` made it) leaves the list and goes to its head with `order = 3` (battle-queue.ts 282-290) and the active move, Round, as its
+  -- source effect. The Round in use is no longer in the list. A hit-less return: the move goes on.
+  Just (BNative NRoundTry) -> do
+    b <- get
+    let roundIx = M.findWithDefault (-2) "round" (dxMoveIx dx)
+        moveIxOf ac = case acActor ac of
+          Just a | acKind ac == KMove ->
+            let sl = acArg ac
+             in if sl >= 0 then msMove <$> (monMoves (monOf b a) SV.!? sl) else if sl <= -3 then Just (negate (sl + 3)) else Nothing
+          _ -> Nothing
+    case SV.findIndex (\ac -> moveIxOf ac == Just roundIx) (bQueue b) of
+      Just i -> modify' (\bb -> bb {bQueue = SV.cons ((bQueue b) SV.! i) {acOrder = 3, acSource = M.findWithDefault (-1) (mvId mv) (dxMoveIx dx)} (SV.take i (bQueue b) SV.++ SV.drop (i + 1) (bQueue b))})
+      Nothing -> pure ()
+    pure True
   -- splash.onTry(source, target, move) (17692): `if (this.field.getPseudoWeather('Gravity')) { add('cant', ...); return null }`
   Just (BNative NSplashTry) -> gets (\b -> not (SV.any (\(CondEntry i _) -> i `elem` fieldIds dx ["gravity"]) (fPseudo (bField b))))
   -- slice 9a. hyperspacefury.onTry(source) (data/moves.ts 9172-9186): `source.species.name === 'Hoopa-Unbound'` returns (the move goes on);
@@ -6498,7 +6556,8 @@ moveTryMove dx user target mv = do
       forM_ (fieldIds dx ["echoedvoice"]) (\ci -> void (addPseudoWeather dx ci user))
       pure RNone
     -- slice 10h. doubleshock.onTryMove(pokemon) (data/moves.ts 3955-3960): `if (pokemon.hasType('Electric')) return;` else `-fail` and null
-    Just (BNative NDoubleShockTryMove) -> gets (\b -> if hasTypeNamed dx "Electric" (monOf b user) then RNone else RNull)
+    -- slice 10z: burnup.onTryMove (data/moves.ts 2105-2110) is the same with Fire
+    Just (BNative NDoubleShockTryMove) -> gets (\b -> if hasTypeNamed dx (if mvId mv == "burnup" then "Fire" else "Electric") (monOf b user) then RNone else RNull)
     _ -> pure RNone
   -- `if (tryMoveResult) tryMoveResult = this.battle.runEvent('TryMove', pokemon, target, move)`
   -- (slice 10a: the target of a move on the user, a side or the field is the user, as `getRandomTarget` gives it (battle.ts 2516-2517): Armor Tail's and Dazzling's
@@ -6654,6 +6713,10 @@ moveStatusTryHit :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m 
 moveStatusTryHit dx user target mv = case moveSpec mv POwn EvTryHit >>= hsBody of
   Just (BNative NSubstituteTryHit) ->
     gets (\b -> let m = monOf b user in (not (isJust (monSubstituteHp m)) && 4 * monHp m > monMaxHp m && monMaxHp m /= 1, mv))
+  -- slice 10z. shedtail.onTryHit(source) (data/moves.ts 16175-16188): fails (NOT_FAIL) when the side cannot switch (or the user is commanded), when the user has a Substitute, or when
+  -- `source.hp <= Math.ceil(source.maxhp / 2)`
+  Just (BNative NShedTailTryHit) ->
+    gets (\b -> let m = monOf b user in (canSwitch b (playerOf user) > 0 && not (isJust (monSubstituteHp m)) && monHp m > (monMaxHp m + 1) `quot` 2, mv))
   -- slice 9c. curse.onTryHit(target, source, move) (data/moves.ts 3283-3294): a user that is not a Ghost type `delete move.volatileStatus; delete move.onHit;
   -- move.self = { boosts: { spe: -1, atk: 1, def: 1 } }` (the move in use changes: no hit effect, and the self drop, whose `random(100)` draw 'Engine.Turn.hitEffects'
   -- makes for every `self.boosts`); a Ghost user fails when `move.volatileStatus && target.volatiles['curse']`
@@ -7666,6 +7729,16 @@ runNative10g dx n c relay = do
     NPerishSongHitField -> keep
     NMeanLookHit -> keep
     NMeanLookTryImmunity -> keep
+    -- slice 10z: the moves' own handlers run at their call sites ('moveOwnHitResult', 'moveStatusTryHit', 'moveTry', 'singleMoveEvent', 'basePowerCallback')
+    NJawLockHit -> keep
+    NCorrosiveGasHit -> keep
+    NRoundPower -> keep
+    NRoundTry -> keep
+    NPresentModifyMove -> keep
+    NBatonPassHit -> keep
+    NShedTailTryHit -> keep
+    NShedTailHit -> keep
+    NMetronomeHit -> keep
     NSpiritShackleSecondaryHit -> keep
     NYawnTryHit -> keep
     NUproarTryHit -> keep
@@ -7905,7 +7978,8 @@ moveSelfHit :: MonadChance m => Dex -> Actor -> MoveData -> Eng m ()
 moveSelfHit dx user mv = case moveSpec mv POwn EvSelfHit >>= hsBody of
   Just (BNative NDoubleShockSelfHit) -> do
     m <- gets (`monOf` user)
-    let tys = [if typeIsNamed dx t "Electric" then unknownType else t | t <- typesNoAdded dx m]
+    -- (slice 10z: burnup.self.onHit, data/moves.ts 2111-2116, with Fire)
+    let tys = [if typeIsNamed dx t (if mvId mv == "burnup" then "Fire" else "Electric") then unknownType else t | t <- typesNoAdded dx m]
     void (setTypeOf dx user tys)
   _ -> pure ()
 
@@ -7922,7 +7996,7 @@ runNative10h dx n c relay = do
       swapAtkDef = setStatsOf holder (\s -> s {stAtk = stDef s, stDef = stAtk s})
   case n of
     -- powertrick.condition.onStart and onEnd (data/moves.ts 13820-13836): `[storedStats.atk, storedStats.def] = [def, atk]`; onRestart removes the volatile (`removeVolatile`: its
-    -- @End@ swaps them back). (onCopy is reached only by Baton Pass: LATENT(10z).)
+    -- @End@ swaps them back). (onCopy is reached only by Baton Pass and Shed Tail: 'Engine.Turn.copyVolatileFrom', slice 10z.)
     NPowerTrickStart -> swapAtkDef >> keep
     NPowerTrickEnd -> swapAtkDef >> keep
     NPowerTrickRestart -> void (removeVolatileEnd dx holder CPowerTrick) >> keep

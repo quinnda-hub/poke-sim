@@ -189,6 +189,9 @@ main = do
             withTests (fromIntegral n) (healingWishSwap dex))
         , ("every move translates to Right or Left and supported moves are executable",
             withTests 1 (translation dex movesJson))
+        -- slice 10z
+        , ("Metronome's list is the export's moves with the metronome flag and no nonstandard mark but Unobtainable, by number, and the engine accepts every one of them",
+            withTests 1 (metronomeList dex movesJson))
         , ("every condition the engine runs is supported: a body for each handler the export lists",
             withTests 1 (conditionsSupported dex conditionsJson abilitiesJson movesJson itemsJson))
         -- slice 10 base
@@ -1343,7 +1346,7 @@ modifierAbilities dex = property $ do
       ix name = fromMaybe (-1) (M.lookup name (dxAbilityIx dex))
       clean m = m {monAbility = ix "noability", monAbilityState = noEffectState, monItem = noItem, monItemState = noEffectState, monStatus = StatusNone, monStatusState = noEffectState, monVolatiles = SV.empty, monBoosts = noBoosts}
       base = modifyMon target clean (modifyMon user clean b0)
-      dmg st = fst (fst (runTape draws (evalStateT (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1) False)})))
+      dmg st = fst (fst (runTape draws (evalStateT (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1) False False)})))
       with a name = modifyMon a (\m -> m {monAbility = ix name})
       full = modifyMon target (\m -> m {monHp = monMaxHp m})
       below = modifyMon target (\m -> m {monHp = max 1 (monMaxHp m - 1)})
@@ -1871,6 +1874,38 @@ translation dex movesJson = withTests 1 $ property $ do
     _ -> footnote (T.unpack name ++ ": not exactly one entry in moves.json") >> failure) (supportedMoves dex)
   where
     forceResult = either (length . T.unpack) (length . show)
+
+-- | slice 10z. Metronome calls any move with the @metronome@ flag whose @isNonstandard@ is empty or @Unobtainable@, sampled by number (data/moves.ts 11804-11811), whatever the
+-- engine accepts. The dex's list ('dxMetronome') is that list as the export gives it (no hand-written ids), in that order, and every move on it is accepted (a Metronome that
+-- could call a move the engine cannot run would diverge): Metronome is accepted exactly when all of them are, and it is.
+metronomeList :: Dex -> Value -> Property
+metronomeList dex movesJson = withTests 1 $ property $ do
+  entries <- case movesJson of
+    Object o -> pure (KM.toList o)
+    _ -> footnote "moves.json is not an object" >> failure
+  let callable v = case v of
+        Object o ->
+          (case KM.lookup "isNonstandard" o of Nothing -> True; Just Null -> True; Just (String "Unobtainable") -> True; _ -> False)
+            && (case KM.lookup "flags" o of Just (Object fl) -> maybe False (\x -> x /= Number 0 && x /= Bool False && x /= Null) (KM.lookup "metronome" fl); _ -> False)
+        _ -> False
+      numOf v = case v of
+        Object o | Just (Number n) <- KM.lookup "num" o -> round n :: Int
+        _ -> -1
+      listed = [(numOf v, K.toText k) | (k, v) <- entries, callable v]
+      expected = map snd (sortOn fst listed)
+      engine = [mvId (dxMoves dex V.! i) | i <- U.toList (dxMetronome dex)]
+  -- no two share a number, so the sort has one order
+  assert (length (group (sort (map fst listed))) == length listed)
+  assert (not (null expected))
+  footnote "the list of the dex against the list of the export"
+  engine === expected
+  let supported name = any (\m -> mvId m == name && mvSupported m) (V.toList (dxMoves dex))
+      unaccepted = [name | name <- expected, not (supported name)]
+  footnote ("moves Metronome can call that the engine does not accept: " ++ show unaccepted)
+  unaccepted === []
+  assert (supported "metronome")
+  -- and Metronome cannot call itself (it has no metronome flag), nor a move the export marks Past or Future
+  assert ("metronome" `notElem` expected)
 
 -- | slice 10 base. The rule vocabulary of the phases is translated from the export: the flags of 'MoveFlag' are the move's own (`flags[flag]`), a singles target is
 -- the one Showdown gives (`adjacentAlly` none, `adjacentAllyOrSelf` the user, `adjacentFoe` the foe), `ohko` and `ignoreAbility` are the export's and the move in
@@ -2598,7 +2633,7 @@ itemMoves dex = property $ do
       case moveNamed "knockoff" of
         Nothing -> footnote "knockoff is not in the dex" >> failure
         Just mv -> do
-          let koB = b {bActiveMove = Just (MoveInUse user False (M.findWithDefault (-1) "knockoff" (dxMoveIx dex)) False)}
+          let koB = b {bActiveMove = Just (MoveInUse user False (M.findWithDefault (-1) "knockoff" (dxMoveIx dex)) False False)}
               (((), b'), draws) = runCounter (runStateT (moveAfterHit dex user target mv) koB)
           draws === 0
           monOf b' user === monOf b user
@@ -2945,7 +2980,7 @@ punchMoves dex = property $ do
       target = activeActor (other who) b0
       ix = fromMaybe (-1) (M.lookup name (dxMoveIx dex))
       mv = dxMoves dex V.! ix
-      act k a arg = Action {acKind = k, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just a, acArg = arg, acPranksterBoosted = False, acFractional = 0}
+      act k a arg = Action {acKind = k, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just a, acArg = arg, acPranksterBoosted = False, acFractional = 0, acSource = -1}
       nMoves = SV.length (monMoves (monOf b0 target))
   case request b0 of
     Finished _ -> success
@@ -3013,7 +3048,7 @@ damageAbilities dex = property $ do
       clean m = m {monAbility = ix "noability", monAbilityState = noEffectState, monItem = noItem, monItemState = noEffectState, monStatus = StatusNone, monStatusState = noEffectState, monVolatiles = SV.empty}
       base = modifyMon target (\m -> (clean m) {monBoosts = boostsT}) (modifyMon user (\m -> (clean m) {monBoosts = boostsU}) b0)
       -- the damage of a state, with the move in use set as the move loop does
-      dmg st = fst (fst (runTape draws (evalStateT (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1) False)})))
+      dmg st = fst (fst (runTape draws (evalStateT (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1) False False)})))
       with a name = modifyMon a (\m -> m {monAbility = ix name})
       -- the target at full HP, and one below it (when it has an HP to lose)
       full = modifyMon target (\m -> m {monHp = monMaxHp m})
@@ -3656,7 +3691,7 @@ fractionalPriority dex = property $ do
       b = modifyMon (activeActor (other who) b0) (\x -> x {monAbility = abilityIx dex "noability", monBaseAbility = abilityIx dex "noability"})
             (modifyMon a (\x -> x {monItem = itemIx, monItemState = noEffectState, monHp = max 1 (monMaxHp x * hpPct `quot` 100), monAbility = abilityIx dex "noability", monBaseAbility = abilityIx dex "noability"}) b0)
       m = monOf b a
-      ac = Action {acKind = KMove, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just a, acArg = slot, acPranksterBoosted = False, acFractional = 0}
+      ac = Action {acKind = KMove, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just a, acArg = slot, acPranksterBoosted = False, acFractional = 0, acSource = -1}
       (((ac', b'), draws)) = runCounter (runStateT (resolveAction dex ac) b)
       -- (slice 10i: a foe with As One keeps the berry uneaten, `onFoeTryEatItem`: abilities.ts 249-272)
       custapEats = item == "custapberry" && monHp m * 4 <= monMaxHp m && not (unnervedBy dex b who)

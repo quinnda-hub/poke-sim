@@ -2397,7 +2397,7 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     pivotsOk ds = case request b of
       Awaiting SwitchRequest _ _ -> mapM_ (pivoted ds) [(p, o) | p <- [P1, P2], o <- activeOrigs p]
       _ -> Right ()
-    activeOrigs p = [i | (i, m) <- zip [0 ..] (SV.toList (sMons (sideOf p b))), monActive m, monSwitchFlag m == SwitchMove, monHp m > 0]
+    activeOrigs p = [i | (i, m) <- zip [0 ..] (SV.toList (sMons (sideOf p b))), monActive m, (case monSwitchFlag m of SwitchMove _ -> True; _ -> False), monHp m > 0]
     -- (a drag later in the step can bring the pivoted Pokemon back, a bench member like any other, and a hazard can then faint it)
     pivoted ds (p, o) =
       let m' = monOf b' (Actor p o)
@@ -2735,7 +2735,7 @@ checkBattle dx b = do
       mapM_ (\(p, (i, m)) -> do
         if U.head (sSlots (sideOf p b)) == i then Right () else Left (show p ++ ": a switch flag on member " ++ show i ++ ", not the one in the active slot")
         case monSwitchFlag m of
-          SwitchMove | monHp m <= 0 || not (monActive m) -> Left (show p ++ ": a self-switch flag on a Pokemon with no HP or off the field")
+          SwitchMove _ | monHp m <= 0 || not (monActive m) -> Left (show p ++ ": a self-switch flag on a Pokemon with no HP or off the field")
           -- slice 10x: a revive request's flag is on a live active Pokemon whose side has a fainted member to revive, and the slot condition that goes with it
           SwitchRevive | monHp m <= 0 || not (monActive m) || not (any monFainted (SV.toList (sMons (sideOf p b)))) ->
             Left (show p ++ ": a revive flag on a Pokemon with no HP, off the field, or whose side has nobody fainted")

@@ -67,6 +67,7 @@ newBattle dx fmt t1 t2 = do
         , acArg = 0
         , acPranksterBoosted = False
         , acFractional = 0
+        , acSource = -1
         }
   pure Battle
     { bFormat = fmt
@@ -168,7 +169,7 @@ choiceActions dx b kind lock p c = case (kind, c) of
     s = sideOf p b
     active = Just (activeActor p b)
     mk k actor prio arg = Action
-      { acKind = k, acOrder = 0, acPriority = prio, acSpeed = 0, acActor = actor, acArg = arg, acPranksterBoosted = False, acFractional = 0 }
+      { acKind = k, acOrder = 0, acPriority = prio, acSpeed = 0, acActor = actor, acArg = arg, acPranksterBoosted = False, acFractional = 0, acSource = -1}
     switchTo k n = (\o -> [mk k active 0 o]) <$> sSlots s U.!? (n - 1)
     -- the slot of a locked move, or -(3 + index) for one that is in no slot (slice 10x: Copycat calling Solar Beam or Outrage, a Transform's copy; side.ts 683-698 names the
     -- move by id, whatever the slots: 'runMovePrio' runs it with no PP, as a locked move)
@@ -212,7 +213,7 @@ turnLoop dx = do
     modify' (\b -> b {bQueue = SV.snoc q' residual, bMidTurn = True})
   loop
   where
-    plain k = Action {acKind = k, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Nothing, acArg = 0, acPranksterBoosted = False, acFractional = 0}
+    plain k = Action {acKind = k, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Nothing, acArg = 0, acPranksterBoosted = False, acFractional = 0, acSource = -1}
     loop = do
       q <- gets bQueue
       case SV.uncons q of
@@ -228,7 +229,7 @@ turnLoop dx = do
 
 -- | @battle.setActiveMove@ (battle.ts 375-379): the move in use and its user.
 setActiveMove :: Monad m => Dex -> Actor -> MoveData -> Eng m ()
-setActiveMove dx user mv = modify' (\b -> b {bActiveMove = Just (MoveInUse user (mvIgnoreAbility mv) (M.findWithDefault (-1) (mvId mv) (dxMoveIx dx)) (mvHasSheerForce mv))})
+setActiveMove dx user mv = modify' (\b -> b {bActiveMove = Just (MoveInUse user (mvIgnoreAbility mv) (M.findWithDefault (-1) (mvId mv) (dxMoveIx dx)) (mvHasSheerForce mv) (mvExternal mv))})
 
 -- | @battle.clearActiveMove()@ (battle.ts 381-389) without @failed@: the move in use becomes @battle.lastMove@ (slice 10 base).
 clearActiveMove :: Monad m => Eng m ()
@@ -379,7 +380,8 @@ runAction dx ac = do
       case acActor ac of
         Just a | monActive (monOf b a), not (monFainted (monOf b a)) -> do
           -- (slice 9h: `move.priority = priority` is the integer priority, without the action's fractional part: battle.ts 2701, 2704)
-          runMovePrio fmt dx a (acArg ac) (Just ((acPriority ac - acFractional ac) `quot` priorityScale, acPranksterBoosted ac))
+          -- (slice 10z: `sourceEffect: action.sourceEffect`, battle.ts 2762-2765: Round's prioritized action carries Round)
+          runMoveFull fmt dx a (acArg ac) (Just ((acPriority ac - acFractional ac) `quot` priorityScale, acPranksterBoosted ac)) (acSource ac) False
           afterAction dx ac
         _ -> pure () -- the Pokemon left the field or fainted: no tail (battle.ts 'move' case returns false)
     KInstaSwitch -> switchAction dx ac >> afterAction dx ac
@@ -520,7 +522,8 @@ startAction dx = do
 {-# INLINABLE switchAction #-}
 switchAction :: MonadChance m => Dex -> Action -> Eng m ()
 switchAction dx ac = case acActor ac of
-  Just (Actor p _) -> switchIn dx (if acKind ac == KSwitch then HowSwitch else HowInsta) p (acArg ac)
+  -- (slice 10z: `this.actions.switchIn(action.target, action.pokemon.position, action.sourceEffect)`, battle.ts 2754-2757)
+  Just (Actor p _) -> switchInWith dx (if acKind ac == KSwitch then HowSwitch else HowInsta) (acSource ac) p (acArg ac)
   Nothing -> pure ()
 
 -- | The part of @runAction@ after the action's own work.
@@ -611,7 +614,13 @@ switchRequests dx = mapM one [P1, P2]
         else do
           -- runPursuitActivation: `this.battle.clearActiveMove()` (battle-actions.ts 65), then the Update
           -- (slice 10x: not for the flag `'revivalblessing'`, battle.ts 2955)
-          when (flagged && not reviving && monHp (activeMon p b) > 0) (clearActiveMove >> eachEvent dx EvUpdate)
+          -- (slice 10z: Baton Pass's and Shed Tail's `self.onHit` set `source.skipPursuit = true` (data/moves.ts 1108-1112, 16192-16196), so `runPursuitActivation` returns at once,
+          -- battle-actions.ts 63: no `clearActiveMove`, no `Update`. The flag the move left is the mark; LATENT: the field stays set when the move did not switch, which only
+          -- a later switch of the same Pokemon (a bench filled by Revival Blessing) could feel)
+          let copying = case monSwitchFlag (activeMon p b) of
+                SwitchMove ix -> mvId (moveData dx ix) `elem` ["batonpass", "shedtail"]
+                _ -> False
+          when (flagged && not reviving && not copying && monHp (activeMon p b) > 0) (clearActiveMove >> eachEvent dx EvUpdate)
           pure flagged
 
 -- ---------------------------------------------------------------------------
@@ -643,7 +652,13 @@ data SwitchHow = HowSwitch | HowInsta | HowDrag
 -- LATENT: @isStarted@ (battle-actions.ts ~241) is not modelled; it matters once an effect reads it.
 {-# INLINABLE switchIn #-}
 switchIn :: MonadChance m => Dex -> SwitchHow -> Player -> Int -> Eng m ()
-switchIn dx how p target = do
+switchIn dx how = switchInWith dx how (-1)
+
+-- | 'switchIn' with the switch's source effect (battle-actions.ts 79: @sourceEffect@): the 'Engine.Dex' index of the move whose id was the replaced Pokemon's @switchFlag@
+-- ('Engine.State.acSource'), or -1. Baton Pass and Shed Tail have a string @selfSwitch@, so their switch copies volatiles at once (battle-actions.ts 93-95, 129-131).
+{-# INLINABLE switchInWith #-}
+switchInWith :: MonadChance m => Dex -> SwitchHow -> Int -> Player -> Int -> Eng m ()
+switchInWith dx how src p target = do
   b0 <- get
   let s0 = sideOf p b0
       tgt = Actor p target
@@ -665,6 +680,15 @@ switchIn dx how p target = do
         -- slice 10g. clearVolatile (pokemon.ts 1548-1552): `removeLinkedVolatiles` for each linked volatile (trapped, trapper), before the volatiles go
         removeLinkedVolatiles o
         modify' (modifyMon o (modTurn (\tn -> tn {mtIllusion = illusionWas})))
+        -- slice 10z. battle-actions.ts 93-95, 129-131: `switchCopyFlag = sourceEffect.selfSwitch` when it is a string, and after the old Pokemon's ability and item End events and the
+        -- cancelled queue actions `pokemon.copyVolatileFrom(oldActive, switchCopyFlag)` (ESCAPE HATCH: Baton Pass's copy), before `oldActive.clearVolatile()`
+        let copyFlag
+              | src < 0 = Nothing
+              | otherwise = case mvId (moveData dx src) of
+                  "batonpass" -> Just False
+                  "shedtail" -> Just True
+                  _ -> Nothing
+        forM_ copyFlag (\shed -> copyVolatileFrom dx shed o tgt)
         -- queue.cancelAction(oldActive) (battle-actions.ts 124-127: a Pokemon forced out or switching by its own move cannot use its
         -- chosen move; the actions it still has queued go, except a runSwitch); oldActive.clearVolatile() (resets the stat stages, the volatiles, both switch flags (`includeSwitchFlags`, pokemon.ts 1530, 1558-1561: a U-turn user dragged out by Red Card keeps none) and the cached speed; the status, and toxic's stage, stay)
         -- (slice 9 base: `clearVolatile` also puts both move results back to undefined, empties `attackedBy`, sets `newlySwitched` and clears
@@ -703,7 +727,7 @@ switchIn dx how p target = do
         -- queue.insertChoice({ choice: 'runSwitch', pokemon }): updateSpeed first, then a tie-aware insert
         getActionSpeed dx tgt >>= \sp -> modify' (modifyMon tgt (\m -> m {monSpeed = sp}))
         new <- resolveAction dx Action
-          { acKind = KRunSwitch, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just tgt, acArg = 0, acPranksterBoosted = False, acFractional = 0 }
+          { acKind = KRunSwitch, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just tgt, acArg = 0, acPranksterBoosted = False, acFractional = 0, acSource = -1}
         q <- gets bQueue
         q' <- insertChoice new q
         modify' (\b -> b {bQueue = q'})
@@ -711,6 +735,26 @@ switchIn dx how p target = do
     swapSlot0 o slots = case U.elemIndex o slots of
       Just i | i /= 0 -> slots U.// [(0, slots U.! i), (i, slots U.! 0)]
       _ -> slots
+
+-- | slice 10z. ESCAPE HATCH: Baton Pass's copy. @pokemon.copyVolatileFrom(oldActive, switchCause)@ (pokemon.ts 1267-1289) for the replacement @new@ of @old@. The replacement's own
+-- `this.clearVolatile()` changes nothing: it came from the bench, where its volatiles and boosts were cleared when it left (a Pokemon that has not been in play has none). Unless
+-- the cause is Shed Tail's (@shed@), the boosts are the old Pokemon's; each of its volatiles is copied (shallow, with a fresh @effectOrder@ of 0: the new Pokemon is not active yet,
+-- `initEffectState`, battle.ts 3385) unless its condition has @noCopy@, and Shed Tail copies only @substitute@. (The linked volatiles, @trapped@ and @trapper@, are @noCopy@, so the
+-- `linkedPokemon` branch, pokemon.ts 1275-1282, is never reached.) The old Pokemon's own `clearVolatile()` (1284) and the second one in @switchIn@ follow in 'switchInWith'.
+-- Then each copied condition's @Copy@ event, in order: Power Trick swaps the new Pokemon's stored Attack and Defense again (its stats are the base's now), and Gastro Acid ends
+-- when the new Pokemon's ability cannot be suppressed.
+copyVolatileFrom :: MonadChance m => Dex -> Bool -> Actor -> Actor -> Eng m ()
+copyVolatileFrom dx shed old new = do
+  b <- get
+  let om = monOf b old
+      keep (Volatile i _) = if shed then i == fromEnum CSubstitute else not (cnNoCopy (conditionOf dx (toEnum i)))
+      copied = [Volatile i st {esOrder = 0} | v@(Volatile i st) <- SV.toList (monVolatiles om), keep v]
+  modify' (modifyMon new (\m -> m {monVolatiles = SV.fromList copied, monBoosts = if shed then monBoosts m else monBoosts om}))
+  forM_ copied $ \(Volatile i _) -> do
+    when (i == fromEnum CPowerTrick) $ modify' (modifyMon new (\m -> m {monStats = (monStats m) {stAtk = stDef (monStats m), stDef = stAtk (monStats m)}}))
+    when (i == fromEnum CGastroAcid) $ do
+      m <- gets (`monOf` new)
+      when (maybe False cnCantSuppress (dxAbilities dx V.!? monAbility m)) (void (removeVolatileEnd dx new CGastroAcid))
 
 -- | @battle.initEffectState@'s counter (battle.ts 3381-3392) when the state has an id: its value, and the counter
 -- advances; a state with no id gets 0.
@@ -762,7 +806,14 @@ runMove fmt dx user slot = runMovePrio fmt dx user slot Nothing
 -- ('acPranksterBoosted') and it is carried here. 'Nothing' is the dex priority and no flag.
 {-# INLINABLE runMovePrio #-}
 runMovePrio :: MonadChance m => Format -> Dex -> Actor -> Int -> Maybe (Int, Bool) -> Eng m ()
-runMovePrio fmt dx user@(Actor p _) slot qprio = do
+runMovePrio fmt dx user slot qprio = runMoveFull fmt dx user slot qprio (-1) False
+
+-- | 'runMovePrio' with the options of @runMove@ that a caller may pass (battle-actions.ts 266-273): @sourceEffect@ (@src@: the 'Engine.Dex' index of the move that is the source
+-- effect, -1 for none; slice 10z: Round's prioritized action) and @externalMove@ (@ext@: Dancer's re-entrant @runMove@, which skips the Encore override, the lock and the PP and
+-- never sets @lastMove@; its source effect is the Dancer ability, which has no @pp@).
+{-# INLINABLE runMoveFull #-}
+runMoveFull :: MonadChance m => Format -> Dex -> Actor -> Int -> Maybe (Int, Bool) -> Int -> Bool -> Eng m ()
+runMoveFull fmt dx user@(Actor p _) slot qprio src ext = do
   -- battle-actions.ts 274: `pokemon.activeMoveActions++`, first thing in runMove
   modify' (modifyMon user (modTurn (\tn -> tn {mtActiveMoveActions = mtActiveMoveActions tn + 1})))
   b <- get
@@ -778,7 +829,8 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
       -- (Psychic Terrain's TryHit and the Tera floor read `move.priority`; the queue is not re-sorted either), and the target is `getRandomTarget(pokemon, baseMove)` ('go' recomputes it from the
       -- move). The slot whose PP is deducted is the new move's (`deductPP(baseMove)` finds it by id).
       let chosen = inUse b (moveData dx (msMove ms))
-      over <- runEvent dx EvOverrideAction user (Just target) (Just chosen) RNone
+      -- (slice 10z: `!externalMove`, battle-actions.ts 277: a move run by Dancer skips the override)
+      over <- if ext then pure RNone else runEvent dx EvOverrideAction user (Just target) (Just chosen) RNone
       case over of
         -- (`if (pranksterBoosted) baseMove.pranksterBoosted = pranksterBoosted`, 289)
         RText i | Just ix <- M.lookup i (dxMoveIx dx) -> go target ((moveData dx ix) {mvPriority = mvPriority chosen, mvPranksterBoosted = mvPranksterBoosted chosen}) ix (SV.findIndex ((== ix) . msMove) (monMoves um))
@@ -810,7 +862,9 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
       { mvPriority = maybe (mvPriority mv0) fst qprio
       , mvPranksterBoosted = maybe False snd qprio }
     -- @mix@: the Dex index of the move in use; @mslot@: the index of its move slot (Nothing: none, as for Struggle)
-    go target mv mix mslot = do
+    go target mv0x mix mslot = do
+      -- slice 10z. `move.isExternal = externalMove` (battle-actions.ts 300); the source effect reaches the use as `move.sourceEffect` (486-487)
+      let mv = mv0x {mvExternal = ext, mvSourceEffect = src}
       -- runEvent('BeforeMove'): before PP is deducted; a move stopped here costs no PP and returns from
       -- runMove without the closing resolveFaints / checkWin (there is nothing to resolve), and does not set lastMove
       -- (a move on the user targets the user: battle.getRandomTarget returns the Pokemon for 'self')
@@ -837,7 +891,8 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
         -- A locked move deducts no PP, and its `useMove` has a source effect with no `pp`, so no Pressure PP either ('useMove''s @fromPPless@).
         -- LATENT, kept: `useMoveInner` also takes `move.ignoreAbility = sourceEffect.ignoreAbility` (undefined for a condition) and `move.sourceEffect =
         -- 'lockedmove'` (470-471), which a locked move that has `ignoreAbility` of its own would feel.
-        lock <- getLockedMove dx user
+        -- (slice 10z: `if (!externalMove)`: a move run by Dancer has no lock, no PP and no `moveUsed`)
+        lock <- if ext then pure Nothing else getLockedMove dx user
         b <- get
         let um = monOf b user
             locked = isJust lock
@@ -850,15 +905,22 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
         -- at the request, but BeforeMove can no longer hide that: Encore's override can name a move whose PP ran out this turn.)
         -- the PP check fails: `cant nopp`, `clearActiveMove(true)` (341) and `moveThisTurnResult = false` (342)
         -- slice 10 base. pokemon.ts 913: `deductPP` sets `ppData.used = true` before it tests the PP, so a slot with none left is marked too
-        unless locked $ forM_ mslot $ \i ->
+        unless (locked || ext) $ forM_ mslot $ \i ->
           modify' (modifyMon user (\m -> m {monMoves = SV.imap (\j x -> if j == i then x {msUsed = True} else x) (monMoves m)}))
-        unless (locked || struggling || hasPP) (clearActiveMoveFailed >> setMoveResult user MoveFalse)
-        when (locked || struggling || hasPP) $ do
-          unless locked $ forM_ mslot $ \i ->
+        unless (locked || ext || struggling || hasPP) (clearActiveMoveFailed >> setMoveResult user MoveFalse)
+        when (locked || ext || struggling || hasPP) $ do
+          unless (locked || ext) $ forM_ mslot $ \i ->
             modify' (modifyMon user (\m -> m {monMoves = SV.imap (\j x -> if j == i then x {msPP = msPP x - 1} else x) (monMoves m)}))
           -- pokemon.moveUsed(move, targetLoc) (battle-actions.ts 354; pokemon.ts 920-935): `this.lastMove = move`
-          modify' (modifyMon user (\m -> m {monLastMove = mix}))
-          didSomething <- useMove fmt dx (if locked then PPNone else PPOwn) user target mv
+          unless ext $ modify' (modifyMon user (\m -> m {monLastMove = mix}))
+          -- slice 10z. battle-actions.ts 358-360: `const noLock = externalMove && !pokemon.volatiles['lockedmove']`, before the use
+          noLock <- gets (\bb -> ext && not (SV.any (\(Volatile i _) -> i == fromEnum CLockedMove) (monVolatiles (monOf bb user))))
+          -- (slice 10z: a use with a source effect that has `pp` (Round's prioritized action) pays Pressure as a called move does: `callerMoveForPressure`, 540-541; Dancer's source, an
+          -- ability, has none, so a Dancer's use runs no DeductPP at all)
+          let ppSource | locked || ext = PPNone
+                       | src >= 0 = PPOf (mvId (moveData dx src))
+                       | otherwise = PPOwn
+          didSomething <- useMove fmt dx ppSource user target mv
           -- slice 10 base. battle-actions.ts 366: `this.battle.lastSuccessfulMoveThisTurn = moveDidSomething ? this.battle.activeMove?.id ?? null : null`
           activeNow <- gets bActiveMove
           modify' (\bb -> bb {bLastSuccessfulMoveThisTurn = if didSomething then maybe (-1) muMove activeNow else -1})
@@ -868,15 +930,44 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
           -- the active move leaves the chosen one. A move stopped before useMove (BeforeMove, the PP check) returns earlier and reaches neither.
           active <- gets bActiveMove
           let lastMv = case active of
-                Just (MoveInUse _ _ ix _) | ix >= 0, ix /= M.findWithDefault (-1) (mvId mv) (dxMoveIx dx) -> moveData dx ix
+                Just (MoveInUse _ _ ix _ _) | ix >= 0, ix /= M.findWithDefault (-1) (mvId mv) (dxMoveIx dx) -> moveData dx ix
                 _ -> mv
           void (singleMoveEvent dx EvAfterMove user (Just target) lastMv)
           -- (slice 9g: the move's own onAfterMove has a body to run: Sparkling Aria's volatile and burn cure)
           moveAfterMove dx user target lastMv
           void (runEvent dx EvAfterMove user (Just target) (Just lastMv) RNone)
+          -- slice 10z. battle-actions.ts 374-401: Dancer's re-entrant `runMove`, after the AfterMove events and before the faints are resolved
+          when (didSomething && moveHasFlag FlDance (mvRule lastMv) && not (mvExternal lastMv)) (dancers fmt dx user lastMv)
+          -- battle-actions.ts 402: `if (noLock && pokemon.volatiles['lockedmove']) delete pokemon.volatiles['lockedmove']` (a plain delete: no End event)
+          when noLock (modify' (modifyMon user (removeVolatile (fromEnum CLockedMove))))
           -- resolveFaints(); checkWin()
           resolveFaints dx False True
           void (checkWin Nothing)
+
+-- | slice 10z. ESCAPE HATCH: Dancer's re-entrant @runMove@ (battle-actions.ts 374-401), for a dance move that did something and was not itself run by Dancer. Every other active Pokemon
+-- that has the ability (not suppressed) and is not semi-invulnerable dances in turn: in singles that is the foe alone, so the sort (lowest Speed stat first, ties to the ability held
+-- the least time) has one entry. For each, `if (this.battle.resolveFaints()) break` (the battle ended in that call), a fainted dancer is skipped, and then
+-- `runMove(move.id, dancer, dancersTargetLoc, { sourceEffect: dancer, externalMove: true })`: the dancer's target is the user (`!targetOf1stDance.isAlly(dancer) && pokemon.isAlly(dancer)`
+-- is false for a foe). The move is found by id (it need not be in the dancer's slots): the index-coded slot of 'runMoveFull'.
+{-# INLINABLE dancers #-}
+dancers :: MonadChance m => Format -> Dex -> Actor -> MoveData -> Eng m ()
+dancers fmt dx (Actor p _) mv = do
+  b <- get
+  let q = other p
+      foe = activeActor q b
+      candidates = [foe | sHasActive (sideOf q b), not (monFainted (monOf b foe)), hasAbility dx b foe "dancer", not (isSemiInvulnerable (monOf b foe))]
+      ix = M.findWithDefault (-1) (mvId mv) (dxMoveIx dx)
+      loop [] = pure ()
+      loop (d : ds) = do
+        before <- gets bResult
+        resolveFaints dx False True
+        after <- gets bResult
+        -- (`resolveFaints` is true when the win check ended the battle in this call, undefined when it had ended before)
+        unless (before == Ongoing && after /= Ongoing) $ do
+          fainted <- gets (\bb -> monFainted (monOf bb d))
+          unless fainted (runMoveFull fmt dx d (negate (3 + ix)) Nothing (-1) True)
+          loop ds
+  when (ix >= 0) (loop candidates)
 
 -- | The hit steps of @trySpreadMoveHit@ (battle-actions.ts): target check, type immunity, accuracy, then the
 -- hit loop. Spread targets and @randomNormal@ reach the one foe in singles ('TargetFoe'); a move on the
@@ -1320,7 +1411,7 @@ moveHitSide dx user (Actor tp _) mv = do
   -- (1349-1353): with a switch target the move did something even if its weather was already up (Chilly Reception); then
   -- the flag step (1369-1372)
   can <- gets (\b -> canSwitch b (playerOfActor user) > 0)
-  when (mvSelfSwitch mv) (setSelfSwitchFlag user False)
+  when (mvSelfSwitch mv) (setSelfSwitchFlag dx user mv)
   -- `didSomething` is the effects' results combined (`combineResults`, 1619-1633), `undefined` meaning `true` (1357), and it is what the hit
   -- gives back: `damage[i] = this.combineResults(damage[i], didSomething)` with `damage[i]` undefined for a move with no damage (1209-1237, 1358).
   -- The order of the effects follows Showdown's (side condition, weather, terrain, pseudo-weather): a move has one of them.
@@ -1436,7 +1527,7 @@ statusMoveHit dx user tgt mv0 = do
           let instructed = monOf bNow tgt
               slot = maybe (negate (3 + ix)) id (SV.findIndex ((== ix) . msMove) (monMoves instructed))
           ac <- resolveAction dx Action
-            { acKind = KMove, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just tgt, acArg = slot, acPranksterBoosted = False, acFractional = 0 }
+            { acKind = KMove, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just tgt, acArg = slot, acPranksterBoosted = False, acFractional = 0, acSource = -1}
           modify' (\bb -> bb {bQueue = SV.cons ac {acOrder = 3} (bQueue bb)})
         HitCallMove ix -> do
           bNow <- get
@@ -1504,7 +1595,7 @@ statusMoveHit dx user tgt mv0 = do
   -- before the hit loop's first Update. A move whose selfSwitch was deleted (Parting Shot with no drop) is an ordinary one.
   done <- if mvSelfSwitch mv && not blocked
     then do
-      setSelfSwitchFlag user (mvId mv == "revivalblessing")
+      setSelfSwitchFlag dx user mv
       can <- gets (\bb -> canSwitch bb (playerOfActor user) > 0)
       pure (can || done0)
     else pure done0
@@ -1532,11 +1623,13 @@ statusMoveHit dx user tgt mv0 = do
 -- cleared by the faint (@faint@ sets `switchFlag = false`, pokemon.ts 1607: 'applyDamage'), and Life Orb's recoil does the same.
 {-# INLINABLE setSelfSwitchFlag #-}
 -- slice 10x: `(this.battle.canSwitch(source.side) || move.id === 'revivalblessing')`; the flag is then `'revivalblessing'` ('SwitchRevive').
-setSelfSwitchFlag :: Monad m => Actor -> Bool -> Eng m ()
-setSelfSwitchFlag user revive = modify' $ \b ->
-  if monHp (monOf b user) > 0 && (revive || canSwitch b (playerOfActor user) > 0)
-    then modifyMon user (\m -> m {monSwitchFlag = if revive then SwitchRevive else SwitchMove}) b
-    else b
+-- slice 10z: the flag of any other move is its id ('SwitchMove', the dex index): Baton Pass's and Shed Tail's decide what the switch copies.
+setSelfSwitchFlag :: Monad m => Dex -> Actor -> MoveData -> Eng m ()
+setSelfSwitchFlag dx user mv = modify' $ \b ->
+  let revive = mvId mv == "revivalblessing"
+   in if monHp (monOf b user) > 0 && (revive || canSwitch b (playerOfActor user) > 0)
+        then modifyMon user (\m -> m {monSwitchFlag = if revive then SwitchRevive else SwitchMove (M.findWithDefault (-1) (mvId mv) (dxMoveIx dx))}) b
+        else b
 
 playerOfActor :: Actor -> Player
 playerOfActor (Actor p _) = p
@@ -1902,7 +1995,7 @@ hitSubstituteDamage dx user target mv mv' dmg = do
   forM_ (mrDrain rule) $ \(n, d) -> battleHeal dx user (Just target) Nothing drainCause ((dealt * n + d - 1) `quot` d)
   moveAfterSubDamage dx user target mv' dealt
   -- runMoveEffects' selfSwitch steps (1349-1353, 1369-1372): see above
-  when (mvSelfSwitch mv') (setSelfSwitchFlag user False)
+  when (mvSelfSwitch mv') (setSelfSwitchFlag dx user mv')
   pure (Just 0, mv', True)
 
 -- | The rest of 'hitMove' for a hit on the Pokemon itself.
@@ -1936,6 +2029,22 @@ hitTargetDamage dx user target mv mv' dmg = do
 {-# INLINABLE hitTargetRest #-}
 hitTargetRest :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> MoveData -> Int -> Eng m (Maybe Int, MoveData, Bool)
 hitTargetRest dx user target mv mv' dealt = do
+  -- slice 10z. runMoveEffects' `moveData.heal` step (battle-actions.ts 1260-1281), the first after the damage, for a move that has a heal and no @heal@ key of its own: Present's
+  -- `move.heal = [1, 4]` (a hit with no damage number). A target that is full, or whose heal a handler stops (Heal Block), makes the hit `false`: `damage[i] = combineResults(damage[i], false)`
+  -- and `continue`, which skips the move's own steps and gives 'Nothing' here (the loop ends the move, as for a failed first hit). The heal is `round(baseMaxhp * n / d)`.
+  healed <- case mrOnHit (mvRule mv) of
+    [EHeal n d] -> do
+      tm <- gets (`monOf` target)
+      if monFainted tm then pure True
+        else if monHp tm >= monMaxHp tm then pure False
+        else battleHeal dx target (Just user) (Just mv) moveCause (roundDiv (monMaxHp tm * n) d)
+    _ -> pure True
+  if not healed then pure (Nothing, mv', False) else hitTargetRest' dx user target mv mv' dealt
+
+-- | The rest of 'hitTargetRest' once its heal step (if any) went through.
+{-# INLINABLE hitTargetRest' #-}
+hitTargetRest' :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> MoveData -> Int -> Eng m (Maybe Int, MoveData, Bool)
+hitTargetRest' dx user target mv mv' dealt = do
   -- spreadDamage, effect.drain (battle.ts ~2187): heal the user round(dealt * n / d); battle.heal turns a
   -- positive amount below 1 into 1 and does nothing for 0, at full HP or when the user is down
   case mrDrain (mvRule mv) of
@@ -1958,7 +2067,7 @@ hitTargetRest dx user target mv mv' dealt = do
   -- (slice 10i: the move carries the hit's crit, which 'getDamage' put on the copy it returned: Anger Point reads `getMoveHitData(move).crit`)
   void (runEvent dx EvHit target (Just user) (Just moved {mvHitCrit = mvHitCrit mv'}) RNone)
   -- runMoveEffects' selfSwitch steps (1349-1353, 1369-1372): the hit landed, so the move did something (damage is a number)
-  when (mvSelfSwitch moved) (setSelfSwitchFlag user False)
+  when (mvSelfSwitch moved) (setSelfSwitchFlag dx user moved)
   pure (Just dealt, mv', False)
 
 -- | @getDamage@ (battle-actions.ts 1650-1779) of a move with no @damageCallback@ and no fixed @damage@: base power (its callback,
@@ -1976,7 +2085,10 @@ getDamage fmt dx user target mv0 = do
   -- draw, before the crit roll
   -- (only Fling's power can be exactly 0: the other callbacks are floored here where Showdown's are not (Eruption and Water Spout give a fraction below 1, which is
   -- truthy and clamps to 1), and a move with a static power of 0 is a status move, which has no damage)
-  if bp0 == 0 && mvId mv == "fling" then pure (noDamageHit, mv) else getDamageRest fmt dx user target b bp0 mv
+  -- slice 10z: and a move with no callback whose base power is 0 (Present, once its @onModifyMove@ chose a heal): `basePower = move.basePower`, 0, returns undefined. The test
+  -- is made on the move's own power before any callback runs, so a callback's fraction below 1 (Eruption, Water Spout), which the integer arithmetic here floors to 0, is no 0
+  let hasCallback = isJust (moveSpec mv POwn EvBasePowerCallback)
+  if bp0 == 0 && (mvId mv == "fling" || (not hasCallback && mvPower mv == 0)) then pure (noDamageHit, mv) else getDamageRest fmt dx user target b bp0 mv
 
 -- | The rest of 'getDamage' once the base power is known and is not 0 (@b@ is the state 'getDamage' began from).
 {-# INLINABLE getDamageRest #-}

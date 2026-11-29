@@ -2405,6 +2405,25 @@ data NativeId
   -- ^ ESCAPE HATCH: copycat. @onHit@ (data/moves.ts 2861-2870): the battle's last move, used with @useMove@ unless it has @failcopycat@.
   | NRevivalBlessingTryHit
   -- ^ revivalblessing @onTryHit(source)@ (data/moves.ts 15125-15129): fails when no member of the user's side has fainted.
+  -- slice 10z
+  | NJawLockHit
+  -- ^ jawlock @onHit(target, source, move)@ (data/moves.ts 9803-9808): both Pokemon get the linked @trapped@ volatile, unless either is immune or already trapped.
+  | NCorrosiveGasHit
+  -- ^ corrosivegas @onHit(target, source)@ (data/moves.ts 2927-2934): `target.takeItem(source)`.
+  | NRoundPower
+  -- ^ round @basePowerCallback@ (data/moves.ts 15506-15512): doubled when the move's source effect is Round.
+  | NRoundTry
+  -- ^ round @onTry@ (15518-15526): the first Round action in the queue is made to move next, with Round as its source effect.
+  | NPresentModifyMove
+  -- ^ present @onModifyMove@ (13933-13945): one @random(10)@ draw picks a heal of a quarter (and @infiltrates@) or a base power of 40, 80 or 120.
+  | NBatonPassHit
+  -- ^ batonpass @onHit(target)@ (1101-1107): fails (NOT_FAIL) when the side cannot switch or the user is commanded.
+  | NShedTailTryHit
+  -- ^ shedtail @onTryHit(source)@ (16175-16188): fails with no one to switch to, with a Substitute already, or with HP at most half the maximum.
+  | NShedTailHit
+  -- ^ shedtail @onHit(target)@ (16189-16191): `directDamage(Math.ceil(target.maxhp / 2))`.
+  | NMetronomeHit
+  -- ^ ESCAPE HATCH: metronome. @onHit@ (11803-11815): one @sample@ of the moves it can call, which is then used.
   deriving (Eq, Show)
 
 -- | slice 10a. The parameters of the shared natives above.
@@ -2674,7 +2693,7 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CSilkTrap, EvTryHit) -> Just NSilkTrapTryHit
   (CSilkTrap, EvHit) -> Just NInertZMaxHit
   -- slice 10h. powertrick (data/moves.ts 13816-13846) and gastroacid (6432-6466) @condition@ blocks. Their @onCopy@ is reached only by Baton Pass (pokemon.ts
-  -- @copyVolatileFrom@): LATENT(10z), filtered by name in 'Engine.Dex.effectFor'.
+  -- @copyVolatileFrom@): run by 'Engine.Turn.copyVolatileFrom' (slice 10z), filtered by name in 'Engine.Dex.effectFor'.
   (CPowerTrick, EvStart) -> Just NPowerTrickStart
   (CPowerTrick, EvEnd) -> Just NPowerTrickEnd
   (CPowerTrick, EvRestart) -> Just NPowerTrickRestart

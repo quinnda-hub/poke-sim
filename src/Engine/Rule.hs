@@ -262,7 +262,7 @@ data MoveRule = MoveRule
   , mrSelfSwitch :: !Bool
   -- ^ @move.selfSwitch === true@ (U-turn, Flip Turn, Volt Switch, Teleport, Parting Shot, Chilly Reception): after the hit the
   -- user switches out when its side can (battle-actions.ts 1349-1353, 1369-1372). The string values (Baton Pass's
-  -- @copyvolatile@, Shed Tail's @shedtail@) are rejected.
+  -- @copyvolatile@, Shed Tail's @shedtail@, slice 10z) are the same here: the copy is made by 'Engine.Turn.switchIn' from the switch's source move.
   , mrForceSwitch :: !Bool
   -- ^ @move.forceSwitch === true@ (Roar, Whirlwind, Dragon Tail, Circle Throw): the target is dragged out when its side can
   -- switch (battle-actions.ts 1319-1322, 1165, 1413-1428; battle.ts 2866-2873).
@@ -335,7 +335,7 @@ data MoveRule = MoveRule
   -- ^ @move.ohko@. Read by the hit steps ('Engine.Turn.useMoveHit', 'hitDamage') and Sturdy's @onTryHit@ (slice 10f); 'executable' still refuses Sheer Cold's (10h's).
   , mrIgnoreAbility :: !Bool
   , mrSheerForceBoost :: !Bool
-  -- ^ slice 10f: @hasSheerForceBoost@ (Electro Shot, Order Up, ...): read by Sheer Force only (abilities.ts 4205, 4216; LATENT(10e): not accepted yet), so it changes nothing here.
+  -- ^ slice 10f: @hasSheerForceBoost@ (Electro Shot, Order Up, ...): read by Sheer Force only (abilities.ts 4205, 4216): its @onModifyMove@ leaves such a move's secondaries alone and its @onBasePower@ boosts it (slice 10z).
   -- ^ @move.ignoreAbility@ of the dex (Moongeist Beam, Sunsteel Strike, Photon Geyser): the move in use starts with it ('Engine.Dex.mvIgnoreAbility'), as an
   -- ActiveMove copies it from the dex move. 'executable' refuses a move that has it until the phase that owns those moves has traces.
   -- slice 10g
@@ -653,7 +653,11 @@ moveRule condOf ownRejected (Object o) = do
   -- slice 10j: a top-level @on<Event>Priority@, @Order@ or @SubOrder@ of one of the move's own handlers is that handler's metadata ('Engine.Dex.effectFor' reads it): False Swipe's
   -- @onDamagePriority@. And a @condition@ block that singles never reaches ('unreachableCond') has nothing to translate.
   let isHandlerMeta k = any (\h -> any (\suf -> h <> suf == k) ["Priority", "Order", "SubOrder"]) ownNames
-  mapM_ (checkKey (hasCondField || unreachableCond)) [(K.toText k, v) | (k, v) <- KM.toList o, truthy v, not (isHandlerMeta (K.toText k))]
+  -- slice 10z: `isNonstandard: 'Unobtainable'` on a move with the @metronome@ flag (Burn Up, Corrosive Gas, Cut, Hold Back) is no reason to reject it: Metronome's own filter
+  -- (data/moves.ts 11804-11807, `!move.isNonstandard || move.isNonstandard === 'Unobtainable'`) lets it call such a move, so the engine must run it
+  let callableUnobtainable k = k == "isNonstandard" && KM.lookup "isNonstandard" o == Just (String "Unobtainable")
+        && (case KM.lookup "flags" o of Just (Object fl) -> maybe False truthy (KM.lookup "metronome" fl); _ -> False)
+  mapM_ (checkKey (hasCondField || unreachableCond)) [(K.toText k, v) | (k, v) <- KM.toList o, truthy v, not (isHandlerMeta (K.toText k)), not (callableUnobtainable (K.toText k))]
   flags <- case KM.lookup "flags" o of
     Just (Object fl) -> Right [K.toText k | (k, v) <- KM.toList fl, truthy v]
     _ -> Right []
@@ -740,10 +744,12 @@ moveRule condOf ownRejected (Object o) = do
         Just v | truthy v -> boostTable v
         _ -> Right []
     Just v -> Left ("selfBoost " <> showV v)
-  -- `selfSwitch: true` only (the strings are Baton Pass and Shed Tail, which copy state to the replacement)
+  -- `selfSwitch: true`, or (slice 10z) a string: Baton Pass's @copyvolatile@ and Shed Tail's @shedtail@, which copy state to the replacement at @switchIn@ (battle-actions.ts 94-95,
+  -- 'Engine.Turn.switchIn'); `runMoveEffects` tests only its truthiness (1349, 1370), and the switch's source effect is the move
   selfSwitch <- case look "selfSwitch" of
     Nothing -> Right False
     Just (Bool True) -> Right True
+    Just (String s) | s `elem` ["copyvolatile", "shedtail"] -> Right True
     Just v -> Left ("selfSwitch " <> showV v)
   -- `forceSwitch: true` only
   forceSwitch <- case look "forceSwitch" of
@@ -935,6 +941,8 @@ volatileRows = concat
   , [handler m | m <- ["beakblast", "bounce", "dig", "dive", "fly", "shadowforce", "focuspunch", "furycutter", "lockon", "perishsong", "rollout"]]
   -- slice 10k: the binding moves with a condition the engine runs (LATENT(10g) above: Bind is 10j's)
   , [VolRow (Just m) VolTop "partiallytrapped" (Just EOwnVolatile) "partiallytrapped" | m <- ["sandtomb", "thundercage", "wrap"]]
+  -- slice 10z: Shed Tail's `volatileStatus: 'substitute'` (the move has no condition of its own: Substitute's is the volatile)
+  , [VolRow (Just "shedtail") VolTop "substitute" (Just EOwnVolatile) "substitute"]
   ]
   where
     own m = VolRow (Just m) VolTop m (Just EOwnVolatile) m

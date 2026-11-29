@@ -91,6 +91,8 @@ import Engine.Rule (BoostStat (..))
 abilityBodies :: (T.Text -> Maybe Int) -> (T.Text -> Maybe Int) -> T.Text -> Maybe [(Prefix, EventId, Body)]
 abilityBodies ty wx name = case name of
   "noability" -> Just []
+  -- slice 10z. dancer (data/abilities.ts 829): no handler, "implemented in runMove in scripts.js" (battle-actions.ts 374-401: ESCAPE HATCH, dancer's re-entrant runMove)
+  "dancer" -> Just []
   -- data/abilities.ts blaze, overgrow, torrent, swarm: ModifyAtk and ModifySpA,
   -- `move.type === T && attacker.hp <= attacker.maxhp / 3` -> chainModify(1.5)
   "blaze" -> pinch "Fire"
@@ -1402,6 +1404,20 @@ moveBodies name = case name of
   -- fusionbolt (6359), fusionflare (6378): onBasePower reads `battle.lastSuccessfulMoveThisTurn`
   "fusionbolt" -> Just [(POwn, EvBasePower, BNative NFusionPower)]
   "fusionflare" -> Just [(POwn, EvBasePower, BNative NFusionPower)]
+  -- slice 10z (data/moves.ts, the line is the move's). block (1511): onTryImmunity, onHit, Mean Look's (11499); jawlock (9794): onHit; burnup (2095): onTryMove and self.onHit,
+  -- doubleshock's (3951) with Fire; holdback (8921): onDamage, falseswipe's (5145); corrosivegas (2917): onHit; round (15502): basePowerCallback, onTry; present (13924):
+  -- onModifyMove; batonpass (1092): onHit and self.onHit (`skipPursuit`, which 'Engine.Turn.switchRequests' reads off the flag); shedtail (16165): onTryHit, onHit and self.onHit;
+  -- metronome (11794): onHit (ESCAPE HATCH: metronome's call)
+  "block" -> Just [(POwn, EvTryImmunity, BNative NMeanLookTryImmunity), (POwn, EvHit, BNative NMeanLookHit)]
+  "jawlock" -> Just [(POwn, EvHit, BNative NJawLockHit)]
+  "burnup" -> Just [(POwn, EvTryMove, BNative NDoubleShockTryMove), (POwn, EvSelfHit, BNative NDoubleShockSelfHit)]
+  "holdback" -> Just [(POwn, EvDamage, BNative NFalseSwipeDamage)]
+  "corrosivegas" -> Just [(POwn, EvHit, BNative NCorrosiveGasHit)]
+  "round" -> Just [(POwn, EvBasePowerCallback, BNative NRoundPower), (POwn, EvTry, BNative NRoundTry)]
+  "present" -> Just [(POwn, EvModifyMove, BNative NPresentModifyMove)]
+  "batonpass" -> Just [(POwn, EvHit, BNative NBatonPassHit)]
+  "shedtail" -> Just [(POwn, EvTryHit, BNative NShedTailTryHit), (POwn, EvHit, BNative NShedTailHit)]
+  "metronome" -> Just [(POwn, EvHit, BNative NMetronomeHit)]
   _ -> Nothing
   where
     -- slice 9f: the handlers counter and mirrorcoat share
