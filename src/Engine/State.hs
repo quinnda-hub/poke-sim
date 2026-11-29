@@ -366,7 +366,11 @@ data Mon = Mon
   -- A transform would not write it (1428: `if (!isTransform)`); nothing transforms yet.
   , monLastMoveUsed :: !Int
   -- ^ @pokemon.lastMoveUsed@ (pokemon.ts 193, battle-actions.ts 455): the 'Engine.Dex' index of the move last used, whether chosen or called, -1 for @null@. Set
-  -- at the start of every @useMoveInner@, cleared by @clearVolatile@. Distinct from 'monLastMove', which only @moveUsed@ writes. Nothing reads it yet.
+  -- at the start of every @useMoveInner@, cleared by @clearVolatile@. Distinct from 'monLastMove', which only @moveUsed@ writes. Conversion 2 reads it.
+  , monLastMoveUsedType :: !Int
+  -- ^ slice 10z. @pokemon.lastMoveUsed.type@: the type of the ActiveMove that 'monLastMoveUsed' names, as the ModifyType and ModifyMove events left it (`lastMoveUsed` is the same
+  -- object that @useMoveInner@ then mutates: Pixilate, Weather Ball, Liquid Voice, Tera Blast, Judgment, Normalize...). 'noType' when 'monLastMoveUsed' is -1. Written beside it
+  -- ('Engine.Turn.useMoveInner': the move's own type at the start, then the changed one once the events have run), cleared with it; Conversion 2 reads it.
   , monAddedType :: !Int
   -- ^ @pokemon.addedType@ (pokemon.ts 152): a type id, or -1 for @''@. Cleared by @setType@ (2146), @setSpecies@ (1416) and Terastallization (battle-actions.ts
   -- 2007); set by @addType@ (2156). Nothing sets it yet, and 'Engine.Damage.monTypes' (a pair) does not read it: @getTypes@ appends it (2166), which the phase that sets it must add (the @???@ type is 'Engine.Dex.noType', as
@@ -613,13 +617,14 @@ data Result = Ongoing | Won !Player | Tied
 -- | @pokemon.switchFlag@: whether the Pokemon is to be replaced at the next switch request. Showdown's value is @true@ after a
 -- faint (@checkFainted@, battle.ts 2546) or an item, and the move's id after a self-switch (battle-actions.ts 1372); Eject Button,
 -- Eject Pack and Emergency Exit test @=== true@ (slice 6c). Nothing else reads the id: @queue.resolveAction@ turns it into the
--- switch's @sourceEffect@ (battle-queue.ts 251), which only a string @selfSwitch@ (Baton Pass, Shed Tail: not supported) uses.
+-- switch's @sourceEffect@ (battle-queue.ts 251), which only a string @selfSwitch@ (Baton Pass, Shed Tail) uses.
 data SwitchFlag
   = NoSwitch
   | -- | @true@: a faint (and, in 6c, an item or ability).
     SwitchForced
-  | -- | the move's id: a @selfSwitch@ move (U-turn, Flip Turn, Volt Switch, Teleport, Parting Shot, Chilly Reception).
-    SwitchMove
+  | -- | the move's id (the 'Engine.Dex' index): a @selfSwitch@ move (U-turn, Flip Turn, Volt Switch, Teleport, Parting Shot, Chilly Reception; slice 10z: Baton Pass and
+    -- Shed Tail, whose string @selfSwitch@ the switch's @sourceEffect@ reads at @switchIn@).
+    SwitchMove !Int
   -- slice 10x
   | -- | @'revivalblessing'@ (battle-actions.ts 1371-1372: `move.id === 'revivalblessing'` is let through even without a switch target): the request that follows is the
     -- revive request of side.ts 943-987, not a switch. Showdown's flag is the id, and the request reads the @revivalblessing@ slot condition; 'Engine.Choice.legalChoices'
@@ -671,6 +676,11 @@ data Action = Action
   -- ^ slice 9h. @action.fractionalPriority@ (battle-queue.ts 32, 249), scaled by 10 like 'acPriority': the result of @runEvent('FractionalPriority')@ when a
   -- @move@ action was resolved (Quick Claw, Custap Berry: 1, that is 0.1), else 0. @getActionSpeed@ adds it to the move's integer priority every time
   -- it refreshes the action (battle.ts 2701).
+  , acSource :: !Int
+  -- ^ slice 10z. @action.sourceEffect@ (battle-queue.ts 32, 251, 282-290): the 'Engine.Dex' index of the move that is the action's source effect, -1 for none.
+  -- A switch action takes the move whose id was the Pokemon's @switchFlag@ (`action.sourceEffect = getMove(switchFlag)`, 251: Baton Pass and Shed Tail copy the
+  -- state at @switchIn@ by it); a move action that @prioritizeAction@ moved (Round's @onTry@) takes the active move. @runMove@ passes it to @useMove@.
+  -- The one state-layout addition of slice 10z that the owner approved.
   }
   deriving (Eq, Show)
 
@@ -688,6 +698,13 @@ data MoveInUse = MoveInUse
   , muHasSheerForce :: !Bool
   -- ^ slice 10 base: @activeMove.hasSheerForce@, which Sheer Force's @onModifyMove@ sets (mirrors 'Engine.Dex.mvHasSheerForce', as 'muIgnoreAbility' mirrors
   -- @ignoreAbility@): 'Engine.Damage.suppressingSecondaries' reads it.
+  , muExternal :: !Bool
+  -- ^ slice 10z: @activeMove.isExternal@ (battle-actions.ts 300), set by @runMove@ for a move Dancer runs (`externalMove: true`); Disable's @onStart@ reads it (Cursed Body).
+  -- Mirrors 'Engine.Dex.mvExternal'.
+  , muType :: !Int
+  -- ^ slice 10z: @activeMove.type@ as the ModifyType events left it (Galvanize and the other -ate abilities, Normalize, Weather Ball, Judgment...): @runMove@'s tail passes the
+  -- active move to the AfterMove events (`if (this.battle.activeMove) move = this.battle.activeMove`, battle-actions.ts 367), and Charge's `onAfterMove` reads its type (moves.ts
+  -- 2304). Mirrors 'Engine.Dex.mvType'.
   }
   deriving (Eq, Show)
 

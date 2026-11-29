@@ -48,7 +48,7 @@ import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import Data.Bits (setBit, unsafeShiftL, unsafeShiftR, (.&.), (.|.))
 import Data.Char (isAlphaNum, toLower)
-import Data.List (foldl')
+import Data.List (foldl', sortOn)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isNothing)
 import Data.Scientific (toBoundedInteger)
@@ -179,6 +179,14 @@ data MoveData = MoveData
   , mvHitCrit :: !Bool
   -- ^ @target.getMoveHitData(move).crit@ of the hit in progress (battle-actions.ts 1696-1706): 'Engine.Turn.getDamage' stores it, as 'mvHitTypeMod', for the readers after the damage
   -- (Anger Point's @onHit@). False in the dex. Set only on the copy in use.
+  -- slice 10z
+  , mvSourceEffect :: !Int
+  -- ^ @move.sourceEffect@ (battle-actions.ts 486-487) when the use was made by a queued action that has a source effect ('Engine.State.acSource'): the dex index of Round
+  -- that @prioritizeAction@ gave a Round action, which Round's @basePowerCallback@ reads (`move.sourceEffect === 'round'`); and, from the final 10z round, the caller of a
+  -- move that Sleep Talk, Copycat or Metronome called (the dex index of the caller), which twoturnmove's @onStart@ reads (conditions.ts 299). -1 in the dex and for every other
+  -- use: the other source effects (a lock, Magic Bounce, Dancer) are read by nothing that sets this field.
+  , mvExternal :: !Bool
+  -- ^ @move.isExternal@ (battle-actions.ts 300): the move was run by Dancer (`externalMove`). 'Engine.State.muExternal' mirrors it. False in the dex.
   --
   -- A 'MoveData' is also the move in use (Showdown's @ActiveMove@, a copy made when the move is used): the handlers
   -- that Showdown lets change the move return a changed copy, and every later step of the use reads the copy. It is never
@@ -236,6 +244,9 @@ data Condition = Condition
   , cnFlags :: ![T.Text]
   -- ^ The truthy keys of the effect's @flags@ (an ability's @notrace@, @failroleplay@, @noreceiver@, @noentrain@, @failskillswap@, @cantsuppress@, @breakable@, ...): the readers
   -- (Trace, Role Play, Receiver, Entrainment) test one by name ('cnHasFlag'). Not a hot path.
+  -- slice 10z
+  , cnNoCopy :: !Bool
+  -- ^ A condition's @noCopy@ (sim/dex-conditions.ts 132): @copyVolatileFrom@ (pokemon.ts 1272) does not carry such a volatile to the replacement of a Baton Pass.
   }
   deriving (Show)
 
@@ -317,6 +328,10 @@ data Dex = Dex
   -- ^ The item index of Iron Ball ('Engine.Damage.hitTypeMod').
   , dxPlateType :: !(V.Vector Int)
   -- ^ By item index: the type id of the item's @onPlate@ ('noType' for an item with none), which the @arceus@ condition reads.
+  -- slice 10z
+  , dxMetronome :: !(U.Vector Int)
+  -- ^ The move indices Metronome can call, in the order it samples them (data/moves.ts 11804-11811): every move with the @metronome@ flag whose @isNonstandard@ is empty or
+  -- @'Unobtainable'@, by number (`moves.sort((a, b) => a.num - b.num)`; no two share a number). Metronome is accepted only when every one of them is.
   }
 
 -- | Marker for a missing second type.
@@ -487,9 +502,25 @@ loadDex dir = do
       <$> moveOf tix condLookup (V.fromList conds) struggleV
     natureEntries <- objectEntries naturesV
     natureL <- traverse (natureOf . snd) natureEntries
+    -- slice 10z. Metronome's `moves.all().filter(move => (!move.isNonstandard || move.isNonstandard === 'Unobtainable') && move.flags['metronome'])`, sorted by number
+    -- (data/moves.ts 11804-11811). It calls any of them, so it is accepted only when the engine accepts all of them.
+    let metronomeOf v = case v of
+          Object o -> (case KM.lookup "isNonstandard" o of Nothing -> True; Just Null -> True; Just (String "Unobtainable") -> True; _ -> False)
+            && (case KM.lookup "flags" o of Just (Object fl) -> maybe False truthy (KM.lookup "metronome" fl); _ -> False)
+          _ -> False
+        numOf v = case v of
+          Object o | Just (Number n) <- KM.lookup "num" o, Just k <- toBoundedInteger n -> k :: Int
+          _ -> 0
+        metronomeList = map snd (sortOn fst [(numOf v, ix) | (ix, (_, v)) <- zip [0 :: Int ..] moveEntries, metronomeOf v])
+        movesAll = V.fromList movesL
+        uncallable = [mvId (movesAll V.! ix) | ix <- metronomeList, not (mvSupported (movesAll V.! ix))]
+        movesFinal = [ if mvId m == "metronome" && not (null uncallable)
+                         then m {mvSupported = False, mvReject = Just ("a move it can call is not accepted: " <> T.intercalate "," (take 3 uncallable))}
+                         else m
+                     | m <- movesL ]
     pure Dex
       { dxSpecies = V.fromList speciesL
-      , dxMoves = V.fromList movesL
+      , dxMoves = V.fromList movesFinal
       , dxStruggle = struggle
       , dxNatures = V.fromList natureL
       , dxTypeNames = tnames
@@ -517,6 +548,8 @@ loadDex dir = do
                                     Object o | Just (String t) <- KM.lookup "onPlate" o -> fromMaybe noType (tyOf t)
                                     _ -> noType
                                  | (_, v) <- itemEntries]
+      -- slice 10z
+      , dxMetronome = U.fromList metronomeList
       }
   where
     load f = do
@@ -643,13 +676,13 @@ dexCondLookup dx = fieldLookup (dxFieldIx dx) (dxFieldConds dx)
 fieldConditions :: Value -> [(T.Text, Value)] -> Either String [(T.Text, Condition)]
 fieldConditions conditionsV moveEntries = do
   condEntries <- objectEntries conditionsV
-  -- LATENT (pseudo-weather entries below): Showdown's runEvent sets `effectState.target = effectHolder` on each callback
+  -- (pseudo-weather entries below): Showdown's runEvent sets `effectState.target = effectHolder` on each callback
   -- it runs (battle.ts 908-909), so after a pseudo-weather's first runEvent callback its subOrder fallback is 5, not 2
   -- (resolvePriority 995-998), and fieldEvent's in-place check (548-561) starts to apply to that field state.
-  -- The in-place half is implemented ('Engine.State.esHasTarget') but UNVERIFIED: no trace can observe it (see the LATENT
-  -- in 'Engine.Dispatch.fieldEvent'). The subOrder half is not modelled, and is unreachable while no
-  -- pseudo-weather has a runEvent handler without an explicit subOrder (Trick Room has no runEvent handler). A weather's
-  -- subOrder is 5 and a terrain's 0 whatever their target.
+  -- The in-place half is implemented ('Engine.State.esHasTarget') but no trace can observe it (see the note
+  -- in 'Engine.Dispatch.fieldEvent'). The subOrder half is modelled since slice 10z ('Engine.Dispatch.fieldHandlersOnto': a handler with the fallback subOrder
+  -- of a pseudo-weather that has run a callback sorts at 5): Gravity and Wonder Room both have an @onModifyMove@ with no subOrder of its own, and a trace of the
+  -- 10z set has them tied (both run before) and not tied (Wonder Room new). A weather's subOrder is 5 and a terrain's 0 whatever their target.
   weathers <- traverse (\(k, v) -> (,) k <$> effectFor k 5 PField False v (fieldCondBodies k))
     [(k, v) | (k, v) <- condEntries, field "effectType" v == Right (String "Weather")]
   fromMoves <- traverse (\(k, order, own, v) -> (,) k <$> effectFor k order own False v (fieldCondBodies k))
@@ -718,7 +751,7 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
       -- `activePerHalf > 1`: never in singles. No event point and no body.
       names7 = if ident == "stormdrain" && startAsSwitchIn then filter (/= "onAnyRedirectTarget") names7f else names7f
       -- slice 10h. powertrick.condition.onCopy (data/moves.ts 13826) and gastroacid.condition.onCopy (6449) are run only by `copyVolatileFrom` (pokemon.ts
-      -- 1294-1318: `singleEvent('Copy', ...)`), which Baton Pass and Shed Tail call: LATENT(10z). No event point and no body here. receiver.onAllyFaint (abilities.ts 3788)
+      -- 1294-1318: `singleEvent('Copy', ...)`), which Baton Pass and Shed Tail call: slice 10z runs them in 'Engine.Turn.copyVolatileFrom' (the escape hatch of Baton Pass's copy). No event point and no body here. receiver.onAllyFaint (abilities.ts 3788)
       -- and powerofalchemy.onAllyFaint (3401) are collected for the fainted Pokemon's allies, `side.allies()` of the Faint event's target, which keeps only Pokemon with
       -- HP (side.ts 'allies'): the target has none, and in singles has no ally, so no handler is ever found.
       names7b = if ident `elem` ["powertrick", "gastroacid"] && not startAsSwitchIn then filter (/= "onCopy") names7
@@ -737,7 +770,12 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
       names7m = if ident == "ragepowder" then filter (/= "onFoeRedirectTarget") names7k else if ident == "metalburst" then filter (/= "onModifyTarget") names7k else names7k
       -- slice 10x. illusion.onBeforeSwitchIn (data/abilities.ts 2057) is run by `runEvent('BeforeSwitchIn', pokemon)` (battle-actions.ts 187), whose only listener it is (the
       -- Chimera rule's is not in gen9ou): no event point, 'Engine.Turn.switchIn' runs the body (ESCAPE HATCH: illusion's mask)
-      names8 = if ident == "illusion" && startAsSwitchIn then filter (/= "onBeforeSwitchIn") names7m else names7m
+      -- slice 10z. batonpass.self.onHit and shedtail.self.onHit (data/moves.ts 1108-1112, 16192-16196) only set `source.skipPursuit = true`, which `runPursuitActivation`
+      -- reads (battle-actions.ts 63): the one reader is the switch request after the move, where 'Engine.Turn.switchRequests' skips that step for a flag of these two moves.
+      -- No event point and no body.
+      names8 = if ident == "illusion" && startAsSwitchIn then filter (/= "onBeforeSwitchIn") names7m
+               else if ident `elem` ["batonpass", "shedtail"] && not startAsSwitchIn then filter (/= "self.onHit") names7m
+               else names7m
   -- slice 10 base. A handler whose value is no function, but a constant (Shell Armor's @onCriticalHit: false@, Ring Target's @onNegateImmunity: false@, Lagging Tail's
   -- and Stall's @onFractionalPriority: -0.1@, the Eat-less berries' @onEat: false@, mustrecharge's @onLockMove: 'recharge'@, a charge move's @onInvulnerability: false@) is not
   -- listed under @handlers@ by the export, yet Showdown collects it with the constant as its callback (battle.ts 'findPokemonEventHandlers', 'runEvent' 903-905). It is a
@@ -780,7 +818,7 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
         order <- maybe (Right 0) (maybe (Left (T.unpack (key "Order") ++ " is not an integer")) Right . toBoundedInteger) (num "Order")
         prio <- maybe (Right 0) (maybe (Left (T.unpack (key "Priority") ++ " times 10 is not an integer")) Right . toBoundedInteger . (* 10)) (num "Priority")
         sub <- maybe (Right 0) (maybe (Left (T.unpack (key "SubOrder") ++ " is not an integer")) Right . toBoundedInteger) (num "SubOrder")
-        pure (p, e, HandlerSpec order prio (if sub /= 0 then sub else typeOrder) body)
+        pure (p, e, HandlerSpec order prio (if sub /= 0 then sub else typeOrder) body (sub == 0))
   specs <- if reject == Nothing
     then traverse (\(pe, b) -> spec pe (Just b)) [((p, e), b) | (_, Just (p, e)) <- parsed, Just b <- [bodyOf p e]]
     else Right []
@@ -819,7 +857,8 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
     (flagOf "ignoreKlutz") (flagOf "suppressWeather")
     (case v of
        Object o | Just (Object fl) <- KM.lookup "flags" o -> [K.toText k | (k, x) <- KM.toList fl, truthy x]
-       _ -> []))
+       _ -> [])
+    (flagOf "noCopy"))
 
 -- | A constant handler value: not an object or an array (a nested block), and not null.
 isConstant :: Value -> Bool
@@ -874,7 +913,7 @@ speciesOf itemOk tix v = do
         ident == "shedinja"
           || (num > 0 && not (truthyField "isNonstandard" v) && not (truthyField "battleOnly" v) && itemsOk
                -- (slice 10i: Shaymin-Sky is accepted. Its freeze (conditions.ts 92-94, @frz@ @onStart@) is a permanent forme change to Shaymin that recomputes the stats from
-               -- the set's spread: 'Engine.Dispatch.formeChange'. LATENT(10e): its own ability, Serene Grace, is 10e's.)
+               -- the set's spread: 'Engine.Dispatch.formeChange'. Its own ability, Serene Grace, is 10e's, accepted.)
                -- (slice 10b: the @arceus@ species condition's @onType@, conditions.ts 856-870, is 'Engine.Damage.monTypesPreTera'; Multitype is accepted.)
                )
   baseSp <- case v of
@@ -944,9 +983,6 @@ moveOf tix condLookup conds v = do
                   Just ("condition twoturnmove or " <> ident <> " is not supported: " <> fromMaybe "" (cnReject cn))
         -- slice 9e: Future Sight's onTry adds the futuremove slot condition, so the move is supported when the condition is
         Nothing | ident `elem` ["futuresight", "doomdesire"], Left why <- condLookup "futuremove" -> Just why
-        -- slice 10k, stacking: Splash (10k's) has a body ('NSplashTry', its Gravity check) and, with 10j's no-effect self shape, a rule that runs, but no trace set lists it: 10k's tree
-        -- had no shape for it, and the stacked sets (10j: Celebrate, Happy Hour) do not hold it. It stays out until 10z records it (a set must list every accepted move).
-        Nothing | ident == "splash" -> Just "slice 10z records it"
         -- slice 7a: a move that adds its own volatile (the protect family) also adds stall, so both conditions must be supported
         Nothing | EOwnVolatile `elem` mrOnHit rule, any ((== ident) . condName) [minBound .. maxBound :: CondId]
                 , cn <- conds V.! fromEnum CStall, not (cnSupported cn) ->
@@ -965,7 +1001,9 @@ moveOf tix condLookup conds v = do
     -- slice 10e
     0
     -- slice 10i
-    False)
+    False
+    -- slice 10z
+    (-1) False)
 
 natureOf :: Value -> Either String NatureData
 natureOf v = do

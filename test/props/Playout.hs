@@ -3,6 +3,7 @@
 -- interpreter, and invariant checks over a battle state. Nothing here knows an expected battle outcome.
 module Playout
   ( genTeams
+  , teamsHaveBench -- slice 10z
   , genPivotTeams
   , genStatTeams
   , genGuardTeams -- slice 8c
@@ -88,7 +89,7 @@ import Data.Aeson (Value (..), object, (.=))
 import qualified Data.Aeson.Key as K
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
-import Data.List (nub, sort)
+import Data.List (nub, sort, tails)
 import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Vector as V
 import qualified Data.Vector.Strict as SV
@@ -104,7 +105,7 @@ import Engine.Rule (Effect (..), MoveFlag (..), MoveRule (..), Ohko (..), Second
 import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, ignoringItem, isGrounded, monTypes)
 import Engine.Choice (hardLocked)
 import Engine.Dispatch (mirrorBoostsOf, mirrorPack)
-import Engine.Event (CondId (..), EventId (..), Prefix (..))
+import Engine.Event (CondId (..), EventId (..), Prefix (..), condName)
 import Engine.State
 import Engine.Team (spreadStats)
 
@@ -114,6 +115,13 @@ stepCap = 5000
 
 -- | A pair of random legal teams (1 to 6 Pokemon each) built through 'parseTeam', the path the trace teams
 -- and the benchmark use.
+-- | slice 10z. Whether both teams have two members besides the lead (a bench that a few steps of play do not empty). 'Team' is opaque outside "Engine.Team", so the members are counted in its
+-- 'Show' output, one @SetSpec@ each.
+teamsHaveBench :: (Team, Team) -> Bool
+teamsHaveBench (t1, t2) = size t1 >= 3 && size t2 >= 3
+  where
+    size t = length [() | 'S' : 'e' : 't' : 'S' : 'p' : 'e' : 'c' : _ <- tails (show t)]
+
 genTeams :: Dex -> Gen (Team, Team)
 genTeams dx = genTeamsWith dx False False
 
@@ -501,7 +509,8 @@ genVolatileTeams dx = (,) <$> team <*> team
 
 -- | slice 9c: whether some Pokemon of the battle knows Skill Swap or Worry Seed, the moves that change an ability in play.
 swapMovesIn :: Dex -> Battle -> Bool
-swapMovesIn dx b = or [mvId (dxMoves dx V.! msMove ms) `elem` ["skillswap", "worryseed", "roleplay", "entrainment", "doodle", "simplebeam"] | side <- [bP1 b, bP2 b], x <- SV.toList (sMons side), ms <- SV.toList (monMoves x)]
+swapMovesIn dx b = or [mvId (dxMoves dx V.! msMove ms) `elem` ["skillswap", "worryseed", "roleplay", "entrainment", "doodle", "simplebeam"] | side <- [bP1 b, bP2 b], x <- SV.toList (sMons side), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
+  -- slice 10z: a Pokemon that transformed after it used one of them still has it in 'monBaseMoves'
   -- slice 10h: Role Play, Entrainment, Doodle and Simple Beam change an ability in play too, and so do Trace and Lingering Aroma (abilities.ts 5120, 2388)
   || or [abilityId dx (monAbility x) `elem` ["trace", "lingeringaroma"] || abilityId dx (monBaseAbility x) `elem` ["trace", "lingeringaroma"] | side <- [bP1 b, bP2 b], x <- SV.toList (sMons side)]
 -- | slice 9e: teams of 2 to 6 with the slot-condition moves (Wish, Healing Wish, Lunar Dance, Future Sight) on most sets, and the moves and items that meet
@@ -1649,14 +1658,53 @@ playChecked dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
     -- the Pokemon of both sides, as (species, HP, item, active, switch flag): what a failed step started from and left
     glance bb = show [ (spId (speciesData dx (monSpecies m)), monHp m, itemId dx (monItem m), monActive m, monSwitchFlag m) | p <- [P1, P2], m <- SV.toList (sMons (sideOf p bb)) ]
 
--- | slice 10j. A foe of @p@ used Eerie Spell in the step (data/moves.ts 4464-4485: its secondary takes 3 PP from the slot of the target's last move): its own slot lost PP, or it
--- knows Sleep Talk, whose slot lost PP when it was asleep (Sleep Talk calls Eerie Spell, and the called move spends no PP of its own, battle-actions.ts 436).
-eerieSpellRan :: Dex -> Battle -> Battle -> Player -> Bool
-eerieSpellRan dx b b' p = or
-  [ any (\(ms, ms') -> mvId (dxMoves dx V.! msMove ms) == "eeriespell" && msPP ms' < msPP ms) slots
-    || (any (\(ms, _) -> mvId (dxMoves dx V.! msMove ms) == "eeriespell") slots && any (\(ms, ms') -> mvId (dxMoves dx V.! msMove ms) == "sleeptalk" && msPP ms' < msPP ms) slots)
-  | (m0, m1) <- zip (SV.toList (sMons (sideOf (other p) b))) (SV.toList (sMons (sideOf (other p) b')))
+-- | slice 10z. Whether a Pokemon that started a step might eat a Leppa Berry in it: it holds one, has one in its Cud Chew state, or has one to get back (Recycle, Harvest).
+leppaMayEat :: Dex -> Mon -> Bool
+leppaMayEat dx m0 =
+  (monItem m0 /= noItem && itemId dx (monItem m0) == "leppaberry")
+    || (abilityId dx (monAbility m0) == "cudchew" && esA (monAbilityState m0) >= 0 && itemId dx (esA (monAbilityState m0)) == "leppaberry")
+    || (monLastItem m0 /= noItem && itemId dx (monLastItem m0) == "leppaberry") -- (slice 10z: the hand need not be empty at the start: a Bug Bite empties it first, then Harvest gives the Leppa back)
+
+-- | slice 10z. A slot that the Pokemon used in a step: its PP went down, or it went up because the Leppa Berry the Pokemon ate after the use restored 10 PP to the slot
+-- that the use took to 0 (items.ts 3370-3388: onUpdate eats it when a slot has no PP, onEat restores the first slot with none, 10 PP, 20 with Ripen). So the slot ends above where it began.
+slotUsedIn :: Dex -> Mon -> MoveSlot -> MoveSlot -> Bool
+slotUsedIn dx m0 ms ms' = msPP ms' < msPP ms || (msPP ms' > msPP ms && leppaMayEat dx m0)
+
+-- | slice 10z. Whether a Pokemon of side @q@ used a move with @wanted@ in the step, from what its slots show (it spends PP on a use, 'slotUsedIn'):
+--
+-- * a Pokemon whose slots stayed: a slot of that move was used, or a slot of Sleep Talk or Copycat was and some Pokemon of the battle knows the move (Sleep Talk calls one of its
+--   own moves and Copycat the last move used, and the called move spends no PP of its own, battle-actions.ts 436);
+-- * a Pokemon whose slots a Transform (or an Imposter) replaced or a revert gave back in the step: slot PP cannot be compared, so it counts when it knew the move at the start of the step,
+--   at its end, or as its own (pokemon.ts 1331-1346 replaces the slots with the target's, `baseMoveSlots` keeps its own).
+usesMove :: Dex -> Battle -> Battle -> Player -> (MoveData -> Bool) -> Bool
+usesMove dx b b' q wanted = or
+  [ if slotsKept dx m0 m1
+      then any (\(ms, ms') -> (wanted (mvOf ms) || wanted (mvOf ms')) && slotMayBeUsed m0 ms ms') slots
+           || (any (\(ms, ms') -> mvId (mvOf ms) `elem` ["sleeptalk", "copycat"] && slotMayBeUsed m0 ms ms') slots && knownInBattle)
+           -- (slice 10z: Metronome calls any move that has the `metronome` flag, whoever knows it: moves.ts 11804-11815, `useMove(randomMove, pokemon)`, which spends no PP of its own)
+           || (any (\(ms, ms') -> mvId (mvOf ms) == "metronome" && slotMayBeUsed m0 ms ms') slots && any (\mv -> moveHasFlag FlMetronome (mvRule mv) && wanted mv) (V.toList (dxMoves dx)))
+      else any (wanted . mvOf) (SV.toList (monMoves m0) ++ SV.toList (monMoves m1) ++ SV.toList (monBaseMoves m0) ++ SV.toList (monBaseMoves m1))
+           -- (slice 10z: a transformed Pokemon's copy of Copycat, Sleep Talk or Metronome calls a move all the same, and the move it calls need not be one it knew: moves.ts 2861-2870,
+           -- 16889, 11803-11815)
+           || (any (\ms -> mvId (mvOf ms) `elem` ["sleeptalk", "copycat"]) (SV.toList (monMoves m0) ++ SV.toList (monMoves m1) ++ SV.toList (monBaseMoves m0) ++ SV.toList (monBaseMoves m1)) && knownInBattle)
+           || (any (\ms -> mvId (mvOf ms) == "metronome") (SV.toList (monMoves m0) ++ SV.toList (monMoves m1) ++ SV.toList (monBaseMoves m0) ++ SV.toList (monBaseMoves m1))
+               && any (\mv -> moveHasFlag FlMetronome (mvRule mv) && wanted mv) (V.toList (dxMoves dx)))
+  | (m0, m1) <- zip (SV.toList (sMons (sideOf q b))) (SV.toList (sMons (sideOf q b')))
   , let slots = zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)) ]
+  where
+    mvOf ms = dxMoves dx V.! msMove ms
+    -- (a slot that holds another move at the end than at the start was rewritten in the step: Mimic put a copy in it, or a faint or a switch-out gave the original back
+    -- (pokemon.ts 1541), so its PP cannot be compared and it counts as used)
+    slotMayBeUsed m0 ms ms' = msMove ms /= msMove ms' || slotUsedIn dx m0 ms ms'
+    knownInBattle = or [wanted (mvOf ms) | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
+
+-- | slice 10j, 10z. A foe of @p@ used Eerie Spell in the step (data/moves.ts 4464-4485: its secondary takes 3 PP from the slot of the target's last move).
+eerieSpellRan :: Dex -> Battle -> Battle -> Player -> Bool
+eerieSpellRan dx b b' p = usesMove dx b b' (other p) ((== "eeriespell") . mvId)
+
+-- | slice 10z. The foe of @p@ used Instruct in the step (data/moves.ts 9668-9673), which makes @p@'s Pokemon use its last move a second time and nothing but a use of Instruct does.
+instructedBy :: Dex -> Battle -> Battle -> Player -> Bool
+instructedBy dx b b' p = usesMove dx b b' (other p) ((== "instruct") . mvId)
 
 -- | What one decision step may do to a Stellar Pokemon's @stellarBoostedTypes@ (pokemon.ts 504 sets it in the constructor
 -- and nothing ever clears or removes from it, so a switch or a faint keeps it): it never loses a type, and a Pokemon that
@@ -1695,15 +1743,10 @@ checkStep dx b b' cs = lockStepOk dx b b' >>= \lk -> mappend lk <$> checkStep9 d
 --   abort) removed it at the Residual.
 --
 -- The covers read what each of them saw.
--- | slice 10k. A Pokemon of either side that knows Spite lost PP in a slot in the step: it used Spite (or Sleep Talk called it), which takes up to 4 PP from the slot of its
--- target's last move (data/moves.ts 17646-17660), whatever that Pokemon is doing, and which a Magic Bounce holder sends back at its user (abilities.ts 2441; Spite is
--- `reflectable`). The one other step that takes PP from a slot that its Pokemon did not use.
+-- | slice 10k, 10z. A Pokemon of either side used Spite in the step (or Sleep Talk or Copycat called it): it takes up to 4 PP from the slot of its target's last move
+-- (data/moves.ts 17646-17660), whatever that Pokemon is doing, and a Magic Bounce holder sends it back at its user (abilities.ts 2441; Spite is `reflectable`).
 spiteUsed :: Dex -> Battle -> Battle -> Bool
-spiteUsed dx b b' = or
-  [ True
-  | q <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf q b))) (SV.toList (sMons (sideOf q b')))
-  , any (\ms -> mvId (dxMoves dx V.! msMove ms) == "spite") (SV.toList (monMoves m0))
-  , any (\(ms, ms') -> msPP ms' < msPP ms) (zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1))) ]
+spiteUsed dx b b' = any (\q -> usesMove dx b b' q ((== "spite") . mvId)) [P1, P2]
 
 lockStepOk :: Dex -> Battle -> Battle -> Either String Seen
 lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
@@ -1712,29 +1755,42 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
       | sHasActive (sideOf p b) && sHasActive (sideOf p b') && activeOrig (sideOf p b) == activeOrig (sideOf p b'), m0 <- activeMon p b, m1 <- activeMon p b'
       , monHp m0 > 0, monHp m1 > 0, monActive m1 = do
           let holds m c = any (\(Volatile i _) -> i == fromEnum c) (SV.toList (monVolatiles m))
-              ppOf m = [msPP ms | ms <- SV.toList (monMoves m)]
+              -- (slice 10z: a slot's PP changed for another reason than a use: it went up. Only a Leppa Berry does that, items.ts 3370-3388, and a foe's Unnerve holder that leaves
+              -- in the step lets its Update eat the berry that the last turn's use of the slot took to 0; and a foe's Fling of its Leppa Berry makes the Pokemon eat it, items.ts fling, 3370-3388)
+              ppSpent = or [msPP ms' < msPP ms || (msPP ms' > msPP ms && not (leppaMayEat dx m0 || any (leppaMayEat dx) (SV.toList (sMons (sideOf (other p) b))))) | (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1))]
               -- (slice 10j: a foe's Eerie Spell takes 3 PP from the slot of the Pokemon's last move, data/moves.ts 4481, whatever the Pokemon is doing)
               eerieOn = eerieSpellRan dx b b' p
               who = show p ++ ": "
               moveRequest = case request b' of Awaiting MoveRequest _ _ -> True; _ -> False
               -- (a step that starts at a switch request is the rest of a turn: the lock was made in it, and its turn comes at the next move request)
               startsTurn = case request b of Awaiting MoveRequest _ _ -> True; _ -> False
+              -- (a foe in the middle of a Petal Dance runs it through `runMove` again each turn, and a lock costs no PP, so no slot of the foe shows the use: its `lockedmove` names it)
+              foeLockedDance = sHasActive (sideOf (other p) b) && or [moveHasFlag FlDance (mvRule (dxMoves dx V.! esB st)) | Volatile vi st <- SV.toList (monVolatiles (activeMon (other p) b)), vi == fromEnum CLockedMove, esB st >= 0]
               ran c = startsTurn && holds m0 c
           if ran CMustRecharge
             then do
               -- (slice 10k: or the foe's Spite took PP from the slot of its last move: 'spiteUsed')
-              if (ppOf m0 == ppOf m1 || eerieOn || spiteUsed dx b b') && monLastMove m0 == monLastMove m1 then Right () else Left (who ++ "a recharging Pokemon spent PP or changed its last move")
+              if (not ppSpent || eerieOn || spiteUsed dx b b') && monLastMove m0 == monLastMove m1 then Right () else Left (who ++ "a recharging Pokemon spent PP or changed its last move")
               if holds m1 CMustRecharge && moveRequest then Left (who ++ "a recharging Pokemon still holds mustrecharge at a move request") else Right ()
               -- (a Magic Bounce holder's bounce of a foe's move is its own `useMove`, which rewrites its `moveThisTurnResult` after the recharge
               -- wrote null: battle-actions.ts 434-438, the base's Magic Bounce property)
               let bouncer = any (\m -> abilityId dx (monAbility m) == "magicbounce") [m0, m1]
-              if moveRequest && not bouncer && monMoveLastTurnResult m1 /= MoveNull then Left (who ++ "the recharge turn's result is not null") else Right ()
+                  -- (slice 10z: a Dancer holder that recharges runs a dance move of the foe's through `runMove` first (battle-actions.ts 374-401), a use that writes its own
+                  -- `moveThisTurnResult` (the mustrecharge `BeforeMove` stops it with null, `useMove` writes the rest) before the recharge action does)
+                  dancing = any (\m -> abilityId dx (monAbility m) == "dancer") [m0, m1] && (usesMove dx b b' (other p) (moveHasFlag FlDance . mvRule) || foeLockedDance)
+              if moveRequest && not bouncer && not dancing && monMoveLastTurnResult m1 /= MoveNull then Left (who ++ "the recharge turn's result is not null (the Pokemon's moves and ability, the foe's, the result: " ++ show ([mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m0)], abilityId dx (monAbility m0), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves (activeMon (other p) b))], abilityId dx (monAbility (activeMon (other p) b)), monMoveLastTurnResult m1) ++ ")") else Right ()
             else Right ()
           -- (slice 10x: Instruct makes the locked Pokemon move twice in a turn, and a lock's last turn ends after its first use (lockedmove.onAfterMove, data/conditions.ts 274-276: `duration === 1`
           -- removes the volatile), so the second use is an ordinary one that costs PP)
-          let instructed = any (\ms -> mvId (dxMoves dx V.! msMove ms) == "instruct") (SV.toList (monMoves (activeMon (if p == P1 then P2 else P1) b)))
-          if (ran CLockedMove || ran CTwoTurnMove) && ppOf m0 /= ppOf m1 && not (spiteUsed dx b b') && not eerieOn && not instructed then Left (who ++ "a locked move cost PP") else Right ()
-          if ran CTwoTurnMove && moveRequest && (holds m1 CTwoTurnMove || any (holds m1) ([CMeteorBeam, CSolarBeam, CSolarBlade, CPhantomForce] ++ [CFly, CBounce, CDig, CDive, CFreezeShock, CIceBurn, CElectroShot] {- slice 10f -} ++ [CShadowForce, CSkyAttack] {- slice 10k -}))
+          let instructed = instructedBy dx b b' p
+          -- (slice 10z: a Dancer holder in the middle of a two-turn move that copies a foe's dance move runs it through `runMove` first, whose BeforeMove can fail (a confusion self-hit,
+          -- full paralysis, an attraction, battle-actions.ts 311-318); the failed one runs MoveAborted, which removes `twoturnmove` (data/conditions.ts 320-322), and the
+          -- Pokemon's own move in the turn is then a fresh first turn that costs PP and charges again)
+          -- (a copied dance move also runs the holder's AfterMove, where a lock on its last turn ends (`lockedmove.onAfterMove`, data/conditions.ts 270-274: duration 1): the holder's own
+          -- Outrage in the turn is then a fresh first use, which costs PP and locks again)
+          let dancerAborted = abilityId dx (monAbility m0) == "dancer" && (usesMove dx b b' (other p) (moveHasFlag FlDance . mvRule) || foeLockedDance)
+          if (ran CLockedMove || ran CTwoTurnMove) && ppSpent && not (spiteUsed dx b b') && not eerieOn && not instructed && not dancerAborted then Left (who ++ "a locked move cost PP: " ++ show ([(mvId (dxMoves dx V.! msMove ms), msPP ms, msPP ms') | (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1))], [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves (activeMon (other p) b))], [abilityId dx (monAbility x) | x <- [m0, m1, activeMon (other p) b]], [condName (toEnum vi) | Volatile vi _ <- SV.toList (monVolatiles m0)], [condName (toEnum vi) | Volatile vi _ <- SV.toList (monVolatiles m1)], [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monBaseMoves m0)])) else Right ()
+          if ran CTwoTurnMove && moveRequest && not dancerAborted && (holds m1 CTwoTurnMove || any (holds m1) ([CMeteorBeam, CSolarBeam, CSolarBlade, CPhantomForce] ++ [CFly, CBounce, CDig, CDive, CFreezeShock, CIceBurn, CElectroShot] {- slice 10f -} ++ [CShadowForce, CSkyAttack] {- slice 10k -}))
             then Left (who ++ "a charging Pokemon still holds twoturnmove or its move's volatile at a move request after its second turn") else Right ()
           pure mempty
             { seenRechargeRan = fromEnum (ran CMustRecharge)
@@ -1761,7 +1817,10 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
       -- (and not once the battle has ended: a replacement that a hazard knocks out at the same SwitchIn event ends it, and `fieldEvent` then runs no later handler (battle.ts, `if (this.ended)
       -- return` after `resolveFaints`), so the other side's replacement, with a Metronome item and 1 HP, is in play without the Start that adds the volatile: slice 9j)
       let ended = case request b' of Finished _ -> True; _ -> False
-      if live m1 && not (has m1) && not lackedBefore && not (ignoringItem dx b m0 || ignoringItem dx b' m1) && not ended
+      -- (slice 10z: a Magic Room that one side puts up and the other side's use takes down again inside the step ignores the item in between (items.ts metronome `onTryMove`, `hasItem`
+      -- asks `ignoringItem`, pokemon.ts 2065): the holder's move that runs while the room is up removes the volatile, and neither end of the step shows the room)
+      let roundTrip = and [usesMove dx b b' q ((== "magicroom") . mvId) | q <- [P1, P2]]
+      if live m1 && not (has m1) && not lackedBefore && not (ignoringItem dx b m0 || ignoringItem dx b' m1) && not ended && not roundTrip
         then Left (show a ++ ": a Metronome holder in play lost or never got its volatile with its item not ignored") else Right ()
     -- slice 9e. Slot conditions across a step (side.slotConditions[0], collected through the Pokemon in the slot, battle.ts 1152-1168). A Healing Wish or
     -- Lunar Dance goes only where a Pokemon switches in (its onSwitchIn runs its onSwap), so the Pokemon in the slot is another one after the step, unless a
@@ -1908,12 +1967,12 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         -- (slice 10d: an Effect Spore holder in play puts a sleeper that woke at its BeforeMove and then made a contact move to sleep again (abilities.ts 1161-1175:
         -- `source.trySetStatus('slp', target)` after the move's hit), a new state with time and startTime equal (conditions.ts 52-69, slp.onStart))
         let freshSpore = esA (monStatusState m1) == esB (monStatusState m1) && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
-              && or [abilityId dx (monAbility x) == "effectspore" | bb <- [b, b'], p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' bb)), monActive x]
+              && or [abilityId dx (monAbility x) == "effectspore" | bb <- [b, b'], p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' bb)), monActive x || monFainted x {- slice 10z: a holder that the contact hit knocked out still answers it: DamagingHit runs for a fainted target, abilities.ts 1161 -}]
         -- (slice 10j: a sleeper whose counter reached 0 woke at its BeforeMove, and a foe's Hypnosis, Dark Void or Dire Claw, which run later in the step, put it to sleep again:
         -- a new state, `time` equal to `startTime` (conditions.ts 52-69), which only a Pokemon whose foe knows one of those moves can have. Slice 10i: and a foe's Relic Song
         -- (moves.ts 14939, `secondary: {chance: 10, status: 'slp'}`) does the same)
         -- (slice 10j: or its own Hypnosis or Dark Void, sent back by a Magic Bounce holder on the foe's team: abilities.ts 2440-2460)
-        let knowsSleep names sd = or [mvId (dxMoves dx V.! msMove ms) `elem` names | x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x)]
+        let knowsSleep names sd = or [mvId (dxMoves dx V.! msMove ms) `elem` names | x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)] {- slice 10z: a transformed Pokemon still knew its own moves -}
             bounceOn sd = any (\x -> any (\f -> abilityId dx (f x) == "magicbounce") [monAbility, monSetAbility, monBaseAbility]) (SV.toList (sMons sd))
             freshSleep = esA (monStatusState m1) == esB (monStatusState m1) && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
               && (knowsSleep ["hypnosis", "darkvoid", "direclaw", "relicsong"] (sideOf (otherP p) b) || (knowsSleep ["hypnosis", "darkvoid"] (sideOf p b) && bounceOn (sideOf (otherP p) b)))
@@ -1927,9 +1986,13 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest && not freshRest && not freshSpore && not freshSleep && not reslept && not (instructAgainst p {- slice 10x: an instructed Rest or Sleep Talk is a use the choice does not show -})
           then do
             if esA (monStatusState m1) > esA (monStatusState m0) || esA (monStatusState m1) < esA (monStatusState m0) - (if instructAgainst p then 4 else 2) {- slice 10x: Instruct makes its target move twice -} || esB (monStatusState m1) /= esB (monStatusState m0)
-              then Left (who ++ "the sleep counter went up or down by more than a turn's step (Early Bird's two), or its start time changed, while it stayed asleep: " ++ show (monStatusState m0, monStatusState m1, chose p, itemId dx (monItem m0), itemId dx (monLastItem m1), abilityId dx (monAbility m0), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m0)])) else Right ()
+              then Left (who ++ "the sleep counter went up or down by more than a turn's step (Early Bird's two), or its start time changed, while it stayed asleep: " ++ show (monStatusState m0, monStatusState m1, chose p, itemId dx (monItem m0), itemId dx (monLastItem m1), abilityId dx (monAbility m0), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m0)])
+                ++ " the foe's members (ability, item, moves): " ++ show [(abilityId dx (monAbility x), itemId dx (monItem x), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x)]) | x <- SV.toList (sMons (sideOf (otherP p) b))]) else Right ()
             -- (slice 10j: a foe's Eerie Spell takes 3 PP from the slot of the sleeper's last move, moves.ts 4481)
-            if all (`elem` sleepTalkSlots) lost || eerieHit p || spiteBy p then Right () else Left (who ++ "a sleeper lost PP in a slot that is not Sleep Talk's: " ++ show lost)
+            -- (slice 10z: a sleeper that left and came back in the step (a drag after its switch-out) has its slots given back, `moveSlots = baseMoveSlots` (pokemon.ts 1541): a slot that Mimic
+            -- had replaced is the original one again, with that move's PP, so the slots are not the same ones to compare)
+            let slotsReplaced = map msMove (SV.toList (monMoves m0)) /= map msMove (SV.toList (monMoves m1))
+            if all (`elem` sleepTalkSlots) lost || eerieHit p || spiteBy p || slotsReplaced then Right () else Left (who ++ "a sleeper lost PP in a slot that is not Sleep Talk's: " ++ show lost)
             -- (slice 10k: and the foe's Spite takes 4 PP from the slot of the sleeper's last move, data/moves.ts 17646-17660; 'spiteBy')
           else Right ()
         let conf m = [esA st | Volatile k st <- SV.toList (monVolatiles m), k == fromEnum CConfusion]
@@ -1942,7 +2005,10 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
           -- `random(2, 6)` counter (conditions.ts confusion onStart; battle-actions.ts 1294): Trick brings the berry in and Confuse Ray lands after it. So the bound is
           -- for a step where no Pokemon of either side used a move that adds confusion (a move's `volatileStatus`, or a secondary's), a Magic Bounce holder's
           -- reflection included)
-          (k0 : _, k1 : _) | k1 < k0 - (if instructAgainst p then 2 else 1) {- slice 10x: Instruct makes its target move twice -}, not confusedAgain -> Left (who ++ "the confusion counter went down by more than one")
+          -- (slice 10z: a Dancer holder moves a second time when the foe uses a dance move that did something (battle-actions.ts 374-401: `runMove` with `externalMove`, which runs
+          -- `BeforeMove`, so the confusion counter ticks again), and Metronome's called dance move counts as one: 'usedBy')
+          (k0 : _, k1 : _) | k1 < k0 - (1 + fromEnum (instructAgainst p) + fromEnum (abilityId dx (monAbility m0) == "dancer" && usedBy (otherP p) (moveHasFlag FlDance . mvRule)))
+                           {- slice 10x: Instruct makes its target move twice -}, not confusedAgain -> Left (who ++ "the confusion counter went down by more than one")
           _ -> Right ()
       _ -> Right ()
     seen9b = mempty
@@ -2030,8 +2096,11 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     -- (a Cud Chew holder eats its remembered berry again two turns later, abilities.ts 742-766: the berry is in the ability state, not the item slot)
     chewsLeppa m0 = abilityId dx (monAbility m0) == "cudchew" && esA (monAbilityState m0) >= 0 && itemId dx (esA (monAbilityState m0)) == "leppaberry"
     -- (Recycle and Harvest hand the Pokemon its `lastItem` back, and the Update that follows may eat it)
-    recallsLeppa m0 = monItem m0 == noItem && monLastItem m0 /= noItem && itemId dx (monLastItem m0) == "leppaberry"
-    leppaGain p m0 d = d < 0 && d >= -20 && (holdsLeppa m0 || chewsLeppa m0 || recallsLeppa m0 || any holdsLeppa (SV.toList (sMons (sideOf (otherP p) b))))
+    -- (slice 10z: a Pokemon with a Harvest, or a Recycle, in the step need not have an empty hand at its start: a Bug Bite or a Knock Off empties it first, and the Residual of Harvest
+    -- (abilities.ts harvest onResidual: `!pokemon.item && isBerry(lastItem)`) gives the Leppa back, which the Update eats)
+    recallsLeppa m0 = monLastItem m0 /= noItem && itemId dx (monLastItem m0) == "leppaberry"
+    -- (slice 10z: a foe member with a Leppa Berry to get back counts too: its Recycle hands the berry back in the step and the Bug Bite or Pluck that follows eats it, items.ts 3370-3388)
+    leppaGain p m0 d = d < 0 && d >= -20 && (holdsLeppa m0 || chewsLeppa m0 || recallsLeppa m0 || any (\x -> holdsLeppa x || recallsLeppa x) (SV.toList (sMons (sideOf (otherP p) b))))
     ppDrops = [ (p, msPP ms - msPP ms')
               | p <- [P1, P2]
               , (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b')))
@@ -2062,24 +2131,39 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     -- slice 10k. Spite (data/moves.ts 17646-17660): `target.deductPP(move.id, 4)` takes up to 4 PP from the slot of its target's last move, on top of that Pokemon's own use
     -- of a move in the step (1, or 2 under Pressure), and that slot need not be the one it uses in the step. So a side whose foe's active Pokemon knows Spite and lost PP in
     -- the step (it used a move: Spite, or one that called it, Sleep Talk's) may lose up to 6 PP in a slot, and in two slots. It covers that case only.
-    -- ('usedBy q pred': a Pokemon of side q, in play or not at the start, knows a move with @pred@ and lost PP in some slot: it used a move in the step, a Spite or a
-    -- Sleep Talk's call of it included. A foe that came in mid-step through a pivot or a forced switch counts.)
-    usedBy q predicate = or [ True | (m0, m1) <- zip (SV.toList (sMons (sideOf q b))) (SV.toList (sMons (sideOf q b')))
-                                   , any (\ms -> predicate (dxMoves dx V.! msMove ms)) (SV.toList (monMoves m0))
-                                   , any (\(ms, ms') -> msPP ms' < msPP ms) (zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1))) ]
+    -- ('usedBy q pred': a Pokemon of side q, in play or not at the start, used a move with @pred@ in the step, whatever way it came (its own slot, a Sleep Talk's or Copycat's call, a copy
+    -- that a Transform made): 'usesMove'. A foe that came in mid-step through a pivot or a forced switch counts. Slice 10z: Copycat's call of a sleep or confusion move that another
+    -- Pokemon used before it, which a Magic Bounce holder sends back at the copier, is a use that puts its user to sleep or confuses it, and it knows no such move itself)
+    usedBy q predicate = usesMove dx b b' q predicate
     -- (Spite and the sleep moves are `reflectable`: a Magic Bounce holder sends one back at its user, whose own slot Spite then takes the PP from and whom the sleep move
     -- then puts to sleep, abilities.ts 2441 magicbounce onTryHit; so a user of the move on either side counts)
     spiteBy _ = spiteUsed dx b b'
-    -- slice 10x. Instruct (data/moves.ts 9668-9673) makes its target use its last move a second time in the step, from the same slot (`deductPP`) and under the same
-    -- Pressure: up to two uses, so 2 PP without Pressure and 4 with it. Only a Pokemon in play at the start that knows Instruct can queue it, and only for the foe.
-    instructAgainst p = any (\m -> monActive m && any (\ms -> mvId (dxMoves dx V.! msMove ms) == "instruct") (SV.toList (monMoves m))) (SV.toList (sMons (sideOf (otherP p) b)))
-    -- (the most PP one side's slots can lose in a step: its own move (1, 2 under Pressure), Instruct's second use (2, 4), Eerie Spell's 3 more (5), Spite's 4 more (6): none of the
-    -- three is made by the same foe in the same step)
-    -- (slice 10x, stacking: an Instruct by either side makes the target of Instruct use its last move again, so a foe's Eerie Spell or Spite can run twice in the step)
-    instructAny = any (\x -> any (\ms -> mvId (dxMoves dx V.! msMove ms) == "instruct") (SV.toList (monMoves x))) (concatMap (SV.toList . sMons) [bP1 b, bP2 b])
-    dropLimit p = maximum ([if foeHasPressure p then 2 else 1] ++ [(if instructAny then 10 else 5) | eerieHit p] ++ [(if instructAny then 12 else 6) | spiteBy p] ++ [if foeHasPressure p then 4 else 2 | instructAgainst p] ++ [12 | transformIn dx b {- a copier's Eerie Spell, Spite or Instruct runs from slots that 'eerieHit' and 'spiteBy' do not see (the slots were replaced in the step), pokemon.ts 1331-1346 -}])
+    -- slice 10x, 10z. Instruct (data/moves.ts 9668-9673) makes its target use its last move a second time in the step, from the same slot (`deductPP`) and under the same
+    -- Pressure. 'instructedBy': the foe used Instruct in the step (its slot lost PP, or a caller's did), so no Pokemon is instructed in a step where none was used.
+    instructAgainst p = instructedBy dx b b' p
+    -- slice 10z. The most PP the slots of side @p@ lose in a step, by cause (replacing slice 10x's blanket 12 for a battle with a Transform or an Imposter in it):
+    --
+    -- * its own uses of the slot: a Pokemon moves once in a step (a step ends at the next request, so a pivot's replacement has no queued move), twice when the foe used Instruct
+    --   on it (above), each costing 1 and a Pressure holder on the foe's side 1 more (battle-actions.ts 540-551);
+    -- * the foe's Eerie Spell (3 PP, moves.ts 4481) taking PP from the slot of the Pokemon's last move, once per use of it: the foe uses moves once, twice when @p@ used Instruct on it;
+    -- * Spite (4 PP, moves.ts 17646-17660), once per use by the foe, and, where a Magic Bounce holder is in the battle (abilities.ts 2441: Spite is `reflectable`), each use by @p@ too:
+    --   Copycat copies a Spite used a moment before, and its bounce lands on the copier's own last-move slot. So up to the uses of both sides.
+    --   With both Eerie Spell and Spite in the step the two sums add (a loose bound for that case: they are the foe's moves, and @p@'s Spite is bounced).
+    -- A Pokemon whose slots a Transform replaced or a revert gave back in the step is not compared (`slotsKept`), and the foe's use of its copied move is read from what it knew (`usesMove`).
+    usesOf q = 1 + fromEnum (instructedBy dx b b' q) -- (the uses of side q's Pokemon: one, and one more when the foe used Instruct on it)
+    bounceIn = or [abilityId dx (f x) == "magicbounce" | bb <- [b, b'], sd <- [bP1 bb, bP2 bb], x <- SV.toList (sMons sd), f <- [monAbility, monBaseAbility, monSetAbility]]
+    spiteHits p = if bounceIn then usesOf p + usesOf (otherP p) else usesOf (otherP p)
+    eerieTakes p = if eerieHit p then 3 * usesOf (otherP p) else 0
+    spiteTakes p = if spiteBy p then 4 * spiteHits p else 0
+    dropLimit p = usesOf p * (if foeHasPressure p then 2 else 1) + eerieTakes p + spiteTakes p
+    -- (how many slots of one Pokemon can lose PP: one per use of its own (an instructed Pokemon that had not moved yet repeats its previous turn's move, from another slot than the one it then uses),
+    -- and one per hit of the foe's Eerie Spell or of a Spite, which take it from the slot of its last move at the time)
+    -- (slice 10z: a Pokemon that knows one move in two slots, which no legal team has (the validator refuses a repeated move) and no battle effect makes (Mimic and Sketch fail for a move the
+    -- user knows, moves.ts mimic, sketch), loses its Pressure PP from the first slot of that move, not the one it used: `deductPP` finds the slot by id, `getMoveData`, pokemon.ts 711-719, 909-923)
+    repeatedMove p = any (\x -> let ids = [msMove ms | ms <- SV.toList (monMoves x)] in length ids /= length (nub ids)) (SV.toList (sMons (sideOf p b)))
+    slotLimit p = usesOf p + (if eerieHit p then usesOf (otherP p) else 0) + (if spiteBy p then spiteHits p else 0) + (if repeatedMove p && foeHasPressure p then usesOf p else 0)
     pressureOk = case [(p, d) | (p, d) <- ppDrops, (d < 0 && not (lunarWaiting p)) || d > dropLimit p] of
-      [] -> case [p | (p, ds, wasActive) <- ppDropsOfMon, not (null ds), not (lunarWaiting p && (not wasActive || all (< 0) ds)), not wasActive || (length ds > 1 && not (eerieHit p && length ds == 2) && not (spiteBy p) && not (instructAgainst p && length ds == 2) && not (transformIn dx b))] of
+      [] -> case [p | (p, ds, wasActive) <- ppDropsOfMon, not (null ds), not (lunarWaiting p && (not wasActive || all (< 0) ds)), not wasActive || length ds > slotLimit p] of
         [] -> Right ()
         p : _ -> Left (show p ++ ": a Pokemon that was not in play at the start of the step, or that used one move, lost PP in more than one slot or at all: " ++ show [(q, ds, wasActive) | (q, ds, wasActive) <- ppDropsOfMon, not (null ds)]
           ++ " " ++ show [(q, [(mvId (dxMoves dx V.! msMove ms), msPP ms, msPP ms') | (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1))], chose q) | q <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf q b))) (SV.toList (sMons (sideOf q b'))), monActive m0])
@@ -2097,17 +2181,21 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     inPlay = [monOf b (activeActor p b) | p <- [P1, P2], sHasActive (sideOf p b)]
     -- (slice 9h: Fling takes the user's own item: its volatile removes it at the Update after the hit, data/moves.ts 5774-5782)
     -- (slice 10j: Covet takes the target's item as Thief does, data/moves.ts 3102-3131)
-    removers = ["knockoff", "thief", "trick", "switcheroo", "fling", "covet"]
+    -- (slice 10z: Corrosive Gas takes the target's item too, data/moves.ts 2927-2934, and Metronome can call Knock Off and Fling, moves.ts 11804-11815)
+    removers = ["knockoff", "thief", "trick", "switcheroo", "fling", "covet", "corrosivegas", "metronome"]
     -- (slice 8d: Magician and Pickpocket take an item too, but only a holder that was in play during the step: active at its start or at its
     -- end, which includes one that came in during it (a pivot's replacement or a drag). A Pokemon that came in and left again inside one step
     -- cannot be told from the two states, but a switch-in during a step ends it at the next request, and a drag leaves the dragged one in play.)
+    -- (slice 10z: Copycat calls the battle's last move (moves.ts 2861-2870), which may be a Trick or Switcheroo used by a Pokemon that has since fainted: the copier swaps items with the Red Card holder)
     stealing = any (any (`elem` removers) . knownMoves) inPlay
+      || (any (("copycat" `elem`) . knownMoves) inPlay
+          && any (\x -> any (`elem` removers) [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]) (concatMap (SV.toList . sMons) [bP1 b, bP2 b]))
       || or [ abilityIs "magician" m0 || abilityIs "pickpocket" m0 || abilityIs "magician" m1 || abilityIs "pickpocket" m1
             | p <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b')))
             -- (in play during the step: active at its start or end, or benched at both with its HP or item changed: it switched in, was hit or stole, and was gone or fainted by the end)
             , monActive m0 || monActive m1 || monHp m0 /= monHp m1 || monItem m0 /= monItem m1 ]
     -- (a later forced switch in the same step, a Roar after a Red Card, can bring the attacker back in)
-    forcing = any (any (`elem` ["roar", "whirlwind", "dragontail", "circlethrow"]) . knownMoves) inPlay
+    forcing = any (any (`elem` ["roar", "whirlwind", "dragontail", "circlethrow", "metronome" {- slice 10z: can call each, moves.ts 11804-11815 -}]) . knownMoves) inPlay
       -- slice 10x: Copycat calls the battle's last move, which may be a Roar or Dragon Tail used by a Pokemon that has since left (moves.ts 2861-2870); an Instruct or Imposter copy
       -- repeats or copies one in the same way, and each drags (a revived member can come in: battle.ts 1584-1587 samples every unfainted member)
       || (any (("copycat" `elem`) . knownMoves) inPlay
@@ -2128,7 +2216,16 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         if fainted0 && monHp m1 /= 0 && reviveOf p /= Just i then Left (who ++ "a fainted Pokemon regained HP") else Right ()
         -- (slice 10h: a Pokemon under Gastro Acid has its ability ignored, so `singleEvent('SwitchOut', ability)` is skipped by the gate, battle.ts 624-627)
         let regen = wasOn && benched && abilityIs "regenerator" m0 && isSwitch (chose p) && noGas p && not (SV.any (\(Volatile gi _) -> gi == fromEnum CGastroAcid) (monVolatiles m0))
-        if regen && monHp m1 /= healed
+        -- (slice 10z: a healing berry that the holder eats before it leaves adds its heal first: the foe's Unnerve holder switching out first (or any other block ending in the step)
+        -- lets the Update after that switch action eat it, and the holder's own switch-out comes after (battle.ts 2913-2927, items.ts 4423-4433 oranberry onUpdate/onEat, abilities.ts unnerve
+        -- onEnd; the Regenerator heal is then of the raised HP, abilities.ts regenerator onSwitchOut). The holder's ability is Regenerator, so no Ripen)
+        let berryHeals = case itemId' m0 of
+              "oranberry" -> [10]
+              "sitrusberry" -> [monMaxHp m0 `quot` 4]
+              berry | berry `elem` ["figyberry", "wikiberry", "magoberry", "aguavberry", "iapapaberry"] -> [monMaxHp m0 `quot` 3]
+              _ -> []
+            healedOk = monHp m1 == healed || (monItem m1 == noItem && monHp m1 `elem` [min (monMaxHp m0) (min (monMaxHp m0) (monHp m0 + h) + monMaxHp m0 `quot` 3) | h <- berryHeals])
+        if regen && not healedOk
           then Left (who ++ "Regenerator holder switched out from " ++ show (monHp m0) ++ " HP and has " ++ show (monHp m1) ++ ", not " ++ show healed)
           else Right ()
         -- (the ability can change within the step: a Terastallizing Ogerpon takes Embody Aspect before it pivots out, so the
@@ -2136,7 +2233,6 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         -- (slice 10h: Gastro Acid ignores the ability here too: `singleEvent('SwitchOut', ability)` is gated by `ignoringAbility`, battle.ts 624-627)
         let cure = wasOn && benched && abilityIs "naturalcure" m0 && abilityIs "naturalcure" m1 && noGas p && not (SV.any (\(Volatile gi _) -> gi == fromEnum CGastroAcid) (monVolatiles m0))
         if cure && monStatus m1 /= StatusNone then Left (who ++ "Natural Cure holder switched out with the status " ++ show (monStatus m1)) else Right ()
-        let dbgStep = show (chose P1, chose P2, bTurn b, bTurn b', [(q, i', itemId dx (monItem x), itemId dx (monItem y), monActive x, monActive y, monHp x, monHp y, monSwitchFlag y, monForceSwitchFlag y, abilityId dx (monAbility x), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x)]) | q <- [P1, P2], (i', (x, y)) <- zip [0 :: Int ..] (zip (SV.toList (sMons (sideOf q b))) (SV.toList (sMons (sideOf q b'))))])
         let ejected = not stealing && wasOn && itemIs "ejectbutton" m0 && monItem m1 == noItem
             -- (slice 8a: a Guard Dog attacker is not forced out: its DragOut returns null, while the Red Card is still used up)
             -- (slice 10i: or one that took the ability in the step, from a Skill Swap the Red Card holder used before the hit: abilities.ts guarddog @onDragOut@ returns null)
@@ -2160,7 +2256,8 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
             draggedBack = forcing && any (itemIs "redcard") inPlay
             packedStillIn = monActive m1 && monHp m1 > 0 && monSwitchFlag m1 /= SwitchForced && not draggedBack
         if ejected && not ((monActive m1 && monSwitchFlag m1 == SwitchForced && monHp m1 > 0) || monFainted m1)
-          then Left (who ++ "Eject Button used up, but its holder is neither flagged to switch nor fainted" ++ dbgStep) else Right ()
+          then Left (who ++ "Eject Button used up, but its holder is neither flagged to switch nor fainted (moves of both actives: "
+                 ++ show [[mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves (monOf b (activeActor q b)))] | q <- [P1, P2]] ++ ")") else Right ()
         if carded && foeAfter && not guardDogFoe && not ingrainFoe && not futureLanding then Left (who ++ "Red Card used up, but the attacker was not forced out") else Right ()
         if packed && packedStillIn then Left (who ++ "Eject Pack used up, but its holder is neither flagged to switch, nor benched, nor fainted") else Right ()
         -- slice 8a: pokemon.shieldBoost is set once and never reset (not by a switch-out nor by a faint)
@@ -2187,13 +2284,17 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     isSwitch c = case c of Just (Switch _) -> True; _ -> False
     -- slice 8d. Nothing supported creates an item: an item that a Pokemon holds after a step it held before the step, or a Pokemon of the
     -- other side did (Trick, Thief, Magician and Pickpocket move items between the sides; Knock Off and the consumed items only remove them).
+    swapperIn = or [mvId (dxMoves dx V.! msMove ms) `elem` ["trick", "switcheroo"] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
     itemsNeverCreated = mapM_ itemOk [(p, i) | p <- [P1, P2], i <- [0 .. SV.length (sMons (side' p)) - 1]]
     itemOk (p, i) = case (sMons (side0 p) SV.!? i, sMons (side' p) SV.!? i) of
       (Just m0, Just m1)
         -- (slice 9h: Recycle puts back the item the Pokemon last used, data/moves.ts 14831-14842: 'monLastItem' of the state before the step)
         | monItem m1 /= noItem && monItem m1 /= monItem m0 && monItem m1 /= monLastItem m0 && monItem m1 `notElem` [monItem x | x <- SV.toList (sMons (side0 (otherP p)))]
           -- (and Recycle on the other side first, then a Thief, Magician, Pickpocket or Trick takes the restored item in the same step)
-          && monItem m1 `notElem` [monLastItem x | x <- SV.toList (sMons (side0 (otherP p)))] ->
+          && monItem m1 `notElem` [monLastItem x | x <- SV.toList (sMons (side0 (otherP p)))]
+          -- (slice 10z: and an item of the Pokemon's own side that a Trick or Switcheroo sent to the foe in the step, the foe's use of it (a Red Card's, hit by the Pokemon that sent it) left as its
+          -- `lastItem`, and the Pickup of the Pokemon that came in then took back: moves.ts trick, items.ts redcard onAfterMoveSecondary, abilities.ts pickup onResidual)
+          && not (monItem m1 `elem` [monItem x | x <- SV.toList (sMons (side0 p))] && swapperIn) ->
             Left (show p ++ " member " ++ show i ++ " holds " ++ show (itemId dx (monItem m1)) ++ " after a step in which neither it nor the other side had it")
       _ -> Right ()
     -- slice 8f: Neutralizing Gas suppresses Regenerator and Natural Cure (their SwitchOut handlers are skipped for an ignored ability), so
@@ -2340,7 +2441,7 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     pivotsOk ds = case request b of
       Awaiting SwitchRequest _ _ -> mapM_ (pivoted ds) [(p, o) | p <- [P1, P2], o <- activeOrigs p]
       _ -> Right ()
-    activeOrigs p = [i | (i, m) <- zip [0 ..] (SV.toList (sMons (sideOf p b))), monActive m, monSwitchFlag m == SwitchMove, monHp m > 0]
+    activeOrigs p = [i | (i, m) <- zip [0 ..] (SV.toList (sMons (sideOf p b))), monActive m, (case monSwitchFlag m of SwitchMove _ -> True; _ -> False), monHp m > 0]
     -- (a drag later in the step can bring the pivoted Pokemon back, a bench member like any other, and a hazard can then faint it)
     pivoted ds (p, o) =
       let m' = monOf b' (Actor p o)
@@ -2482,7 +2583,10 @@ checkBattle dx b = do
       if speciesOk || monTransformed m then Right () else Left (who ++ "species " ++ T.unpack (id' cur) ++ " with base " ++ T.unpack (id' base) ++ " is no forme of " ++ T.unpack setId)
       -- (slice 10h and 10i: the current species' stats from the set, up to the stats a move of the battle writes: 'statEditsAllowed')
       -- (slice 10x: a transformed Pokemon has the target's stored stats, all but HP, whatever its species: pokemon.ts 1319-1322)
-      if monTransformed m || statEditsAllowed dx b m (snd (spreadStats (bFormat b) dx spread cur)) then Right () else Left (who ++ "stored stats are not the current species' from the set")
+      -- (slice 10z, LATENT in 'revertForme': a member that wore a forme and then transformed into its own base species keeps that forme's stored stats after its switch-out, where
+      -- `setSpecies(baseSpecies)` recomputes them (pokemon.ts 1581, 1424-1428): with a Transform at work in the battle the stats of any forme of the family pass)
+      let familyOk = callerIn dx b && or [statEditsAllowed dx b m (snd (spreadStats (bFormat b) dx spread sp')) | sp' <- V.toList (dxSpecies dx), spBaseSpecies sp' == spBaseSpecies base]
+      if monTransformed m || familyOk || statEditsAllowed dx b m (snd (spreadStats (bFormat b) dx spread cur)) then Right () else Left (who ++ "stored stats are not the current species' from the set")
       if spMaxHp base /= 0 || monMaxHp m == fst (spreadStats (bFormat b) dx spread base) then Right () else Left (who ++ "maximum HP is not the base species' from the set")
       needs "miniormeteor" "shieldsdown"
       needs "eiscuenoice" "iceface"
@@ -2508,7 +2612,9 @@ checkBattle dx b = do
           who = show p ++ " member " ++ show i ++ ": "
           s = sideOf p b
           copied = monTransformed m
-      if not copied || (monActive m && not (monFainted m) && monHp m > 0) then Right () else Left (who ++ "transformed, yet out of play or without HP")
+      -- (slice 10z: once the battle has ended a Pokemon can stay in play at 0 HP, unfainted: `resolveFaints` returns at once when `ended` (battle.ts 2571), as 'hp 0 but not fainted' says; a
+      -- Future Sight or a hazard that knocked out the last Pokemon of a side ends it so)
+      if not copied || (monActive m && not (monFainted m) && (monHp m > 0 || bResult b /= Ongoing)) then Right () else Left (who ++ "transformed, yet out of play or without HP")
       -- (slice 10h: Mimic's saved slots are base slots too: 'mtMimicMask')
       if copied || ((SV.null (monBaseMoves m) || mtMimicMask (monTurn m) /= 0) && not (monNoTera m)) then Right () else Left (who ++ "not transformed, yet it holds base slots or a Tera bar")
       if not copied || not (SV.null (monBaseMoves m)) then Right () else Left (who ++ "transformed with no base slots stored")
@@ -2542,7 +2648,10 @@ checkBattle dx b = do
           expected = snd (spreadStats (bFormat b) dx spread (speciesData dx (monSpecies m)))
       if spLevel spread == monLevel m then Right () else Left (who ++ "the set's level is not the Pokemon's")
       -- (slice 10x: a Transform leaves `baseStoredStats` as they were (`if (!isTransform)`, pokemon.ts 1428), those of the forme the Pokemon wore when it transformed, one of its family's)
-      let familyStats = [snd (spreadStats (bFormat b) dx spread sp') | monTransformed m, sp' <- V.toList (dxSpecies dx), spBaseSpecies sp' == spBaseSpecies (speciesData dx (monBaseSpecies m))]
+      -- (slice 10z, LATENT in 'revertForme': a member that wore a forme and then transformed into its own base species keeps the forme's `baseStoredStats` after its switch-out, where
+      -- `setSpecies(baseSpecies)` recomputes them (pokemon.ts 1581, 1424-1428): so with a Transform at work in the battle any stats of the family pass. No legal Pokemon has both a
+      -- non-permanent forme change and Transform or Imposter)
+      let familyStats = [snd (spreadStats (bFormat b) dx spread sp') | monTransformed m || callerIn dx b, sp' <- V.toList (dxSpecies dx), spBaseSpecies sp' == spBaseSpecies (speciesData dx (monBaseSpecies m))]
       if monBaseStoredStats m == expected || monBaseStoredStats m `elem` familyStats then Right () else Left (who ++ "baseStoredStats " ++ show (monBaseStoredStats m) ++ " is not the species' " ++ show expected)
       -- slice 10h. The stored stats of a Pokemon in play may differ from the set's, by the moves that write them ('statEditsAllowed')
       let statsOk = statEditsAllowed dx b m (monBaseStoredStats m)
@@ -2614,7 +2723,8 @@ checkBattle dx b = do
           let m = monOf b a
               who = show p ++ " member " ++ show i ++ " (" ++ T.unpack (abilityId dx (monAbility m)) ++ "): "
               ignored = ignoringAbility dx b a
-              immune = maybe False cnCantSuppress (dxAbilities dx V.!? monAbility m) || holdsRaw dx "abilityshield" m || abilityId dx (monAbility m) == gasName
+              -- (slice 10z: `this.hasItem('Ability Shield')` (pokemon.ts 888) is false while the item is ignored, `hasItem` asking `ignoringItem()` first (Embargo, Magic Room): a shield that is ignored protects nothing)
+              immune = maybe False cnCantSuppress (dxAbilities dx V.!? monAbility m) || (holdsRaw dx "abilityshield" m && not (ignoringItem dx b m)) || abilityId dx (monAbility m) == gasName
               -- slice 10h: pokemon.ts 886, `if (this.volatiles['gastroacid']) return true`, after the `cantsuppress` return and before the Ability Shield and gas clauses
               gastro x = SV.any (\(Volatile gi _) -> gi == fromEnum CGastroAcid) (monVolatiles x)
               cantSup = maybe False cnCantSuppress (dxAbilities dx V.!? monAbility m)
@@ -2645,7 +2755,8 @@ checkBattle dx b = do
           expected = if hardLocked m then [1] else if null allowedVis then [1] else if null allowed then map fst slots else allowed
           offered = nub [n | c <- legalChoices b p, n <- case c of Move k -> [k]; MoveTera k -> [k]; _ -> []]
       if sort offered == sort expected then Right ()
-        else Left (show p ++ ": offered move slots " ++ show (sort offered) ++ " where the disabling effects allow " ++ show expected)
+        else Left (show p ++ ": offered move slots " ++ show (sort offered) ++ " where the disabling effects allow " ++ show expected
+              ++ " (the Pokemon's moves with PP and disabled flag, its volatiles, ability, item, base moves, the foe's moves: " ++ show ([(mvId (dxMoves dx V.! msMove ms), msPP ms, msDisabled ms) | ms <- SV.toList (monMoves m)], [condName (toEnum vi) | Volatile vi _ <- SV.toList (monVolatiles m)], abilityId dx (monAbility m), itemId dx (monItem m), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monBaseMoves m)], [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves (activeMon (other p) b))]) ++ ")")
     -- slice 7e. At a move request every Pokemon in play has had endTurn's DisableMove event (which drops a stale lock), so a live choicelock
     -- (1) is on a Pokemon holding a Choice item, with the locked move among its slots; and (2) leaves it no other move in 'legalChoices':
     -- the Move and MoveTera choices name the locked slot only, or the single Struggle choice when that slot has no PP left. (Switches stay.)
@@ -2675,7 +2786,7 @@ checkBattle dx b = do
       mapM_ (\(p, (i, m)) -> do
         if U.head (sSlots (sideOf p b)) == i then Right () else Left (show p ++ ": a switch flag on member " ++ show i ++ ", not the one in the active slot")
         case monSwitchFlag m of
-          SwitchMove | monHp m <= 0 || not (monActive m) -> Left (show p ++ ": a self-switch flag on a Pokemon with no HP or off the field")
+          SwitchMove _ | monHp m <= 0 || not (monActive m) -> Left (show p ++ ": a self-switch flag on a Pokemon with no HP or off the field")
           -- slice 10x: a revive request's flag is on a live active Pokemon whose side has a fainted member to revive, and the slot condition that goes with it
           SwitchRevive | monHp m <= 0 || not (monActive m) || not (any monFainted (SV.toList (sMons (sideOf p b)))) ->
             Left (show p ++ ": a revive flag on a Pokemon with no HP, off the field, or whose side has nobody fainted")
@@ -2830,17 +2941,31 @@ checkBattle dx b = do
       -- (slice 10j: Floral Healing and Heal Pulse make the Pokemon they heal on the foe's side externally stale, `target.staleness = 'external'`, data/moves.ts 5841, 8422: so a
       -- Pokemon is stale in that way only when a Pokemon of the other side's team knows one of them.)
       -- A Magic Bounce holder on the foe's team sends the move back (abilities.ts 2440-2460: both are reflectable): then the Pokemon of the user's team is healed by the foe.
-      let knowsHeal sd = or [mvId (dxMoves dx V.! msMove ms) `elem` ["floralhealing", "healpulse", "copycat", "instruct"] | x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x)]
+      let knowsHeal sd = or [mvId (dxMoves dx V.! msMove ms) `elem` ["floralhealing", "healpulse", "copycat", "instruct", "mimic", "metronome" {- slice 10z: both have the metronome flag, moves.ts 11804-11815 -}] | x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
           -- (slice 10x, stacking: Copycat calls the last move used in the battle and Instruct repeats a move, so either can be the heal: moves.ts copycat, instruct)
+          -- (slice 10z: a foe that has transformed since still used its own base moves: 'monBaseMoves'; and a Mimic copies the heal the target just used into a slot of its own, which a later use heals the target with: moves.ts mimic 11848)
           bounceOn sd = any (\x -> any (\f -> abilityId dx (f x) == "magicbounce") [monAbility, monSetAbility, monBaseAbility]) (SV.toList (sMons sd))
           -- (slice 10x, stacking: a foe that transformed into the heal's knower (a Transform copies the moves of the target, which is on this side) heals this side's Pokemon too)
           transformOn sd = any (\x -> any (\ms -> mvId (dxMoves dx V.! msMove ms) == "transform") (SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)) || abilityId dx (monSetAbility x) == "imposter") (SV.toList (sMons sd))
-          healedByFoe = knowsHeal (sideOf (other p) b) || (knowsHeal (sideOf p b) && (bounceOn (sideOf (other p) b) || transformOn (sideOf (other p) b)))
+          -- (slice 10z: a foe that took the Magic Bounce of a holder on this side during the battle held it when it sent the heal back: Entrainment bounced by the holder gives the user the
+          -- holder's ability (moves.ts entrainment, `reflectable`; abilities.ts 2440-2460), and Skill Swap, Role Play and Trace copy it (moves.ts skillswap, roleplay; abilities.ts trace);
+          -- the borrowed ability is gone by the check, once the foe has switched out)
+          copiesAbility sd = or [mvId (dxMoves dx V.! msMove ms) `elem` ["entrainment", "skillswap", "roleplay"] | x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
+            || any (\x -> any (\f -> abilityId dx (f x) == "trace") [monAbility, monSetAbility, monBaseAbility]) (SV.toList (sMons sd))
+          healedByFoe = knowsHeal (sideOf (other p) b) || (knowsHeal (sideOf p b) && (bounceOn (sideOf (other p) b) || transformOn (sideOf (other p) b) || (bounceOn (sideOf p b) && (copiesAbility (sideOf (other p) b) || copiesAbility (sideOf p b) {- an Entrainment or Skill Swap of this side's holder gives the foe the ability -}))))
       -- (slice 10c: Leppa Berry's staleness is external (moves.ts 1929, 5762, 13459; rulesets.ts 2489): Bug Bite and Pluck make the berry's former holder externally stale, and
       -- Fling the target of a flung one, when the berry is eaten. Only a battle with a Leppa Berry in a set has it)
       let leppaSet = any (\sd -> any (\ix -> ix /= noItem && itemId dx ix == "leppaberry") (U.toList (sSetItems sd))) [bP1 b, bP2 b]
           externalOk = leppaSet || healedByFoe
-      if (monStaleness m == StaleExternal && not externalOk) || (monStaleness m /= StaleNone && not (monAteBerry m) && not (monStaleness m == StaleExternal && externalOk)) || (monVolatileStaleness m && not (monActive m && not (monFainted m))) || monPendingStaleness m == StaleExternal then bad "a stale Pokemon" else Right ()
+      if (monStaleness m == StaleExternal && not externalOk) || (monStaleness m /= StaleNone && not (monAteBerry m) && not (monStaleness m == StaleExternal && externalOk)) || (monVolatileStaleness m && not (monActive m && not (monFainted m))) || monPendingStaleness m == StaleExternal
+        then bad ("a stale Pokemon (staleness, pending, volatile staleness, ate a berry, active, fainted, Leppa in a set, healed by the foe; item, last item, ability; moves, base moves; species, turn): "
+                  ++ show (monStaleness m, monPendingStaleness m, monVolatileStaleness m, monAteBerry m, monActive m, monFainted m, leppaSet, healedByFoe)
+                  ++ show (itemId dx (monItem m), itemId dx (monLastItem m), abilityId dx (monAbility m))
+                  ++ show ([mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m)], [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monBaseMoves m)])
+                  ++ show (monSpecies m, bTurn b)
+                  ++ " all moves, own side then the foe's, each as (moves, base moves): "
+                  ++ show [[([mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x)], [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monBaseMoves x)]) | x <- SV.toList (sMons (sideOf q b))] | q <- [p, other p]])
+        else Right ()
       if monActiveMoveActions m < 0 then bad "a negative activeMoveActions" else Right ()
       -- slice 9b: sleep. Its status state holds the counter (esA, `time`) and the start time (esB, `startTime`): a sleeper has 1 <= time <= startTime
       -- <= 4 (the start is random(2, 5) or Rest's fixed time, and a counter that reaches 0 wakes the Pokemon before it moves); a Pokemon with a
@@ -2852,10 +2977,14 @@ checkBattle dx b = do
       if sleepState && monStatus m `notElem` [StatusSlp, StatusFainted, StatusNone] then bad ("a sleep state with the status " ++ show (monStatus m)) else Right ()
       -- (the one exception is Rest on a Pokemon holding a Lum Berry: setStatus runs `AfterSetStatus`, the berry eats and cures the sleep (items.ts 3563-3566, pokemon.ts
       -- 1768; Recycle can have put the Lum back in hand, which clears `lastItem`), and only then does rest.onHit set `statusState.time = 3; startTime = 3` (moves.ts 14988-14994), on the fresh state of a Pokemon with no status)
-      -- (slice 10j: the state outlives the Lum Berry as `lastItem`: a later Recycle gives the berry back and clears `lastItem` (slice 9j), a foe's Pickup takes it out of `lastItem`
-      -- (slice 10d, abilities.ts 3263-3279), or another berry is eaten, so the Pokemon only needs to know Rest, the one move that writes the state 3 / 3)
-      let restThenLum = monStatus m == StatusNone && esA (monStatusState m) == 3 && esB (monStatusState m) == 3
-            && (itemId dx (monLastItem m) == "lumberry" || any (\ms -> mvId (dxMoves dx V.! msMove ms) == "rest") (SV.toList (monMoves m)))
+      -- (slice 10z, narrowing 10j's "the Pokemon knows Rest": the state is written by a Rest (moves.ts 14988-14994) that a Lum Berry cured inside its setStatus, so the battle has a Lum Berry
+      -- (every item comes from a set: Trick, Recycle, Pickup, Bug Bite only move them) and a Rest that some Pokemon knows or knew (its user, or a Copycat or Instruct that calls it, or a Transform
+      -- or Mimic that copied it). Besides 9j's holder or former holder of a Lum, the berry may be gone from both slots by then: another item replaced `lastItem` later, or a foe's Pickup took the
+      -- Lum out of it, abilities.ts 3263-3279)
+      let lumSet = any (\sd -> any (\ix -> ix /= noItem && itemId dx ix == "lumberry") (U.toList (sSetItems sd))) [bP1 b, bP2 b]
+          restKnown = or [mvId (dxMoves dx V.! msMove ms) == "rest" | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
+          restThenLum = monStatus m == StatusNone && esA (monStatusState m) == 3 && esB (monStatusState m) == 3
+            && (itemId dx (monLastItem m) == "lumberry" || itemId dx (monItem m) == "lumberry" || (lumSet && restKnown))
       if sleepState && monStatus m /= StatusSlp && not (monFainted m) && not restThenLum && not (battleRevives dx b) then bad ("a sleep state on a Pokemon that is neither asleep nor fainted: " ++ show (monStatus m, monStatusState m, itemId dx (monItem m), itemId dx (monLastItem m), abilityId dx (monAbility m))) else Right ()
       -- (slice 10x: a revived member has `status = ''` and keeps the state its faint left, battle.ts 2828-2829)
       if sleepState && monStatus m /= StatusSlp && not sleepTimeOk then bad ("a stale sleep state " ++ show (monStatusState m)) else Right ()
@@ -2904,7 +3033,10 @@ checkBattle dx b = do
             -- to 0, where it goes
             -- (a holder that fainted as the battle ended, its own Life Orb recoil or a residual that ended it, is queued to faint but not resolved: `resolveFaints` returns at once
             -- once the battle has ended, battle.ts 2563, so it is at 0 HP, unfainted, with its volatiles)
-            | i == fromEnum CSubstitute = ((monActive m && not (monFainted m) && monHp m > 0) || (finished && monFaintQueued m && monHp m <= 0)) && esDuration st == 0 && esA st >= 1 && esA st <= monMaxHp m `quot` 4
+            | i == fromEnum CSubstitute = ((monActive m && not (monFainted m) && monHp m > 0) || (finished && monFaintQueued m && monHp m <= 0)) && esDuration st == 0 && esA st >= 1
+              -- (slice 10z: a Baton Pass or Shed Tail hands its Substitute on with the HP it had, `{...pokemon.volatiles[i]}` (pokemon.ts 1274), made from the maximum HP of the member that
+              -- made it, a quarter of it, which another member of the side need not have)
+              && esA st <= maximum (monMaxHp m : [monMaxHp x | x <- SV.toList (sMons (sideOf p b))]) `quot` 4
             -- slice 8b: flashfire has no duration and lives only on a holder of the ability (the ability's End removes it on a switch-out and a faint)
             | i == fromEnum CFlashFire = ability "flashfire" && esDuration st == 0
             -- slice 9b. confusion: no duration, only an active Pokemon with HP has it (a switch-out and a faint clear it), and its counter is 1..5 (random(2, 6)
@@ -3030,8 +3162,11 @@ checkBattle dx b = do
           -- slice 9d: duration 1 after a residual; 2 while the turn is not over
           lockDurationOk st = esDuration st == 1 || (esDuration st == 2 && (midTurnRequest || finished))
           -- (slice 10x: Copycat calls the battle's last move, whatever the user's slots hold: the lock or charge it starts names a move that is in none of them)
-          knows mm ix = any ((== ix) . msMove) (SV.toList (monMoves mm))
-            || (any (\ms -> mvId (dxMoves dx V.! msMove ms) == "copycat") (SV.toList (monMoves mm)) && not (moveHasFlag FlFailCopycat (mvRule (dxMoves dx V.! ix))))
+          -- (slice 10z: a transformed Pokemon's lock or charge may come from a move of its own slots before the Transform: 'monBaseMoves', the Part A warning)
+          knows mm ix = any ((== ix) . msMove) ((SV.toList (monMoves mm) ++ SV.toList (monBaseMoves mm)))
+            || (any (\ms -> mvId (dxMoves dx V.! msMove ms) == "copycat") ((SV.toList (monMoves mm) ++ SV.toList (monBaseMoves mm))) && not (moveHasFlag FlFailCopycat (mvRule (dxMoves dx V.! ix))))
+            -- (slice 10z: Metronome calls any move with the `metronome` flag (data/moves.ts 11804-11811) with `useMove`, so a lock or a charge it starts names a move that is in none of the slots)
+            || (any (\ms -> mvId (dxMoves dx V.! msMove ms) == "metronome") ((SV.toList (monMoves mm) ++ SV.toList (monBaseMoves mm))) && moveHasFlag FlMetronome (mvRule (dxMoves dx V.! ix)))
           -- the volatile that a charge move adds under its own id
           charged ix = maybe CPhantomForce id (lookup (mvId (dxMoves dx V.! ix)) [("meteorbeam", CMeteorBeam), ("solarbeam", CSolarBeam), ("solarblade", CSolarBlade), ("phantomforce", CPhantomForce), ("shadowforce", CShadowForce), ("skyattack", CSkyAttack) {- slice 10k -}
             -- slice 10f
@@ -3043,14 +3178,24 @@ checkBattle dx b = do
       if inPlay && gravityUp' && any heldNow [CFly, CBounce, CMagnetRise] then bad "in Fly, Bounce or Magnet Rise under Gravity" else Right ()
       -- slice 9d: a hard lock traps, at the move request that offers it (`getMoveRequestData`: `if (lockedMove) this.trapped = true`)
       if moveRequest && inPlay && hardLocked m && not (monTrapped m) then bad "hard-locked but not trapped at a move request" else Right ()
-      if all volatileOk (SV.toList (monVolatiles m)) then Right () else bad ("a volatile that breaks its invariant (id, esA, esB, duration): " ++ show [(i, esA st, esB st, esDuration st) | Volatile i st <- SV.toList (monVolatiles m)])
+      if all volatileOk (SV.toList (monVolatiles m)) then Right () else bad ("a volatile that breaks its invariant (id, esA, esB, duration): " ++ show [(i, esA st, esB st, esDuration st) | Volatile i st <- SV.toList (monVolatiles m)] ++ " (moves, base moves, last move; every member's moves: " ++ show ([mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m)], [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monBaseMoves m)], monLastMove m, [[mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x)] | q <- [P1, P2], x <- SV.toList (sMons (sideOf q b))]) ++ ")")
       if length ids == length (nub ids) then Right () else bad "a volatile twice"
       -- a Pokemon with no item has a default item state (useItem clears the state with the item)
       if monItem m == noItem && monItemState m /= noEffectState then bad "no item but an item state" else Right ()
       -- Eject Pack (slice 6d): its `eject` (the item state's esA, 1 when set) is set by a drop and cleared by the next AfterMove, SwitchIn
       -- or Residual event of the same action, used or not, and by the item's End on switch-out and faint. So no Pokemon, on the field or
       -- off it, has it set at a decision point
-      if monItem m /= noItem && itemId dx (monItem m) == "ejectpack" && esA (monItemState m) /= -1 then bad "an Eject Pack with eject set at a decision point" else Right ()
+      -- (slice 10z: unless the item is ignored (Klutz, Embargo, Magic Room), whose handlers are skipped (battle.ts 881-886, and `singleEvent` 615 for its End), so an `eject` that a drop set while
+      -- the item still worked stays: on a holder in play whose item is ignored now, and on one that left or fainted while it was ignored (its End was skipped, clearVolatile leaves the item state;
+      -- pokemon.ts 1581 and battle.ts faintMessages), which shows as Klutz, a Magic Room in play, or an Embargo that a Pokemon of the battle knows. A Neutralizing Gas holder that the Pack
+      -- holder's own Close Combat or Superpower knocks out lifts the gas when `resolveFaints` ends its ability at the end of the hit loop (battle-actions.ts 1039), before the move's AfterMove:
+      -- Klutz is back and the Pack, set by the drop, is skipped at it and at every event after.)
+      -- (And once the battle has ended: `fieldEvent` resolves the faints after every handler and returns when the battle is over, battle.ts 568-573, so a Sticky Web that drops the speed of a
+      -- replacement holder, and the foe's replacement fainting to its hazards in the same switch-in event, end the battle before the Pack's own `onAnySwitchIn` (priority -4) runs.)
+      let magicRoomUp = dxMagicRoom dx >= 0 && any (\(CondEntry ci _) -> ci == dxMagicRoom dx) (SV.toList (fPseudo (bField b)))
+          embargoKnown = or [mvId (dxMoves dx V.! msMove ms) == "embargo" | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
+          ejectKept = if monActive m then ignoringItem dx b m else abilityId dx (monBaseAbility m) == "klutz" || abilityId dx (monAbility m) == "klutz" || magicRoomUp || embargoKnown
+      if monItem m /= noItem && itemId dx (monItem m) == "ejectpack" && esA (monItemState m) /= -1 && not ejectKept && bResult b == Ongoing then bad "an Eject Pack with eject set at a decision point" else Right ()
       -- slice 8d: Berserk's checkedBerserk (the ability state's esA) is a flag: -1 before its first Damage or AfterMoveSecondary event, then 0 or 1
       if abilityId dx (monAbility m) `elem` ["berserk", "angershell"] && esA (monAbilityState m) `notElem` [-1, 0, 1]
         then bad ("Berserk's checkedBerserk is " ++ show (esA (monAbilityState m))) else Right ()
@@ -3097,7 +3242,12 @@ checkBattle dx b = do
       let trickRoomOn = case M.lookup "trickroom" (dxFieldIx dx) of
             Just ci -> any (\(CondEntry j _) -> j == ci) (fPseudo (bField b))
             Nothing -> False
-      if inPlayReq && hasItemNamed dx b "roomservice" m && trickRoomOn then bad "holds Room Service with Trick Room up at a decision point" else Right ()
+      -- (slice 10z: an item that was ignored (Klutz, Magic Room) when Trick Room went up, or when it was received, is not used then, and nothing runs it when the ignoring ends: a Skill
+      -- Swap or Role Play that takes Klutz away, or a Magic Room taken down, leaves the holder with it and Trick Room up. So with a Klutz holder or a Magic Room user in the battle (items.ts
+      -- roomservice `onStart` tests `ignoringItem()`, `onAnyPseudoWeatherChange` runs only on a change of the pseudo-weathers) the check does not apply)
+      let itemIgnorable = or [abilityId dx (f x) == "klutz" | x <- concatMap (SV.toList . sMons) [bP1 b, bP2 b], f <- [monAbility, monSetAbility, monBaseAbility]]
+            || or [mvId (dxMoves dx V.! msMove ms) == "magicroom" | x <- concatMap (SV.toList . sMons) [bP1 b, bP2 b], ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)] || callerIn dx b
+      if inPlayReq && hasItemNamed dx b "roomservice" m && trickRoomOn && not itemIgnorable then bad "holds Room Service with Trick Room up at a decision point" else Right ()
       if inPlayReq && hasItemNamed dx b "whiteherb" m && any (< 0) [bsAtk (monBoosts m), bsDef (monBoosts m), bsSpa (monBoosts m), bsSpd (monBoosts m), bsSpe (monBoosts m), bsAccuracy (monBoosts m), bsEvasion (monBoosts m)]
         then bad "holds White Herb with a negative stage at a decision point" else Right ()
       if monStatus m == StatusTox && (stage < 0 || stage > 15) then bad ("badly poisoned with stage " ++ show stage) else Right ()
@@ -3114,14 +3264,14 @@ checkBattle dx b = do
           -- a Pokemon whose ability came and went keeps the type it took: only a single stored type that differs from its species' own, with some Pokemon in the battle
           -- that has Libero or Protean as its base ability (the only way to have taken one), is exempt
           speciesTypes = [t | t <- [spType1 sp, spType2 sp], t /= noType]
-          someLibero = any (\x -> abilityId dx (monBaseAbility x) `elem` ["libero", "protean"]) (concatMap (SV.toList . sMons) [bP1 b, bP2 b])
+          someLibero = any (\x -> any (\f -> abilityId dx (f x) `elem` ["libero", "protean"]) [monBaseAbility, monSetAbility]) (concatMap (SV.toList . sMons) [bP1 b, bP2 b]) -- slice 10z: a Tera forme's permanent change replaced the base ability but not the set's
           liberoUsed = monActive m && ((ability "libero" || ability "protean") && esA (monAbilityState m) == 1 || ((swapMoves || monTransformed m) && someLibero && length storedTypes == 1 && storedTypes /= speciesTypes))
           -- slice 10h. The types a Pokemon in play may hold beyond Libero's: Soak, Magic Powder, Conversion, Conversion 2, Reflect Type and Double Shock call `setType` (moves.ts
           -- 17190, 10745, 2798, 2817, 14888, 3951), and Forest's Curse (6131) and Reflect Type give an added type; `clearVolatile`'s `setSpecies(baseSpecies)` (pokemon.ts 1581, 1416)
           -- puts the species' types back and clears the added one at the switch-out and the faint. So only a Pokemon in play with HP may differ, and only when some Pokemon of the
           -- battle knows a move that sets types; an added type needs Forest's Curse or Reflect Type (which copies one).
-          knownMoves' = concat [[mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x)] | x <- concatMap (SV.toList . sMons) [bP1 b, bP2 b]]
-          typeSetterIn = monActive m && not (monFainted m) && any (`elem` ["soak", "magicpowder", "conversion", "conversion2", "reflecttype", "doubleshock"]) knownMoves'
+          knownMoves' = concat [[mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x) {- slice 10z: a transformed user's own moves, which a Soak or Reflect Type it used may have been, are in 'monBaseMoves' -}] | x <- concatMap (SV.toList . sMons) [bP1 b, bP2 b]]
+          typeSetterIn = monActive m && not (monFainted m) && any (`elem` ["soak", "magicpowder", "conversion", "conversion2", "reflecttype", "doubleshock", "burnup" {- slice 10z: data/moves.ts 2111-2116 -}, "metronome" {- calls any of them: moves.ts 11804-11815 -}]) knownMoves'
           -- (slice 10x, stacking: a Transform copies the target's added type, pokemon.ts 1316-1317, and Copycat, Instruct, Mimic and Sketch run or copy the move: 'callerIn')
           addedIn = monAddedType m == noType || monTransformed m || (monActive m && not (monFainted m) && (any (`elem` ["forestscurse", "reflecttype"]) knownMoves' || callerIn dx b))
           baseTypes = if liberoUsed || typeSetterIn then storedTypes else [t | t <- [spType1 sp, spType2 sp], t /= noType]
@@ -3163,11 +3313,14 @@ checkBattle dx b = do
       let boosted = monStellarBoosted m
           -- slice 10h: Tera Blast and Tera Starstorm of a Stellar Pokemon have the type Stellar, and `stellarBoostedTypes.push(type)` pushes it (battle-actions.ts 1836-1841),
           -- so the Stellar bit is allowed for a Pokemon that knows either (or may have copied one: Mimic, Sketch, and Copycat or Instruct, which run the last move used, moves.ts copycat, instruct)
-          stellarMoveKnown = any (\ms -> mvId (dxMoves dx V.! msMove ms) `elem` ["terablast", "terastarstorm", "mimic", "sketch", "copycat", "instruct"]) (SV.toList (monMoves m)) || transformIn dx b {- slice 10x: a Transform copies the moves, and the bit it spent stays after the revert -}
+          stellarMoveKnown = any (\ms -> mvId (dxMoves dx V.! msMove ms) `elem` ["terablast", "terastarstorm", "mimic", "sketch", "copycat", "instruct", "metronome" {- slice 10z: calls Tera Blast, moves.ts 11804-11815 -}]) (SV.toList (monMoves m) ++ SV.toList (monBaseMoves m) {- slice 10z: a Mimic slot that a later copy replaced is in the saved slots -}) || transformIn dx b {- slice 10x: a Transform copies the moves, and the bit it spent stays after the revert -}
           realTypes = foldr (\(i, t) acc -> if t `notElem` (if stellarMoveKnown then ["???"] else ["Stellar", "???"]) then acc + 2 ^ i else acc) (0 :: Int) (zip [0 :: Int ..] (V.toList (dxTypeNames dx)))
       if boosted == 0 || (stellar && sTeraUsed' && (monTerastallized m || monFainted m || battleRevives dx b {- slice 10x: a revived member lost its Tera at the faint and keeps the types -}) && boosted .&. complement realTypes == 0)
         then Right () else bad ("boosted types " ++ show boosted ++ " without a Stellar Tera type or the side's Tera, or with a type that is not real")
-      if liberoUsed && not typeSetterIn && length storedTypes /= 1 then bad "a Libero or Protean holder that changed type holds other than one type" else Right ()
+      -- (slice 10z: a Meloetta's Relic Song changes its forme (data/moves.ts 14952-14958), whose `setSpecies` puts the new forme's types in (pokemon.ts 1416): a Libero holder that is a
+      -- Meloetta holds Pirouette's two. No legal Meloetta has Libero or Protean)
+      let meloettaForme = spBaseSpecies sp == "Meloetta"
+      if liberoUsed && not typeSetterIn && not meloettaForme && length storedTypes /= 1 then bad "a Libero or Protean holder that changed type holds other than one type" else Right ()
       if addedIn then Right () else bad "an added type on a Pokemon that is out of play or with no Forest's Curse or Reflect Type in the battle"
       -- (an empty second slot comes after a present one, and the stored types are real or `???`)
       if (g2 /= noType || g3 == noType) && g1 /= noType then Right () else bad ("types out of slot order: " ++ show (g1, g2, g3))
@@ -3373,19 +3526,24 @@ formeStep dx b b' = mconcat <$> mapM one [(p, i) | p <- [P1, P2], i <- [0 .. SV.
             regress = spBaseSpecies s0 == "Ogerpon" && spBattleOnly s0 /= "" && T.null (spBattleOnly s1) && monFainted m1
               && spId s1 == (if spBattleOnly s0 == "ogerpon" then "ogerpon" else spBattleOnly s0)
             -- slice 10i: the formes of the slice's abilities and moves, within one family (the state-level rules of 'checkBattle', @tenIRules@, say which are reachable)
+            -- slice 10z: a Zacian or Zamazenta holding its Rusted item becomes the Crowned forme as it comes in (conditions.ts 886-940, slice 10b)
+            crowned = spBaseSpecies s0 `elem` ["Zacian", "Zamazenta"] && spBaseSpecies s1 == spBaseSpecies s0 && "crowned" `T.isSuffixOf` spId s1 && not ("crowned" `T.isSuffixOf` spId s0)
             tenI = spBaseSpecies s0 == spBaseSpecies s1
               && spBaseSpecies s0 `elem` ["Minior", "Morpeko", "Cramorant", "Meloetta", "Eiscue", "Palafin", "Terapagos", "Shaymin"]
-        if changed && not (toTera || busted || regress || tenI || viaTransform) then Left (who ++ "a species change that is no Tera forme, Disguise break, regression or forme of slice 10i") else Right ()
+        if changed && not (toTera || busted || regress || tenI || viaTransform || crowned) then Left (who ++ "a species change that is no Tera forme, Disguise break, regression or forme of slice 10i") else Right ()
         if busted && abilityId dx (monAbility m1) /= abilityId dx (monAbility m0) then Left (who ++ "a Disguise break changed the ability") else Right ()
         if T.isPrefixOf "mimikyubusted" (spId s0) && T.isPrefixOf "mimikyu" (spId s1) && not (T.isPrefixOf "mimikyubusted" (spId s1))
           then Left (who ++ "a Busted Mimikyu is not Busted any more") else Right ()
         let held0 = itemOf m0
             held1 = itemOf m1
-            guarded = (isMask held0 && spBaseSpecies s0 == "Ogerpon") || (isPlate held0 && spBaseSpecies s0 == "Arceus")
+            -- (slice 10z: the items' `onTakeItem` asks the holder's `baseSpecies`, which a Transform does not change (items.ts 1180-1184, 1469-1476): an Abomasnow with Imposter that wears
+            -- an Ogerpon's species still loses the mask to a Knock Off, and its species is not what guards it)
+            baseName m = spBaseSpecies (speciesData dx (monBaseSpecies m))
+            guarded = (isMask held0 && baseName m0 == "Ogerpon") || (isPlate held0 && baseName m0 == "Arceus")
         if guarded && held1 /= held0 then Left (who ++ "a " ++ T.unpack held0 ++ " was taken or lost") else Right ()
         -- (an Ogerpon can take a mask from a non-Ogerpon holder with Magician or Pickpocket, not Thief, whose second TakeItem the mask refuses: the mask's handler asks about the holder, so only
         -- the plates, whose handler asks about both sides, are never gained by an Arceus)
-        if isPlate held1 && spBaseSpecies s1 == "Arceus" && held0 /= held1
+        if isPlate held1 && baseName m1 == "Arceus" && held0 /= held1
           then Left (who ++ "gained a " ++ T.unpack held1) else Right ()
         let foeKnows = or [knows (monOf b a) | q <- [P1, P2], q /= p, sHasActive (sideOf q b), let a = activeActor q b]
             hyper = [ () | spId s0 == "hoopaunbound", (x, y) <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1))
@@ -3574,7 +3732,9 @@ state10b dx b = mapM_ one [(p, i) | p <- [P1, P2], i <- [0 .. SV.length (sMons (
           crowned = started && not (monTransformed m) && ((held == "rustedshield" && baseOf m == "Zamazenta") || (held == "rustedsword" && baseOf m == "Zacian"))
           slots = [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m)]
       if crowned && not ("crowned" `T.isSuffixOf` spId (speciesData dx (monSpecies m))) then Left (who ++ "holds its Rusted item and is not Crowned") else Right ()
-      if crowned && "ironhead" `elem` slots then Left (who ++ "a Crowned Pokemon kept Iron Head") else Right ()
+      -- (slice 10z: the swap takes the first slot of Iron Head only (`baseMoves.indexOf('ironhead')`, data/conditions.ts 897): a set that holds it twice, which no legal team does (a repeated
+      -- move), keeps the second, beside the Crowned move)
+      if crowned && "ironhead" `elem` slots && not (any (`elem` slots) ["behemothblade", "behemothbash"]) then Left (who ++ "a Crowned Pokemon kept Iron Head") else Right ()
       if baseOf m == "Arceus" && monActive m && not (monTerastallized m) && not (monTransformed m) && abilityId dx (monAbility m) == "multitype" && not (any (\(Volatile v _) -> v == fromEnum CRoost) (SV.toList (monVolatiles m)))
         then do
           -- (slice 10h: `getTypes()` appends `addedType` (pokemon.ts 2166: Forest's Curse, Trick-or-Treat): the plate's type is first and alone before it)
@@ -4000,14 +4160,16 @@ statEditsAllowed :: Dex -> Battle -> Mon -> Stats -> Bool
 statEditsAllowed dx b m expected = null differing || (monActive m && not (monFainted m) && all (`elem` writable) differing)
   where
     writable = [s' | (mvs, ss) <- statWriters, any (\x -> any (\ms -> mvId (dxMoves dx V.! msMove ms) `elem` mvs) (SV.toList (monMoves x) ++ SV.toList (monBaseMoves x))) (concatMap (SV.toList . sMons) [bP1 b, bP2 b]), s' <- ss] -- (slice 10x: a Pokemon that transformed after the write no longer has the move in 'monMoves': 'monBaseMoves')
-    statWriters = [(["powersplit"], ["atk", "spa"]), (["guardsplit"], ["def", "spd"]), (["speedswap"], ["spe"]), (["powertrick"], ["atk", "def"])] :: [([T.Text], [T.Text])]
+    -- (slice 10z: Metronome calls each of them, which all have the `metronome` flag, and Baton Pass and Shed Tail copy Power Trick's volatile, whose Copy swaps the replacement's
+    -- stored Attack and Defense again: pokemon.ts 1285-1288, moves.ts 13826; the Power Trick user is then a member that knows the move)
+    statWriters = [(["powersplit", "metronome"], ["atk", "spa"]), (["guardsplit", "metronome"], ["def", "spd"]), (["speedswap", "metronome"], ["spe"]), (["powertrick", "metronome"], ["atk", "def"])] :: [([T.Text], [T.Text])]
     differing = [n | (n, f) <- [("atk", stAtk), ("def", stDef), ("spa", stSpa), ("spd", stSpd), ("spe", stSpe)], f (monStats m) /= f expected] :: [T.Text]
 
 -- | slice 10h (shared at stacking by 'tenIRules' and the Dauntless Shield rule). Whether an ability can move between the Pokemon of the battle: a member knows Skill Swap, Role Play,
 -- Entrainment or Doodle (moves.ts 15328, 4865, 3819), or has Trace as its base ability (abilities.ts 5120).
 abilityMoverIn :: Dex -> Battle -> Bool
 abilityMoverIn dx b =
-  or [mvId (dxMoves dx V.! msMove ms) `elem` ["skillswap", "roleplay", "entrainment", "doodle"] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x)]
+  or [mvId (dxMoves dx V.! msMove ms) `elem` ["skillswap", "roleplay", "entrainment", "doodle", "metronome" {- slice 10z: calls Skill Swap, Role Play, moves.ts 11804-11815 -}] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
     || or [abilityId dx (monBaseAbility x) == "trace" | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd)]
     -- (slice 10x: a Transform or an Imposter copies the ability, whose Start spends the boost on the copy (pokemon.ts 1363, abilities.ts 855); the flag outlives the copy)
     || transformIn dx b
@@ -4016,7 +4178,7 @@ abilityMoverIn dx b =
 -- knew one: 'monBaseMoves'), or has Imposter (moves.ts copycat, instruct, transform, mimic, sketch).
 callerIn :: Dex -> Battle -> Bool
 callerIn dx b =
-  or [mvId (dxMoves dx V.! msMove ms) `elem` ["copycat", "instruct", "transform", "mimic", "sketch"] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
+  or [mvId (dxMoves dx V.! msMove ms) `elem` ["copycat", "instruct", "transform", "mimic", "sketch", "metronome" {- slice 10z: moves.ts 11804-11815 -}] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
     || transformIn dx b
 
 -- | slice 10x. Whether a Transform or an Imposter can be at work in the battle: a member knows Transform (or knew it: 'monBaseMoves'), or has Imposter as its set ability.

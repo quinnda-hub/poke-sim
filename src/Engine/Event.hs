@@ -738,7 +738,7 @@ lockVolatiles = [CLockedMove, CTwoTurnMove, CMustRecharge, CRollout, CUproar {- 
 -- ('Engine.Dex.cnSupported'), and the property that every 'CondId' is supported leaves these out. A phase removes its ids from its own block when it writes
 -- their bodies; a bare condition (no handlers at all) is supported at once and stays here only until its phase says so. The ids with no phase are
 -- state that a helper reads ('Engine.Damage.ignoringItem', 'isGrounded', 'isSemiInvulnerable') and that no legal Gen 9 source can add (Embargo, Sky Drop and
--- Telekinesis are Past moves): LATENT(10z), they stay.
+-- Telekinesis are Past moves, `isNonstandard: 'Past'`: no legal Gen 9 Pokemon has them, so no battle reaches these conditions), they stay.
 pendingCondIds :: [CondId]
 pendingCondIds =
   -- slice 10 base: no phase
@@ -828,6 +828,9 @@ data HandlerSpec = HandlerSpec
   , hsBody :: !(Maybe Body)
   -- ^ 'Nothing' for the handler Showdown collects with an undefined callback because the effect has a duration
   -- (@getKey = 'duration'@, @Residual@ only): it counts the duration down and does nothing else.
+  , hsSubDefault :: !Bool
+  -- ^ slice 10z. 'hsSubOrder' is the @effectTypeOrder@ fallback, not an @on<Event>SubOrder@ of the effect: for a pseudo-weather (a @Condition@) the fallback is 2 until
+  -- `runEvent` has run one of its callbacks, which sets `effectState.target` to the Field, and 5 from then on (battle.ts 908-909, 995-998).
   }
   deriving (Eq, Show)
 
@@ -907,7 +910,7 @@ data MoveEdit
   -- ^ @move.secondaries.push({chance, volatileStatus: 'flinch'})@ (King's Rock, Razor Fang: items.ts 3226-3240, Stench): the move gets one more secondary, after its own.
   | MEMultiplySecondaryChance !Int
   -- ^ @secondary.chance *= n@ for each secondary that has one (Serene Grace, n = 2: abilities.ts 4163-4177). A secondary with no chance (always applies) is left.
-  -- LATENT(10e): `move.self.chance` (a self effect's chance, Diamond Storm's) is not in the rule.
+  -- (`move.self.chance`, Diamond Storm's, is doubled too: 'mrSelfChance'.)
   | MEFixHits !Int
   -- ^ @move.multihit = n@ (Skill Link: `move.multihit = move.multihit[1]` for a ranged count, so 5): the hit count is fixed, with no @sample@ draw.
   | MEDeleteFlag !MoveFlag
@@ -1293,9 +1296,9 @@ data NativeId
   | NPoisonHealDamage
   -- ^ poisonheal @onDamage@ (priority 1): psn and tox damage heals the holder an eighth instead.
   | NSweetVeilSetStatus
-  -- ^ sweetveil @onAllySetStatus@: sleep is blocked (LATENT(sleep): no sleep status).
+  -- ^ sweetveil @onAllySetStatus@: sleep is blocked.
   | NSweetVeilTryAddVolatile
-  -- ^ sweetveil @onAllyTryAddVolatile@: yawn is blocked (LATENT(sleep): Yawn is not accepted).
+  -- ^ sweetveil @onAllyTryAddVolatile@: yawn is blocked.
   -- slice 9j
   | NInsomniaUpdate
   -- ^ insomnia @onUpdate@: a sleeping holder is cured (a Worry Seed on a sleeper, a Skill Swap that hands it the ability).
@@ -1313,7 +1316,7 @@ data NativeId
   | NToxicChainDamagingHit
   -- ^ toxicchain @onSourceDamagingHit@: any damaging hit poisons the target badly on a 3 in 10 draw, but not through Shield Dust or Covert Cloak.
   | NBadDreamsResidual
-  -- ^ baddreams @onResidual@ (order 28, subOrder 2): a sleeping foe takes @baseMaxhp / 8@. LATENT(sleep).
+  -- ^ baddreams @onResidual@ (order 28, subOrder 2): a sleeping foe takes @baseMaxhp / 8@.
   | NSynchronizeAfterSetStatus
   -- ^ synchronize @onAfterSetStatus@: the status is passed back to its source.
   | NMagicianAfterMoveSecondarySelf
@@ -2405,6 +2408,25 @@ data NativeId
   -- ^ ESCAPE HATCH: copycat. @onHit@ (data/moves.ts 2861-2870): the battle's last move, used with @useMove@ unless it has @failcopycat@.
   | NRevivalBlessingTryHit
   -- ^ revivalblessing @onTryHit(source)@ (data/moves.ts 15125-15129): fails when no member of the user's side has fainted.
+  -- slice 10z
+  | NJawLockHit
+  -- ^ jawlock @onHit(target, source, move)@ (data/moves.ts 9803-9808): both Pokemon get the linked @trapped@ volatile, unless either is immune or already trapped.
+  | NCorrosiveGasHit
+  -- ^ corrosivegas @onHit(target, source)@ (data/moves.ts 2927-2934): `target.takeItem(source)`.
+  | NRoundPower
+  -- ^ round @basePowerCallback@ (data/moves.ts 15506-15512): doubled when the move's source effect is Round.
+  | NRoundTry
+  -- ^ round @onTry@ (15518-15526): the first Round action in the queue is made to move next, with Round as its source effect.
+  | NPresentModifyMove
+  -- ^ present @onModifyMove@ (13933-13945): one @random(10)@ draw picks a heal of a quarter (and @infiltrates@) or a base power of 40, 80 or 120.
+  | NBatonPassHit
+  -- ^ batonpass @onHit(target)@ (1101-1107): fails (NOT_FAIL) when the side cannot switch or the user is commanded.
+  | NShedTailTryHit
+  -- ^ shedtail @onTryHit(source)@ (16175-16188): fails with no one to switch to, with a Substitute already, or with HP at most half the maximum.
+  | NShedTailHit
+  -- ^ shedtail @onHit(target)@ (16189-16191): `directDamage(Math.ceil(target.maxhp / 2))`.
+  | NMetronomeHit
+  -- ^ ESCAPE HATCH: metronome. @onHit@ (11803-11815): one @sample@ of the moves it can call, which is then used.
   deriving (Eq, Show)
 
 -- | slice 10a. The parameters of the shared natives above.
@@ -2477,7 +2499,7 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CQuarkDrive, EvStart) -> Just NParadoxStart
   (CQuarkDrive, EvEnd) -> Just NLogOnly
   (CUnburden, EvModifySpe) -> Just NUnburdenSpe
-  -- roost: onStart logs (LATENT: it returns false for a Terastallized Pokemon; Tera is not modelled), onType removes Flying
+  -- roost: onStart logs (it returns false for a Terastallized Pokemon: 'Engine.Dispatch.NRoostStart'), onType removes Flying
   (CRoost, EvStart) -> Just NRoostStart
   (CRoost, EvType) -> Just NRoostType
   -- chillyreception (data/moves.ts 2413-2420): onBeforeMove only logs `-prepare`
@@ -2674,7 +2696,7 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CSilkTrap, EvTryHit) -> Just NSilkTrapTryHit
   (CSilkTrap, EvHit) -> Just NInertZMaxHit
   -- slice 10h. powertrick (data/moves.ts 13816-13846) and gastroacid (6432-6466) @condition@ blocks. Their @onCopy@ is reached only by Baton Pass (pokemon.ts
-  -- @copyVolatileFrom@): LATENT(10z), filtered by name in 'Engine.Dex.effectFor'.
+  -- @copyVolatileFrom@): run by 'Engine.Turn.copyVolatileFrom' (slice 10z), filtered by name in 'Engine.Dex.effectFor'.
   (CPowerTrick, EvStart) -> Just NPowerTrickStart
   (CPowerTrick, EvEnd) -> Just NPowerTrickEnd
   (CPowerTrick, EvRestart) -> Just NPowerTrickRestart
@@ -2739,6 +2761,6 @@ compareLeftToRight a b =
 -- | @battle.compareRedirectOrder@ (battle.ts 420): priority descending, speed descending, then (both holders being
 -- Pokemon) the order of their ability states, which is not modelled: its only other user is @RedirectTarget@, and a
 -- @WeatherModifyDamage@ list holds one handler.
--- LATENT: the ability-state tie-break of @compareRedirectOrder@.
+-- LATENT, unreachable in singles: the ability-state tie-break of @compareRedirectOrder@ matters only with several redirecting abilities in play (doubles, pokemon.ts 850).
 compareRedirect :: SortKey -> SortKey -> Ordering
 compareRedirect a b = compare (skPriority b) (skPriority a) <> compare (skSpeed b) (skSpeed a)

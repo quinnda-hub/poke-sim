@@ -246,6 +246,7 @@ buildMon fmt dx s = do
     , monBaseSpecies = ssSpecies s
     , monBaseStoredStats = stats
     , monLastMoveUsed = -1
+    , monLastMoveUsedType = noType
     , monAddedType = -1
     -- slice 10i: pokemon.ts 279-284, 499-503, 1478
     , monBondTriggered = False

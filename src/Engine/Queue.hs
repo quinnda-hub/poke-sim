@@ -94,7 +94,13 @@ moveInSlot dx m slot
 {-# INLINABLE resolveAction #-}
 resolveAction :: MonadChance m => Dex -> Action -> Eng m Action
 resolveAction dx ac0 = do
-  let ac1 = ac0 {acOrder = orderOf (acKind ac0)}
+  b0 <- get
+  let ac1' = ac0 {acOrder = orderOf (acKind ac0)}
+      -- slice 10z. battle-queue.ts 250-253: `if (typeof action.pokemon.switchFlag === 'string') action.sourceEffect = this.battle.dex.moves.get(action.pokemon.switchFlag)`,
+      -- before `action.pokemon.switchFlag = false`: the move whose id the flag holds ('SwitchMove') is the switch's source effect
+      ac1 = case (acKind ac1', acActor ac1') of
+        (k, Just a) | k == KSwitch || k == KInstaSwitch, SwitchMove ix <- monSwitchFlag (monOf b0 a) -> ac1' {acSource = ix}
+        _ -> ac1'
   case (acKind ac1, acActor ac1) of
     (k, Just a) | k == KSwitch || k == KInstaSwitch -> modify' (modifyMon a (\m -> m {monSwitchFlag = NoSwitch}))
     -- slice 10x. side.ts 976-987 (`chooseSwitch`): `pokemon.switchFlag = false` when the revive choice is made
