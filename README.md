@@ -73,7 +73,7 @@ See [docs/oracle-testing.md](docs/oracle-testing.md).
 
 ## Getting started
 
-Requirements: GHC 9.4.8, cabal 3.14, and Node 22.18 or newer for the reference
+Requirements: GHC 9.10.3, cabal 3.14, and Node 22.18 or newer for the reference
 tooling.
 
 ```sh

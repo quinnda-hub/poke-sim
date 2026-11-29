@@ -132,7 +132,7 @@ module Engine.Dispatch
 import Control.Monad (forM, forM_, unless, void, when)
 import Control.Monad.Trans.State.Strict (StateT, get, gets, modify')
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
-import Data.List (foldl', sortBy)
+import Data.List (sortBy)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)

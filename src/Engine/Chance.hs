@@ -28,7 +28,6 @@ module Engine.Chance
 
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT (..))
-import Data.List (foldl')
 import System.Random.SplitMix (SMGen, nextWord64)
 import Data.Bits (shiftR)
 
