@@ -1198,7 +1198,7 @@ selfCostMoves dex = property $ do
           foeBench = SV.toList (sMons (sideOf foe b))
           -- (a foe that switches in with Mirror Armor reflects a drop back at the holder: the Sticky Web on its side lowers the incoming Pokemon's Speed with the holder as the source,
           -- abilities.ts mirrorarmor `onTryBoost`, moves.ts stickyweb `onSwitchIn`)
-          foeDisturbs = any (\x -> abilityId dex (monAbility x) `elem` (["intimidate", "neutralizinggas", "mirrorarmor", "supersweetsyrup"] ++ [ab | itemId dex (monItem m) == "mirrorherb", ab <- ["dauntlessshield", "intrepidsword"]])) foeBench
+          foeDisturbs = any (\x -> abilityId dex (monAbility x) `elem` (["intimidate", "neutralizinggas", "mirrorarmor", "supersweetsyrup"] ++ [ab | itemId dex (monItem m) == "mirrorherb", ab <- ["dauntlessshield", "intrepidsword", "download" {- slice 10z: abilities.ts download onStart -}]])) foeBench
           -- (a Mirror Herb holder copies the stage a foe raises as it switches in, Dauntless Shield's Defense or Intrepid Sword's Attack: items.ts mirrorherb `onFoeAfterBoost`)
           -- (slice 10i: Supersweet Syrup lowers the foe's evasion at its switch-in, which a Competitive or Defiant user answers: abilities.ts 4713-4730)
           quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
@@ -1509,7 +1509,7 @@ isolatedUse dex kit b = case request b of
                                                  , not (hardLocked m), monStatus m == StatusNone
                                                  , not (itemId dex (monItem m) `elem` ["leftovers", "blacksludge", "flameorb", "toxicorb", "stickybarb", "sitrusberry", "salacberry", "lansatberry"])
                                                  -- (confusion and infatuation may stop the move at its BeforeMove: 33% self-hit, 50% immobilised: conditions.ts 163-196, moves.ts 706-750)
-                                                 , not (any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped, CConfusion, CAttract, CAquaRing, CIngrain {- slice 10z: their Residual heals a sixteenth of the max HP, data/moves.ts 478-482, 9626-9630 -}]) (SV.toList (monVolatiles m)))
+                                                 , not (any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped, CConfusion, CAttract, CAquaRing, CIngrain {- slice 10z: their Residual heals a sixteenth of the max HP, data/moves.ts 478-482, 9626-9630 -}, CYawn {- slice 10z: its second Residual puts the holder to sleep, moves.ts yawn onEnd -}]) (SV.toList (monVolatiles m)))
                                                  , SV.null (sSlotConds (sideOf q b)), abilityId dex (monAbility m) /= "speedboost"
                                                  , not (any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "neutralizinggas"]) (SV.toList (sMons (sideOf foe b))))
                                                  , fWeather (bField b) == noCond, fTerrain (bField b) == noCond
@@ -1549,7 +1549,7 @@ filletAwayCost dex = property $ do
         -- (slice 10i, stacking: a Truant holder with the volatile loses the move at BeforeMove, abilities.ts 5191-5196; slice 10d: a Moody holder's Residual moves two stages, 2702-2727)
         && not (hasVolatileOf CTruant m) && abilityId dex (monAbility m) /= "moody"
         -- (slice 10i, stacking: and a foe that brings Intimidate or Supersweet Syrup in lowers a stage of the user at its switch-in, which Defiant or Competitive answers: abilities.ts 4713-4730; a Mirror Armor holder reflects the Sticky Web's Speed drop back, as in 'selfCostMoves')
-        && not (any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "supersweetsyrup", "mirrorarmor"]) (SV.toList (sMons (sideOf (other p) b))))
+        && not (any (\x -> abilityId dex (monAbility x) `elem` (["intimidate", "supersweetsyrup", "mirrorarmor"] ++ [ab | itemId dex (monItem m) == "mirrorherb", ab <- ["download", "dauntlessshield", "intrepidsword"]])) (SV.toList (sMons (sideOf (other p) b)))) {- slice 10z: a Mirror Herb holder copies a foe's switch-in raise, items.ts mirrorherb onFoeAfterBoost -}
         then
           if works
             then (monHp m' === monHp m - max 1 (monMaxHp m `quot` 2)) >> (after === raised)
@@ -1582,7 +1582,8 @@ noTargetMoves dex = property $ do
           monHp m' === monHp m
           -- (slice 10d, stacking: a Moody holder's Residual raises one stat by 2 and lowers another by 1, abilities.ts 2702-2727)
           -- (slice 10i, stacking: and a foe that brings Intimidate or Supersweet Syrup in lowers the user's Attack or evasion at its switch-in, abilities.ts Intimidate, 4713-4730)
-          let foeLowers = any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "supersweetsyrup", "mirrorarmor"]) (SV.toList (sMons (sideOf (other p) b)))
+          -- (slice 10z: and a Mirror Herb holder copies the stage that a foe's Download raises as it switches in, abilities.ts download onStart, items.ts mirrorherb onFoeAfterBoost)
+          let foeLowers = any (\x -> abilityId dex (monAbility x) `elem` (["intimidate", "supersweetsyrup", "mirrorarmor"] ++ [ab | itemId dex (monItem m) == "mirrorherb", ab <- ["download", "dauntlessshield", "intrepidsword"]])) (SV.toList (sMons (sideOf (other p) b)))
           if abilityId dex (monAbility m) == "moody" || foeLowers then success else monBoosts m' === monBoosts m
           monStatus m' === monStatus m
           -- (a Choice item's @onModifyMove@ adds the choicelock volatile while the move's ModifyMove event runs, before the no-target failure: battle-actions.ts 495, 529-532; items.ts 971-1040)
@@ -1732,7 +1733,10 @@ fusionDoubles dex = property $ do
       loss ix === plain
       assert (after >= plain)
       -- (a plain hit of a few HP is the damage formula's floor, which a doubled power does not move: 2 + floor(x / 50) with x under 25 is 2 either way)
-      if plain >= 10 && hp0 > 2 * plain + 2 then assert (after > plain) else success
+      -- (slice 10z: and the base damage must not be at its floor: `floor(floor(floor(2 * level / 5 + 2) * power * attack / defense) / 50) + 2` is 2 whatever the power while the quotient is under
+      -- 50 (battle-actions.ts 1776, `modifyDamage` 1789), which a level 1 user against a level 100 target has, its damage then coming from the multipliers (4x effectiveness, STAB: a plain hit of
+      -- 12 with the doubled one equal). From level 50 up the attack and defense stats leave the quotient far above it: attack at least 40, defense at most about 600, so x >= 22 * 100 * 40 / 600)
+      if plain >= 10 && hp0 > 2 * plain + 2 && monLevel (monOf bA user) >= 50 then assert (after > plain) else success
 
 -- | slice 9i. A Mirror Herb's item state is a packed table of stat totals in the order the stats were added ('mirrorPack', 'mirrorBoostsOf'):
 -- reading back what was packed gives the table, for any distinct stats with totals that a battle can reach (1 to 63), and an empty table is the
