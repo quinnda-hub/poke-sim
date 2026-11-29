@@ -2565,7 +2565,9 @@ checkBattle dx b = do
           who = show p ++ " member " ++ show i ++ ": "
           s = sideOf p b
           copied = monTransformed m
-      if not copied || (monActive m && not (monFainted m) && monHp m > 0) then Right () else Left (who ++ "transformed, yet out of play or without HP")
+      -- (slice 10z: once the battle has ended a Pokemon can stay in play at 0 HP, unfainted: `resolveFaints` returns at once when `ended` (battle.ts 2571), as 'hp 0 but not fainted' says; a
+      -- Future Sight or a hazard that knocked out the last Pokemon of a side ends it so)
+      if not copied || (monActive m && not (monFainted m) && (monHp m > 0 || bResult b /= Ongoing)) then Right () else Left (who ++ "transformed, yet out of play or without HP")
       -- (slice 10h: Mimic's saved slots are base slots too: 'mtMimicMask')
       if copied || ((SV.null (monBaseMoves m) || mtMimicMask (monTurn m) /= 0) && not (monNoTera m)) then Right () else Left (who ++ "not transformed, yet it holds base slots or a Tera bar")
       if not copied || not (SV.null (monBaseMoves m)) then Right () else Left (who ++ "transformed with no base slots stored")
