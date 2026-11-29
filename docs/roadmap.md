@@ -477,6 +477,39 @@ against the top of the stack). The 50,000 steps/s target of the table below is
 no longer cleared on these teams, and 600 battles/s is. A speed pass is
 planned after the catalog (see "Next").
 
+**The speed pass** (2026-11-29, `banana`, PRs #70 to #77). Frozen set: campaign teams,
+`POKESIM_BENCH_TEAMS=100`; instructions are `perf stat` over `POKESIM_BENCH_BATTLES=3600`
+minus the N=0 run; steps/s on one P-core (`taskset -c 3`), three 5 s rounds. Draws and
+state are unchanged: the long tier at the top of the stack replays all 75,669 traces
+with the same 6,415,206 decision points and 12,180,179 draws.
+
+| Point | Instructions/step | Allocated/step | Steps/s | Battles/s |
+|---|---|---|---|---|
+| main at v0.1.0.0, GHC 9.4.8 | 226,900 | 157.4 kB | 47,800 | about 700 |
+| #70 GHC 9.10.3 | 217,400 | 127.4 kB | | |
+| #75 dispatcher | 155,509 | 52.2 kB | about 87,600 | |
+| #77 stored event masks, native | 125,448 | 54.0 kB | 99,800 | 1,469 |
+| #77 with `-f llvm` | 108,364 | 54.0 kB | 116,100 | 1,708 |
+
+Eight processes at once on P-cores 0-7 (frozen set, 10 s): 8,991 battles/s native and
+10,393 with LLVM, about 76% of the one-core rate each (shared cache and all-core clocks).
+
+Per set, steps/s with 20 trace team pairs (the default), main at v0.1.0.0 against the top:
+
+| Teams | main (9.4.8) | #77 native | #77 LLVM |
+|---|---|---|---|
+| slice 6 | 46,600 | 101,000 (2.17x) | 116,900 (2.51x) |
+| slice 8g | 43,900 | 95,400 (2.17x) | 110,700 (2.52x) |
+| slice 10z | 42,100 | 92,200 (2.19x) | 106,700 (2.53x) |
+| campaign | 47,900 | 98,500 (2.06x) | 114,600 (2.39x) |
+
+What paid, in order of size: the dispatcher's unheard path and allocation-free
+collectors (#75, -19% instructions, -40% allocation), the stored event masks (#77, -19%),
+LLVM (#76, -13%), the one-shot engine monad (#73, -25% allocation), names resolved to
+ids at dex load (#72, -4%) and GHC 9.10.3 (#70). Measured and dropped: a sort over an
+ST array (-0.2%), per-prefix event masks (-0.6% for +4% allocation), larger nurseries
+(22-40% slower), every other build flag (under 3%), and a compact region for the dex.
+
 ## Known gaps in slice 0
 
 - **The 1000-turn tie is implemented but never exercised.** No recorded battle
@@ -487,9 +520,10 @@ planned after the catalog (see "Next").
   to 100.
 - **Knockout damage beyond remaining HP is not observable**, so the exact damage
   of a knockout hit is checked only through its draws.
-- **Not optimised.** Two speed passes have landed (#12 and #15, benchmark log);
-  the state still uses copied vectors, and the speed sort works on a temporary
-  list.
+- **Optimised, not tuned to the limit.** Three speed passes have landed (#12, #15
+  and #70 to #77, benchmark log). The state is still immutable and copied on update,
+  which the search wants; an engine that mutates in place (pikapro, in Rust) runs
+  5 to 6x faster (measured on `banana`, 2026-11-29).
 
 ## Latent differences from Showdown
 
@@ -546,9 +580,9 @@ Each step is gated by the parity test. See
    the other optional set fields take Showdown's defaults (pokemon.ts 351-473, 1987-1989), and the
    cosmetic formes Showdown builds in `species.get` are exported (16 legal ones: Alcremie-Salted-Cream
    and the Flabebe, Floette, Florges and Sawsbuck formes). **Gen 9 singles parity is declared.**
-3. **A speed pass.** Exact optimisation, with draws and state unchanged and
-   numbers before and after, measured on the workstation. It follows the catalog
-   because every slice has added listeners to event points.
+3. **A speed pass.** Done (#70 to #77, 2026-11-29): exact optimisation, draws and
+   state unchanged, 2.1x steps/s native and 2.4x with the opt-in LLVM build on the
+   frozen set (benchmark log).
 4. **The bot** ("Later: the bot", below). No bot work until the simulator is
    exact and fast.
 
@@ -983,8 +1017,9 @@ reasoning and sources are in [research.md](research.md).
 
 ## Open questions
 
-- How fast the Haskell engine is after the speed pass. The slice 9 figure is
-  about 615 battles/s on one workstation core.
+- How fast the Haskell engine is after the speed pass: answered. About 1,470
+  battles/s on one workstation core native and 1,710 with LLVM (frozen set), and
+  about 9,000 and 10,400 over eight processes (benchmark log).
 - How much of the mechanics list the rule vocabulary covers before escape
   hatches dominate.
 - Whether the reduced-scale training budget is enough for a policy worth
