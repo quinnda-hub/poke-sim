@@ -4494,30 +4494,30 @@ resolved, and the property suite made reliable. Part A (the suite) is in git his
 - Kee Berry and Present's heal; Sheer Force's `hasSheerForceBoost` (Electro Shot, Order Up: `onBasePower` boosts them, `onModifyMove` leaves their secondaries): kinds `present`, `sheerforce`.
 - A pseudo-weather's fallback `subOrder` is 5 once `runEvent` has run one of its callbacks (battle.ts 908-909, 995-998), 2 before: Gravity and Wonder Room both have an `onModifyMove`
   with no subOrder, and a Wonder Room set after a Gravity that has run is not tied with it (no draw), while two that have both run tie (a `[0, 2)` draw). `hsSubDefault` marks the
-  fallback. Kind `wonderroom` (299 tied sorts and 354 ordered ones). This resolves the LATENT note of 10e.
+  fallback. Kind `wonderroom` (272 tied sorts and 310 ordered ones). This resolves the LATENT note of 10e.
 - A visible disable overwrites Imprison's hidden one: `pokemon.disableMove` takes `disabled !== true` (pokemon.ts 1654), so a slot that is Disabled, Encored away or Tormented is visibly
   disabled whichever of the handlers ran first. Disable, Gravity and Torment wrote `msDisabled` and left the hidden mark, so a request whose every other slot was disabled offered the
-  slot as enabled (every `move N` instead of `move 1`); they use `disableSlots` now. Kind `imprisondisable` (65 `hiddenOverwritten`; the engine before the fix fails 1 trace in 80 of it:
+  slot as enabled (every `move N` instead of `move 1`); they use `disableSlots` now. Kind `imprisondisable` (50 `hiddenOverwritten`; the engine before the fix fails 1 trace in 80 of it:
   H faster, Disable then Encore then Imprison).
 - The AfterMove events see the active move with the type its ModifyType events left (`move = this.battle.activeMove`, battle-actions.ts 367): a Galvanize user's Normal move, or the one
   Metronome called, is Electric there, and Charge's `onAfterMove` (moves.ts 2304) ends the volatile. `MoveInUse.muType` carries it (a fourth transient field, with `muExternal`: lead-only
-  layout change, reported). Kind `chargeate` (68 `endedByChangedType`; the engine before the fix fails it: traces 10, 19, 37 and 38 of an 80-trace dev set were the first).
+  layout change, reported). Kind `chargeate` (41 `endedByChangedType`; the engine before the fix fails it: traces 10, 19, 37 and 38 of an 80-trace dev set were the first).
 - Magician returns when `source.volatiles['gem']` is up (abilities.ts magician): a Normal Gem's item is used up by the Normal move but its volatile stays to the turn's end, so no
-  item is taken. The engine tested only the empty item slot. Kind `magiciangem`.
+  item is taken. The engine tested only the empty item slot. Kind `magiciangem` (82 hits).
 - `twoturnmove.onStart` draws `sample(attacker.foes(true))` (one `random(1)`) when a move called by Metronome or Copycat charges against a fainted defender (conditions.ts 299-308):
-  the faster foe's Explosion, then Metronome calling Solar Beam, Fly or Dig. `mvSourceEffect` now carries the caller of a called move to the handler. Kind `calledcharge`.
+  the faster foe's Explosion, then Metronome calling Solar Beam, Fly or Dig. `mvSourceEffect` now carries the caller of a called move to the handler. Kind `calledcharge` (14 draws).
 - Conversion 2 reads `target.lastMoveUsed.type` (moves.ts conversion2): `lastMoveUsed` is the ActiveMove that ModifyType then mutates (battle-actions.ts 455, 494), so a Pixilate,
-  Galvanize, Liquid Voice, Normalize or Weather Ball use counts with its changed type. `Mon.monLastMoveUsedType` mirrors it. Kind `conversion2type`.
+  Galvanize, Liquid Voice, Normalize or Weather Ball use counts with its changed type. `Mon.monLastMoveUsedType` mirrors it. Kind `conversion2type` (206 Conversion 2 uses after a changed type).
 - A called move takes `move.ignoreAbility` from its source effect (battle-actions.ts 486-489), not its own: Sleep Talk's or Copycat's call of Moongeist Beam, Sunsteel Strike or Photon Geyser
   into Multiscale or Shadow Shield loses the flag (the caller's is false), and a Mycelium Might user's Sleep Talk (a Status move: its ModifyMove sets the flag) calling Earth Power into
   Levitate gains it. The engine kept the dex flag. The called use now starts with its caller's flag; a locked move's (a condition) and Dancer's (an ability) and a bounced move's (Magic Bounce) source
-  effects have none, so those start with the flag cleared; a direct move has no source effect (`battle.effect` is empty at the top level) and keeps its own. Kind `calledignore`.
+  effects have none, so those start with the flag cleared; a direct move has no source effect (`battle.effect` is empty at the top level) and keeps its own. Kind `calledignore` (142 cleared, 12 inherited).
 - Dive on a Cramorant with Gulp Missile changes its forme on the charge turn (moves.ts 3764-3768); Serene Grace doubles `move.self.chance` (Diamond Storm); Incinerate burns a Normal Gem
   (`item.isGem`); Shell Side Arm under Wonder Room reads the stored stat of its own side but the stage of the opposite one (pokemon.ts 622-631, `getStat` with `unmodified`); Acupressure
   (`adjacentAllyOrSelf`, no literal `self`) runs `ModifyAccuracy` and `Accuracy` on its user, whose tied No Guard handlers draw. Kind `latent` for each.
 - A Burn Up or Double Shock user loses its Fire or Electric type for `???` (`self.onHit`, moves.ts 2095-2118): its Revelation Dance is typed `???`. Showdown skips STAB and the Stellar boost
   for that type (battle-actions.ts 1819: `type !== '???'`) and `runImmunity` returns true for it before any type chart or `NegateImmunity` (pokemon.ts 2258-2266); the engine's type table and bit sets indexed it with
-  `unknownType` (-2) and died with an arithmetic overflow. Fixed in `isImmuneEv`, `stabIsSTAB`, `stabMod` and the Stellar checks. Kind `unobtainable` (58 `revelationDanceUnknownType`). `slotEffect` treats an attacking type below 0 as neutral (`dex.getEffectiveness` has no entry for `???`).
+  `unknownType` (-2) and died with an arithmetic overflow. Fixed in `isImmuneEv`, `stabIsSTAB`, `stabMod` and the Stellar checks. Kind `unobtainable` (64 `revelationDanceUnknownType`). `slotEffect` treats an attacking type below 0 as neutral (`dex.getEffectiveness` has no entry for `???`).
 
 **Property gaps the combined suite found** (each a narrow exemption with its Showdown lines in the comment; none is an engine divergence). A Metronome caller's slots and PP (moves.ts 11804-11815); a
 Substitute's HP after Baton Pass or Shed Tail is bounded by the side's maximum HP / 4; a Dancer holder's two-turn move aborted by the copied dance move's failed `BeforeMove` (battle-actions.ts 311-318,
@@ -4533,11 +4533,11 @@ first slot (pokemon.ts 711-719, 909-923) and keeps a second Iron Head beside Beh
 `present`, `block`, `jawlock`, `batonpass`, `shedtail`, `dancer`, `metronome`, `unobtainable`) and 16 of the interactions (`imprisondisable`, `chargeate`, `magiciangem`, `calledcharge`, `conversion2type`, `calledignore`, `charge`, `zacian`, `flux`, `judgment`, `breaker`, `sheerforce`,
 `transformed`, `mimikyu`, `wonderroom`, `latent`). Its counters come from Showdown's own methods (the hooks only observe) and none is zero. The generator checks them against the brief's list:
 Baton Pass carries 15 volatiles that slice 7 to 10 add (aquaring, ingrain, magnetrise, focusenergy, substitute, leechseed, confusion, powertrick, gastroacid, charge, noretreat, curse, healblock,
-perishsong, tarshot; Heal Block through Psychic Noise, since the move is Past) and boosts, and drops the 8 `noCopy` ones it should (stockpile, defensecurl, minimize, attract, torment, syrupbomb, saltcure, lockon); Cursed Body disables 105 times,
-Electromorphosis charges 455, Wind Power 126 (Charge doubles an Electric move 291 times, a Disabled move is `cant` 122 times); Zacian and Zamazenta crowned 463 and 678 times with Intrepid Sword and
-Dauntless Shield boosts; Magnetic Flux boosts a Plus or Minus user 85 times; Judgment with each of the 17 plates; Mold Breaker's family meets each of the 51 breakable and Neutralizing Gas each of
+perishsong, tarshot; Heal Block through Psychic Noise, since the move is Past) and boosts, and drops the 8 `noCopy` ones it should (stockpile, defensecurl, minimize, attract, torment, syrupbomb, saltcure, lockon); Cursed Body disables 102 times,
+Electromorphosis charges 450, Wind Power 96 (Charge doubles an Electric move 242 times, a Disabled move is `cant` 89 times); Zacian and Zamazenta crowned 315 and 443 times with Intrepid Sword and
+Dauntless Shield boosts; Magnetic Flux boosts a Plus or Minus user 148 times; Judgment with each of the 17 plates; Mold Breaker's family meets each of the 51 breakable and Neutralizing Gas each of
 the 166 suppressible abilities that slice 10 added (Mind's Eye against Mold Breaker too); Sheer Force with Electro Shot and Order Up; a transformed Pokemon meets Mimic, Sketch, Shields Down,
-Battle Bond, Relic Song, a Hangry Morpeko's Tera and Multitype; Disguise Mimikyu in a Tera type weak to the move eats Shuca, Chople and Passho Berry; confusion's self-hit under Wonder Room 55 times.
+Battle Bond, Relic Song, a Hangry Morpeko's Tera and Multitype; Disguise Mimikyu in a Tera type weak to the move eats Shuca, Chople and Passho Berry; confusion's self-hit under Wonder Room 53 times.
 A Metal Burst or Comeuppance hit into a Substitute that would leave fractional HP is recorded again with another policy seed (the owner's recorded exception: the trace format and the engine hold
 no half point); none came up in this set.
 

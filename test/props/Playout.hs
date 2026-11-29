@@ -3239,7 +3239,12 @@ checkBattle dx b = do
       let trickRoomOn = case M.lookup "trickroom" (dxFieldIx dx) of
             Just ci -> any (\(CondEntry j _) -> j == ci) (fPseudo (bField b))
             Nothing -> False
-      if inPlayReq && hasItemNamed dx b "roomservice" m && trickRoomOn then bad "holds Room Service with Trick Room up at a decision point" else Right ()
+      -- (slice 10z: an item that was ignored (Klutz, Magic Room) when Trick Room went up, or when it was received, is not used then, and nothing runs it when the ignoring ends: a Skill
+      -- Swap or Role Play that takes Klutz away, or a Magic Room taken down, leaves the holder with it and Trick Room up. So with a Klutz holder or a Magic Room user in the battle (items.ts
+      -- roomservice `onStart` tests `ignoringItem()`, `onAnyPseudoWeatherChange` runs only on a change of the pseudo-weathers) the check does not apply)
+      let itemIgnorable = or [abilityId dx (f x) == "klutz" | x <- concatMap (SV.toList . sMons) [bP1 b, bP2 b], f <- [monAbility, monSetAbility, monBaseAbility]]
+            || or [mvId (dxMoves dx V.! msMove ms) == "magicroom" | x <- concatMap (SV.toList . sMons) [bP1 b, bP2 b], ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)] || callerIn dx b
+      if inPlayReq && hasItemNamed dx b "roomservice" m && trickRoomOn && not itemIgnorable then bad "holds Room Service with Trick Room up at a decision point" else Right ()
       if inPlayReq && hasItemNamed dx b "whiteherb" m && any (< 0) [bsAtk (monBoosts m), bsDef (monBoosts m), bsSpa (monBoosts m), bsSpd (monBoosts m), bsSpe (monBoosts m), bsAccuracy (monBoosts m), bsEvasion (monBoosts m)]
         then bad "holds White Herb with a negative stage at a decision point" else Right ()
       if monStatus m == StatusTox && (stage < 0 || stage > 15) then bad ("badly poisoned with stage " ++ show stage) else Right ()
