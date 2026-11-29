@@ -1104,14 +1104,14 @@ setDurationFromCallback dx key owner source = do
 
 -- | A collected handler (battle.ts @EventListener@).
 data Handler = Handler
-  { hKey :: !EffectKey
+  { hKey :: {-# UNPACK #-} !EffectKey
   , hOwner :: !Owner
   -- ^ Where the effect's state lives (Showdown's @state.target@).
   , hHolder :: !(Maybe Actor)
   -- ^ @effectHolder@ when it is a Pokemon: the Pokemon an effect belongs to, or the @customHolder@ a side or field
   -- condition is collected for. 'Nothing' when the holder is the side or the field.
   , hSpec :: !HandlerSpec
-  , hSortKey :: !SortKey
+  , hSortKey :: {-# UNPACK #-} !SortKey
   , hDuration :: !Int
   -- ^ The state's duration when collected (Showdown's @handler.state@ is that object: while it is in place the live
   -- duration is its own, once it is stale only this copy counts down).
@@ -1181,7 +1181,8 @@ monHandler :: Battle -> Bool -> Prefix -> EventId -> Actor -> Bool -> EffectKey 
 monHandler b byDuration pfx ev a@(Actor p _) slot key st cn acc = case condSpec cn pfx ev of
   Just spec
     | isJust (hsBody spec) || (byDuration && esDuration st /= 0) ->
-        Handler key (if slot then OwnSlot p else OwnMon a) (Just a) spec (sortKey ev spec (monSpeedKey b ev a) st) (esDuration st) False (esOrder st) True : acc
+        let !h = Handler key (if slot then OwnSlot p else OwnMon a) (Just a) spec (sortKey ev spec (monSpeedKey b ev a) st) (esDuration st) False (esOrder st) True
+         in h : acc
   _ -> acc
 {-# NOINLINE monHandler #-}
 
@@ -1270,7 +1271,8 @@ sideHandler b byDuration how ev p i st cn acc
   | (pfx, speed, holder, end) <- collectParts b ev PSide how
   , Just spec <- condSpec cn pfx ev
   , isJust (hsBody spec) || (byDuration && esDuration st /= 0) =
-      Handler (EffectKey EffSideCond i) (OwnSide p) holder spec (sortKey ev spec speed st) (esDuration st) False (esOrder st) end : acc
+      let !h = Handler (EffectKey EffSideCond i) (OwnSide p) holder spec (sortKey ev spec speed st) (esDuration st) False (esOrder st) end
+       in h : acc
   | otherwise = acc
 {-# NOINLINE sideHandler #-}
 
@@ -1308,7 +1310,8 @@ fieldHandler b byDuration how ev key st cn acc
           sk' = case key of
             EffectKey EffPseudoWeather _ | hsSubDefault spec, esHasTarget st -> sk {skSubOrder = 5}
             _ -> sk
-       in Handler key OwnField holder spec sk' (esDuration st) (esHasTarget st) (esOrder st) end : acc
+          !h = Handler key OwnField holder spec sk' (esDuration st) (esHasTarget st) (esOrder st) end
+       in h : acc
   | otherwise = acc
 {-# NOINLINE fieldHandler #-}
 
@@ -1536,9 +1539,14 @@ ownHandlers b onEffect ev target mv
 -- | The sort and the run of 'runEventFullMove' (battle.ts 797-925) over the handlers collected for the event: shared with 'runEventSide', whose target is a
 -- Side (the target actor is then the placeholder 'Ctx' documents). Returns the move as the handlers left it ('KeepMarked').
 runSorted :: MonadChance m => Dex -> Bool -> Maybe EffectKey -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> [Handler] -> Eng m (Relay, Maybe MoveData)
-runSorted dx crit eff ev target source mv relay0 !handlers = do
+runSorted dx crit eff !ev target source mv relay0 !handlers = do
   fmt <- gets bFormat
-  sorted <- sortHandlers ev handlers
+  -- `speedSort` returns at once for fewer than two handlers (battle.ts 435: `if (list.length < 2) return`), and sorting one element with the other two
+  -- sorts compares nothing and draws nothing (797-803): the list is its own sort, so a lone handler (or none) goes straight to the run.
+  sorted <- case handlers of
+    [] -> pure handlers
+    [_] -> pure handlers
+    _ -> sortHandlers ev handlers
   go fmt sorted relay0 baseMod mv
   where
     finish = finishRelay
