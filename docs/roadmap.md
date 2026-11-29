@@ -719,9 +719,10 @@ Not known:
   engine with room.
 - What slice 10 costs in steps/s.
 
-What this means for the speed pass, as the lead's recommendation and not a
-decision: do the compiler upgrade and phase 1, which are cheap; treat phases 2
-and 4 as optional; do not start phase 5 for the bot's sake.
+What this means for the speed pass, recommended by the lead and agreed by the
+owner on 2026-11-28 (decision 5 of the plan below): do the compiler upgrade
+and phase 1, which are cheap; treat phases 2 and 4 as optional; do not start
+phase 5 for the bot's sake.
 
 **Plan for the speed pass** (drafted by the lead and approved by the owner on
 2026-11-28). The gains below are the lead's estimates from first profiles at
@@ -746,11 +747,16 @@ state in place, allocates nothing per step and gains 14 to 39% from
 profile-guided optimisation, which GHC does not have. This engine allocated 80
 to 85 kB per step at slice 6c and allocates 151 kB at slice 9.
 
-| | Against the phase 0 baseline | Depends on |
+| | Against main at the top of slice 9 | Depends on |
 |---|---|---|
-| Commitment | 2 times, which is about the stretch row above on full-coverage teams | The compiler and phases 1, 2 and 4. The lead's estimate for them is 1.5 to 1.8 times (70,000 to 86,000 steps/s on slice 9j teams at the top of slice 9), of which 1.11 is measured. So 2 is plausible and not shown |
-| Aim | 4 to 5 times | Phase 5, and nothing measured supports it yet |
+| Planned | 1.25 to 1.45 times: 59,000 to 68,000 steps/s on slice 9j teams, before slice 10's cost | The compiler and phase 1. Of this, 1.11 is measured |
+| With the optional phases | 1.5 to 1.8 times: 70,000 to 86,000 steps/s | Phases 2 and 4, not scheduled |
+| Not planned | 4 to 5 times was the earlier aim; nothing measured supports it | Phase 5 |
 | pikapro | 11 to 16 times or more | Not planned |
+
+The first draft of this plan committed to 2 times. The playout budget above
+replaced that: the candidate bot method cannot use the extra speed on this
+hardware, so the owner scoped the pass to its cheap parts (decision 5).
 
 *Where the time goes* (slice 9j teams, main `2ddc128`, one P-core): 230,000
 instructions and 151 kB per decision step, 17.9 M instructions per battle
@@ -807,20 +813,19 @@ event point, and running a lone handler without a sort.
   pikapro's cost, against about 11 times today. That is an inference from
   other workloads, not a measurement.
 
-*Phases.* One PR per phase, or per item of phase 1. Phase 0's numbers at the
-top of slice 10 set the final order; by the first profiles it is the
-compiler, phase 1's first items, then phase 2, phase 4, and the rest of
-phase 1.
+*Phases.* One PR per phase, or per item of phase 1. Phases 0, 0b and 1 are
+planned. Phases 2 and 4 are written up in the brief and not scheduled; phase 3
+and phase 5 are not planned (decision 5).
 
-| Phase | Work | Kind of change | Estimate for the phase alone |
-|---|---|---|---|
-| 0. Measure | Below. No change to engine behaviour | Benchmark and tools | |
-| 0b. GHC 9.10.3 | Owner's decision, 2026-11-28. The toolchain moves from 9.4.8 before anything else, and the profiles are taken again on it | Toolchain | 1.07 to 1.09 times, measured |
-| 1. Cheap wins | Below | Fits the current design | 1.03 times measured on 9.10.3 for part of the first item; 1.15 to 1.35 times for all of it |
-| 2. Stored event masks | Each Pokémon, side and the field stores the mask of events its effects listen to, kept up to date where effects are added and removed | State layout | Up to 1.15 times |
-| 3. Volatile bitset | A presence bitset beside the ordered volatile list, so a membership test is one bit test | State layout | Not measured; only if a later profile asks for it |
-| 4. Handler lookup and collection | One pass per Pokémon instead of one per prefix, and no list walk to find a handler. Compiling rules at load is an option, to be weighed against the polymorphic monad | Localised redesign | About 1.08 times |
-| 5. State representation | Only if copying the state dominates what is left. Today it does not | Deep rewrite | Not estimated |
+| Phase | Status | Work | Kind of change | Estimate for the phase alone |
+|---|---|---|---|---|
+| 0. Measure | Planned | Below. No change to engine behaviour | Benchmark and tools | |
+| 0b. GHC 9.10.3 | Planned, first | Owner's decision, 2026-11-28. The toolchain moves from 9.4.8 before anything else, and the profiles are taken again on it | Toolchain | 1.07 to 1.09 times, measured |
+| 1. Cheap wins | Planned | Below | Fits the current design | 1.03 times measured on 9.10.3 for part of the first item; 1.15 to 1.35 times for all of it |
+| 2. Stored event masks | Optional | Each Pokémon, side and the field stores the mask of events its effects listen to, kept up to date where effects are added and removed | State layout | Up to 1.15 times |
+| 3. Volatile bitset | Not planned | A presence bitset beside the ordered volatile list, so a membership test is one bit test | State layout | Not measured |
+| 4. Handler lookup and collection | Optional | One pass per Pokémon instead of one per prefix, and no list walk to find a handler. Compiling rules at load is an option, to be weighed against the polymorphic monad | Localised redesign | About 1.08 times |
+| 5. State representation | Not planned | A flat or mutable state inside one step. Copying the state is not the main cost today, and the bot does not need the speed | Deep rewrite | Not estimated |
 
 Phase 0, measurement:
 
@@ -828,9 +833,9 @@ Phase 0, measurement:
   seed), so that `perf stat` gives exact instructions per step, with start-up
   counted apart. Allocation per step and the GC share. A frozen team set that
   uses the engine's full coverage, drawn from the campaign's corpus.
-- **Profile.** Instructions by function, allocation by closure, and a census of
-  event points: how many run per step and how many have zero, one, or two or
-  more handlers.
+- **Profile.** Instructions by function and allocation by closure. A census
+  of event points (how many run per step and how many have zero, one, or two
+  or more handlers) sizes phases 2 and 4 and waits for them.
 - **Specialisation audit.** Whether `Engine.Dispatch` (5,098 lines, two
   `INLINABLE` pragmas, no `SPECIALIZE`) runs through `MonadChance` dictionaries
   anywhere on the hot path.
@@ -888,6 +893,12 @@ recomputed one.
    decided then.
 4. No draws are skipped. That stays a separate, labelled mode outside this
    pass.
+5. The pass is scoped by the playout budget. Phases 0, 0b and 1 are planned.
+   Phases 2 and 4 are optional: they stay written up in the brief and start
+   only on the owner's word. The case the lead expects to raise them is a
+   use the engine limits, of which search with no network is the known one.
+   Phase 5 is not started for the bot's sake. Decisions 1 and 3 apply to the
+   optional phases if they are taken up.
 
 *Order.* The pass follows slice 10 and the campaign: the campaign's corpus is
 the safety net for rewriting `Engine.Dispatch` and supplies the benchmark
