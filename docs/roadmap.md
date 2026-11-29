@@ -480,6 +480,17 @@ Gen 9 OU battles simulated sooner, and each makes the later ones cheaper.
    the nine phases and found five engine divergences, which it fixed (handlers.md,
    "9j findings").
 
+   **Full Gen 9: done 2026-11-28** (slice 10: 15 phases built in parallel, stacked, and 10z's
+   integration set of 3,000 battles; see handlers.md, "Full Gen 9 (slice 10)"). The engine
+   accepts every species and item and every move and ability that a legal Gen 9 Pokemon can
+   have, Ubers and OU bans included: 896 team-selectable species, 250 items, 688 moves (the four
+   Unobtainable moves that Metronome can call among them) and 274 abilities. The 37 abilities no
+   legal Pokemon can hold stay rejected. 10z added Baton Pass, Shed Tail, Dancer, Block, Jaw Lock,
+   Splash, Present, Round and Metronome, and found eight engine divergences in the combined set,
+   which it fixed (handlers.md, "10z findings"). One inexactness is recorded: a Metal Burst or
+   Comeuppance hit into a Substitute that would leave it fractional HP, which neither the trace
+   format nor the engine can hold; the generators re-record such a battle.
+
    Beyond the catalog, Gen 9 OU also needs the format's own rules, wherever
    no trace has exercised them yet (its clauses, such as Sleep Clause Mod and
    the Endless Battle Clause). Other singles tiers (Ubers, UU and below) then

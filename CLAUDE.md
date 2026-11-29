@@ -70,6 +70,14 @@ correct, fast simulator first, and no bot work until it exists.
   phase branch, built in parallel. 9j was recorded from the stacked engine and
   covers their interactions; its generator repairs a scripted choice that
   Showdown rejects instead of cutting the script.
+  Then for slice 10 (full Gen 9), the same way:
+  `cabal run -v0 engine-pool > local/traces/slice10X-pool.json` and
+  `node tools/oracle/gen-slice10X.js local/record/slice10X N local/traces/slice10X-pool.json`
+  for X = a, b, e with N = 1500, c, d, f, g, h, i, j, k with N = 1200, x with 1000 and z with 3000. Sets 10a to 10k and 10x were each recorded from the pool of their own phase branch,
+  built in parallel. 10z was recorded from the stacked engine and covers their interactions (and
+  holds Baton Pass, Shed Tail, Dancer, Metronome and the last moves); its generator re-records a
+  battle that would leave a Substitute with fractional HP (the owner's recorded exception) and
+  repairs a scripted choice that Showdown rejects instead of cutting the script.
   The parity test can read a JSON set directly
   (`POKESIM_TRACES=local/record`) while it is being debugged. Once it passes,
   pack it: `cabal run -v0 trace-pack -- pack local/record/<set> local/traces/<set>`
