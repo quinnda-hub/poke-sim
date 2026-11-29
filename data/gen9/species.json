@@ -1187,6 +1187,51 @@
   "gmaxUnreleased": false,
   "cannotDynamax": false
  },
+ "alcremiesaltedcream": {
+  "name": "Alcremie-Salted-Cream",
+  "id": "alcremiesaltedcream",
+  "num": 869,
+  "gen": 8,
+  "isNonstandard": null,
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Alcremie",
+  "forme": "Salted-Cream",
+  "baseForme": "",
+  "abilities": {
+   "0": "Sweet Veil",
+   "H": "Aroma Veil"
+  },
+  "types": [
+   "Fairy"
+  ],
+  "tier": "ZUBL",
+  "doublesTier": "(DUU)",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 65,
+   "atk": 60,
+   "def": 75,
+   "spa": 110,
+   "spd": 121,
+   "spe": 64
+  },
+  "weightkg": 0.5,
+  "weighthg": 5,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "canGigantamax": "G-Max Finale",
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
  "alomomola": {
   "name": "Alomomola",
   "id": "alomomola",
@@ -19389,6 +19434,182 @@
   "gmaxUnreleased": false,
   "cannotDynamax": false
  },
+ "flabebeblue": {
+  "name": "Flabébé-Blue",
+  "id": "flabebeblue",
+  "num": 669,
+  "gen": 6,
+  "isNonstandard": null,
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Flabébé",
+  "forme": "Blue",
+  "baseForme": "",
+  "abilities": {
+   "0": "Flower Veil",
+   "H": "Symbiosis"
+  },
+  "types": [
+   "Fairy"
+  ],
+  "tier": "LC",
+  "doublesTier": "LC",
+  "natDexTier": "LC",
+  "nfe": true,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 44,
+   "atk": 38,
+   "def": 39,
+   "spa": 61,
+   "spd": 79,
+   "spe": 42
+  },
+  "weightkg": 0.1,
+  "weighthg": 1,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "flabebeorange": {
+  "name": "Flabébé-Orange",
+  "id": "flabebeorange",
+  "num": 669,
+  "gen": 6,
+  "isNonstandard": null,
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Flabébé",
+  "forme": "Orange",
+  "baseForme": "",
+  "abilities": {
+   "0": "Flower Veil",
+   "H": "Symbiosis"
+  },
+  "types": [
+   "Fairy"
+  ],
+  "tier": "LC",
+  "doublesTier": "LC",
+  "natDexTier": "LC",
+  "nfe": true,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 44,
+   "atk": 38,
+   "def": 39,
+   "spa": 61,
+   "spd": 79,
+   "spe": 42
+  },
+  "weightkg": 0.1,
+  "weighthg": 1,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "flabebewhite": {
+  "name": "Flabébé-White",
+  "id": "flabebewhite",
+  "num": 669,
+  "gen": 6,
+  "isNonstandard": null,
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Flabébé",
+  "forme": "White",
+  "baseForme": "",
+  "abilities": {
+   "0": "Flower Veil",
+   "H": "Symbiosis"
+  },
+  "types": [
+   "Fairy"
+  ],
+  "tier": "LC",
+  "doublesTier": "LC",
+  "natDexTier": "LC",
+  "nfe": true,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 44,
+   "atk": 38,
+   "def": 39,
+   "spa": 61,
+   "spd": 79,
+   "spe": 42
+  },
+  "weightkg": 0.1,
+  "weighthg": 1,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "flabebeyellow": {
+  "name": "Flabébé-Yellow",
+  "id": "flabebeyellow",
+  "num": 669,
+  "gen": 6,
+  "isNonstandard": null,
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Flabébé",
+  "forme": "Yellow",
+  "baseForme": "",
+  "abilities": {
+   "0": "Flower Veil",
+   "H": "Symbiosis"
+  },
+  "types": [
+   "Fairy"
+  ],
+  "tier": "LC",
+  "doublesTier": "LC",
+  "natDexTier": "LC",
+  "nfe": true,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 44,
+   "atk": 38,
+   "def": 39,
+   "spa": 61,
+   "spd": 79,
+   "spe": 42
+  },
+  "weightkg": 0.1,
+  "weighthg": 1,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
  "flamigo": {
   "name": "Flamigo",
   "id": "flamigo",
@@ -19877,6 +20098,50 @@
   "gmaxUnreleased": false,
   "cannotDynamax": false
  },
+ "floetteblue": {
+  "name": "Floette-Blue",
+  "id": "floetteblue",
+  "num": 670,
+  "gen": 6,
+  "isNonstandard": null,
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Floette",
+  "forme": "Blue",
+  "baseForme": "",
+  "abilities": {
+   "0": "Flower Veil",
+   "H": "Symbiosis"
+  },
+  "types": [
+   "Fairy"
+  ],
+  "tier": "NFE",
+  "doublesTier": "NFE",
+  "natDexTier": "NFE",
+  "nfe": true,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 54,
+   "atk": 45,
+   "def": 47,
+   "spa": 75,
+   "spd": 98,
+   "spe": 52
+  },
+  "weightkg": 0.9,
+  "weighthg": 9,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
  "floetteeternal": {
   "name": "Floette-Eternal",
   "id": "floetteeternal",
@@ -19969,6 +20234,138 @@
   "battleOnly": "Floette-Eternal",
   "changesFrom": "Floette-Eternal"
  },
+ "floetteorange": {
+  "name": "Floette-Orange",
+  "id": "floetteorange",
+  "num": 670,
+  "gen": 6,
+  "isNonstandard": null,
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Floette",
+  "forme": "Orange",
+  "baseForme": "",
+  "abilities": {
+   "0": "Flower Veil",
+   "H": "Symbiosis"
+  },
+  "types": [
+   "Fairy"
+  ],
+  "tier": "NFE",
+  "doublesTier": "NFE",
+  "natDexTier": "NFE",
+  "nfe": true,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 54,
+   "atk": 45,
+   "def": 47,
+   "spa": 75,
+   "spd": 98,
+   "spe": 52
+  },
+  "weightkg": 0.9,
+  "weighthg": 9,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "floettewhite": {
+  "name": "Floette-White",
+  "id": "floettewhite",
+  "num": 670,
+  "gen": 6,
+  "isNonstandard": null,
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Floette",
+  "forme": "White",
+  "baseForme": "",
+  "abilities": {
+   "0": "Flower Veil",
+   "H": "Symbiosis"
+  },
+  "types": [
+   "Fairy"
+  ],
+  "tier": "NFE",
+  "doublesTier": "NFE",
+  "natDexTier": "NFE",
+  "nfe": true,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 54,
+   "atk": 45,
+   "def": 47,
+   "spa": 75,
+   "spd": 98,
+   "spe": 52
+  },
+  "weightkg": 0.9,
+  "weighthg": 9,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "floetteyellow": {
+  "name": "Floette-Yellow",
+  "id": "floetteyellow",
+  "num": 670,
+  "gen": 6,
+  "isNonstandard": null,
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Floette",
+  "forme": "Yellow",
+  "baseForme": "",
+  "abilities": {
+   "0": "Flower Veil",
+   "H": "Symbiosis"
+  },
+  "types": [
+   "Fairy"
+  ],
+  "tier": "NFE",
+  "doublesTier": "NFE",
+  "natDexTier": "NFE",
+  "nfe": true,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 54,
+   "atk": 45,
+   "def": 47,
+   "spa": 75,
+   "spd": 98,
+   "spe": 52
+  },
+  "weightkg": 0.9,
+  "weighthg": 9,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
  "floragato": {
   "name": "Floragato",
   "id": "floragato",
@@ -20049,6 +20446,182 @@
   },
   "weightkg": 10,
   "weighthg": 100,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "florgesblue": {
+  "name": "Florges-Blue",
+  "id": "florgesblue",
+  "num": 671,
+  "gen": 6,
+  "isNonstandard": null,
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Florges",
+  "forme": "Blue",
+  "baseForme": "",
+  "abilities": {
+   "0": "Flower Veil",
+   "H": "Symbiosis"
+  },
+  "types": [
+   "Fairy"
+  ],
+  "tier": "PU",
+  "doublesTier": "(DUU)",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 78,
+   "atk": 65,
+   "def": 68,
+   "spa": 112,
+   "spd": 154,
+   "spe": 75
+  },
+  "weightkg": 10,
+  "weighthg": 100,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "florgesorange": {
+  "name": "Florges-Orange",
+  "id": "florgesorange",
+  "num": 671,
+  "gen": 6,
+  "isNonstandard": null,
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Florges",
+  "forme": "Orange",
+  "baseForme": "",
+  "abilities": {
+   "0": "Flower Veil",
+   "H": "Symbiosis"
+  },
+  "types": [
+   "Fairy"
+  ],
+  "tier": "PU",
+  "doublesTier": "(DUU)",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 78,
+   "atk": 65,
+   "def": 68,
+   "spa": 112,
+   "spd": 154,
+   "spe": 75
+  },
+  "weightkg": 10,
+  "weighthg": 100,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "florgeswhite": {
+  "name": "Florges-White",
+  "id": "florgeswhite",
+  "num": 671,
+  "gen": 6,
+  "isNonstandard": null,
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Florges",
+  "forme": "White",
+  "baseForme": "",
+  "abilities": {
+   "0": "Flower Veil",
+   "H": "Symbiosis"
+  },
+  "types": [
+   "Fairy"
+  ],
+  "tier": "PU",
+  "doublesTier": "(DUU)",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 78,
+   "atk": 65,
+   "def": 68,
+   "spa": 112,
+   "spd": 154,
+   "spe": 75
+  },
+  "weightkg": 10,
+  "weighthg": 100,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "florgesyellow": {
+  "name": "Florges-Yellow",
+  "id": "florgesyellow",
+  "num": 671,
+  "gen": 6,
+  "isNonstandard": null,
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Florges",
+  "forme": "Yellow",
+  "baseForme": "",
+  "abilities": {
+   "0": "Flower Veil",
+   "H": "Symbiosis"
+  },
+  "types": [
+   "Fairy"
+  ],
+  "tier": "PU",
+  "doublesTier": "(DUU)",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 78,
+   "atk": 65,
+   "def": 68,
+   "spa": 112,
+   "spd": 154,
+   "spe": 75
+  },
+  "weightkg": 10,
+  "weighthg": 100,
+  "isCosmeticForme": true,
   "tags": [],
   "unreleasedHidden": false,
   "maleOnlyHidden": false,
@@ -20755,6 +21328,393 @@
   },
   "weightkg": 28,
   "weighthg": 280,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "furfroudandy": {
+  "name": "Furfrou-Dandy",
+  "id": "furfroudandy",
+  "num": 676,
+  "gen": 6,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Furfrou",
+  "forme": "Dandy",
+  "baseForme": "",
+  "abilities": {
+   "0": "Fur Coat"
+  },
+  "types": [
+   "Normal"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 75,
+   "atk": 80,
+   "def": 60,
+   "spa": 65,
+   "spd": 90,
+   "spe": 102
+  },
+  "weightkg": 28,
+  "weighthg": 280,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "furfroudebutante": {
+  "name": "Furfrou-Debutante",
+  "id": "furfroudebutante",
+  "num": 676,
+  "gen": 6,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Furfrou",
+  "forme": "Debutante",
+  "baseForme": "",
+  "abilities": {
+   "0": "Fur Coat"
+  },
+  "types": [
+   "Normal"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 75,
+   "atk": 80,
+   "def": 60,
+   "spa": 65,
+   "spd": 90,
+   "spe": 102
+  },
+  "weightkg": 28,
+  "weighthg": 280,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "furfroudiamond": {
+  "name": "Furfrou-Diamond",
+  "id": "furfroudiamond",
+  "num": 676,
+  "gen": 6,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Furfrou",
+  "forme": "Diamond",
+  "baseForme": "",
+  "abilities": {
+   "0": "Fur Coat"
+  },
+  "types": [
+   "Normal"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 75,
+   "atk": 80,
+   "def": 60,
+   "spa": 65,
+   "spd": 90,
+   "spe": 102
+  },
+  "weightkg": 28,
+  "weighthg": 280,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "furfrouheart": {
+  "name": "Furfrou-Heart",
+  "id": "furfrouheart",
+  "num": 676,
+  "gen": 6,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Furfrou",
+  "forme": "Heart",
+  "baseForme": "",
+  "abilities": {
+   "0": "Fur Coat"
+  },
+  "types": [
+   "Normal"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 75,
+   "atk": 80,
+   "def": 60,
+   "spa": 65,
+   "spd": 90,
+   "spe": 102
+  },
+  "weightkg": 28,
+  "weighthg": 280,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "furfroukabuki": {
+  "name": "Furfrou-Kabuki",
+  "id": "furfroukabuki",
+  "num": 676,
+  "gen": 6,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Furfrou",
+  "forme": "Kabuki",
+  "baseForme": "",
+  "abilities": {
+   "0": "Fur Coat"
+  },
+  "types": [
+   "Normal"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 75,
+   "atk": 80,
+   "def": 60,
+   "spa": 65,
+   "spd": 90,
+   "spe": 102
+  },
+  "weightkg": 28,
+  "weighthg": 280,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "furfroulareine": {
+  "name": "Furfrou-La Reine",
+  "id": "furfroulareine",
+  "num": 676,
+  "gen": 6,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Furfrou",
+  "forme": "La Reine",
+  "baseForme": "",
+  "abilities": {
+   "0": "Fur Coat"
+  },
+  "types": [
+   "Normal"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 75,
+   "atk": 80,
+   "def": 60,
+   "spa": 65,
+   "spd": 90,
+   "spe": 102
+  },
+  "weightkg": 28,
+  "weighthg": 280,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "furfroumatron": {
+  "name": "Furfrou-Matron",
+  "id": "furfroumatron",
+  "num": 676,
+  "gen": 6,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Furfrou",
+  "forme": "Matron",
+  "baseForme": "",
+  "abilities": {
+   "0": "Fur Coat"
+  },
+  "types": [
+   "Normal"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 75,
+   "atk": 80,
+   "def": 60,
+   "spa": 65,
+   "spd": 90,
+   "spe": 102
+  },
+  "weightkg": 28,
+  "weighthg": 280,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "furfroupharaoh": {
+  "name": "Furfrou-Pharaoh",
+  "id": "furfroupharaoh",
+  "num": 676,
+  "gen": 6,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Furfrou",
+  "forme": "Pharaoh",
+  "baseForme": "",
+  "abilities": {
+   "0": "Fur Coat"
+  },
+  "types": [
+   "Normal"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 75,
+   "atk": 80,
+   "def": 60,
+   "spa": 65,
+   "spd": 90,
+   "spe": 102
+  },
+  "weightkg": 28,
+  "weighthg": 280,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "furfroustar": {
+  "name": "Furfrou-Star",
+  "id": "furfroustar",
+  "num": 676,
+  "gen": 6,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Furfrou",
+  "forme": "Star",
+  "baseForme": "",
+  "abilities": {
+   "0": "Fur Coat"
+  },
+  "types": [
+   "Normal"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 75,
+   "atk": 80,
+   "def": 60,
+   "spa": 65,
+   "spd": 90,
+   "spe": 102
+  },
+  "weightkg": 28,
+  "weighthg": 280,
+  "isCosmeticForme": true,
   "tags": [],
   "unreleasedHidden": false,
   "maleOnlyHidden": false,
@@ -44009,6 +44969,53 @@
   "gmaxUnreleased": false,
   "cannotDynamax": false
  },
+ "pokestarblackbeltprop": {
+  "name": "Pokestar Black Belt-Prop",
+  "id": "pokestarblackbeltprop",
+  "num": -5014,
+  "gen": 5,
+  "isNonstandard": "Custom",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Pokestar Black Belt",
+  "forme": "Prop",
+  "baseForme": "",
+  "abilities": {
+   "0": "Huge Power"
+  },
+  "types": [
+   "Fighting"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "Illegal",
+  "nfe": false,
+  "gender": "M",
+  "genderRatio": {
+   "M": 1,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 100,
+   "atk": 100,
+   "def": 100,
+   "spa": 100,
+   "spd": 100,
+   "spe": 100
+  },
+  "weightkg": 61,
+  "weighthg": 610,
+  "isCosmeticForme": true,
+  "tags": [
+   "Pokestar",
+   "True Past",
+   "Past Unobtainable"
+  ],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
  "pokestarblackdoor": {
   "name": "Pokestar Black Door",
   "id": "pokestarblackdoor",
@@ -44045,6 +45052,53 @@
   },
   "weightkg": 61,
   "weighthg": 610,
+  "tags": [
+   "Pokestar",
+   "True Past",
+   "Past Unobtainable"
+  ],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "pokestarblackdoorprop": {
+  "name": "Pokestar Black Door-Prop",
+  "id": "pokestarblackdoorprop",
+  "num": -5012,
+  "gen": 5,
+  "isNonstandard": "Custom",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Pokestar Black Door",
+  "forme": "Prop",
+  "baseForme": "",
+  "abilities": {
+   "0": "Early Bird"
+  },
+  "types": [
+   "Grass"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "Illegal",
+  "nfe": false,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 100,
+   "atk": 100,
+   "def": 100,
+   "spa": 100,
+   "spd": 100,
+   "spe": 100
+  },
+  "weightkg": 61,
+  "weighthg": 610,
+  "isCosmeticForme": true,
   "tags": [
    "Pokestar",
    "True Past",
@@ -44092,6 +45146,54 @@
   },
   "weightkg": 61,
   "weighthg": 610,
+  "tags": [
+   "Pokestar",
+   "True Past",
+   "Past Unobtainable"
+  ],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "pokestarbrycenmanprop": {
+  "name": "Pokestar Brycen-Man-Prop",
+  "id": "pokestarbrycenmanprop",
+  "num": -5002,
+  "gen": 5,
+  "isNonstandard": "Custom",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Pokestar Brycen-Man",
+  "forme": "Prop",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Dark",
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "Illegal",
+  "nfe": false,
+  "gender": "M",
+  "genderRatio": {
+   "M": 1,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 100,
+   "atk": 100,
+   "def": 100,
+   "spa": 100,
+   "spd": 100,
+   "spe": 100
+  },
+  "weightkg": 61,
+  "weighthg": 610,
+  "isCosmeticForme": true,
   "tags": [
    "Pokestar",
    "True Past",
@@ -44196,6 +45298,102 @@
   "gmaxUnreleased": false,
   "cannotDynamax": false
  },
+ "pokestarf002prop": {
+  "name": "Pokestar F-002-Prop",
+  "id": "pokestarf002prop",
+  "num": -5010,
+  "gen": 5,
+  "isNonstandard": "Custom",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Pokestar F-002",
+  "forme": "Prop",
+  "baseForme": "",
+  "abilities": {
+   "0": "Reckless"
+  },
+  "types": [
+   "Steel",
+   "Normal"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "Illegal",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 100,
+   "atk": 100,
+   "def": 100,
+   "spa": 100,
+   "spd": 100,
+   "spe": 100
+  },
+  "weightkg": 61,
+  "weighthg": 610,
+  "isCosmeticForme": true,
+  "tags": [
+   "Pokestar",
+   "True Past",
+   "Past Unobtainable"
+  ],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "pokestarf00prop": {
+  "name": "Pokestar F-00-Prop",
+  "id": "pokestarf00prop",
+  "num": -5009,
+  "gen": 5,
+  "isNonstandard": "Custom",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Pokestar F-00",
+  "forme": "Prop",
+  "baseForme": "",
+  "abilities": {
+   "0": "Volt Absorb"
+  },
+  "types": [
+   "Steel",
+   "Normal"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "Illegal",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 100,
+   "atk": 100,
+   "def": 100,
+   "spa": 100,
+   "spd": 100,
+   "spe": 100
+  },
+  "weightkg": 61,
+  "weighthg": 610,
+  "isCosmeticForme": true,
+  "tags": [
+   "Pokestar",
+   "True Past",
+   "Past Unobtainable"
+  ],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
  "pokestargiant": {
   "name": "Pokestar Giant",
   "id": "pokestargiant",
@@ -44232,6 +45430,147 @@
   },
   "weightkg": 61,
   "weighthg": 610,
+  "tags": [
+   "Pokestar",
+   "True Past",
+   "Past Unobtainable"
+  ],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "pokestargiant2": {
+  "name": "Pokestar Giant-2",
+  "id": "pokestargiant2",
+  "num": -5006,
+  "gen": 5,
+  "isNonstandard": "Custom",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Pokestar Giant",
+  "forme": "2",
+  "baseForme": "",
+  "abilities": {
+   "0": "Huge Power"
+  },
+  "types": [
+   "Normal"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "Illegal",
+  "nfe": false,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 100,
+   "atk": 100,
+   "def": 100,
+   "spa": 100,
+   "spd": 100,
+   "spe": 100
+  },
+  "weightkg": 61,
+  "weighthg": 610,
+  "isCosmeticForme": true,
+  "tags": [
+   "Pokestar",
+   "True Past",
+   "Past Unobtainable"
+  ],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "pokestargiantpropo1": {
+  "name": "Pokestar Giant-PropO1",
+  "id": "pokestargiantpropo1",
+  "num": -5006,
+  "gen": 5,
+  "isNonstandard": "Custom",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Pokestar Giant",
+  "forme": "PropO1",
+  "baseForme": "",
+  "abilities": {
+   "0": "Huge Power"
+  },
+  "types": [
+   "Normal"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "Illegal",
+  "nfe": false,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 100,
+   "atk": 100,
+   "def": 100,
+   "spa": 100,
+   "spd": 100,
+   "spe": 100
+  },
+  "weightkg": 61,
+  "weighthg": 610,
+  "isCosmeticForme": true,
+  "tags": [
+   "Pokestar",
+   "True Past",
+   "Past Unobtainable"
+  ],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "pokestargiantpropo2": {
+  "name": "Pokestar Giant-PropO2",
+  "id": "pokestargiantpropo2",
+  "num": -5006,
+  "gen": 5,
+  "isNonstandard": "Custom",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Pokestar Giant",
+  "forme": "PropO2",
+  "baseForme": "",
+  "abilities": {
+   "0": "Huge Power"
+  },
+  "types": [
+   "Normal"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "Illegal",
+  "nfe": false,
+  "gender": "F",
+  "genderRatio": {
+   "M": 0,
+   "F": 1
+  },
+  "baseStats": {
+   "hp": 100,
+   "atk": 100,
+   "def": 100,
+   "spa": 100,
+   "spd": 100,
+   "spe": 100
+  },
+  "weightkg": 61,
+  "weighthg": 610,
+  "isCosmeticForme": true,
   "tags": [
    "Pokestar",
    "True Past",
@@ -44288,6 +45627,53 @@
   "gmaxUnreleased": false,
   "cannotDynamax": false
  },
+ "pokestarhumanoidprop": {
+  "name": "Pokestar Humanoid-Prop",
+  "id": "pokestarhumanoidprop",
+  "num": -5007,
+  "gen": 5,
+  "isNonstandard": "Custom",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Pokestar Humanoid",
+  "forme": "Prop",
+  "baseForme": "",
+  "abilities": {
+   "0": "Insomnia"
+  },
+  "types": [
+   "Normal"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "Illegal",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 100,
+   "atk": 100,
+   "def": 100,
+   "spa": 100,
+   "spd": 100,
+   "spe": 100
+  },
+  "weightkg": 61,
+  "weighthg": 610,
+  "isCosmeticForme": true,
+  "tags": [
+   "Pokestar",
+   "True Past",
+   "Past Unobtainable"
+  ],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
  "pokestarmonster": {
   "name": "Pokestar Monster",
   "id": "pokestarmonster",
@@ -44324,6 +45710,53 @@
   },
   "weightkg": 61,
   "weighthg": 610,
+  "tags": [
+   "Pokestar",
+   "True Past",
+   "Past Unobtainable"
+  ],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "pokestarmonsterprop": {
+  "name": "Pokestar Monster-Prop",
+  "id": "pokestarmonsterprop",
+  "num": -5008,
+  "gen": 5,
+  "isNonstandard": "Custom",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Pokestar Monster",
+  "forme": "Prop",
+  "baseForme": "",
+  "abilities": {
+   "0": "Pressure"
+  },
+  "types": [
+   "Dark"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "Illegal",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 100,
+   "atk": 100,
+   "def": 100,
+   "spa": 100,
+   "spd": 100,
+   "spe": 100
+  },
+  "weightkg": 61,
+  "weighthg": 610,
+  "isCosmeticForme": true,
   "tags": [
    "Pokestar",
    "True Past",
@@ -44417,6 +45850,101 @@
   },
   "weightkg": 61,
   "weighthg": 610,
+  "tags": [
+   "Pokestar",
+   "True Past",
+   "Past Unobtainable"
+  ],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "pokestarmt2prop": {
+  "name": "Pokestar MT2-Prop",
+  "id": "pokestarmt2prop",
+  "num": -5004,
+  "gen": 5,
+  "isNonstandard": "Custom",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Pokestar MT2",
+  "forme": "Prop",
+  "baseForme": "",
+  "abilities": {
+   "0": "Flash Fire"
+  },
+  "types": [
+   "Steel",
+   "Electric"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "Illegal",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 100,
+   "atk": 100,
+   "def": 100,
+   "spa": 100,
+   "spd": 100,
+   "spe": 100
+  },
+  "weightkg": 61,
+  "weighthg": 610,
+  "isCosmeticForme": true,
+  "tags": [
+   "Pokestar",
+   "True Past",
+   "Past Unobtainable"
+  ],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "pokestarmtprop": {
+  "name": "Pokestar MT-Prop",
+  "id": "pokestarmtprop",
+  "num": -5003,
+  "gen": 5,
+  "isNonstandard": "Custom",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Pokestar MT",
+  "forme": "Prop",
+  "baseForme": "",
+  "abilities": {
+   "0": "Analytic"
+  },
+  "types": [
+   "Steel"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "Illegal",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 100,
+   "atk": 100,
+   "def": 100,
+   "spa": 100,
+   "spd": 100,
+   "spe": 100
+  },
+  "weightkg": 61,
+  "weighthg": 610,
+  "isCosmeticForme": true,
   "tags": [
    "Pokestar",
    "True Past",
@@ -44522,6 +46050,54 @@
   "gmaxUnreleased": false,
   "cannotDynamax": false
  },
+ "pokestarspiritprop": {
+  "name": "Pokestar Spirit-Prop",
+  "id": "pokestarspiritprop",
+  "num": -5011,
+  "gen": 5,
+  "isNonstandard": "Custom",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Pokestar Spirit",
+  "forme": "Prop",
+  "baseForme": "",
+  "abilities": {
+   "0": "Wonder Guard"
+  },
+  "types": [
+   "Dark",
+   "Ghost"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "Illegal",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 100,
+   "atk": 100,
+   "def": 100,
+   "spa": 100,
+   "spd": 100,
+   "spe": 100
+  },
+  "weightkg": 61,
+  "weighthg": 610,
+  "isCosmeticForme": true,
+  "tags": [
+   "Pokestar",
+   "True Past",
+   "Past Unobtainable"
+  ],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
  "pokestartransport": {
   "name": "Pokestar Transport",
   "id": "pokestartransport",
@@ -44558,6 +46134,53 @@
   },
   "weightkg": 61,
   "weighthg": 610,
+  "tags": [
+   "Pokestar",
+   "True Past",
+   "Past Unobtainable"
+  ],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "pokestartransportprop": {
+  "name": "Pokestar Transport-Prop",
+  "id": "pokestartransportprop",
+  "num": -5005,
+  "gen": 5,
+  "isNonstandard": "Custom",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Pokestar Transport",
+  "forme": "Prop",
+  "baseForme": "",
+  "abilities": {
+   "0": "Motor Drive"
+  },
+  "types": [
+   "Steel"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "Illegal",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 100,
+   "atk": 100,
+   "def": 100,
+   "spa": 100,
+   "spd": 100,
+   "spe": 100
+  },
+  "weightkg": 61,
+  "weighthg": 610,
+  "isCosmeticForme": true,
   "tags": [
    "Pokestar",
    "True Past",
@@ -44662,6 +46285,54 @@
   "gmaxUnreleased": false,
   "cannotDynamax": false
  },
+ "pokestarufopropu1": {
+  "name": "Pokestar UFO-PropU1",
+  "id": "pokestarufopropu1",
+  "num": -5001,
+  "gen": 5,
+  "isNonstandard": "Custom",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Pokestar UFO",
+  "forme": "PropU1",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Flying",
+   "Electric"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "Illegal",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 100,
+   "atk": 100,
+   "def": 100,
+   "spa": 100,
+   "spd": 100,
+   "spe": 100
+  },
+  "weightkg": 61,
+  "weighthg": 610,
+  "isCosmeticForme": true,
+  "tags": [
+   "Pokestar",
+   "True Past",
+   "Past Unobtainable"
+  ],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
  "pokestarufopropu2": {
   "name": "Pokestar UFO-PropU2",
   "id": "pokestarufopropu2",
@@ -44745,6 +46416,53 @@
   },
   "weightkg": 61,
   "weighthg": 610,
+  "tags": [
+   "Pokestar",
+   "True Past",
+   "Past Unobtainable"
+  ],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "pokestarwhitedoorprop": {
+  "name": "Pokestar White Door-Prop",
+  "id": "pokestarwhitedoorprop",
+  "num": -5013,
+  "gen": 5,
+  "isNonstandard": "Custom",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Pokestar White Door",
+  "forme": "Prop",
+  "baseForme": "",
+  "abilities": {
+   "0": "Blaze"
+  },
+  "types": [
+   "Fire"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "Illegal",
+  "nfe": false,
+  "gender": "M",
+  "genderRatio": {
+   "M": 1,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 100,
+   "atk": 100,
+   "def": 100,
+   "spa": 100,
+   "spd": 100,
+   "spe": 100
+  },
+  "weightkg": 61,
+  "weighthg": 610,
+  "isCosmeticForme": true,
   "tags": [
    "Pokestar",
    "True Past",
@@ -50218,6 +51936,144 @@
   },
   "weightkg": 92.5,
   "weighthg": 925,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "sawsbuckautumn": {
+  "name": "Sawsbuck-Autumn",
+  "id": "sawsbuckautumn",
+  "num": 586,
+  "gen": 5,
+  "isNonstandard": null,
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Sawsbuck",
+  "forme": "Autumn",
+  "baseForme": "",
+  "abilities": {
+   "0": "Chlorophyll",
+   "1": "Sap Sipper",
+   "H": "Serene Grace"
+  },
+  "types": [
+   "Normal",
+   "Grass"
+  ],
+  "tier": "ZU",
+  "doublesTier": "(DUU)",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 80,
+   "atk": 100,
+   "def": 70,
+   "spa": 60,
+   "spd": 70,
+   "spe": 95
+  },
+  "weightkg": 92.5,
+  "weighthg": 925,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "sawsbucksummer": {
+  "name": "Sawsbuck-Summer",
+  "id": "sawsbucksummer",
+  "num": 586,
+  "gen": 5,
+  "isNonstandard": null,
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Sawsbuck",
+  "forme": "Summer",
+  "baseForme": "",
+  "abilities": {
+   "0": "Chlorophyll",
+   "1": "Sap Sipper",
+   "H": "Serene Grace"
+  },
+  "types": [
+   "Normal",
+   "Grass"
+  ],
+  "tier": "ZU",
+  "doublesTier": "(DUU)",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 80,
+   "atk": 100,
+   "def": 70,
+   "spa": 60,
+   "spd": 70,
+   "spe": 95
+  },
+  "weightkg": 92.5,
+  "weighthg": 925,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "sawsbuckwinter": {
+  "name": "Sawsbuck-Winter",
+  "id": "sawsbuckwinter",
+  "num": 586,
+  "gen": 5,
+  "isNonstandard": null,
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Sawsbuck",
+  "forme": "Winter",
+  "baseForme": "",
+  "abilities": {
+   "0": "Chlorophyll",
+   "1": "Sap Sipper",
+   "H": "Serene Grace"
+  },
+  "types": [
+   "Normal",
+   "Grass"
+  ],
+  "tier": "ZU",
+  "doublesTier": "(DUU)",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "",
+  "genderRatio": {
+   "M": 0.5,
+   "F": 0.5
+  },
+  "baseStats": {
+   "hp": 80,
+   "atk": 100,
+   "def": 70,
+   "spa": 60,
+   "spd": 70,
+   "spe": 95
+  },
+  "weightkg": 92.5,
+  "weighthg": 925,
+  "isCosmeticForme": true,
   "tags": [],
   "unreleasedHidden": false,
   "maleOnlyHidden": false,
@@ -62244,6 +64100,1167 @@
   },
   "weightkg": 5,
   "weighthg": 50,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownb": {
+  "name": "Unown-B",
+  "id": "unownb",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "B",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownc": {
+  "name": "Unown-C",
+  "id": "unownc",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "C",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownd": {
+  "name": "Unown-D",
+  "id": "unownd",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "D",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unowne": {
+  "name": "Unown-E",
+  "id": "unowne",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "E",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownexclamation": {
+  "name": "Unown-Exclamation",
+  "id": "unownexclamation",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "Exclamation",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownf": {
+  "name": "Unown-F",
+  "id": "unownf",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "F",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unowng": {
+  "name": "Unown-G",
+  "id": "unowng",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "G",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownh": {
+  "name": "Unown-H",
+  "id": "unownh",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "H",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unowni": {
+  "name": "Unown-I",
+  "id": "unowni",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "I",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownj": {
+  "name": "Unown-J",
+  "id": "unownj",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "J",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownk": {
+  "name": "Unown-K",
+  "id": "unownk",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "K",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownl": {
+  "name": "Unown-L",
+  "id": "unownl",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "L",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownm": {
+  "name": "Unown-M",
+  "id": "unownm",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "M",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownn": {
+  "name": "Unown-N",
+  "id": "unownn",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "N",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unowno": {
+  "name": "Unown-O",
+  "id": "unowno",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "O",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownp": {
+  "name": "Unown-P",
+  "id": "unownp",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "P",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownq": {
+  "name": "Unown-Q",
+  "id": "unownq",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "Q",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownquestion": {
+  "name": "Unown-Question",
+  "id": "unownquestion",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "Question",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownr": {
+  "name": "Unown-R",
+  "id": "unownr",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "R",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unowns": {
+  "name": "Unown-S",
+  "id": "unowns",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "S",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownt": {
+  "name": "Unown-T",
+  "id": "unownt",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "T",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownu": {
+  "name": "Unown-U",
+  "id": "unownu",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "U",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownv": {
+  "name": "Unown-V",
+  "id": "unownv",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "V",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownw": {
+  "name": "Unown-W",
+  "id": "unownw",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "W",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownx": {
+  "name": "Unown-X",
+  "id": "unownx",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "X",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unowny": {
+  "name": "Unown-Y",
+  "id": "unowny",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "Y",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
+  "tags": [],
+  "unreleasedHidden": false,
+  "maleOnlyHidden": false,
+  "gmaxUnreleased": false,
+  "cannotDynamax": false
+ },
+ "unownz": {
+  "name": "Unown-Z",
+  "id": "unownz",
+  "num": 201,
+  "gen": 2,
+  "isNonstandard": "Past",
+  "noCopy": false,
+  "affectsFainted": false,
+  "baseSpecies": "Unown",
+  "forme": "Z",
+  "baseForme": "",
+  "abilities": {
+   "0": "Levitate"
+  },
+  "types": [
+   "Psychic"
+  ],
+  "tier": "Illegal",
+  "doublesTier": "Illegal",
+  "natDexTier": "RU",
+  "nfe": false,
+  "gender": "N",
+  "genderRatio": {
+   "M": 0,
+   "F": 0
+  },
+  "baseStats": {
+   "hp": 48,
+   "atk": 72,
+   "def": 48,
+   "spa": 72,
+   "spd": 48,
+   "spe": 48
+  },
+  "weightkg": 5,
+  "weighthg": 50,
+  "isCosmeticForme": true,
   "tags": [],
   "unreleasedHidden": false,
   "maleOnlyHidden": false,
