@@ -311,7 +311,7 @@ endTurn dx = do
             -- `const staleness = pokemon.volatileStaleness || pokemon.staleness; if (staleness) sideStaleness = ...` (one Pokemon in singles)
             pure (monTrapped m, if monVolatileStaleness m then StaleExternal else monStaleness m)
   -- slice 10 base. battle.ts 1786-1787, at the end of each side's pass: `side.faintedLastTurn = side.faintedThisTurn; side.faintedThisTurn = null`
-  forM_ [P1, P2] $ \p -> modify' (modifySide p (\s -> s {sFaintedLastTurn = sFaintedThisTurn s, sFaintedThisTurn = -1}))
+  forM_ [P1, P2] $ \p -> modify' (\b -> if sFaintedLastTurn (sideOf p b) == -1 && sFaintedThisTurn (sideOf p b) == -1 then b else modifySide p (\s -> s {sFaintedLastTurn = sFaintedThisTurn s, sFaintedThisTurn = -1}) b)
   -- battle.ts 1790: `if (this.maybeTriggerEndlessBattleClause(trappedBySide, stalenessBySide)) return;`
   ended <- endlessBattleClause dx (map fst perSide) (map snd perSide)
   unless ended $ do
