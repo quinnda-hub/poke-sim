@@ -2665,7 +2665,8 @@ checkBattle dx b = do
           let m = monOf b a
               who = show p ++ " member " ++ show i ++ " (" ++ T.unpack (abilityId dx (monAbility m)) ++ "): "
               ignored = ignoringAbility dx b a
-              immune = maybe False cnCantSuppress (dxAbilities dx V.!? monAbility m) || holdsRaw dx "abilityshield" m || abilityId dx (monAbility m) == gasName
+              -- (slice 10z: `this.hasItem('Ability Shield')` (pokemon.ts 888) is false while the item is ignored, `hasItem` asking `ignoringItem()` first (Embargo, Magic Room): a shield that is ignored protects nothing)
+              immune = maybe False cnCantSuppress (dxAbilities dx V.!? monAbility m) || (holdsRaw dx "abilityshield" m && not (ignoringItem dx b m)) || abilityId dx (monAbility m) == gasName
               -- slice 10h: pokemon.ts 886, `if (this.volatiles['gastroacid']) return true`, after the `cantsuppress` return and before the Ability Shield and gas clauses
               gastro x = SV.any (\(Volatile gi _) -> gi == fromEnum CGastroAcid) (monVolatiles x)
               cantSup = maybe False cnCantSuppress (dxAbilities dx V.!? monAbility m)

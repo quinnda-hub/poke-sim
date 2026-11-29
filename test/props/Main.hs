@@ -3897,10 +3897,11 @@ eatEffects :: Dex -> Property
 eatEffects dex = property $ do
   b0 <- someBattle dex
   who <- forAll Gen.enumBounded
-  -- (the confusion berries, Leppa and the stage berries are weighted: a nature that dislikes the berry, a spent slot and Ripen are what they need)
-  berry <- forAll (Gen.frequency [ (5, Gen.element [i | i <- ["aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry"], i `elem` berryItems10c dex])
-                                 , (2, pure "leppaberry"), (2, Gen.element ["ganlonberry", "starfberry", "oranberry"]), (5, Gen.element (berryItems10c dex)) ])
-  ab <- forAll (Gen.element ["noability", "ripen", "ripen", "cheekpouch", "cheekpouch", "unburden"])
+  -- (the confusion berries, Leppa and the stage berries are weighted: a nature that dislikes the berry, a spent slot and Ripen are what they need; slice 10z: Leppa and Ripen more,
+  -- their covers were within noise of their thresholds at the fast tier's 100 cases)
+  berry <- forAll (Gen.frequency [ (14, Gen.element [i | i <- ["aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry"], i `elem` berryItems10c dex])
+                                 , (12, pure "leppaberry"), (2, Gen.element ["ganlonberry", "starfberry", "oranberry"]), (5, Gen.element (berryItems10c dex)) ])
+  ab <- forAll (Gen.element ["noability", "ripen", "ripen", "ripen", "ripen", "cheekpouch", "cheekpouch", "cheekpouch", "cheekpouch", "unburden"])
   hpPct <- forAll (Gen.int (Range.linear 1 100))
   status <- forAll (Gen.element [StatusNone, StatusBrn, StatusPar, StatusPsn, StatusTox, StatusFrz])
   confused <- forAll (Gen.frequency [(1, pure True), (3, pure False)])
