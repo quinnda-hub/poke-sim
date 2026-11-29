@@ -8,6 +8,7 @@ module Playout
   , genGuardTeams -- slice 8c
   -- slice 8d
   , genAbilityTeams
+  , genTeams10d -- slice 10d
   -- slice 8f
   , genBounceTeams
   , genLockTeams -- slice 9d
@@ -1389,9 +1390,18 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     usedNow = [ (m1, [dxMoves dx V.! msMove ms | (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)), msPP ms' < msPP ms])
               | p <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b'))), monActive m0 ]
     boomMove mv = mrSelfDestruct (mvRule mv) == SelfDestructAlways
-    boomOk = case [() | (m1, mvs) <- usedNow, any boomMove mvs, not (monFainted m1)] of
+    -- slice 10d: a Damp holder in play (and not suppressed) stops these moves at TryMove, before the user faints (data/abilities.ts 811-818:
+    -- `onAnyTryMove`, `effect.id` explosion, mindblown, mistyexplosion or selfdestruct -> false). Damp is breakable, so a user with Mold Breaker (the only
+    -- accepted ability that sets `ignoreAbility`) is not stopped; Neutralizing Gas makes the holder's ability inactive ('ignoringAbility').
+    -- (a holder that switched in during the step, before the move, counts too: it is in play at the end of the step; one that was in play at the start but left
+    -- or fainted is covered by the start)
+    dampStops u =
+      abilityId dx (monAbility u) /= "moldbreaker"
+        && or [ monActive x && not (monFainted x) && abilityId dx (monAbility x) == "damp" && not (ignoringAbility dx bb (Actor p' o))
+              | bb <- [b, b'], p' <- [P1, P2], (o, x) <- zip [0 ..] (SV.toList (sMons (sideOf p' bb))) ]
+    boomOk = case [(abilityId dx (monAbility m1), monHp m1, [mvId mv | mv <- mvs]) | (m1, mvs) <- usedNow, any boomMove mvs, not (monFainted m1), not (dampStops m1)] of
       [] -> Right ()
-      _ -> Left "a user of Explosion, Misty Explosion or Self-Destruct had not fainted at the end of the step"
+      offenders -> Left ("a user of Explosion, Misty Explosion or Self-Destruct had not fainted at the end of the step: " ++ show offenders ++ " (in play at the start: " ++ show [(abilityId dx (monAbility x), monHp x, monStatus x) | p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' b)), monActive x] ++ ")")
     usedNamed names = length [() | (_, mvs) <- usedNow, any ((`elem` names) . mvId) mvs]
     seen9g = mempty
       { seenBoom = length [() | (_, mvs) <- usedNow, any boomMove mvs]
@@ -1448,7 +1458,11 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         -- (slice 9j: a Rest that runs in a step where its user has no choice of its own, the second half of a turn that a pivot or a faint split, also leaves a fresh
         -- state: time and startTime both 3 (rest.onHit, moves.ts 14988-14994), the sleep that woke at that move's BeforeMove being a new one)
         let freshRest = esA (monStatusState m1) == 3 && esB (monStatusState m1) == 3 && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
-        if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest && not freshRest
+        -- (slice 10d: an Effect Spore holder in play puts a sleeper that woke at its BeforeMove and then made a contact move to sleep again (abilities.ts 1161-1175:
+        -- `source.trySetStatus('slp', target)` after the move's hit), a new state with time and startTime equal (conditions.ts 52-69, slp.onStart))
+        let freshSpore = esA (monStatusState m1) == esB (monStatusState m1) && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
+              && or [abilityId dx (monAbility x) == "effectspore" | bb <- [b, b'], p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' bb)), monActive x]
+        if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest && not freshRest && not freshSpore
           then do
             if esA (monStatusState m1) > esA (monStatusState m0) || esA (monStatusState m1) < esA (monStatusState m0) - 2 || esB (monStatusState m1) /= esB (monStatusState m0)
               then Left (who ++ "the sleep counter went up or down by more than a turn's step (Early Bird's two), or its start time changed, while it stayed asleep: " ++ show (monStatusState m0, monStatusState m1, chose p, itemId dx (monItem m0), itemId dx (monLastItem m1), abilityId dx (monAbility m0), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m0)])) else Right ()
@@ -2075,8 +2089,11 @@ checkBattle dx b = do
       if sleepState && monStatus m `notElem` [StatusSlp, StatusFainted, StatusNone] then bad ("a sleep state with the status " ++ show (monStatus m)) else Right ()
       -- (the one exception is Rest on a Pokemon holding a Lum Berry: setStatus runs `AfterSetStatus`, the berry eats and cures the sleep (items.ts 3563-3566, pokemon.ts
       -- 1768; Recycle can have put the Lum back in hand, which clears `lastItem`), and only then does rest.onHit set `statusState.time = 3; startTime = 3` (moves.ts 14988-14994), on the fresh state of a Pokemon with no status)
-      let restThenLum = monStatus m == StatusNone && esA (monStatusState m) == 3 && esB (monStatusState m) == 3 && (itemId dx (monLastItem m) == "lumberry" || itemId dx (monItem m) == "lumberry")
-      if sleepState && monStatus m /= StatusSlp && not (monFainted m) && not restThenLum then bad "a sleep state on a Pokemon that is neither asleep nor fainted" else Right ()
+      -- (slice 10d: a foe's Pickup (abilities.ts 3263-3279: `randomTarget.lastItem = ''`) takes the berry out of `lastItem` at the Residual; the foe may then hold it or have
+      -- used it already, so only the ability is tested)
+      let lumTaken = monLastItem m == noItem && or [ abilityId dx (monAbility x) == "pickup" | p' <- [P1, P2], p' /= p, x <- SV.toList (sMons (sideOf p' b)), monActive x ]
+          restThenLum = monStatus m == StatusNone && esA (monStatusState m) == 3 && esB (monStatusState m) == 3 && (itemId dx (monLastItem m) == "lumberry" || itemId dx (monItem m) == "lumberry" || lumTaken)
+      if sleepState && monStatus m /= StatusSlp && not (monFainted m) && not restThenLum then bad ("a sleep state on a Pokemon that is neither asleep nor fainted: " ++ show (monStatus m, monStatusState m, itemId dx (monItem m), itemId dx (monLastItem m), abilityId dx (monAbility m))) else Right ()
       if sleepState && monStatus m /= StatusSlp && not sleepTimeOk then bad ("a stale sleep state " ++ show (monStatusState m)) else Right ()
       -- Only while the battle goes on. Once it has ended, `resolveFaints` returns at once (`if (this.ended) return;`,
       -- battle.ts 2563), but the action's phazing loop still drags a Pokemon in (2866-2873), with no check of `ended`. A Pokemon
@@ -2165,6 +2182,11 @@ checkBattle dx b = do
             | i == fromEnum CMetronome = esDuration st == 0 && esA st >= 0 && esB st >= (-2) && esB st < V.length (dxMoves dx)
             -- slice 10c: the micleberry volatile (items.ts 4095-4107): duration 2 when added, 1 after a residual; only a Pokemon in play has it, and its eating took the berry
             | i == fromEnum CMicleBerry = inPlay' && esDuration st >= 1 && esDuration st <= 2
+            -- slice 10d: Cursed Body adds @disable@ (data/abilities.ts 784: `source.addVolatile('disable', ...)`, duration 5, data/moves.ts 3651-3700) and Electromorphosis
+            -- @charge@ (1188; no duration: it lasts until an Electric move, moves.ts 2267-2310), before 10f gives the conditions their handlers (the Disable and Charge moves are 10f's). Until then the
+            -- states carry only the condition's duration; a volatile of either kind needs a holder of the ability that adds it somewhere in the battle (the moves are not accepted).
+            | i == fromEnum CDisable = esDuration st >= 1 && esDuration st <= 5 && anyHolder "cursedbody"
+            | i == fromEnum CCharge = esDuration st == 0 && anyHolder "electromorphosis"
             | otherwise = False
           inPlay' = monActive m && not (monFainted m) && monHp m > 0
           -- a live Pokemon flagged to switch out (a pivot's or an Eject Button's switch request) means the turn is not over
@@ -2179,6 +2201,11 @@ checkBattle dx b = do
              in sidePlayer /= p && orig < SV.length srcs
                   && (let g = monGender (srcs SV.! orig) in (monGender m == GenderM && g == GenderF) || (monGender m == GenderF && g == GenderM))
           ability name = abilityId dx (monAbility m) == name
+          -- slice 10d: some Pokemon of the battle has the ability, now or from its set (a Skill Swap moves it, never out of the battle)
+          -- (an Ogerpon that Terastallized had the ability replaced by its forme's Embody Aspect, permanently (pokemon.ts formeChange, the ability part), and keeps the
+          -- volatile it added before)
+          anyHolder name = or [ abilityId dx (monAbility x) == name || abilityId dx (monBaseAbility x) == name || "embodyaspect" `T.isPrefixOf` abilityId dx (monAbility x)
+                              | p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' b)) ]
           knowsNamed name = any (\ms -> mvId (dxMoves dx V.! msMove ms) == name) (SV.toList (monMoves m)) -- slice 9f
           hasVolatile' c' = any (\(Volatile i _) -> i == fromEnum c') (SV.toList (monVolatiles m)) -- slice 10c
           isBerryItem' ix = maybe False cnIsBerry (dxItems dx V.!? ix) -- slice 10c
@@ -2724,3 +2751,46 @@ step10b dx b b' = mconcat <$> mapM one [(p, i) | p <- [P1, P2], i <- [0 .. SV.le
         let foeKnows = or [knows (monOf b a) | q <- [P1, P2], q /= p, sHasActive (sideOf q b), let a = activeActor q b]
         pure mempty {s10Kept = fromEnum (guarded && foeKnows && monActive m0 && held1 == held0)}
       _ -> Right mempty
+-- | slice 10d: teams of one to three Pokemon, mostly level 100, with the 30 abilities of that phase (Aftermath, Aroma Veil, Comatose, Corrosion, Cursed Body, Damp, Early Bird,
+-- Earth Eater, Effect Spore, Electromorphosis, Hospitality, Ice Body, Immunity, Lightning Rod, Limber, Liquid Ooze, Magma Armor, Moody, Motor Drive, Oblivious, Opportunist,
+-- Own Tempo, Pickup, Poison Point, Poison Touch, Queenly Majesty, Rain Dish, Rattled, Rock Head, Sand Spit) on most sets and the moves and items they meet on a share of the
+-- slots (contact, Ground and Electric moves, priority and recoil moves, draining moves, the weathers, boost moves, the explosions, berries and Fling). A generator of its own, so
+-- that the shares of the other generators are unchanged.
+genTeams10d :: Dex -> Gen (Team, Team)
+genTeams10d dx = (,) <$> genTeam <*> genTeam
+  where
+    abilities = supportedAbilities dx
+    moves = supportedMoves dx
+    items = supportedItems dx
+    species = supportedSpecies dx
+    natures = M.keys (dxNatureIx dx)
+    teraTypes = [t | t <- V.toList (dxTypeNames dx), t `notElem` ["Stellar", "???"]]
+    abilities10d =
+      [ a | a <- [ "aftermath", "aromaveil", "comatose", "corrosion", "cursedbody", "damp", "earlybird", "eartheater", "effectspore", "electromorphosis", "hospitality", "icebody"
+                 , "immunity", "lightningrod", "limber", "liquidooze", "magmaarmor", "moody", "motordrive", "oblivious", "opportunist", "owntempo", "pickup", "poisonpoint"
+                 , "poisontouch", "queenlymajesty", "raindish", "rattled", "rockhead", "sandspit" ], a `elem` abilities ]
+    kit10d = [m | m <- [ "earthquake", "thunderbolt", "quickattack", "extremespeed", "aquajet", "suckerpunch", "gigadrain", "drainpunch", "leechseed", "bravebird", "doubleedge"
+                       , "toxic", "thunderwave", "willowisp", "attract", "taunt", "encore", "hurricane", "raindance", "snowscape", "swordsdance", "nastyplot", "skillswap"
+                       , "explosion", "selfdestruct", "mistyexplosion", "rest", "sleeptalk", "hex", "shadowball", "bugbuzz", "darkpulse", "uturn", "recycle", "fling", "scald", "sandstorm"
+                       , "tackle", "bodyslam", "flamethrower", "icebeam" ], m `elem` moves]
+    itemKit = [i | i <- ["sitrusberry", "lumberry", "leftovers", "lifeorb", "rockyhelmet", "covertcloak", "focussash", "mentalherb", "airballoon", "electricseed", "damprock", "icyrock", ""], i `elem` items]
+    pickAbility = if null abilities10d then Gen.element abilities else Gen.frequency [(5, Gen.element abilities10d), (1, Gen.element abilities)]
+    pickMove = if null kit10d then Gen.element moves else Gen.frequency [(5, Gen.element kit10d), (3, Gen.element moves)]
+    pickItem = if null itemKit then Gen.element items else Gen.frequency [(3, Gen.element itemKit), (1, Gen.element items)]
+    genTeam = do
+      n <- Gen.int (Range.linear 1 3)
+      sets <- Gen.list (Range.singleton n) genSet
+      either (\e -> error ("genTeams10d: parseTeam rejected a generated team: " ++ e)) pure (parseTeam dx (Array (V.fromList sets)))
+    genSet = do
+      sp <- Gen.element species
+      ms <- nub <$> Gen.list (Range.linear 1 4) pickMove
+      nat <- Gen.element natures
+      lvl <- Gen.frequency [(3, pure 100), (1, Gen.int (Range.linear 1 100))]
+      evs <- Gen.list (Range.singleton 6) (Gen.int (Range.linear 0 252))
+      ab <- pickAbility
+      it <- pickItem
+      tera <- Gen.frequency [(3, Gen.element teraTypes), (1, pure "Stellar")]
+      pure (object
+        [ "species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it
+        , "evs" .= object [K.fromText k .= v | (k, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] evs]
+        ])

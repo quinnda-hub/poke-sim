@@ -3784,3 +3784,58 @@ volatile was added 58 times and used 20; Cud Chew remembered 44 berries and ate 
 Unnerve refused 711 eats; Anger Shell boosted 86 times; Stuff Cheeks failed its boost 14 times; Teatime had no target 569 times and fed 259; Incinerate burned 143 berries; Pluck ate 157; Bug Bite
 or Pluck fed 61 and Fling 24 Eat-less berries. Two counters stay at 0 by construction: Belch's `onTry` never fails (its slot is disabled at every request until a berry is eaten), and Incinerate
 never meets a gem (the gems are 10e's). The doubles-only abilities ran at every move action they were in play for.
+
+### 10d findings
+
+**What 10d adds.** Thirty abilities, all as handlers reached through the dispatcher, in a `-- slice 10d` block of `abilityBodies`: Aftermath, Aroma Veil, Comatose,
+Corrosion, Cursed Body, Damp, Early Bird, Earth Eater, Effect Spore, Electromorphosis, Hospitality, Ice Body, Immunity, Lightning Rod, Limber, Liquid Ooze, Magma Armor,
+Moody, Motor Drive, Oblivious, Opportunist, Own Tempo, Pickup, Poison Point, Poison Touch, Queenly Majesty, Rain Dish, Rattled, Rock Head and Sand Spit. No state, event
+point, rule kind or MoveEdit was added. `NativeId` has a block of 36 constructors.
+
+**Edits to existing bodies.**
+- Comatose is read as `hasAbility('comatose')` in Rest (`NRestTry`), Sleep Talk (`NSleepTalkTry`) and Bad Dreams (`NBadDreamsResidual`) since 9b and 8d. Only Hex's
+  `NHexPower` needed an edit (moves.ts 8618). Dream Eater, Infernal Parade, Nightmare, Snore and Wake-Up Slap (moves.ts 4267, 9553, 12720, 17167, 20476) are not accepted
+  yet and read it when they arrive.
+- Early Bird is in `NSlpBeforeMove` since 9b (conditions.ts 67-70). It is accepted with `Just []`.
+- Corrosion is in `setStatusFx` (pokemon.ts 1731-1732): a source with it skips the whole immunity step (the type table and the `Immunity` event) for psn and tox. The
+  `SetStatus` event still runs.
+- `eachEventFx` passes an effect to `eachEvent`, as battle.ts 472 does (`effect = this.effect`). The weather's residual hands its key to the `Weather` event, which Rain
+  Dish and Ice Body read as `effect.id`. `eachEvent` is `eachEventFx` with no effect.
+- `hitLoop` breaks when the user fell asleep between two hits of its own multi-hit move (battle-actions.ts 954). It was a LATENT of 3b, reachable now by Effect Spore (a
+  contact hit of Population Bomb or Triple Axel that puts the attacker to sleep). `isSleepUsable` is `move.sleepUsable || sourceEffect.sleepUsable`: a user that was asleep
+  when the move began can only be using a sleep-usable move or Sleep Talk's call, so the engine reads "asleep at the start" for the second.
+- `Engine.Dex.effectFor` drops two handlers no singles battle runs, with the citation: Lightning Rod's `onAnyRedirectTarget` (pokemon.ts 850-851, `activePerHalf > 1`) and
+  Opportunist's `onAnyAfterMega` (Gen 9 has no Mega Evolution, as for Eject Pack).
+
+**Behaviour that is not obvious.**
+- Moody draws one `sample` for each candidate list that is not empty: the stats below +6, then the stats above -6 other than the one just picked (abilities.ts 2702-2727).
+  The boost goes to the holder with the ability as its effect.
+- Pickup draws `random(1)` even with one candidate (prng.ts `sample`), only when the holder has no item and the foe has `lastItem` and `usedItemThisTurn`.
+- Poison Touch calls `checkMoveMakesContact(move, target, source)`: the *defender's* Protective Pads count, not the attacker's (abilities.ts 3371-3380). It has subOrder 6.
+- Queenly Majesty reads the move's target as the `TryMove` event's source. The engine passes the foe as the target of a self move, so the body takes the user for a
+  move on the user's side (`getMoveTargets`, pokemon.ts 812-873: allySide, allyTeam, and a self move through `getRandomTarget`). Without it Protect was blocked.
+- Liquid Ooze damages the healer by the heal through `damageMon` (effect the ability, source the holder) and returns 0. The event runs before the full-HP test of
+  `battleHeal`, so the healer is hurt at full HP too.
+- Opportunist's table is Mirror Herb's, on the ability state: it reuses `NMirrorHerbFoeAfterBoost` and `NMirrorHerbEnd`, and has its own trigger (a `boost` with the
+  event's source, no `useItem`).
+- Aftermath, Rattled and the contact abilities need no new rule. Poison Point is Static's body (`contactStatus`); Eartheater is Water Absorb's (`absorbHeal`), Lightning Rod
+  and Motor Drive are Sap Sipper's (`absorbBoost`), as local helpers beside `contactStatus`.
+- Own Tempo and Oblivious reuse Inner Focus's `onTryBoost` body (`NInnerFocusTryBoost`: Intimidate's Attack drop).
+
+**Cursed Body and Electromorphosis.** They add `disable` and `charge`, whose conditions belong to 10f (the Disable and Charge moves). `LATENT(10f)` marks both bodies. The
+engine adds the volatile with no handler, so a hit that draws below 3 (Cursed Body) or any damaging hit (Electromorphosis) diverges from Showdown by what the condition does
+afterwards. The set is cut before it: `gen-slice10d.js` wraps `Pokemon#addVolatile`, notes the first turn in which either ability tries to add `disable` or `charge`, and
+records that battle again with `maxTurns` one less (a battle that would end before turn 1 is dropped). Every draw before that turn is the ability's own, including the
+`randomChance(3, 10)` of each damaging hit that did not trigger. 10z's set pins the rest. The playout invariant on volatiles allows a `disable` or `charge` volatile only
+beside a holder of the ability that adds it (Playout.hs, the `volatileOk` clauses).
+
+**Entries LATENT on other phases.** Queenly Majesty duplicates 10a's priority block (Armor Tail, Dazzling): `NQueenlyMajestyTryMove` is a candidate for 10a's parametrized
+native (`LATENT(10a)`). Hospitality, Aroma Veil's `disable` and `torment`, Comatose with the five missing moves, Mold Breaker against each new breakable ability and Neutralizing
+Gas meet other phases in 10z.
+
+**Tests.** `absorbs10d`, `corrosionHolds`, `statusGuards10d`, `liquidOoze10d`, `moveStoppers10d`, `rockHead10d`, `moody10d` and `pickup10d` check each ability against its
+rule at one step (no hand-written results: the moves and statuses come from the dex, the control is the same state with no ability). `playouts10d` runs `genTeams10d`
+(30 abilities on most sets, the moves and items that meet them) through the decision-point and step invariants, with no cover threshold. Exemptions in the shared invariants:
+a `hasCrashDamage` move is outside `absorbs10d` (its `onMoveFail` hurts the user when it is blocked, data/moves.ts 940, 8913, 9855); a Damp holder in play excuses a user of
+Explosion that did not faint (abilities.ts 811-818), unless the user has Mold Breaker; a sleeper that woke and was put to sleep again by an Effect Spore holder in the same step
+(abilities.ts 1161-1175) keeps a new counter; a Rest user whose Lum Berry was taken by a Pickup foe (abilities.ts 3263-3279) has no `lastItem` for 9b's Rest-then-Lum case.
