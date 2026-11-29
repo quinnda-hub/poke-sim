@@ -3986,3 +3986,86 @@ non-Arceus facing an Arceus. Four more, also not 10f's own: the Substitute prope
 passes the user. LATENT(10e): Electro Shot's `hasSheerForceBoost` is an inert key until Sheer Force is accepted. LATENT(10i): Dive's Cramorant forme change (Gulp Missile),
 and Anticipation and Forewarn read `move.ohko`. LATENT(10g): Torment belongs in Mental Herb's list between Encore and Disable. LATENT(10z): Disable's `isExternal` clause
 (Dancer, Instruct), Telekinesis and Sky Drop in Gravity and Smack Down.
+
+
+### 10g findings
+
+10g accepts 27 entries: Air Lock, Cloud Nine, Dry Skin, Klutz, Shadow Tag, Arena Trap, Magnet Pull, Wind Power, Wind Rider, and the moves Mean Look, Spirit Shackle, No Retreat,
+Perish Song, Yawn, Torment, Uproar, Rollout, Syrup Bomb, Tar Shot, Silk Trap, Mist, Safeguard, Quick Guard, Wide Guard, Magnetic Flux, Magic Room and Wonder Room. The bodies
+are in `Engine.Dispatch.runNative10g` and the call sites it names; the handler tables are in `Engine.Effects` and `Engine.Event.nativeBody`, each under a `slice 10g` comment.
+
+**The set** (`tools/oracle/gen-slice10g.js`, 1,200 battles from the pool of this branch, 986 scripted, the rest plain random play with the entries sprinkled on the sets; 2 reached
+the 300-turn cap). 15 kinds of scripted opening; a scripted choice that Showdown rejects (a switch while trapped, a move Torment disables) is repaired in place with the next
+candidate, as in 9j. Parity: 1,200 of 1,200 traces, 108,625 decision points, 217,218 draws. Tally from Showdown's own methods and log lines (`stderr` of the generator; events, not
+battles):
+
+| Family | Counts |
+|---|---|
+| Trapping abilities | `tryTrap(true)` by Shadow Tag 7,897, Arena Trap 6,926, Magnet Pull 1,598 |
+| Linked trap | Mean Look 674 (49 refused by a Ghost), Spirit Shackle 492, No Retreat's own `trapped` 419, links removed at a switch-out or faint 1,166 |
+| Perish Song | started 1,262, counts shown 2,489, faints at 0: 368, blocked by Soundproof or Good as Gold 13 |
+| Yawn | started 777, slept 485, blocked by Safeguard 31, by a terrain 64 |
+| Torment | started 942, moves disabled 3,073, Struggle under Torment 72 |
+| Uproar | started 827, ended 681, sleep refused 68, sleepers woken 41 |
+| Rollout | volatile added 841, a third use 1,093, a fifth 263 |
+| Guards | Quick Guard blocked 98, Wide Guard 146, Silk Trap's Speed drop 171, Feint 450 |
+| Mist, Safeguard | Mist blocked a drop 284, Safeguard blocked a status 87, up 929 and 750 times |
+| Rooms | Magic Room 939 (4,561 turns with an item ignored), Wonder Room 869 with 188 Psyshock, Psystrike, Secret Sword, Body Press or Foul Play (32 Body Press hints) |
+| Weather | Air Lock 3,372, Cloud Nine 3,272, residual weather suppressed 2,029; Dry Skin healed 862, hurt 904, a Fire move at a holder 296 |
+| Wind Rider | boosted by Tailwind 242, by a wind move 141, immune with no boost 5 |
+| Tar Shot, Syrup Bomb | Tar Shot 691 (refused by a Terastallized target 210), a Fire move at a Tar Shot target 72; Syrup Bomb 757, Speed drops 1,221 |
+| Magnetic Flux, Klutz | Flux used 1,345 (every use failed: Plus and Minus are 10a's); Klutz holder turns with an item 7,876 |
+
+Wind Power is on teams but its trigger never happens (see below), and Magnetic Flux never succeeds. The set found one engine divergence (below).
+
+**The trapped / trapper link.** No new state: the link is the `esB` of the volatile, the `actorCode` of the Pokemon it is linked to (`-1` for none). `addVolatileLinked` is
+`addVolatile(status, source, sourceEffect, linkedStatus)` (pokemon.ts 1993-2045): the victim gets `trapped`, the source gets `trapper` unless it has it, each pointing at the
+other. `removeLinkedVolatiles` runs where `clearVolatile` runs (the switch-out in `Engine.Turn`, the faint in `resolveFaints`), before the volatiles go: the partner's side of
+the link is removed (pokemon.ts 1548-1552, 2070-2081). Showdown keeps a list of linked Pokemon; singles never has two, so one code is exact (the `push` case is left as a
+LATENT). No Retreat adds a plain `trapped` (no link). A property checks at every decision point that each linked volatile names a Pokemon in play that links back.
+
+**Trapping abilities.** Shadow Tag, Arena Trap and Magnet Pull listen to `onFoeTrapPokemon` (prefix `PFoe`) and to `onFoeMaybeTrapPokemon`, which only writes
+`maybeTrapped`: it has a no-op body, because Showdown runs it in singles and it enters the speed sort. One native, `NFoeTrapPokemon`, reads the ability's id from its key.
+`isAdjacent` is "neither has fainted" in singles (pokemon.ts 2050-2054). The trap is hidden (`trapped = 'hidden'`); the state keeps one Boolean, and `record.js` and
+`legalChoices` read both values the same way (side.ts 996). `trappedExpected` in the property suite now includes these three and the `trapped` volatile.
+
+**Locks.** Rollout and Uproar have a constant `onLockMove`: both volatiles are in `lockVolatiles`, so `getLockedMove` and `hardLocked` run the event for them. Rollout's
+`basePowerCallback` keeps `hitCount` (`esA`) and `contactHitCount` (`esB`) and writes the volatile's duration (2 while the chain goes on); its `onModifyMove` adds the volatile with
+the foe as the event's source and the move as the effect, as Showdown's `singleEvent('ModifyMove')` does (so `singleMoveEvent` is monadic over the chance monad now).
+
+**Side guards.** `moveSideHit` has the bodies of `onHitSide`: Quick Guard and Wide Guard add `stall`; Magnetic Flux boosts the user when it has Plus or Minus (no phase accepts
+those until 10a, so the set only has its failure). The guards' `onTryHit` blocks with `NOT_FAIL`. Wide Guard reads the move's own target string (`allAdjacent`,
+`allAdjacentFoes`), which the rule folds into the one foe: `mrSpreadTarget` keeps it (a datum, not a rule kind: the translation of the target is unchanged). `breakProtect` (Feint,
+Hyperspace Fury) removes Silk Trap and the target side's Quick Guard and Wide Guard (battle-actions.ts 822-845). Silk Trap's `checkMoveBypassesProtect` has `blockStatus` false:
+a status move passes it.
+
+**Mist and Safeguard.** Mist reads `effect.infiltrates` of the move that drops the stat, so `boostMon`'s move argument is passed on. Safeguard's `onSetStatus` needs the move
+too: `trySetStatusFxMv` carries it (the two move sites pass it), and Synchronize now passes its ability as the effect (Showdown passes `{status, id: 'synchronize'}`, whose id
+Safeguard tests). Yawn's `onEnd` is `trySetStatus('slp', this.effectState.source)` with the volatile as the effect, which Safeguard lets through by id.
+
+**Rooms.** Magic Room's `onFieldStart` runs `singleEvent('End')` on every item, which `singleEvent` refuses (the room is up, so every item is ignored). Wonder Room swaps Def
+and SpD in `getDamage` (`calculateStat` reads the other stored defense, the stage and the `Modify<Stat>` event stay the stat's own) and swaps the `overrideOffensiveStat` of
+Body Press; its `onModifyMove` has a no-op body for the sort. Protosynthesis's best stat (`bestStatIx`) follows `getStat(..., unmodified)` (pokemon.ts 627-632).
+
+**Weather suppression.** Air Lock and Cloud Nine set `abilityState.ending` (the ability state's `esA`) at `SwitchIn`, `Start` and `End` and run `eachEvent('WeatherChange')`;
+`suppressingWeather` (base-b) reads it. Dry Skin is Water Absorb's `onTryHit` (shared native), a `RChainModify 5 4` on `SourceBasePower`, and `onWeather`.
+
+**What Klutz and Magic Room exposed in older code.**
+- Choice lock: `choicelock`'s `onBeforeMove` and `onDisableMove` read `getItem().isChoice` (the item itself), not `hasItem`; the engine now does, and the exceptions
+  `pokemon.ignoringItem()` (no failure for another move, no disabling of the other slots) are live.
+- Mental Herb: Torment joined the list it cures (items.ts 3913, 3928); Disable (10f) goes between Torment and Heal Block.
+- Property suite: the berries' trigger, the Air Balloon's flight and the Metronome volatile are exempt while the item is ignored (each cites pokemon.ts 900-907 and the handler's line).
+
+**Wind Rider, Wind Power.** Both read `SideConditionStart` (base-b), whose handler list is the target side's active Pokemon's. Wind Rider boosts Attack on a Tailwind of its own
+side and blocks a wind move (breakable). Wind Power adds the `charge` volatile: LATENT(10f), the volatile's bodies and its countdown are 10f's, so the set never meets a wind
+move or Tailwind on a team that holds Wind Power.
+
+**What the set found.** Confusion's self-hit reads `calculateStat('def')`, which Wonder Room swaps: the engine read the stored Defense (a one-point difference in the damage
+of a Pokemon hit while confused under Wonder Room; trace 637). The property suite's older invariants found the rest (above): the Choice lock, Mental Herb and the three
+exemptions.
+
+**Tar Shot.** The volatile's `onEffectiveness` (priority -2) is read by `moveTypeMod` from the target's volatile, after the move's own handler; the property that no condition
+listens to `Effectiveness` exempts it (data/moves.ts 18964).
+
+**LATENT notes left.** 10a: Magnetic Flux's Plus and Minus. 10b: Shed Shell's `onTrapPokemon` clears the traps (priority -10). 10f: Charge's bodies (Wind Power), Defense Curl (Rollout),
+Disable (Mental Herb). 10z: Baton Pass skips `trapped` and `trapper`.

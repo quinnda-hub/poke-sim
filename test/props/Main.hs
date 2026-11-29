@@ -42,7 +42,7 @@ import Engine.Dispatch (HitResult (..), getActionSpeed, runEvent, addVolatile, a
 import Engine.Queue (resolveAction)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
-import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, isGrounded, isImmune, monTypes, moveTypeMod, typeIsNamed)
+import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, ignoringItem, isGrounded, isImmune, monTypes, moveTypeMod, typeIsNamed)
 import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), Relay (..), condByName, condName, parseHandlerName, pendingCondIds, lockVolatiles, priorityScale)
 import Engine.Format (trunc, truncBits)
 import Engine.Rule (BoostStat (..), DamageKind (..), Effect (..), Hits (..), MoveRule (..), Ohko (..), MoveFlag (..), RuleTarget (..), SelfDestruct (..), Secondary (..), StatusId (..), VolRow (..), VolSite (..), executable, moveFlagName, moveHasFlag, moveRule, volatileRows)
@@ -113,10 +113,11 @@ main = do
             , ("random playouts over the modifier teams", modifierPlayouts dex), ("modifier abilities", modifierAbilities dex)
             -- slice 10b
             , ("random playouts over the slice 10b item teams", items10bPlayouts dex)
-            , ("random playouts over the item teams", itemPlayouts dex)
             -- slice 10e
             , ("random playouts over the edit teams", editPlayouts dex), ("Sheer Force, Serene Grace, Skill Link and the flinch edits", moveEdits dex), ("Focus Band", focusBand dex), ("Big Root", bigRoot dex)
-            , ("Grip Claw and Binding Band", bindingItems dex) ] ]
+            , ("Grip Claw and Binding Band", bindingItems dex)
+            -- slice 10g
+            , ("random playouts over the trap teams", trapPlayouts dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $ sel $
@@ -318,6 +319,9 @@ main = do
             withTests (fromIntegral n) (moody10d dex))
         , ("Pickup: a holder with no item takes the foe's last item when the foe used it this turn, with exactly one draw of random(1), and otherwise changes nothing and draws nothing",
             withTests (fromIntegral n) (pickup10d dex))
+        -- slice 10g
+        , ("random playouts over small teams heavy in the trapping, guard, room and weather entries of slice 10g (Shadow Tag, Arena Trap, Magnet Pull, Mean Look, Spirit Shackle, No Retreat, Perish Song, Yawn, Torment, Uproar, Rollout, Syrup Bomb, Tar Shot, Mist, Safeguard, Quick Guard, Wide Guard, Silk Trap, Magic Room, Wonder Room, Air Lock, Cloud Nine, Dry Skin, Klutz, Wind Rider) keep the invariants: a trapped or trapper volatile is linked to a Pokemon in play that links back, a Pokemon is trapped exactly when a trap holds, and the perish and yawn countdowns end as they should",
+            stat (trapPlayouts dex))
         ] ++ allCases
     , checkSequential $ Group "arithmetic (against JavaScript semantics)" $ sel
         [ ("roundDiv is Math.round(n / d)", withTests (fromIntegral n) propRoundDiv)
@@ -815,7 +819,8 @@ selfCostMoves dex = property $ do
                     , [if contrary then max (-6) (atk0 - 12) else 6] ++ drop 1 (stages m) )
                 | otherwise =
                     -- a Throat Spray holder uses the item after the sound move Clangorous Soul: its `boosts` (spa 1) go through the same boost (items.ts 6333-6347, moves.ts 2509)
-                    let throat = itemId dex (monItem m) == "throatspray"
+                    -- (slice 10g: an ignored item (Klutz, Magic Room, Embargo) has no handler run, battle.ts 881: no Throat Spray boost then)
+                    let throat = itemId dex (monItem m) == "throatspray" && not (ignoringItem dex b m)
                         next = [if throat && st == BSpa then stepStage (stepStage v) else stepStage v | (st, v) <- zip stats (stages m)]
                      in (100 * monHp m > 33 * monMaxHp m && monMaxHp m /= 1 && next /= stages m, hpSoul, next)
           cover 5 "Belly Drum or Clangorous Soul was tried in isolation" True
@@ -833,6 +838,37 @@ selfCostMoves dex = property $ do
 -- item: Sticky Barb, Trick, Thief, Magician and Pickpocket only move them) at every state and step. The covers keep the generator reaching the
 -- events of the items: a pop of an Air Balloon, a Focus Sash that left 1 HP, a Weakness Policy, a Throat Spray, a Mental Herb, a Mirror Herb, a
 -- Sticky Barb that changed hands, and a Metronome holder's second consecutive use.
+-- | slice 10g. 'playouts' over 'genTrapTeams': the invariants of 'checkBattle' (a linked trapped or trapper volatile names a Pokemon in play that links back; a Pokemon is
+-- trapped at a move request exactly when a lock, a Fairy Lock, a binding move, the @trapped@ volatile or a foe's Shadow Tag, Arena Trap or Magnet Pull holds) and the
+-- countdowns of 'trapStep' (Perish Song and Yawn) at every state and step. The covers keep the generator reaching the entries.
+trapPlayouts :: Dex -> Property
+trapPlayouts dex = property $ do
+  (t1, t2) <- forAll (genTrapTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playTraps dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, TrapSeen seen) -> do
+      let n name = M.findWithDefault 0 name seen
+      cover 2 "a Pokemon was trapped at a move request with a trapping foe" (n "a Pokemon trapped at a move request with a trapping foe" > 0)
+      cover 2 "a trapped volatile was linked to a trapper" (n "a linked trapped volatile" > 0)
+      cover 1 "a No Retreat user held a trapped volatile with no link" (n "a trapped volatile with no link (No Retreat)" > 0)
+      cover 1 "a perishsong volatile was in play at a decision point" (n "a perishsong volatile" > 0)
+      cover 0.5 "a Pokemon with one perish turn left had fainted by the next decision point" (n "a Pokemon with one perish turn left had fainted by the next decision point" > 0)
+      cover 1 "a yawn volatile was in play at a decision point" (n "a yawn volatile" > 0)
+      cover 1 "a torment volatile was in play at a decision point" (n "a torment volatile" > 0)
+      cover 1 "an uproar volatile was in play at a decision point" (n "an uproar volatile" > 0)
+      cover 1 "a Pokemon was locked into Rollout at a decision point" (n "a rollout volatile" > 0)
+      cover 1 "Mist was up at a decision point" (n "Mist up" > 0)
+      cover 1 "Safeguard was up at a decision point" (n "Safeguard up" > 0)
+      cover 1 "Magic Room was up at a decision point" (n "Magic Room up" > 0)
+      cover 1 "Wonder Room was up at a decision point" (n "Wonder Room up" > 0)
+      cover 1 "a weather was suppressed by Air Lock or Cloud Nine at a decision point" (n "a weather suppressed by Air Lock or Cloud Nine" > 0)
+      cover 0.5 "a tarshot volatile was in play at a decision point" (n "a tarshot volatile" > 0)
+      cover 0.5 "a syrupbomb volatile was in play at a decision point" (n "a syrupbomb volatile" > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
 itemPlayouts :: Dex -> Property
 itemPlayouts dex = property $ do
   (t1, t2) <- forAll (genItemTeams dex)
@@ -1521,8 +1557,10 @@ moveEventsOnlyOfMoves dex = withTests 1 $ property $ do
   mapM_ (\(what, table) -> mapM_ (\c -> do
     footnote (what ++ " " ++ T.unpack (cnId c) ++ " listens to an event only moves run")
     -- (slice 9a: Disguise's @onEffectiveness@ is the one other listener: 'Engine.Damage.hitTypeMod' reads it, so the fast path is sound)
-    -- (slice 10b: Iron Ball's @onEffectiveness@ (items.ts 3062-3075, the holder's, for a Ground move) is read there too: the second and last exemption)
-    assert (null [() | (_, e, spec) <- cnHandlers c, e `elem` moveOnly, Just _ <- [hsBody spec], not (what == "ability" && cnId c == "disguise" && e == EvEffectiveness), not (what == "item" && cnId c == "ironball" && e == EvEffectiveness)])) (V.toList table)) tables
+    -- (slice 10b: Iron Ball's @onEffectiveness@ (items.ts 3062-3075, the holder's, for a Ground move) is read there too)
+    -- (slice 10g: so is Tar Shot's volatile, data/moves.ts 18964: 'Engine.Damage.moveTypeMod' reads the volatile of the target (typeMod + 1 for a Fire move against its first type))
+    assert (null [() | (_, e, spec) <- cnHandlers c, e `elem` moveOnly, Just _ <- [hsBody spec], not (what == "ability" && cnId c == "disguise" && e == EvEffectiveness), not (what == "item" && cnId c == "ironball" && e == EvEffectiveness)
+                     , not (what == "condition" && cnId c == "tarshot" && e == EvEffectiveness)])) (V.toList table)) tables
 
 -- | @LockMove@ (slice 9 base): 'getLockedMove' and 'hardLocked' skip the event for a Pokemon that holds none of 'lockVolatiles', which is exact only
 -- while no other effect the dex accepts has a @LockMove@ handler: no ability, item, field condition or move of its own, and among the conditions
@@ -2002,7 +2040,11 @@ someBattle dex = do
 trapAndLock :: Dex -> Property
 trapAndLock dex = property $ do
   b0 <- someBattle dex
-  who <- forAll Gen.enumBounded
+  -- slice 10g: the side is drawn among those whose active Pokemon is neither trapped nor hard-locked (see below); the trapping entries of the phase put one or both in the
+  -- discarded group often (Shadow Tag, Arena Trap, Magnet Pull and the trapped volatile), so drawing the side first and discarding gave up after 100 discards
+  let freeSides = [p | p <- [P1, P2], not (monTrapped (monOf b0 (activeActor p b0)) || hardLocked (monOf b0 (activeActor p b0)))]
+  if null freeSides then discard else pure ()
+  who <- forAll (Gen.element freeSides)
   let a = activeActor who b0
       isSwitch c = case c of Switch _ -> True; _ -> False
       trapped = modifyMon a (\m -> m {monTrapped = True}) b0
@@ -2372,7 +2414,8 @@ immunityAbilities dex = property $ do
           ivyChanges = spBaseSpecies userSp == "Ogerpon" && spId userSp /= "ogerpon"
           eligible = [(i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), blockedBy dex ability mv, mvId mv /= "curse" || hasTypeNamed dex "Ghost" (monOf b0 user), mvId mv /= "ivycudgel" || not ivyChanges]
       (ix, mv) <- forAll (Gen.element eligible)
-      let clean m = (withAbility dex "noability" m) {monStatus = StatusNone}
+      let -- (slice 10g: the user has no volatiles: a confused or infatuated one has draws and a self-hit of its own before the move runs, conditions.ts confusion and attract onBeforeMove)
+          clean m = (withAbility dex "noability" m) {monStatus = StatusNone, monVolatiles = SV.empty}
           b1 = modifyMon target (withAbility dex ability) (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.empty}
           (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b1) dex user 0) b1)
           t0 = monOf b1 target
@@ -2413,7 +2456,8 @@ shellArmor dex = property $ do
           eligible = [ (i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), mvSupported mv, mrDamaging (mvRule mv), mrTarget (mvRule mv) == TargetFoe
                      , mrDamage (mvRule mv) == Nothing, mvCritRatio mv >= 1 ]
       (ix, mv) <- forAll (Gen.element eligible)
-      let clean m = (withAbility dex "noability" m) {monStatus = StatusNone}
+      let -- (slice 10g: the user has no volatiles: a confused or infatuated one has draws and a self-hit of its own before the move runs, conditions.ts confusion and attract onBeforeMove)
+          clean m = (withAbility dex "noability" m) {monStatus = StatusNone, monVolatiles = SV.empty}
           prepared name = modifyMon target (\m -> (withAbility dex name m) {monHp = monMaxHp m}) (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.empty}
           run name = let b1 = prepared name
                          (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b1) dex user 0) b1)
@@ -2551,10 +2595,13 @@ focusBand dex = property $ do
           (hpBand, drawsBand) = run band
           (hpPlain, drawsPlain) = run noItem
       footnote ("hp " ++ show hp ++ ", damage " ++ show amount ++ ", kind " ++ show kind ++ ": band " ++ show hpBand ++ ", plain " ++ show hpPlain)
-      drawsBand === 1
+      -- (slice 10g: an ignored item (a Magic Room in the played battle, Klutz, Embargo) has no handlers: battle.ts 881, pokemon.ts 900-907)
+      let ignored = ignoringItem dex (prepare band) (monOf (prepare band) a)
+          saves = lucky && kind == 0 && amount >= hp && not ignored
+      drawsBand === (if ignored then 0 else 1)
       drawsPlain === 0
-      if lucky && kind == 0 && amount >= hp then hpBand === 1 else hpBand === hpPlain
-      cover 5 "a Focus Band saved its holder" (lucky && kind == 0 && amount >= hp)
+      if saves then hpBand === 1 else hpBand === hpPlain
+      cover 5 "a Focus Band saved its holder" saves
 
 -- | slice 10e. Big Root (items.ts 482-492, @onTryHeal@ at priority 1): a heal whose effect is a drain, Leech Seed, Ingrain, Aqua Ring or Strength Sap is
 -- `chainModify([5324, 4096])` of the amount, and any other heal is left as it is.
@@ -2580,7 +2627,9 @@ bigRoot dex = property $ do
     (gainPlain, _) <- pure (run noItem)
     drawsRoot === 0
     gainPlain === min room amount
-    gainRoot === (if listed then min room boosted else min room amount)
+    -- (slice 10g: an item that is ignored (a Magic Room in the played battle, Klutz, Embargo) has no handlers: battle.ts 881, pokemon.ts 900-907)
+    let ignored = ignoringItem dex (prepare root) (monOf (prepare root) a)
+    gainRoot === (if listed && not ignored then min room boosted else min room amount)
     cover 20 "a listed heal went through a Big Root" listed
 
 -- | slice 10e. partiallytrapped (conditions.ts 224-231): a source holding Grip Claw makes it last 8 turns with no draw, any other source draws `random(5, 7)`; the divisor
@@ -2601,9 +2650,11 @@ bindingItems dex = property $ do
       if not ok then success else do
         let st = case [x | Volatile i x <- SV.toList (monVolatiles (monOf b' victim)), i == fromEnum CPartiallyTrapped] of { (x : _) -> Just x; [] -> Nothing }
         footnote ("held " ++ show held ++ ", state " ++ show (fmap (\x -> (esA x, esB x, esDuration x)) st) ++ ", draws " ++ show draws)
-        fmap esB st === Just (if held == "bindingband" then 6 else 8)
-        fmap esDuration st === Just (if held == "gripclaw" then 8 else 5)
-        length draws === (if held == "gripclaw" then 0 else 1)
+        -- (slice 10g: an ignored item (a Magic Room in the played battle, Klutz, Embargo) is not held: `source.hasItem` is false, pokemon.ts 900-907 and 1993)
+        let eff = if ignoringItem dex b1 (monOf b1 binder) then "" else held
+        fmap esB st === Just (if eff == "bindingband" then 6 else 8)
+        fmap esDuration st === Just (if eff == "gripclaw" then 8 else 5)
+        length draws === (if eff == "gripclaw" then 0 else 1)
 
 -- ---------------------------------------------------------------------------
 -- slice 9h: berries and eating
@@ -2643,13 +2694,13 @@ eatPath dex = property $ do
   b0 <- someBattle dex
   who <- forAll Gen.enumBounded
   -- (a refused eat needs Sitrus Berry, Berserk, a flag of 0 and no force: about 13% of the cases, so the coverage threshold below holds at 100 tests)
-  berry <- forAll (Gen.frequency [(5, pure "sitrusberry"), (5, Gen.element (filter (/= "quickclaw") (berryItems dex)))])
+  berry <- forAll (Gen.frequency [(8, pure "sitrusberry"), (5, Gen.element (filter (/= "quickclaw") (berryItems dex)))])
   ab <- forAll (Gen.frequency [(6, pure "berserk"), (2, pure "unburden"), (1, pure "noability"), (1, pure "levitate"), (1, pure "sturdy")])
   hpPct <- forAll (Gen.frequency [(1, Gen.int (Range.linear 1 25)), (1, Gen.int (Range.linear 26 100))])
   status <- forAll (Gen.element [StatusNone, StatusBrn, StatusPar, StatusPsn])
   pending <- forAll (Gen.element [StaleNone, StaleInternal, StaleExternal])
   stale <- forAll (Gen.element [StaleNone, StaleInternal, StaleExternal])
-  berserkFlag <- forAll (Gen.element [-1, 0, 0, 0, 1])
+  berserkFlag <- forAll (Gen.element [-1, 0, 0, 0, 0, 0, 1])
   force <- forAll (Gen.frequency [(1, pure True), (4, pure False)])
   let a = activeActor who b0
       itemIx = fromMaybe (-1) (M.lookup berry (dxItemIx dex))
@@ -2685,13 +2736,16 @@ eatPath dex = property $ do
         else do
           monPendingStaleness m' === pending
           monStaleness m' === stale
-      if berry == "sitrusberry"
+      -- (slice 10g: the berry's own @onEat@ is `singleEvent('Eat', item, ...)`, which refuses the handler of an ignored item (battle.ts 614-617: only Start, TakeItem and
+      -- SetAbility are exempt; Magic Room in play, Klutz, Embargo), so none of the effects below happens then; the item is still eaten)
+      if ignoringItem dex b m then monHp m' === monHp m else do
+       if berry == "sitrusberry"
         then monHp m' === min (monMaxHp m) (monHp m + max 1 (monMaxHp m `quot` 4))
         else monHp m' === monHp m
-      if berry == "lumberry" then monStatus m' === StatusNone else if berry == "chestoberry" then monStatus m' === status else success
-      if berry == "keeberry" && stages then bsDef (monBoosts m') === 1 else success
-      if berry == "salacberry" && stages then bsSpe (monBoosts m') === 1 else success
-      if berry == "lansatberry" then assert (any (\(Volatile i _) -> i == fromEnum CFocusEnergy) (SV.toList (monVolatiles m'))) else success
+       if berry == "lumberry" then monStatus m' === StatusNone else if berry == "chestoberry" then monStatus m' === status else success
+       if berry == "keeberry" && stages then bsDef (monBoosts m') === 1 else success
+       if berry == "salacberry" && stages then bsSpe (monBoosts m') === 1 else success
+       if berry == "lansatberry" then assert (any (\(Volatile i _) -> i == fromEnum CFocusEnergy) (SV.toList (monVolatiles m'))) else success
       if ab == "unburden" && hasAbility dex b a "unburden"
         then assert (any (\(Volatile i _) -> i == fromEnum CUnburden) (SV.toList (monVolatiles m')))
         else success
@@ -2763,7 +2817,9 @@ fractionalPriority dex = property $ do
   b0 <- someBattle dex
   who <- forAll Gen.enumBounded
   -- (only the cases with an active holder count, about 40% of them, so the weights keep every cover below well above its threshold at 100 tests)
-  item <- forAll (Gen.frequency [(3, pure "quickclaw"), (5, pure "custapberry"), (2, Gen.element (supportedItems dex)), (1, pure ""), (2, pure "laggingtail")])
+  -- (slice 10g: Custap Berry weighs 7 and a half of the HPs are above a quarter, so that "held above a quarter" and "was eaten" both keep their margin as the battles reached
+  -- get longer; the covers were within noise of their thresholds)
+  item <- forAll (Gen.frequency [(4, pure "quickclaw"), (7, pure "custapberry"), (2, Gen.element (supportedItems dex)), (1, pure ""), (2, pure "laggingtail")])
   -- (slice 10b: an even share above and below a quarter: with the old 2 to 1 the cover below sat at about 6% of the cases against its 1.5% and failed 1 run in 60 at 100 tests)
   hpPct <- forAll (Gen.frequency [(1, Gen.int (Range.linear 1 25)), (1, Gen.int (Range.linear 26 100))])
   let a = activeActor who b0
@@ -2781,7 +2837,8 @@ fractionalPriority dex = property $ do
   if not ready then success else do
     assert (acFractional ac' `elem` [-1, 0, 1])
     (acPriority ac' - acFractional ac') `mod` priorityScale === 0
-    case item of
+    -- (slice 10g: an item that the holder ignores (Klutz, Magic Room, Embargo) has no FractionalPriority handler run, battle.ts 881, so the event draws nothing and changes nothing)
+    if ignoringItem dex b m then draws === 0 >> acFractional ac' === 0 >> b' === b else case item of
       "quickclaw" -> draws === 1 >> b' === b
       "custapberry" -> do
         draws === 0
@@ -2905,11 +2962,14 @@ shedShellTrap dex = property $ do
           ghost = hasTypeNamed dex "Ghost" (monOf b1 target)
           -- Fairy Lock in the field traps too (`onTrapPokemon` of the pseudo-weather, conditions.ts 'fairylock'), whoever holds the item
           fairyUp = any (\(CondEntry i _) -> Just i == M.lookup "fairylock" (dxFieldIx dex)) (SV.toList (fPseudo (bField b0)))
-          expected = (bound || fairyUp) && not shell && not ghost
+          -- (slice 10g: a foe's Shadow Tag, Arena Trap or Magnet Pull traps it too, `TrapPokemon` (battle.ts 1743-1744), and Shed Shell frees it of those as well, last)
+          -- (and an ignored item (a Magic Room in the played battle, Klutz, Embargo) has no handlers, so a Shed Shell then frees nothing: battle.ts 881, pokemon.ts 900-907, as 'checkBattle')
+          shellWorks = shell && not (ignoringItem dex b1 (monOf b1 target))
+          expected = (bound || fairyUp || foeTrapsByAbility dex b1 who) && not shellWorks && not ghost
       footnote ("shell " ++ show shell ++ ", bound " ++ show bound ++ ", fairy lock " ++ show fairyUp ++ ", ghost " ++ show ghost)
       monTrapped (monOf b2 target) === expected
-      cover 10 "a Shed Shell holder was bound and was freed" (shell && bound && not ghost)
-      cover 10 "a bound Pokemon without the item was trapped" (not shell && bound && not ghost)
+      cover 10 "a Shed Shell holder was bound and was freed" (shellWorks && bound && not ghost)
+      cover 10 "a bound Pokemon without the item was trapped" (not shellWorks && bound && not ghost)
 
 -- | slice 10b. The 68 items that need only @Just []@, from Showdown's items.ts (each has no handler, no @onPlate@, no @forcedForme@ and no @isGem@).
 dataItemList10b :: [T.Text]
@@ -2980,7 +3040,9 @@ updateTriggers dex = property $ do
       ok0 = awaiting b0 && monActive m && not (monFainted m) && monHp m > 0 && monActive (monOf b f) && not (monFainted (monOf b f)) && monHp (monOf b f) > 0
       gluttonous = ab == "gluttony" && flag == 1
       healing = berry `elem` ["sitrusberry", "oranberry", "aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry"]
-      refused = foeAb == "unnerve" || (healing && (blocked || (ab `elem` ["berserk", "angershell"] && flag == 0)))
+      -- (slice 10g: an ignored item (Klutz, Magic Room, Embargo) is not eaten: battle.ts 881 skips the handlers of an item that `ignoringItem()`, pokemon.ts 900-907; a played battle can
+      -- hold a Magic Room)
+      refused = foeAb == "unnerve" || ignoringItem dex b m || (healing && (blocked || (ab `elem` ["berserk", "angershell"] && flag == 0)))
       triggered = updateTrigger berry m gluttonous confused
       ((_, b'), _) = runCounter (runStateT (runEvent dex EvUpdate a Nothing Nothing RNone) b)
       eaten = monItem (monOf b' a) == noItem

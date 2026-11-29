@@ -61,6 +61,11 @@ module Playout
   , Seen10b (..)
   , plateTypes10b
   , boundItems10b
+  -- slice 10g
+  , foeTrapsByAbility
+  , genTrapTeams
+  , playTraps
+  , TrapSeen (..)
   ) where
 
 import Data.Bits (complement, (.&.))
@@ -811,6 +816,11 @@ genTenFTeams dx = (,) <$> team <*> team
 
 -- | slice 7e: a Pokemon with a choicelock volatile and a Choice item (Showdown: the lock is live; a lock with no Choice item is stale and is
 -- dropped by the next BeforeMove or DisableMove event).
+choiceLockLive :: Dex -> Battle -> Mon -> Bool
+choiceLockLive dx b m = choiceLocked dx m && not (ignoringItem dx b m)
+
+-- | slice 10g: 'choiceLockLive' counts a lock whose item is not ignored: choicelock's @onDisableMove@ returns before it disables the other slots when
+-- `pokemon.ignoringItem()` (data/conditions.ts 351-353; Klutz, Magic Room, Embargo).
 choiceLocked :: Dex -> Mon -> Bool
 choiceLocked dx m = any (\(Volatile i _) -> i == fromEnum CChoiceLock) (SV.toList (monVolatiles m)) && itemId dx (monItem m) `elem` ["choiceband", "choicespecs", "choicescarf"]
 
@@ -867,12 +877,13 @@ genSleepTeams dx = (,) <$> genTeam <*> genTeam
 
 -- | slice 7f: the disabling effects on a Pokemon's move slots (see 'checkBattle'): Encore (its encored move, when it knows it), Taunt, a live
 -- Choice lock (its locked moves) and an Assault Vest.
-disablers :: Dex -> Mon -> (Maybe Int, Bool, [Int], Bool)
-disablers dx m =
+disablers :: Dex -> Battle -> Mon -> (Maybe Int, Bool, [Int], Bool)
+disablers dx b m =
   ( case [esA st | Volatile i st <- vols, i == fromEnum CEncore, any ((== esA st) . msMove) (SV.toList (monMoves m))] of e : _ -> Just e; [] -> Nothing
   , any (\(Volatile i _) -> i == fromEnum CTaunt) vols
-  , [esA st | choiceLocked dx m, Volatile i st <- vols, i == fromEnum CChoiceLock]
-  , monItem m /= noItem && itemId dx (monItem m) == "assaultvest"
+  , [esA st | choiceLockLive dx b m, Volatile i st <- vols, i == fromEnum CChoiceLock]
+  -- (slice 10g: the vest's onDisableMove is an item handler, which an ignored item does not run, battle.ts 881: Klutz, Magic Room, Embargo)
+  , monItem m /= noItem && itemId dx (monItem m) == "assaultvest" && not (ignoringItem dx b m)
   )
   where vols = SV.toList (monVolatiles m)
 
@@ -890,16 +901,18 @@ slotAllowed dx b m ms = msPP ms > 0 && maybe True (== msMove ms) encored && not 
   -- slice 10f: Gravity disables the moves with the `gravity` flag (gravity.condition.onDisableMove, data/moves.ts 7827-7833) and Disable the move it remembers (disable.condition.onDisableMove)
   && not (dxGravity dx >= 0 && any (\(CondEntry gi _) -> gi == dxGravity dx) (SV.toList (fPseudo (bField b))) && moveHasFlag FlGravity (mvRule mv))
   && not (or [esA st == msMove ms | Volatile i st <- SV.toList (monVolatiles m), i == fromEnum CDisable])
+  -- slice 10g: Torment disables the move last used (`pokemon.disableMove(pokemon.lastMove.id)`, data/moves.ts 19733-19735; Struggle has no slot)
+  && not (holds CTorment && monLastMove m >= 0 && monLastMove m == msMove ms)
   where
     holds c = any (\(Volatile i _) -> i == fromEnum c) (SV.toList (monVolatiles m))
-    (encored, taunted, locks, vest) = disablers dx m
+    (encored, taunted, locks, vest) = disablers dx b m
     mv = dxMoves dx V.! msMove ms
     status = mvStatus mv
 
 -- | slice 7f: a move request with an active Pokemon under at least two of the disabling effects.
 multiDisabled :: Dex -> Battle -> Int
 multiDisabled dx b = case request b of
-  Awaiting MoveRequest _ _ -> length [() | p <- [P1, P2], sHasActive (sideOf p b), let (e, t, l, v) = disablers dx (activeMon p b), length (filter id [e /= Nothing, t, not (null l), v]) >= 2]
+  Awaiting MoveRequest _ _ -> length [() | p <- [P1, P2], sHasActive (sideOf p b), let (e, t, l, v) = disablers dx b (activeMon p b), length (filter id [e /= Nothing, t, not (null l), v]) >= 2]
   _ -> 0
 
 -- | A battle at team preview.
@@ -1474,8 +1487,24 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
 
 -- | The rest of 'checkStep'.
 checkStep9 :: Dex -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
-checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c <> seen9f <> seen9g <> seen9h <> seen9i <> seen10a <> seen10e <> seen10f) <$>) $ pressureOk >> boomOk >> sleepOk9b >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
+checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c <> seen9f <> seen9g <> seen9h <> seen9i <> seen10a <> seen10e <> seen10f) <$>) $ pressureOk >> boomOk >> metronomeOk >> sleepOk9b >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
   where
+    -- slice 10g. The Metronome volatile (items.ts, the item's condition): a holder in play with HP has it from its switch-in (the item's onStart, which Klutz and Magic Room do not
+    -- gate: `eventid !== 'Start'`) or from the moment it was given the item, and loses it only when its onTryMove finds `!pokemon.hasItem('metronome')`, which an ignored item
+    -- (Klutz, Magic Room, Embargo) makes true. So a holder that lacks it after a step lacked it before the step too (the volatile does not come back until the next switch-in or
+    -- set), or the item was ignored before or after the step (the removal happens inside it; a Magic Room that ends in the step was up before it).
+    metronomeOk = mapM_ metOne [Actor p i | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b')) - 1]]
+    metOne a = do
+      let m0 = monOf b a
+          m1 = monOf b' a
+          live m = monActive m && monHp m > 0 && holdsRaw dx "metronome" m
+          has m = any (\(Volatile i _) -> i == fromEnum CMetronome) (SV.toList (monVolatiles m))
+          lackedBefore = live m0 && not (has m0)
+      -- (and not once the battle has ended: a replacement that a hazard knocks out at the same SwitchIn event ends it, and `fieldEvent` then runs no later handler (battle.ts, `if (this.ended)
+      -- return` after `resolveFaints`), so the other side's replacement, with a Metronome item and 1 HP, is in play without the Start that adds the volatile: slice 9j)
+      let ended = case request b' of Finished _ -> True; _ -> False
+      if live m1 && not (has m1) && not lackedBefore && not (ignoringItem dx b m0 || ignoringItem dx b' m1) && not ended
+        then Left (show a ++ ": a Metronome holder in play lost or never got its volatile with its item not ignored") else Right ()
     -- slice 9e. Slot conditions across a step (side.slotConditions[0], collected through the Pokemon in the slot, battle.ts 1152-1168). A Healing Wish or
     -- Lunar Dance goes only where a Pokemon switches in (its onSwitchIn runs its onSwap), so the Pokemon in the slot is another one after the step, unless a
     -- drag later in the step brought the first back (a forcing move or a Red Card in play); a Wish or a Future Sight goes only at a Residual, so the turn
@@ -1733,7 +1762,7 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     stalls = [st | p <- [P1, P2], m <- SV.toList (sMons (sideOf p b')), Volatile i st <- SV.toList (monVolatiles m), i == fromEnum CStall]
     stallSeen = mempty {seenStall = length stalls, seenStallClimb = length [() | st <- stalls, esA st >= 9]}
     -- slice 7e: the sides whose active Pokemon holds a live choicelock at a move request (the step starts from one)
-    lockedNow = [p | Awaiting MoveRequest _ _ <- [request b], p <- [P1, P2], sHasActive (sideOf p b), choiceLocked dx (activeMon p b)]
+    lockedNow = [p | Awaiting MoveRequest _ _ <- [request b], p <- [P1, P2], sHasActive (sideOf p b), choiceLockLive dx b (activeMon p b)]
     abilityIs name m = abilityId dx (monAbility m) == name
     itemIs name m = monItem m /= noItem && itemId dx (monItem m) == name
     knownMoves m = [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m)]
@@ -1988,7 +2017,31 @@ checkBattle dx b = do
   slotConditions
   itemRules -- slice 9i
   formeStats -- slice 10 base
+  trapRules -- slice 10g
   where
+    -- slice 10g. The @trapped@ and @trapper@ volatiles are linked (pokemon.ts 2033-2040, 2070-2081): the 'esB' of each is the 'actorCode' of the Pokemon it is linked to,
+    -- which holds the other volatile linked back, and the link goes with either Pokemon's switch-out or faint (@clearVolatile@). So at a decision point a linked volatile
+    -- names a Pokemon in play whose own linked volatile names this one. A @trapper@ always has a link; a @trapped@ one has none only for No Retreat's own (`addVolatile('trapped')`).
+    trapRules = mapM_ trapOne [Actor p i | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1]]
+    trapOne a@(Actor p i) = do
+      let m = monOf b a
+          me = playerIx p * 8 + i
+          who = show p ++ " member " ++ show i ++ ": "
+          partner code = Actor (if code >= 8 then P2 else P1) (code `rem` 8)
+      mapM_ (\(Volatile vi st) -> do
+        let isTrapped = vi == fromEnum CTrapped
+            isTrapper = vi == fromEnum CTrapper
+            back = if isTrapped then fromEnum CTrapper else fromEnum CTrapped
+        if isTrapper && esB st < 0 then Left (who ++ "a trapper volatile with no link") else Right ()
+        if (isTrapped || isTrapper) && esB st >= 0
+          then do
+            let q = partner (esB st)
+                qm = monOf b q
+                qOk = case [esB qst | Volatile qi qst <- SV.toList (monVolatiles qm), qi == back] of
+                  (c : _) -> c == me
+                  [] -> False
+            if monActive qm && qOk then Right () else Left (who ++ "a link to a Pokemon that is not in play or does not link back: " ++ show (esB st))
+          else Right ()) (SV.toList (monVolatiles m))
     -- slice 10 base. The forme state of every member, in play or not (pokemon.ts 1409-1445, 1530-1582): @baseStoredStats@ is the stats of @baseSpecies@ computed from the
     -- set's spread (@spreadModify@, which nothing but a forme change or a faint's formeRegression moves); a Pokemon whose species is its base species has them as its
     -- stored stats, its cached speed is the stored Spe unless it is in play (@updateSpeed@ changes it there), and the types it has not been given are its species'.
@@ -2015,16 +2068,14 @@ checkBattle dx b = do
           table = mirrorBoostsOf st
           stats = map fst table
       -- (a Smack Down volatile grounds first, pokemon.ts 2170-2171: a Pokemon it grounded may be given a balloon later)
+      -- (slice 10g: `hasItem('airballoon')` is false while the item is ignored (Klutz, Magic Room, Embargo: pokemon.ts 900-907), and then the holder is grounded, pokemon.ts 2174)
       -- (slice 10f: Gravity and Ingrain ground it first as well, pokemon.ts 2170-2172: the field's Gravity and the holder's own Ingrain)
       let groundedFirst = any (\(Volatile vi _) -> vi `elem` [fromEnum CSmackDown, fromEnum CIngrain]) (SV.toList (monVolatiles m))
             || (dxGravity dx >= 0 && any (\(CondEntry gi _) -> gi == dxGravity dx) (SV.toList (fPseudo (bField b))))
-      if monActive m && holdsRaw dx "airballoon" m && isGrounded dx b a && not groundedFirst then Left (who ++ "an Air Balloon holder is grounded") else Right ()
+      if monActive m && holdsRaw dx "airballoon" m && not (ignoringItem dx b m) && isGrounded dx b a && not groundedFirst then Left (who ++ "an Air Balloon holder is grounded") else Right ()
       if holdsRaw dx "mirrorherb" m && ((esB st < 0 && esA st /= -1) || (esB st >= 0 && (null table || any ((<= 0) . snd) table || length (nub stats) /= length stats || mirrorPack table st /= st)))
         then Left (who ++ "a Mirror Herb's state is not a table of distinct positive boosts: " ++ show (esA st, esB st)) else Right ()
-      -- (not once the battle has ended: a replacement that a hazard knocks out at the same SwitchIn event ends it, and `fieldEvent` then runs no later handler (battle.ts, `if (this.ended)
-      -- return` after `resolveFaints`), so the other side's replacement, with a Metronome item and 1 HP, is in play without the Start that adds the volatile)
-      if monActive m && monHp m > 0 && holdsRaw dx "metronome" m && null [() | Volatile j _ <- SV.toList (monVolatiles m), j == fromEnum CMetronome] && (case request b of Finished _ -> False; _ -> True)
-        then Left (who ++ "a Metronome holder in play has no metronome volatile") else Right ()
+      -- (slice 10g: the Metronome volatile is checked across a step, 'checkStep9': Klutz and Magic Room make the item ignored, and the volatile's onTryMove removes it then)
     -- slice 9e. Slot conditions at a decision point. An id appears once in a slot (Showdown's @slotConditions[0]@ is keyed by id), in insertion order, so the
     -- @effectOrder@s are increasing and behind the battle's counter. Only the four of the slice exist, none with a duration. A Healing Wish or a Lunar Dance
     -- waits only after its user fainted (the move's @selfdestruct: 'ifHit'@), so the side has lost a Pokemon. A Wish's state holds a positive amount and the turn
@@ -2093,7 +2144,7 @@ checkBattle dx b = do
     -- the Move and MoveTera choices name the locked slot only, or the single Struggle choice when that slot has no PP left. (Switches stay.)
     choiceLocks = case request b of
       -- (slice 9d: a hard-locked Pokemon is offered move 1 alone, not the locked slot of its Choice lock: 'disableRules' checks it)
-      Awaiting MoveRequest _ _ -> mapM_ lockOk [p | p <- [P1, P2], sHasActive (sideOf p b), choiceLocked dx (activeMon p b), not (hardLocked (activeMon p b))]
+      Awaiting MoveRequest _ _ -> mapM_ lockOk [p | p <- [P1, P2], sHasActive (sideOf p b), choiceLockLive dx b (activeMon p b), not (hardLocked (activeMon p b))]
       _ -> Right ()
     lockOk p = do
       let m = activeMon p b
@@ -2249,9 +2300,14 @@ checkBattle dx b = do
           -- slice 10b: a Shed Shell holder (not ignoring the item) is untrapped by its own TrapPokemon handler, which runs last (priority -10, items.ts 5657-5665:
           -- `pokemon.trapped = false`), after Fairy Lock's and the binding volatile's (priority 0)
           shedShell = monItem m /= noItem && itemId dx (monItem m) == "shedshell" && not (ignoringItem dx b m)
-          trappedExpected = hardLocked m || (not shedShell && not ghostM && (fairyUp || partialUp || ingrained))
+          trappedExpected = hardLocked m || (not shedShell && not ghostM && (fairyUp || partialUp || ingrained || trapVolatile || abilityTrap))
           -- (slice 10f: Ingrain's `onTrapPokemon` (data/moves.ts 9630-9632) traps its holder too)
           ingrained = any (\(Volatile i _) -> i == fromEnum CIngrain) (SV.toList (monVolatiles m))
+          -- (slice 10g: the other sources, which `TrapPokemon` (battle.ts 1743-1744) gathers: the @trapped@ volatile (Mean Look, Spirit Shackle, No Retreat: conditions.ts 208), and a
+          -- foe's Shadow Tag on a Pokemon without it, Arena Trap on a grounded one, Magnet Pull on a Steel type (abilities.ts 4157, 196, 2517), each only while both are in play
+          -- (`isAdjacent`, pokemon.ts 2050-2054: neither has fainted). A Ghost type cannot be trapped at all (`tryTrap`, pokemon.ts 1629, 2291).)
+          trapVolatile = any (\(Volatile i _) -> i == fromEnum CTrapped) (SV.toList (monVolatiles m))
+          abilityTrap = foeTrapsByAbility dx b p
       if moveRequest && inPlay && monTrapped m /= trappedExpected then bad ("trapped " ++ show (monTrapped m) ++ " at a move request, but the lock and the traps in play give " ++ show trappedExpected) else Right ()
       -- (slice 9c: Skill Swap makes its foe-side target externally stale (`volatileStaleness`), until it leaves the field)
       -- (slice 9h: the eat path promotes a pending internal staleness for a restorative berry (Sitrus Berry), so an internally stale Pokemon has eaten one;
@@ -2388,6 +2444,22 @@ checkBattle dx b = do
             | i == fromEnum CFuryCutter = livePlay && esDuration st >= 1 && esDuration st <= 2 && esA st `elem` [1, 2, 4] && knowsNamed "furycutter"
             | i == fromEnum CLockOn = livePlay && esDuration st >= 1 && esDuration st <= 2 && esA st >= 0 && esA st < 16
             | i == fromEnum CAllySwitch = livePlay && esDuration st >= 1 && esDuration st <= 2 && esA st `elem` [3, 9, 27, 81, 243, 729]
+            -- slice 10g (the line is data/moves.ts or data/conditions.ts). trapped (conditions.ts 208) has no duration; its link ('esB', an 'actorCode') is checked beside the other Pokemon
+            -- ('trapRules'), -1 for No Retreat's own. trapper is the other end of a link and always has one. noretreat (12797) and torment (19708) have none. perishsong (13238)
+            -- lasts 4 turns and counts down to 1 (0 ends it, fainting the holder). yawn (21144) lasts 2 and its 'esA' is the source's code. uproar (20217) lasts 3 turns. rollout
+            -- (15368) has duration 1 when added and 2 once it has hit and before the Residual that makes it 1; hitCount ('esA') and contactHitCount ('esB') rise together from 0 to
+            -- 5. syrupbomb (18768) lasts 4 turns, its 'esA' the source's code. tarshot (18952) has none. silktrap (16409) lasts the turn, so no move request sees one.
+            | i == fromEnum CTrapped = inPlay' && esDuration st == 0 && (esB st == -1 || codeOk (esB st))
+            | i == fromEnum CTrapper = inPlay' && esDuration st == 0 && codeOk (esB st)
+            | i `elem` map fromEnum [CNoRetreat, CTorment, CTarShot] = inPlay' && esDuration st == 0
+            | i == fromEnum CPerishSong = inPlay' && esDuration st >= 1 && esDuration st <= 4
+            | i == fromEnum CYawn = inPlay' && esDuration st >= 1 && esDuration st <= 2 && codeOk (esA st)
+            | i == fromEnum CUproar = inPlay' && esDuration st >= 1 && esDuration st <= 3
+            | i == fromEnum CRollout = inPlay' && esDuration st >= 1 && esDuration st <= 2 && esA st >= 0 && esA st <= 5 && esB st == esA st
+            | i == fromEnum CSyrupBomb = inPlay' && esDuration st >= 1 && esDuration st <= 4 && codeOk (esA st)
+            -- (LATENT(10f): Wind Power adds the charge volatile (data/moves.ts 2267: no duration; it ends after an Electric move), whose bodies are 10f's)
+            | i == fromEnum CCharge = inPlay' && esDuration st == 0
+            | i == fromEnum CSilkTrap = inPlay' && esDuration st == 1 && not moveRequest && knowsNamed "silktrap"
             | otherwise = False
           inPlay' = monActive m && not (monFainted m) && monHp m > 0
           livePlay = inPlay' || (finished && monActive m && not (monFainted m)) -- slice 10f
@@ -2403,6 +2475,8 @@ checkBattle dx b = do
              in sidePlayer /= p && orig < SV.length srcs
                   && (let g = monGender (srcs SV.! orig) in (monGender m == GenderM && g == GenderF) || (monGender m == GenderF && g == GenderM))
           ability name = abilityId dx (monAbility m) == name
+          -- slice 10g: an 'actorCode' of a member of either side
+          codeOk code = code >= 0 && (code `quot` 8) `elem` [0, 1] && code `rem` 8 < 6 && code `rem` 8 < SV.length (sMons (sideOf (if code >= 8 then P2 else P1) b))
           knowsNamed name = any (\ms -> mvId (dxMoves dx V.! msMove ms) == name) (SV.toList (monMoves m)) -- slice 9f
           hasVolatile' c' = any (\(Volatile i _) -> i == fromEnum c') (SV.toList (monVolatiles m)) -- slice 10c
           isBerryItem' ix = maybe False cnIsBerry (dxItems dx V.!? ix) -- slice 10c
@@ -2459,7 +2533,8 @@ checkBattle dx b = do
           updateBerries = ["sitrusberry", "lumberry", "chestoberry", "lansatberry", "salacberry", "oranberry", "ganlonberry", "liechiberry", "petayaberry", "apicotberry", "starfberry"
                           , "aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry", "cheriberry", "aspearberry", "rawstberry", "pechaberry", "persimberry", "leppaberry"]
           holdsTriggered = monItem m /= noItem && itemId dx (monItem m) `elem` updateBerries && updateTrigger (itemId dx (monItem m)) m gluttonous confusedNow
-      if inPlayReq && holdsTriggered && not foeUnnerves && not refusedHeal
+      -- (slice 10g: an ignored item (Klutz, Magic Room, Embargo) is not used: battle.ts 881 skips the handlers of an item that `ignoringItem()`)
+      if inPlayReq && holdsTriggered && not (ignoringItem dx b m) && not foeUnnerves && not refusedHeal
         then bad ("holds " ++ show (itemId dx (monItem m)) ++ " at a decision point at " ++ show (monHp m) ++ "/" ++ show (monMaxHp m) ++ " HP with status " ++ show (monStatus m)) else Right ()
       -- slice 10c: the ability states of the phase. Gluttony's flag, Ripen's berryWeaken and Unnerve's unnerved are -1 (never written), 0 or 1; Cud Chew's berry is a berry
       -- item (an index, -1 for none) with a counter of 1 or 2 ('esB' -1 for none): the counter is 2 when the berry is eaten before the residual and 1 during it, and counts down
@@ -3007,3 +3082,163 @@ genTeams10d dx = (,) <$> genTeam <*> genTeam
         [ "species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it
         , "evs" .= object [K.fromText k .= v | (k, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] evs]
         ])
+
+-- ---------------------------------------------------------------------------
+-- slice 10g: trapping, side guards, rooms, weather suppression
+
+-- | slice 10g: teams of one to three Pokemon, mostly level 100, weighted toward the entries of the phase (the trapping abilities and moves, Perish Song, Yawn, Torment, Uproar,
+-- Rollout, Syrup Bomb, Tar Shot, the guards, Mist and Safeguard, the rooms, Air Lock, Cloud Nine, Dry Skin, Klutz, Wind Rider) and what they meet (pivots and Eject Button to
+-- leave a link, the statuses, stat drops, priority and spread moves, Fire and wind moves, the weathers, items to suppress). Wind Power is left out: its @charge@ volatile is
+-- phase 10f's (LATENT(10f)), so a battle that triggers it holds a volatile with no bodies.
+genTrapTeams :: Dex -> Gen (Team, Team)
+genTrapTeams dx = (,) <$> genTeam <*> genTeam
+  where
+    species = supportedSpecies dx
+    moves = supportedMoves dx
+    abilities = supportedAbilities dx
+    items = supportedItems dx
+    have = filter (`elem` moves)
+    haveAb = filter (`elem` abilities)
+    natures = M.keys (dxNatureIx dx)
+    teraTypes = [t | t <- V.toList (dxTypeNames dx), t `notElem` ["Stellar", "???"]]
+    entryMoves = have ["magicroom", "magneticflux", "meanlook", "mist", "noretreat", "perishsong", "quickguard", "rollout", "safeguard", "silktrap", "spiritshackle", "syrupbomb", "tarshot"
+                      , "torment", "uproar", "wideguard", "wonderroom", "yawn"]
+    partners = have [ "uturn", "flipturn", "voltswitch", "toxic", "willowisp", "thunderwave", "confuseray", "icywind", "snarl", "growl", "taunt", "protect", "substitute", "rest", "sleeptalk"
+                    , "tailwind", "sunnyday", "raindance", "sandstorm", "snowscape", "electricterrain", "mistyterrain", "toxicspikes", "suckerpunch", "extremespeed", "aquajet", "machpunch"
+                    , "earthquake", "rockslide", "heatwave", "hurricane", "flamethrower", "surf", "psyshock", "bodypress", "closecombat", "tackle", "feint", "trick", "fling", "knockoff", "outrage" ]
+    abilityKit = haveAb ["airlock", "arenatrap", "cloudnine", "dryskin", "klutz", "magnetpull", "shadowtag", "windrider", "intimidate", "synchronize", "static", "insomnia", "soundproof", "goodasgold"
+                        , "drought", "drizzle", "contrary", "infiltrator", "prankster", "swiftswim", "chlorophyll"]
+    itemKit = filter (`elem` items) ["leftovers", "sitrusberry", "lumberry", "choiceband", "choicescarf", "airballoon", "ejectbutton", "mentalherb", "focussash", "lifeorb", "blacksludge", ""]
+    pickMove = Gen.frequency ([(8, Gen.element entryMoves) | not (null entryMoves)] ++ [(6, Gen.element partners) | not (null partners)] ++ [(2, Gen.element moves)])
+    pickAbility = Gen.frequency ([(6, Gen.element abilityKit) | not (null abilityKit)] ++ [(2, Gen.element abilities)])
+    pickItem = Gen.frequency ([(5, Gen.element itemKit) | not (null itemKit)] ++ [(2, Gen.element items)])
+    genTeam = do
+      n <- Gen.int (Range.linear 1 3)
+      sets <- Gen.list (Range.singleton n) genSet
+      either (\e -> error ("genTrapTeams: parseTeam rejected a generated team: " ++ e)) pure (parseTeam dx (Array (V.fromList sets)))
+    genSet = do
+      sp <- Gen.element species
+      ms <- nub <$> Gen.list (Range.linear 2 4) pickMove
+      nat <- Gen.element natures
+      lvl <- Gen.frequency [(8, pure 100), (1, Gen.int (Range.linear 1 100))]
+      evs <- Gen.list (Range.singleton 6) (Gen.int (Range.linear 0 252))
+      ab <- pickAbility
+      it <- pickItem
+      tera <- Gen.element teraTypes
+      pure (object
+        [ "species" .= sp, "teraType" .= tera, "moves" .= ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it
+        , "evs" .= object [K.fromText k .= v | (k, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] evs]
+        ])
+
+-- | What a slice 10g playout went through, by name (the coverage statements of its property read it).
+newtype TrapSeen = TrapSeen (M.Map T.Text Int)
+  deriving (Eq, Show)
+
+instance Semigroup TrapSeen where
+  TrapSeen a <> TrapSeen b = TrapSeen (M.unionWith (+) a b)
+
+instance Monoid TrapSeen where
+  mempty = TrapSeen M.empty
+
+-- | 'playChecked' with the slice 10g checks ('trapStep') at every step, and what the playout went through counted.
+playTraps :: Dex -> Team -> Team -> Sample (Either String (Battle, TrapSeen))
+playTraps dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
+  where
+    go :: Int -> TrapSeen -> Battle -> Sample (Either String (Battle, TrapSeen))
+    go n seen b
+      | n > stepCap = pure (Left ("no result within " ++ show stepCap ++ " decision steps"))
+      | Left e <- checkBattle dx b = pure (Left e)
+      | otherwise = case request b of
+          Finished _ -> pure (Right (b, seen <> trapState dx b))
+          Awaiting _ a1 a2 -> do
+            cs <- pickBoth b a1 a2
+            r <- step dx b cs
+            case r of
+              Left e -> pure (Left ("step rejected legal choices " ++ show cs ++ ": " ++ show e))
+              Right b' -> case checkStep dx b b' cs >> trapStep dx b b' of
+                Left e -> pure (Left e)
+                Right d -> go (n + 1) (seen <> trapState dx b <> d) b'
+
+-- | What a decision point holds of the phase: the entries that leave a state to be seen (the side guards and the quick, wide and silk guards last a turn and are never seen).
+trapState :: Dex -> Battle -> TrapSeen
+trapState dx b = TrapSeen (M.fromListWith (+) (
+  concat
+  [ [("a Pokemon trapped at a move request with a trapping foe", 1) | moveRequest, monTrapped m, not (hardLocked m), foeTraps]
+    ++ [("a linked trapped volatile", 1) | Volatile i st <- vols, i == fromEnum CTrapped, esB st >= 0]
+    ++ [("a trapped volatile with no link (No Retreat)", 1) | Volatile i st <- vols, i == fromEnum CTrapped, esB st < 0]
+    ++ [("a perishsong volatile", 1) | has CPerishSong]
+    ++ [("a yawn volatile", 1) | has CYawn]
+    ++ [("a torment volatile", 1) | has CTorment]
+    ++ [("an uproar volatile", 1) | has CUproar]
+    ++ [("a rollout volatile", 1) | has CRollout]
+    ++ [("a syrupbomb volatile", 1) | has CSyrupBomb]
+    ++ [("a tarshot volatile", 1) | has CTarShot]
+  | p <- [P1, P2], sHasActive (sideOf p b)
+  , let a = activeActor p b
+        m = monOf b a
+        vols = SV.toList (monVolatiles m)
+        has c = any (\(Volatile i _) -> i == fromEnum c) vols
+        moveRequest = case request b of Awaiting MoveRequest _ _ -> True; _ -> False
+        foeA = activeActor (other p) b
+        foeTraps = sHasActive (sideOf (other p) b) && any (hasAbility dx b foeA) ["shadowtag", "arenatrap", "magnetpull"] ]
+  ++ [ (label, 1) | p <- [P1, P2], CondEntry i _ <- SV.toList (sConds (sideOf p b)), Just n <- [fmap cnId (dxFieldConds dx V.!? i)], Just label <- [lookup n sideLabels] ]
+  ++ [ (label, 1) | CondEntry i _ <- SV.toList (fPseudo (bField b)), Just n <- [fmap cnId (dxFieldConds dx V.!? i)], Just label <- [lookup n roomLabels] ]
+  ++ [ ("a weather suppressed by Air Lock or Cloud Nine", 1) | fWeather (bField b) /= noCond, suppressedNow ]))
+  where
+    sideLabels = [("mist", "Mist up"), ("safeguard", "Safeguard up")]
+    roomLabels = [("magicroom", "Magic Room up"), ("wonderroom", "Wonder Room up")]
+    -- Field#suppressingWeather: a Pokemon in play with HP, ability Air Lock or Cloud Nine that counts (`ignoringAbility`)
+    suppressedNow = or [ hasAbility dx b a "airlock" || hasAbility dx b a "cloudnine" | p <- [P1, P2], sHasActive (sideOf p b), let a = activeActor p b, not (monFainted (monOf b a)) ]
+
+-- | The countdowns of the phase across one step (docs/handlers.md, 10g findings), from Showdown's rules: a @perishsong@ volatile has a duration of 4 and counts down at each
+-- Residual (battle.ts 548-568), ending at 0 with its @onEnd@ (`target.faint()`, data/moves.ts 13271); a @yawn@ volatile (duration 2) ends the same way
+-- (its `onEnd` tries sleep). A Pokemon that is in play with HP before the step and after it, in a step that ended the turn (the turn counter moved: `endTurn` and its Residual
+-- came with it), holds the volatile with one less turn left, or, when it had one left, has fainted (perishsong) or no longer has it (yawn). A step that stays inside the turn
+-- (a switch request after a faint or a pivot) changes no duration. A step that starts or ends at a switch request is not checked: the Residual can have run before the
+-- request (a faint at the Residual) or not yet, and the turn counter says only when `endTurn` came, so only a step from one move request to the next counts a full turn.
+trapStep :: Dex -> Battle -> Battle -> Either String TrapSeen
+trapStep dx b b' = (<> faintSeen) <$> (if fullTurn then mconcat <$> mapM one [(p, i) | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1]] else Right mempty)
+  where
+    -- (what the step went through, for the coverage statement: the faint comes with a switch request, so it is read apart from the full-turn check)
+    faintSeen = TrapSeen (M.fromList
+      [ ("a Pokemon with one perish turn left had fainted by the next decision point", n)
+      | let n = length [ () | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1], isMove b, Just m0 <- [sMons (sideOf p b) SV.!? i], Just m1 <- [sMons (sideOf p b') SV.!? i]
+                            , monActive m0, monHp m0 > 0, monFainted m1, Volatile vi st <- SV.toList (monVolatiles m0), vi == fromEnum CPerishSong, esDuration st == 1 ]
+      , n > 0 ])
+    isMove bb = case request bb of Awaiting MoveRequest _ _ -> True; _ -> False
+    -- A Pokemon can leave and come back inside one turn, with its volatiles cleared (`clearVolatile`, pokemon.ts 1530-1582): it switches out by choice and a forcing move
+    -- (Roar, Whirlwind, Dragon Tail, Circle Throw: battle-actions.ts @dragIn@) or a Red Card drags it back from its side's only other Pokemon. A step with such a
+    -- move or item in play is not checked.
+    mayDragBack = or [ any (\ms -> mvId (dxMoves dx V.! msMove ms) `elem` ["roar", "whirlwind", "dragontail", "circlethrow"]) (SV.toList (monMoves m)) || (monItem m /= noItem && itemId dx (monItem m) == "redcard")
+                     | p <- [P1, P2], sHasActive (sideOf p b), let m = activeMon p b ]
+    fullTurn = isMove b && isMove b' && not mayDragBack
+    ended = bTurn b' > bTurn b
+    one (p, i) = case (sMons (sideOf p b) SV.!? i, sMons (sideOf p b') SV.!? i) of
+      (Just m0, Just m1) | monActive m0 && monHp m0 > 0 && monActive m1 && monHp m1 > 0 || (monActive m0 && monHp m0 > 0 && monFainted m1) -> do
+        let who = show p ++ " member " ++ show i ++ ": "
+            dur c m = case [esDuration st | Volatile vi st <- SV.toList (monVolatiles m), vi == fromEnum c] of
+              (d : _) -> Just d
+              [] -> Nothing
+            check c name = case dur c m0 of
+              Nothing -> Right mempty
+              Just d
+                | not ended -> if monFainted m1 || dur c m1 == Just d then Right mempty else Left (who ++ name ++ " changed its duration inside a turn")
+                | monFainted m1 -> Right mempty
+                | d > 1 -> if dur c m1 == Just (d - 1) then Right mempty else Left (who ++ name ++ " had " ++ show d ++ " turns and has " ++ show (dur c m1) ++ " after a turn")
+                | otherwise -> if dur c m1 == Nothing then Right mempty else Left (who ++ name ++ " had one turn left and still has the volatile")
+        a <- check CPerishSong "perishsong"
+        y <- check CYawn "yawn"
+        pure (a <> y)
+      _ -> Right mempty
+
+-- | slice 10g (stacking: one definition for 'checkBattle' and the Shed Shell property). Whether the foe's trapping ability traps the active Pokemon of @p@: a Shadow Tag holder
+-- on a Pokemon without it, an Arena Trap holder on a grounded one, a Magnet Pull holder on a Steel type (abilities.ts 4157, 196, 2517), each only while both are in play
+-- (`isAdjacent`, pokemon.ts 2050-2054: neither has fainted).
+foeTrapsByAbility :: Dex -> Battle -> Player -> Bool
+foeTrapsByAbility dx b p =
+  sHasActive (sideOf (other p) b) && not (monFainted (monOf b foeA)) && not (monFainted (monOf b va))
+    && ((hasAbility dx b foeA "shadowtag" && not (hasAbility dx b va "shadowtag")) || (hasAbility dx b foeA "arenatrap" && isGrounded dx b va)
+        || (hasAbility dx b foeA "magnetpull" && hasTypeNamed dx "Steel" (monOf b va)))
+  where
+    va = activeActor p b
+    foeA = activeActor (other p) b

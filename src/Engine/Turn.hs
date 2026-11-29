@@ -612,6 +612,8 @@ switchIn dx how p target = do
         -- singleEvent('End', oldActive.getAbility(), ...) and singleEvent('End', oldActive.getItem(), ...) (battle-actions.ts
         -- 142-143: Protosynthesis, Quark Drive and Unburden remove their volatile)
         endAbilityAndItem dx o
+        -- slice 10g. clearVolatile (pokemon.ts 1548-1552): `removeLinkedVolatiles` for each linked volatile (trapped, trapper), before the volatiles go
+        removeLinkedVolatiles o
         -- queue.cancelAction(oldActive) (battle-actions.ts 124-127: a Pokemon forced out or switching by its own move cannot use its
         -- chosen move; the actions it still has queued go, except a runSwitch); oldActive.clearVolatile() (resets the stat stages, the volatiles, both switch flags (`includeSwitchFlags`, pokemon.ts 1530, 1558-1561: a U-turn user dragged out by Red Card keeps none) and the cached speed; the status, and toxic's stage, stay)
         -- (slice 9 base: `clearVolatile` also puts both move results back to undefined, empties `attackedBy`, sets `newlySwitched` and clears
@@ -1112,7 +1114,7 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
          else do
           -- slice 9a. hitStepBreakProtect (battle-actions.ts 822-845, step 5, after the accuracy step): `move.breaksProtect` (Hyperspace Fury; a
           -- move with the `protect` flag was already blocked by the protect volatile's TryHit, so this reaches only a move that bypasses it)
-          when (mrBreaksProtect rule) (breakProtect target)
+          when (mrBreaksProtect rule) (breakProtect dx target)
           if mrDamaging rule
             then do
               (moveResult, totalDamage) <- hitLoop fmt dx user target mv
@@ -1149,15 +1151,19 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
     -- used by a Poison-type skips the accuracy check (`accuracy = true`), so it draws nothing
     isToxic = mrOnHit rule == [EStatus Tox] && mvId mv == "toxic"
 
--- | @hitStepBreakProtect@ (battle-actions.ts 822-845) for the one target: @removeVolatile@ of each of banefulbunker, protect and spikyshield
--- (burningbulwark, kingsshield, obstruct and silktrap are not supported, and none of the volatiles has an @onEnd@), and when one was there
--- (`broke`) `delete target.volatiles['stall']` (gen >= 6). The side conditions craftyshield, matblock, quickguard and wideguard are not supported.
-breakProtect :: Monad m => Actor -> Eng m ()
-breakProtect target = modify' (modifyMon target (\m ->
-  -- (slice 10f: Burning Bulwark; King's Shield, Obstruct and Silk Trap are other phases')
-  let ids = map fromEnum [CBanefulBunker, CBurningBulwark, CProtect, CSpikyShield]
-      broke = any (\(Volatile j _) -> j `elem` ids) (monVolatiles m)
-   in if broke then removeVolatile (fromEnum CStall) (foldr removeVolatile m ids) else m))
+-- | @hitStepBreakProtect@ (battle-actions.ts 822-845) for the one target: @removeVolatile@ of each of banefulbunker, burningbulwark, protect, silktrap and spikyshield
+-- (kingsshield and obstruct are not supported, and none of the volatiles has an @onEnd@), then the target's side's quickguard and wideguard (craftyshield and
+-- matblock are not supported), and when one was there (`broke`) `delete target.volatiles['stall']` (gen >= 6).
+breakProtect :: Monad m => Dex -> Actor -> Eng m ()
+breakProtect dx target@(Actor tp _) = do
+  -- slice 10g: silktrap is in the list, and (gen >= 6) so are the side conditions quickguard and wideguard (craftyshield and matblock are not supported); none has an @onEnd@
+  let sideIds = [i | n <- ["quickguard", "wideguard"], Just i <- [M.lookup n (dxFieldIx dx)]]
+  sideBroke <- gets (\b -> any (\(CondEntry j _) -> j `elem` sideIds) (sConds (sideOf tp b)))
+  modify' (modifySide tp (\s -> s {sConds = SV.filter (\(CondEntry j _) -> j `notElem` sideIds) (sConds s)}))
+  modify' (modifyMon target (\m ->
+    let ids = map fromEnum [CBanefulBunker, CBurningBulwark, CProtect, CSilkTrap, CSpikyShield]
+        broke = sideBroke || any (\(Volatile j _) -> j `elem` ids) (monVolatiles m)
+     in if broke then removeVolatile (fromEnum CStall) (foldr removeVolatile m ids) else m))
 
 -- | ESCAPE HATCH: magicbounce (slice 8f). The nested @useMove(newMove, target, { target: source })@ of Magic Bounce's @onTryHit@ and
 -- @onAllyTryHitSide@ (data/abilities.ts 2444-2447, 2454-2457): the bouncer uses the move again on the Pokemon that used it.
@@ -1330,7 +1336,8 @@ statusMoveHit dx user tgt mv0 = do
               pure (True, mv0)
             else pure (False, mv0)
     [EBoost bs] -> (\r -> (r, mv0)) <$> boostMon dx (Just user) (Just mv0) moveCause tgt bs
-    -- slice 10f. runMoveEffects (battle-actions.ts 1256-1298): `boosts` first, then `volatileStatus` (Charge, Defense Curl, Minimize: on the user), each folded into didSomething by
+    -- slice 10f and 10g (one clause for both): runMoveEffects (battle-actions.ts 1256-1298): `boosts` first, then `volatileStatus` (Charge, Defense Curl, Minimize: on the user; No Retreat;
+    -- Tar Shot: a Terastallized target refuses its volatile and its Speed still drops, so the volatile is tried whether or not the boost changed a stage), each folded into didSomething by
     -- combineResults, where a success is enough: a capped boost with a volatile that cannot be added again (Defense Curl's and Minimize's `onRestart: () => null`) is the failure
     [EBoost bs, EOwnVolatile] -> do
       raised <- boostMon dx (Just user) (Just mv0) moveCause tgt bs
@@ -1374,7 +1381,7 @@ statusMoveHit dx user tgt mv0 = do
     [EOwnVolatile] -> (\r -> (r, mv0)) <$> maybe (pure False) (\c -> addVolatileSrc dx tgt c (Just user) (Just mv0) moveCause) (moveVolatile (mvId mv0))
     -- `target.trySetStatus(moveData.status, ...)`; `!hitResult && move.status` fails the move
     -- (slice 8d: `target.trySetStatus(moveData.status, source, move)`: the user is the source and the move the effect, which Synchronize reads)
-    [EStatus st] -> (\r -> (r, mv0)) <$> trySetStatusFx dx tgt st (Just user) moveCause
+    [EStatus st] -> (\r -> (r, mv0)) <$> trySetStatusFxMv dx tgt st (Just user) moveCause (Just mv0)
     -- runMoveEffects (battle-actions.ts 1319-1322): `if (moveData.forceSwitch) hitResult = !!canSwitch(target.side)`, the move's only
     -- effect (Roar, Whirlwind), so it did something only if the target's side can switch
     -- slice 9e. runMoveEffects (battle-actions.ts 1303-1306): `target.side.addSlotCondition(target, moveData.slotCondition, source, move)` (Wish, Healing Wish,
@@ -1682,7 +1689,7 @@ applyEffect :: MonadChance m => Dex -> Actor -> MoveData -> Actor -> Effect -> E
 applyEffect dx user mv a e = case e of
   EBoost bs -> void (boostMon dx (Just user) (Just mv) moveCause a bs)
   -- (slice 8d: a secondary's status: `target.trySetStatus(moveData.status, source, move)`)
-  EStatus st -> void (trySetStatusFx dx a st (Just user) moveCause)
+  EStatus st -> void (trySetStatusFxMv dx a st (Just user) moveCause (Just mv))
   -- addVolatile('flinch'): needs HP (no affectsFainted), fails if it is already there; no immunity, no
   -- TryAddVolatile handler, duration 1
   EFlinch -> void (addVolatile dx a CFlinch)
@@ -1899,17 +1906,21 @@ getDamageRest fmt dx user target b bp0 mv = do
   -- target (`overrideDefensivePokemon` is not supported). The stage is the one of that Pokemon's own stat.
   let rule = mvRule mv
       attacker = if mrOverrideOffensivePokemon rule then tm else um
-      atkSel = fromMaybe (if mvPhysical mv then BAtk else BSpa) (mrOverrideOffensiveStat rule)
+      wonder = wonderRoomActive dx b
+      swapDef s = if wonder then (case s of BDef -> BSpd; BSpd -> BDef; _ -> s) else s
+      atkSel = maybe (if mvPhysical mv then BAtk else BSpa) swapDef (mrOverrideOffensiveStat rule)
       defSel = fromMaybe (if mvPhysical mv then BDef else BSpd) (mrOverrideDefensiveStat rule)
       atkStage0 = boostOf atkSel (monBoosts attacker)
       defStage0 = boostOf defSel (monBoosts tm)
+      -- slice 10g. Wonder Room (data/moves.ts 20993-21004, pokemon.ts 590-597): `onModifyMove` swaps an `overrideOffensiveStat` of def or spd (Body Press reads Special Defense), and
+      -- `calculateStat` reads the other defense's stored stat for def and for spd, whichever side of the formula asks (the stage and the Modify<Stat> event stay the stat's own)
       -- a critical hit sets ignoreNegativeOffensive / ignorePositiveDefensive: the attacker's negative stage of the stat read
       -- and the defender's positive one count as 0; `move.ignoreDefensive` (Sacred Sword) zeroes the defender's stage
       -- whatever its sign (`ignoreOffensive` has no user)
       atkStage = if crit && atkStage0 < 0 then 0 else atkStage0
       defStage = if mrIgnoreDefensive rule || (crit && defStage0 > 0) then 0 else defStage0
-      atkStat = statOf atkSel (monStats attacker)
-      defStat = statOf defSel (monStats tm)
+      atkStat = statOf (swapDef atkSel) (monStats attacker)
+      defStat = statOf (swapDef defSel) (monStats tm)
       -- `attackStat = (category === 'Physical' ? 'atk' : 'spa')` is assigned again before the events (1763), so the
       -- attacker's event follows the move's category; the defender's follows `defenseStat`, which is not reassigned: Psyshock
       -- (Special, Defense) runs ModifyDef on the target
