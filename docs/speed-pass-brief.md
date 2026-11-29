@@ -17,7 +17,11 @@ without a directory is there:
 - the three research reports, each with its source excerpts and probe
   programs: `hs-monad/REPORT.md` (the monad and specialisation),
   `hs-alloc/REPORT.md` (allocation, flags, compiler versions, the runtime)
-  and `hs-practice/REPORT.md` (comparable projects).
+  and `hs-practice/REPORT.md` (comparable projects);
+- a later reading (2026-11-29) of one author's measured optimisation
+  write-ups, `hs-blog-0xd34df00d/REPORT.md`, with the text of the posts. Its
+  figures are from GHC 8.6 to 9.8.2 on tight loops over bytes and arrays, so
+  it supplies methods and experiments here, not expectations.
 
 The work starts after slice 10 and the random-team campaign have merged. Slice
 10 grows `Engine.Dispatch` from 5,098 to about 8,000 lines, so every line
@@ -447,6 +451,17 @@ Deliver:
    - in `Engine.Turn`'s `-ddump-simpl`, `$fMonadSample...`,
      `$fMonadChanceSample...` or `$fMonadStateT...` passed as arguments.
 
+   When one of these shows a function still called out of line with a
+   dictionary, `-ddump-verbose-inlinings` on the calling module says why.
+   The plain `-ddump-inlinings` is not enough: it can print `Inlining done`
+   for a function's wrapper while the `$w` worker that holds the body is
+   never inlined and is missing from the list. In the verbose dump, find
+   `Considering inlining: $w...` for that worker: `ANSWER = NO` comes with
+   the size and the discounts that decided it
+   (`hs-blog-0xd34df00d/REPORT.md`, A2 and A6). The dump is large (about
+   17,100 lines for one small module in that source), so add
+   `-ddump-to-file`.
+
    GHC 9.6 and later no longer unbox the dictionary, so work package 0b
    should clear these; where one remains, the fix is `INLINABLE` on the
    function. 18 engine functions are constrained by `Monad m` alone; check
@@ -471,6 +486,20 @@ Deliver:
      `-fworker-wrapper-cbv`, `-flate-dmd-anal`, `-flate-specialise`,
      `-fspec-constr-count`, and 9.10's `-fdo-clever-arg-eta-expansion`. Not
      `-fdicts-strict` or `-fstg-lift-lams`: both are already on at `-O2`.
+   - Where the specialisation is made. Today it is made at the use site:
+     `Engine.Turn` specialises `newBattle` and `step`, and
+     `-fspecialise-aggressively` makes the copies of everything they reach
+     there. The alternative is explicit `SPECIALIZE` pragmas for `Sample` and
+     `Replay` on `runEventFullMove` and `runNative` in `Engine.Dispatch`,
+     which defines them and already imports `Engine.Chance`, so that each is
+     specialised and optimised in its own module and `Engine.Turn` calls the
+     result. One published measurement (GHC 9.8.2, one small benchmark:
+     `hs-blog-0xd34df00d/REPORT.md`, A4) has the pragma in the defining
+     module at 215 ms against 260 ms in the calling module, and its author
+     has no explanation for the gap. So this is a measurement to take, not a
+     gain to expect. Report steps/s and instructions per step, the build time
+     and the object sizes of both modules, and run item 7's audit on the
+     result: what those two functions call must still be specialised.
    - `-fllvm`: GHC 9.10.3 needs LLVM 13 to 15 and banana has LLVM 22, which
      only GHC 9.14.2 and later accept. The one
      published figure is 4.5% on nofib in 2019. Last in line; report what
@@ -635,12 +664,24 @@ again each time the same action value is run.
   the allocation side; do them together.
 - Then the next rows of the table (`getActionSpeed`, `getAllActive`,
   `modifyBoost`, `turnLoop`), each only while it still measures.
+- A `forM_` or `mapM_` on a hot path whose body ticky shows as an allocated
+  closure: write it as a local tail-recursive function. The one measurement
+  found (`hs-blog-0xd34df00d/REPORT.md`, D2: 4.1 s against 1.7 s) is GHC 8.6
+  in `ST` over an index range, not a list of one or two Pokémon in `StateT`
+  as here, so keep the change only where the closure goes and the number
+  moves.
 - Strictness goes on at named sites, not by module: a bang on a `let` that
   every branch uses; the value forced before `pure` and the new state before
   `put` on a hot path; an unboxed tuple for a small internal helper's result.
   Do not turn on `Strict` for a module: it would evaluate every `where`
-  value, including those only some branches use, and no source reports a
-  measurement of it. Drop a site where ticky shows no fewer thunks.
+  value, including those only some branches use. The one measurement found
+  of it (`hs-blog-0xd34df00d/REPORT.md`, B1: at best 4.3 s to 1.7 s, on GHC
+  8.6) is an edit-distance loop over arrays, and its author then has to mark
+  with `~` each place that relied on laziness. `Strict` could not move a
+  draw, since evaluating an `Eng` action does not run it. Its cost here
+  would be work done on branches that do not need it, and a value forced on
+  a branch where it is not defined. Drop a site where ticky shows no fewer
+  thunks.
 
 **1c. Names resolved once.** At main there are about 58 `Text` comparisons
 and 17 `Map Text` lookups in engine code outside `Engine.Team` and the dex

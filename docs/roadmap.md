@@ -812,6 +812,12 @@ event point, and running a lone handler without a sort.
   unboxed state. For this engine that suggests an end point of 2 to 4 times
   pikapro's cost, against about 11 times today. That is an inference from
   other workloads, not a measurement.
+- A later reading (2026-11-29, `local/research/speed/hs-blog-0xd34df00d`) of
+  one author's measured write-ups, all on GHC 8.6 to 9.8.2 and on loops over
+  bytes and arrays, changed no decision. It gave the specialisation audit a
+  way to see why a function was not inlined, and added one build experiment:
+  making the specialisations in `Engine.Dispatch`, where the functions are
+  defined, in place of the use site in `Engine.Turn`.
 
 *Phases.* One PR per phase, or per item of phase 1. Phases 0, 0b and 1 are
 planned. Phases 2 and 4 are written up in the brief and not scheduled; phase 3
