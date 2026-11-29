@@ -9,9 +9,27 @@ Status: **accepted**, 2026-11-25. These were decided with the owner:
 - a new rule kind needs at least three whitelisted users;
 - slice 2 starts with a port that changes no behaviour (2a).
 
-Built: 2a (the dispatcher, with statuses and flinch ported onto it) and 2b
-(the first abilities and items). Line numbers are in the pinned Showdown under
-`local/showdown/`.
+Built: every slice from 2 to 9 (2a the dispatcher, with statuses and flinch
+ported onto it; 2b the first abilities and items; then field state, a move's own
+handlers, Terastallization, mid-turn switching, volatile conditions, abilities and
+the rest of the whitelist). Sections 1 to 9 below are the original design; the
+sections after them are a log of each slice's design, decisions and findings, and
+are not rewritten when later slices change a detail. Where the log and the code
+disagree, the code and the parity test win. Line numbers are in the pinned
+Showdown under `local/showdown/`.
+
+| Section | Topic |
+|---|---|
+| 1 to 9 | The original design: events, effects, bodies, the dispatcher, modifier arithmetic, priority and speed keys, state, testing |
+| Proposed first slice (slice 2) | The plan for 2a and 2b |
+| Field state (slice 3) | Hazards, screens, weather, terrain, Trick Room, item use |
+| A move's own handlers (slice 4) | Move callbacks, healing, field-state removal, Knock Off |
+| Terastallization (slice 5) | Tera types, STAB, Stellar |
+| Mid-turn switching (slice 6) | Pivot moves, forced switches, switch-out abilities, Eject Pack |
+| Volatile conditions (slice 7) | Protect family, Substitute, Encore, Taunt, Sucker Punch, Choice items |
+| Abilities (slice 8) | 58 abilities in six phases and an integration set |
+| The rest of the whitelist (slice 9) | Formes, sleep, confusion, volatile, locked and charging moves, slot conditions, callbacks, one-off moves, berries, held items |
+| Full Gen 9 (slice 10) | The rest of the dex: modifier abilities, items and formes, berries, guards and reactions, move edits, charge and OHKO moves, trapping and rooms, rewrites, formes with stats, one-off moves, Transform and Revival Blessing, Baton Pass, Dancer, Metronome; the 10z findings |
 
 ## Why it matters for parity
 

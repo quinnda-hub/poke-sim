@@ -233,7 +233,9 @@ published in Nature in 2026). [read]
 
 - Game-size statistics for Gen 9 OU: mean game length, information-set counts,
   how much hidden information is typically revealed. None were found.
-- Showdown's own Gen 9 throughput.
+- Showdown's own Gen 9 throughput as a published figure. The project measured it
+  itself with `tools/bench/showdown-bench.js`: about 800 to 1,100 decision
+  steps/s on one laptop core, on slice 3 to slice 5 teams (roadmap, benchmark log).
 - Whether PyTorch or JAX on ROCm works on the RX 9070 XT under Fedora.
 - The exact wording of the Jaxcalibur and PokeRus forum posts. Smogon's forum
   blocks scripted fetches, so they were read through a summariser.

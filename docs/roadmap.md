@@ -4,7 +4,57 @@ The goal is an agent that plays Smogon 6v6 Gen 9 OU at the highest level. The
 order of work is fixed: an exactly correct, fast simulator first, and no bot
 work until it exists.
 
-Last updated 2026-11-27.
+Last updated 2026-11-28.
+
+## Status
+
+Slices 0 to 9 are merged (PRs #1 to #47), and slice 10 (#50 to #63 and #65) completes
+Gen 9 singles (below). Everything on the Gen 9 OU usage
+whitelist is supported: species 102/102, moves 300/300, abilities 85/85, items
+71/71, Tera types 19/19. The engine accepts 507 moves, 876 species, 98 abilities
+and 80 items in all.
+
+- **Corpus:** 37,200 recorded battles in 30 sets. The long tier checks 3,427,331
+  decision points and 6,145,760 draws, all identical to Showdown's. On `banana`
+  the long tier takes about 89 s and the fast tier 22 to 33 s (8 parity threads); with slice 10's sets, about 218 s and 76 s.
+- **Speed:** about 615 battles/s and 48,000 decision steps/s on one core of
+  `banana` (`cabal bench`, `taskset -c 2`, slice 9 teams), about 20% slower than
+  before slice 9 because Showdown's event points now have listeners.
+- **Scope (owner decision 2026-11-27):** full Gen 9 singles, meaning everything
+  legal in Showdown's Gen 9 dex (`isNonstandard` empty), Ubers and OU bans
+  included. The usage whitelist was the first 80%. Gap at the end of slice 9: 20
+  species, 213 abilities (37 of them have no legal Gen 9 holder and stay
+  rejected), 170 items and 178 moves. Doubles is out of scope.
+- **Slice 10 (#50 to #63 and #65):** the rest of the dex is built. The engine
+  accepts 896 species, 688 moves, 274 abilities and 250 items. Counting slice 10's
+  14 sets, the corpus is 55,669 battles; the long tier checks 5,057,427 decision
+  points and 9,514,459 draws. The top of the stack is about 14% slower than slice
+  9 (41,300 decision steps/s on slice 9 teams).
+- **Known exception:** Metal Burst or Comeuppance into a Substitute can leave it
+  at a fractional HP in Showdown. The trace format and the engine use integers, so
+  generators re-record those seeds instead of checking them.
+
+| Slice | What it added | PRs | Traces in its set(s) |
+|---|---|---|---|
+| 0 | Engine core, parity test, usage whitelist | #1 | 800 |
+| 1 | Rule vocabulary, stat stages, status conditions | #2 | 600 |
+| 2 | Event dispatcher, the first abilities and items | #3 | 900 |
+| 3 | Field state: hazards, screens, Trick Room, weather, terrain | #4 | 1,500 |
+| 4 | A move's own handlers, healing, field-state removal, Knock Off | #5 to #8 | 1,500 |
+| 5 | Terastallization, Stellar | #9, #10 | 1,200 |
+| 6 | Pivot moves, forced switches, switch-out abilities, Eject Pack | #11, #13, #14, #16 | 2,500 |
+| 7 | Volatile conditions (7a to 7f) | #18 to #24 | 6,600 |
+| 8 | Abilities (8a to 8g) | #29 to #36 | 8,200 |
+| 9 | The rest of the whitelist (9a to 9j) | #37 to #47 | 13,400 |
+| 10 | The rest of Gen 9 singles (10a to 10k, 10x, 10z, 10fix) | #50 to #63 and #65 | 18,469 |
+
+Outside the slices: the first speed pass (#12, #15), research notes (#17), retiring the legacy
+simulator (#25), compiler warnings (#26), trace format v2 (#27) and a property
+fix (#28).
+
+Order of work: slice 10, then a broad random-team campaign (10,000 to 20,000
+battles from random legal sets across the whole dex) before Gen 9 singles parity
+is declared, then a speed pass, then the bot. See "Next" below.
 
 ## Done
 
@@ -236,9 +286,24 @@ Last updated 2026-11-27.
   The pack's `eject` flag is the item state's `esA`. Step 3 is done. Slice 6
   is re-recorded at 2,500 battles. Parity checks 9,000 traces, 734,495
   decision points and 1,377,962 draws.
+- **Slice 7: volatile conditions** (7a to 7f, built in parallel; design and
+  findings in docs/handlers.md, "Volatile conditions (slice 7)"). The protect
+  family and its stall counter, Substitute (the first escape hatch), Encore and
+  Taunt, Sucker Punch and Thunderclap, and the Choice items. 7f's set of 2,000
+  battles crossed the five phases and found no divergence.
+- **Slice 8: abilities** (8a to 8g; handlers.md, "Abilities (slice 8)"). 58
+  abilities in six phases built in parallel, plus an integration set of 2,000
+  battles, and a 128-event mask in place of the 64-bit one.
+- **Slice 9: the rest of the whitelist** (9a to 9j; handlers.md, "The rest of the
+  whitelist (slice 9)"). 14 species, 67 moves, 3 abilities and 34 items in nine
+  phases built in parallel: formes, sleep, confusion and attraction, volatile
+  moves, locked and charging moves, slot conditions, power and damage callbacks,
+  one-off moves, berries, held items. 9j's integration set of 2,500 battles found
+  engine divergences (handlers.md, "9j findings"), which it fixed. After it the whole
+  whitelist is accepted (`whitelist-report`).
 - **Test tiers.** The fast tier (`POKESIM_TIER=fast`) replays every 10th trace
-  and runs the hedgehog properties at 100 tests each, in about 10 s. The long
-  tier, which gates merges into main, replays everything and runs the
+  and runs the hedgehog properties at 100 tests each, in 22 to 33 s on
+  `banana` with the corpus at slice 9. The long tier, which gates merges into main, replays everything and runs the
   properties at 2000 tests each.
 
 ### Benchmark log
@@ -393,6 +458,14 @@ move or hit:
 Slice 7f battles are longer (about 117 steps, against 86 on slice 6 teams),
 because Protect, Substitute and Encore stall.
 
+**Slice 9** (2026-11-28, `banana`, `taskset -c 2`, `cabal bench` on slice 9
+teams): about 615 battles/s and 48,000 decision steps/s. Against the slice 8
+tip that is about 20% slower, because Showdown's event points now have
+listeners (docs/handlers.md, "9j findings", has the per-set comparison of main
+against the top of the stack). The 50,000 steps/s target of the table below is
+no longer cleared on these teams, and 600 battles/s is. A speed pass is
+planned after the catalog (see "Next").
+
 ## Known gaps in slice 0
 
 - **The 1000-turn tie is implemented but never exercised.** No recorded battle
@@ -403,40 +476,69 @@ because Protect, Substitute and Encore stall.
   to 100.
 - **Knockout damage beyond remaining HP is not observable**, so the exact damage
   of a knockout hit is checked only through its draws.
-- **Nothing is optimised.** The state is strict but uses copied vectors, and the
-  speed sort works on a temporary list.
+- **Not optimised.** Two speed passes have landed (#12 and #15, benchmark log);
+  the state still uses copied vectors, and the speed sort works on a temporary
+  list.
 
 ## Latent differences from Showdown
 
-An independent review found places where the engine is correct for slice 0 but
-will be wrong once later mechanics arrive. Each is marked in the code with a
-`-- LATENT:` comment. They must be resolved in the slice that makes them live.
+An independent review of slice 0 found places where the engine was correct for
+slice 0 but would be wrong once later mechanics arrived. Each is marked in the
+code with a `-- LATENT:` comment and was to be resolved in the slice that made it
+live. Status at slice 9:
 
-| Difference | Becomes live with |
+| Difference | Status |
 |---|---|
-| Showdown breaks ties between `SwitchIn` and `RedirectTarget` handlers by `effectOrder`, the order in which their effects were created (`battle.ts` `resolvePriority`). The engine has no `effectOrder`. Residual handlers do not use it. | Entry hazards (several on one side tie), Lightning Rod |
-| Speeds pass through the `ModifySpe` event, but no supported item or ability handles it, and Trick Room needs pseudo-weather state. | Choice Scarf, speed abilities, Tailwind, Trick Room |
-| The residual event has status, flinch and item handlers. The field and sides have none yet. | Weather, terrain, screens, any end-of-turn ability |
-| `BeforeMove` has only freeze, flinch and paralysis handlers. | Sleep, confusion, Taunt, Disable, Protect |
-| Status immunity is by type only. It ignores abilities, Misty Terrain and Safeguard. | Status-blocking abilities, Misty Terrain, Safeguard |
-| Multi-accuracy moves check accuracy per hit with a floating-point table, which differs from exact division (accuracy 35 at stage -4 gives 14, not 15). | Triple Axel, Population Bomb |
-| Type checks use the species' types; Showdown uses the current types. Ground immunity ignores grounding. | Terastallization, type-changing moves, Levitate, Air Balloon |
-| Move priority is the base priority only. | Prankster, Gale Wings, Grassy Glide |
-| A move's own callbacks (`onEffect`, such as its `BasePower` callback) are not run. Moves with handler code are rejected. | The first move with handler code |
-| An ability's or item's `onStart` is not run as its `SwitchIn` handler (`battle.ts` `getCallback`). | Intimidate, weather-setting abilities |
-| An ability's `End` handler on an inactive holder would be skipped; `singleEvent` exempts `End`. | The first `End` event |
-| `fieldEvent` checks that an effect is still in place by its id, where Showdown compares the state object. | An effect removed and re-added within one residual |
-| Forced switches by the opponent skip a step that voluntary switches run. | Roar, Whirlwind, Dragon Tail |
-| A faint that causes another faint while faints are being resolved is not handled. | Destiny Bond and similar |
-| The battle state has no ordering or hash, which search will want for a table of seen positions. | The first search code |
+| `SwitchIn` and `RedirectTarget` ties by `effectOrder` | Resolved in 3a (`bEffectOrder`). The ability-state tie-break of `compareRedirectOrder` is still LATENT (`Engine.Event`). |
+| Speeds through `ModifySpe` | Resolved: Tailwind and Trick Room in 3b, weather speed abilities in 3c, Choice Scarf in 7e. |
+| Residual handlers on the field and sides | Resolved in 3b and 3c. |
+| `BeforeMove` handlers beyond freeze, flinch and paralysis | Resolved: Protect in 7a, Taunt in 7c, sleep and confusion in 9b. |
+| Status immunity by type only | Partly resolved: Misty and Electric Terrain's blocks and Sweet Veil in 9b, Overcoat and Leaf Guard in 3d. Safeguard and the ability checks of `setStatus` (Corrosion) are not supported and stay LATENT (`Engine.Damage`). |
+| Multi-accuracy moves with a floating-point table | Resolved in 9f (Triple Axel, Population Bomb, `multiaccuracy`). Loaded Dice's `multiaccuracy` deletion and the ten-hit case of Population Bomb are still LATENT(9f). |
+| Types and grounding from the species' types | Types resolved in 4b (`getTypes`) and 5 (Tera). Grounding is partly resolved (Air Balloon in 9i); Gravity, Ingrain, Iron Ball and Telekinesis are not supported and stay LATENT. |
+| Move priority is the base priority only | Resolved: `ModifyPriority` in 4a, Prankster in 8e, `FractionalPriority` in 9h. |
+| A move's own callbacks not run | Resolved in 4a. |
+| An ability's or item's `onStart` not run as `SwitchIn` | Resolved in 3c. |
+| `End` handlers of an inactive holder | Resolved: `End` events at switch-out and faint in 3e, and the inactive-holder checks in `Engine.Dispatch`. |
+| `fieldEvent` compares an effect by id, Showdown compares the state object | Not resolved. No supported effect is removed and re-added within one residual (`Engine.Dispatch`, LATENT). |
+| Forced switches skip a step voluntary switches run | Resolved in 6b. |
+| A faint that causes another faint while faints are resolved | Resolved: the faint queue in 8d, with Destiny Bond exercised by 9j's set. |
+| The battle state has no ordering or hash | Not resolved. The first search code needs it. |
+| Unverified implementation: the field-state target bit (`esHasTarget`) | Implemented, but no trace can observe it. |
+
+Slice 10 adds its own LATENT notes where it widens a mechanic (grep `LATENT` in
+`src/Engine/`). Further differences recorded in the code are listed in
+docs/handlers.md under each slice's "LATENT" paragraphs.
 
 ## Next: the simulator
 
 Each step is gated by the parity test. See
 [oracle-testing.md](oracle-testing.md).
 
-The mechanics come in this order (decided 2026-11-26). Each one gets real
-Gen 9 OU battles simulated sooner, and each makes the later ones cheaper.
+**Order of work (2026-11-28).**
+
+1. **Slice 10: the rest of Gen 9 singles.** Every move, ability, item and species
+   legal in Showdown's Gen 9 dex that slice 9 left out: 20 species, 213 abilities
+   (37 have no legal Gen 9 holder and stay rejected), 170 items and 178 moves.
+   Done (#50 to #63 and #65): a base and twelve phases in parallel, stacked,
+   and the integration set 10z of 3,000 battles (see "Full Gen 9: done" below).
+2. **A broad random-team campaign.** 10,000 to 20,000 battles from random legal
+   sets across the whole dex, recorded and replayed, before Gen 9 singles parity
+   is declared. The slice sets so far were built from the engine's own pool with
+   the generators weighted toward the mechanics of each slice; this run tests
+   the combination nobody designed.
+3. **A speed pass.** Exact optimisation, with draws and state unchanged and
+   numbers before and after, measured on the workstation. It follows the catalog
+   because every slice has added listeners to event points.
+4. **The bot** ("Later: the bot", below). No bot work until the simulator is
+   exact and fast.
+
+Scope, as decided by the owner on 2026-11-27: full Gen 9 singles, Ubers and OU
+bans included. Doubles is out of scope.
+
+**How the mechanics so far came in.** The order below was decided on 2026-11-26.
+Each step got real Gen 9 OU battles simulated sooner and made the later ones
+cheaper. Steps 1 to 5 are done.
 
 1. **Finish slice 4: 4d, Knock Off and item removal.** Done 2026-11-26.
 2. **Terastallization.** Done 2026-11-26 (slices 5a and 5b). Before it, no
@@ -456,10 +558,11 @@ Gen 9 OU battles simulated sooner, and each makes the later ones cheaper.
    - The Choice items with `choicelock`, with Knock Off, Trick, Switcheroo
      and Thief against them.
    7f's combined set of 2,000 battles crossed the five phases and found no
-   divergence. The event mask uses 59 of its 64 bits, so step 5 needs a wider
-   one.
-5. **Full support for the catalog.** Every move, ability, item and species
-   legal in Gen 9 OU: abilities first (30% of their usage is supported),
+   divergence. The event mask used 59 of its 64 bits, so slice 8 widened it to
+   128.
+5. **Full support for the catalog.** Originally every move, ability, item and
+   species legal in Gen 9 OU, and in practice the usage whitelist, which slice 10
+   now extends to the whole Gen 9 dex: abilities first (30% of their usage is supported),
    then the remaining items and moves. Transform, Illusion and the forme
    changes are escape hatches. **Step 5 is done (2026-11-27, slice 9j): the
    whitelist is accepted in full** (`whitelist-report`): 300 of 300 moves, 85
@@ -477,7 +580,7 @@ Gen 9 OU battles simulated sooner, and each makes the later ones cheaper.
    built in parallel, stacked, and 9j's integration set of 2,500 battles; see
    handlers.md, "The rest of the whitelist (slice 9)"). The remaining 14
    species, 67 moves, 3 abilities and 34 items are accepted. 9j's set crossed
-   the nine phases and found five engine divergences, which it fixed (handlers.md,
+   the nine phases and found engine divergences, which it fixed (handlers.md,
    "9j findings").
 
    **Full Gen 9: done 2026-11-28** (slice 10: 15 phases built in parallel, stacked, and 10z's
@@ -541,13 +644,13 @@ Gen 9 OU battles simulated sooner, and each makes the later ones cheaper.
    | 2026-11-27 | Slices 8a-8g | Ahead: step 5's abilities (the largest part of its estimate, 20-25 phases) done the same day as step 4, with six phases built in parallel. Real OU teams still need step 5's items and moves. |
    | 2026-11-27 | Slices 9a-9j | Ahead: step 5 done (the whitelist accepted in full) the same day as steps 4 and the abilities, with nine phases built in parallel. Left of the original plan: the format clauses nobody has traced, Transform, Illusion and the test infrastructure (steps 6 and 7 follow). |
 
-6. **Per-player view.** What each side can observe, as a first-class value.
-7. **Showdown seed compatibility.** Implement Showdown's own generators so a
+6. **Per-player view** (bot prerequisite, after the order above). What each side can observe, as a first-class value.
+7. **Showdown seed compatibility** (bot prerequisite). Implement Showdown's own generators so a
    battle can be reproduced from its seed alone.
 
-**Cheaper event points, alongside the mechanics, when the workstation is
-free.** Slice 2b costs about 38% on the plain path and 3a about another
-13% (see the benchmark log). Optimise with draws and state unchanged,
+**The speed pass** (item 3 of the order of work). The event points cost speed
+at every slice (slice 2b about 38% on the plain path, 3a about another 13%, slice
+9 about 20%; see the benchmark log). Optimise with draws and state unchanged,
 measured on the workstation.
 
 Throughput is counted in decision steps per second per core (one `step`
@@ -576,15 +679,16 @@ on one laptop core.
   so that the engine's speed is also stated as a multiple of the
   reference's.
 
-At 9,200-11,600 steps/s on slice-3 and slice-4 teams, the engine is already
-at or below the floor, so this is due.
+At slice 9 the engine runs about 48,000 steps/s and 615 battles/s on
+`banana`, above the floor and the 600 battles/s target, a little below the
+50,000 steps/s target.
 
 Alongside:
 
 - **Monthly whitelist refresh.** Regenerate the whitelist when each month's
-  stats appear and rerun `whitelist-report`. Teams are not yet rejected for
-  being outside the whitelist, because the slice 0 traces use species from
-  outside it. That check is added once the engine covers the whitelist.
+  stats appear and rerun `whitelist-report`. With scope now the whole Gen 9
+  dex the whitelist no longer gates teams; the report shows whether newly
+  popular entries are covered.
 - **Scenario generation from rules.** For each rule, generate battles that
   exercise it with each random outcome forced both ways, and report coverage
   per rule.
@@ -615,8 +719,8 @@ reasoning and sources are in [research.md](research.md).
 
 ## Open questions
 
-- How fast the Haskell engine is on the workstation, and after optimisation.
-  The only measurement so far is an unoptimised first version on a laptop.
+- How fast the Haskell engine is after the speed pass. The slice 9 figure is
+  about 615 battles/s on one workstation core.
 - How much of the mechanics list the rule vocabulary covers before escape
   hatches dominate.
 - Whether the reduced-scale training budget is enough for a policy worth
