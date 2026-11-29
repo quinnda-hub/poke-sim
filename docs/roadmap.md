@@ -665,7 +665,8 @@ on one laptop core.
 | Target | 50,000 | 600 | Comfortable search on one machine |
 | Stretch | 100,000 | 1,200 | Deeper search and more sampled worlds |
 
-- **Why these numbers.** Self-play training needs little: about a billion
+- **Why these numbers** (the first estimate; the playout budget below works
+  it out in full). Self-play training needs little: about a billion
   steps a week is under 2,000 steps/s in all, and a batched network on the
   GPU is the tighter limit, at about 5,000 steps/s per core across the
   workstation's 20 cores. Test-time search sets the bar. A search of
@@ -682,6 +683,62 @@ on one laptop core.
 At slice 9 the engine runs about 48,000 steps/s and 615 battles/s on
 `banana`, above the floor and the 600 battles/s target, a little below the
 50,000 steps/s target.
+
+**Playout budget** (worked out by the lead on 2026-11-28). It asks how many
+engine steps the bot can use, for the candidate method of
+[research.md](research.md): a transformer trained by self-play, with
+network-guided search at test time. The reference scale is Jaxcalibur's
+published one. The engine is taken at 47,000 steps/s per P-core (slice 9j
+teams, measured) and 376,000 across eight P-cores, which assumes the per-core
+figure holds with every core busy. That is not measured.
+
+| Use | Engine steps needed | What the engine supplies at slice 9 | The limit |
+|---|---|---|---|
+| Search with the network, at the reference scale (20,480 rollouts to depth 4) | 41,000 to 82,000 per move | 3.8 M in a 10 s move on eight cores, 46 to 92 times the need | The GPU |
+| Self-play training, at the reference scale (100 M games in a week) | About 13,000 per second, at 78 steps per game | 47,000 per second on one core, 3.6 times the need | The GPU |
+| Search with no network (the cheap baseline) | As many as there are | 3.8 M per 10 s move: 376,000 rollouts of ten steps, or 94,000 playouts to the end of the game | The engine |
+
+- **Time per move.** Showdown's ladder timer (`server/room-battle.ts` at the
+  pin) gives a 150 s bank and adds 10 s per turn, up to 150 s. That sustains
+  about 10 s per decision, or 13 to 17 s if the bank is spent evenly over a
+  game of 20 to 50 turns.
+- **Search with the network.** The reference search takes about a second of
+  one core. Its network evaluations are what took Jaxcalibur "a few seconds
+  on a GPU".
+- **Training.** The engine alone could play 100 M games in under six hours on
+  eight cores. Jaxcalibur took a week on an H100 because the network was the
+  limit, and this project's card is slower. If it sustains a quarter of that
+  rate, the same run takes four weeks and uses 7% of one core for simulation.
+- **Search with no network** is the one use the speed pass helps directly: 1.5
+  to 1.8 times more rollouts per move.
+
+The engine becomes the limit in three cases, none of them the candidate
+method on this hardware:
+
+- Search inside training. At 800 simulations per move, 100 M games need about
+  300 days of eight cores, and the network evaluations are out of reach of one
+  card long before that.
+- Rented GPU capacity. Eight cores can feed about 30 times Jaxcalibur's
+  training rate, so the engine binds at around 30 H100s.
+- A change of method to rollout-heavy search with no network.
+
+Not known:
+
+- The GPU's throughput, which sets the real budget. Whether PyTorch or JAX
+  runs on this card at all is unverified ([research.md](research.md), "Not
+  verified"). Measuring batched inference for a transformer of about 8.5 M
+  parameters is the first thing to do on the bot side.
+- Game length under trained play. The 78 steps per game are from random play
+  and are probably too many.
+- The costs around the engine: building the network's input for each
+  decision, constructing sampled worlds, hashing states.
+- How many games OU needs. Ten times Random Battles' count still leaves the
+  engine with room.
+- What slice 10 costs in steps/s.
+
+What this means for the speed pass, as the lead's recommendation and not a
+decision: do the compiler upgrade and phase 1, which are cheap; treat phases 2
+and 4 as optional; do not start phase 5 for the bot's sake.
 
 **Plan for the speed pass** (drafted by the lead and approved by the owner on
 2026-11-28). The gains below are the lead's estimates from first profiles at
