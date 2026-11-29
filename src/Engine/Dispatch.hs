@@ -138,6 +138,7 @@ import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
 import qualified Data.Vector as V
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
+import Data.Word (Word64)
 
 import Engine.Chance
 import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeId, hasTypeNamed, hitTypeMod, iceFaceGuards, ignoringAbility, ignoringItem, ignoringItemFling, isGrounded, isImmuneNeg, isSemiInvulnerable, isStellar, monTypes, monTypesBase, monTypesStored, suppressingAbility, suppressingSecondaries, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod, unknownType)
@@ -1326,30 +1327,52 @@ findEventHandlers dx b ev target source =
 -- | Whether 'findEventHandlers' can find anything: whether any effect it reads (those of the target, of the source and of
 -- the Pokemon in play, the side conditions of both sides and the field's conditions) has a handler for the event under
 -- any prefix ('cnEvents'). False means the list is empty; true only means it has to be built.
+-- A Pokemon is scanned once: the target and the source come first, and a side's active Pokemon that is one of them is
+-- already known to hold nothing (the scan stops at the first that does), so it is not scanned again.
 eventHeard :: Dex -> Battle -> EventId -> Actor -> Maybe Actor -> Bool
-eventHeard dx b ev target source = mon target || maybe False mon source || side P1 || side P2 || fieldPart
-  where
-    q = evBit (fromEnum ev)
-    has key = maybe False (\cn -> evMaskHas (cnEvents cn) q) (effectOf dx key)
-    mon a =
-      let m = monOf b a
-       in maybe False (has . EffectKey EffStatus . fromEnum) (statusCond (monStatus m))
-            || SV.any (\(Volatile i _) -> has (EffectKey EffVolatile i)) (monVolatiles m)
-            || has (EffectKey EffAbility (monAbility m))
-            || (monItem m /= noItem && has (EffectKey EffItem (monItem m)))
-            || slotHeard a
-    -- slice 9e: the slot conditions of the slot the Pokemon is in ('slotHandlersOnto')
-    slotHeard (Actor p o) =
-      let s = sideOf p b
-       in not (SV.null (sSlotConds s)) && activeOrig s == o && SV.any (\(CondEntry i _) -> has (EffectKey EffSlotCond i)) (sSlotConds s)
-    side p =
-      let s = sideOf p b
-       in (sHasActive s && mon (activeActor p b)) || SV.any (\(CondEntry i _) -> has (EffectKey EffSideCond i)) (sConds s)
-    fieldPart =
-      let f = bField b
-       in SV.any (\(CondEntry i _) -> has (EffectKey EffPseudoWeather i)) (fPseudo f)
-            || (fWeather f /= noCond && has (EffectKey EffWeather (fWeather f)))
-            || (fTerrain f /= noCond && has (EffectKey EffTerrain (fTerrain f)))
+eventHeard dx b ev target source =
+  let !(EvMask qlo qhi) = evBit (fromEnum ev)
+   in monHeard dx b qlo qhi target
+        || maybe False (monHeard dx b qlo qhi) source
+        || sideHeard dx b qlo qhi target source P1
+        || sideHeard dx b qlo qhi target source P2
+        || fieldHeard dx b qlo qhi
+
+-- | Whether the effect has a handler for the queried event (its 'cnEvents' has the bit).
+effectHeard :: Dex -> Word64 -> Word64 -> EffectKey -> Bool
+effectHeard dx !qlo !qhi key = case effectOf dx key of
+  Just cn -> evMaskHas (cnEvents cn) (EvMask qlo qhi)
+  Nothing -> False
+{-# INLINE effectHeard #-}
+
+-- | The effects 'pokemonHandlersOnto' reads for a Pokemon: its status, volatiles, ability, item and slot conditions.
+monHeard :: Dex -> Battle -> Word64 -> Word64 -> Actor -> Bool
+monHeard dx b !qlo !qhi a@(Actor p o) =
+  let !m = monOf b a
+      !s = sideOf p b
+   in maybe False (effectHeard dx qlo qhi . EffectKey EffStatus . fromEnum) (statusCond (monStatus m))
+        || SV.any (\(Volatile i _) -> effectHeard dx qlo qhi (EffectKey EffVolatile i)) (monVolatiles m)
+        || effectHeard dx qlo qhi (EffectKey EffAbility (monAbility m))
+        || (monItem m /= noItem && effectHeard dx qlo qhi (EffectKey EffItem (monItem m)))
+        -- slice 9e: the slot conditions of the slot the Pokemon is in ('slotHandlersOnto')
+        || (not (SV.null (sSlotConds s)) && activeOrig s == o && SV.any (\(CondEntry i _) -> effectHeard dx qlo qhi (EffectKey EffSlotCond i)) (sSlotConds s))
+
+-- | A side's active Pokemon and its conditions. The active Pokemon is skipped when it is the event's target or source: 'eventHeard' has
+-- scanned those two first and got False.
+sideHeard :: Dex -> Battle -> Word64 -> Word64 -> Actor -> Maybe Actor -> Player -> Bool
+sideHeard dx b !qlo !qhi target source p =
+  let !s = sideOf p b
+      a = Actor p (activeOrig s)
+   in (sHasActive s && a /= target && maybe True (/= a) source && monHeard dx b qlo qhi a)
+        || SV.any (\(CondEntry i _) -> effectHeard dx qlo qhi (EffectKey EffSideCond i)) (sConds s)
+
+-- | The field's pseudo-weathers, weather and terrain.
+fieldHeard :: Dex -> Battle -> Word64 -> Word64 -> Bool
+fieldHeard dx b !qlo !qhi =
+  let !f = bField b
+   in SV.any (\(CondEntry i _) -> effectHeard dx qlo qhi (EffectKey EffPseudoWeather i)) (fPseudo f)
+        || (fWeather f /= noCond && effectHeard dx qlo qhi (EffectKey EffWeather (fWeather f)))
+        || (fTerrain f /= noCond && effectHeard dx qlo qhi (EffectKey EffTerrain (fTerrain f)))
 
 -- | Sort handlers by the event's sort kind (battle.ts 797-803). A @speedSort@ draws only for tie runs.
 sortHandlers :: MonadChance m => EventId -> [Handler] -> m [Handler]
@@ -1439,7 +1462,18 @@ runEventEff dx = runEventFull dx False False
 
 -- | 'runEventCrit' with the @onEffect@ flag and the source effect.
 runEventFull :: MonadChance m => Dex -> Bool -> Bool -> Maybe EffectKey -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m Relay
-runEventFull dx crit onEffect eff ev target source mv relay0 = fst <$> runEventFullMove dx crit onEffect eff ev target source mv relay0
+runEventFull dx crit onEffect eff ev target source mv relay0 = do
+  b <- get
+  case ownHandlers b onEffect ev target mv of
+    -- nothing listens (see 'runEventFullMove'): the relay value comes back, with no pair built for the move
+    [] | not (eventHeard dx b ev target source) -> let !r = finishRelay (bFormat b) relay0 baseMod in pure r
+       | otherwise -> do
+           (r, _) <- runSorted dx crit eff ev target source mv relay0 (findEventHandlers dx b ev target source)
+           pure r
+    own -> do
+      (r, _) <- runSorted dx crit eff ev target source mv relay0 (own ++ findEventHandlers dx b ev target source)
+      pure r
+{-# INLINE runEventFull #-}
 
 -- | 'runEvent' that also returns the move in use as the handlers left it: Showdown's handlers write to the one @ActiveMove@ object (@move.ruinedSpA@),
 -- here a handler returns 'KeepMarked' and the move with the mark is passed on. @getDamage@ keeps it for the rest of the use.
@@ -1449,19 +1483,28 @@ runEventMove dx = runEventFullMove dx False False Nothing
 runEventFullMove :: MonadChance m => Dex -> Bool -> Bool -> Maybe EffectKey -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m (Relay, Maybe MoveData)
 runEventFullMove dx crit onEffect eff ev target source mv relay0 = do
   b <- get
-  let fmt = bFormat b
-      own = [ Handler (EffectKey EffMove 0) (OwnMon target) (Just target) spec (sortKey ev spec (monSpeedKey b ev target) noEffectState) 0 False 0 False
-            | onEffect, Just m <- [mv], Just spec <- [moveSpec m POwn ev] ]
-  -- No effect in reach has a handler for the event: the list is empty, the sort of an empty list draws nothing and the
-  -- relay value comes back as it went in. This is what the collection below finds, without building it.
-  if null own && not (eventHeard dx b ev target source)
-    then pure (finishRelay fmt relay0 baseMod, mv)
-    else runSorted dx crit eff ev target source mv relay0 (own ++ findEventHandlers dx b ev target source)
+  case ownHandlers b onEffect ev target mv of
+    -- No effect in reach has a handler for the event: the list is empty, the sort of an empty list draws nothing and the
+    -- relay value comes back as it went in. This is what the collection below finds, without building it.
+    [] | not (eventHeard dx b ev target source) -> let !r = finishRelay (bFormat b) relay0 baseMod in pure (r, mv)
+       | otherwise -> runSorted dx crit eff ev target source mv relay0 (findEventHandlers dx b ev target source)
+    own -> runSorted dx crit eff ev target source mv relay0 (own ++ findEventHandlers dx b ev target source)
+
+-- | The handler 'runEventOnEffect' adds (battle.ts 785-795): the source effect's own @on<Event>@ callback, collected first. None unless the
+-- caller passes @onEffect@ and the move has the callback.
+ownHandlers :: Battle -> Bool -> EventId -> Actor -> Maybe MoveData -> [Handler]
+ownHandlers b onEffect ev target mv
+  | onEffect
+  , Just m <- mv
+  , Just spec <- moveSpec m POwn ev =
+      [Handler (EffectKey EffMove 0) (OwnMon target) (Just target) spec (sortKey ev spec (monSpeedKey b ev target) noEffectState) 0 False 0 False]
+  | otherwise = []
+{-# INLINE ownHandlers #-}
 
 -- | The sort and the run of 'runEventFullMove' (battle.ts 797-925) over the handlers collected for the event: shared with 'runEventSide', whose target is a
 -- Side (the target actor is then the placeholder 'Ctx' documents). Returns the move as the handlers left it ('KeepMarked').
 runSorted :: MonadChance m => Dex -> Bool -> Maybe EffectKey -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> [Handler] -> Eng m (Relay, Maybe MoveData)
-runSorted dx crit eff ev target source mv relay0 handlers = do
+runSorted dx crit eff ev target source mv relay0 !handlers = do
   fmt <- gets bFormat
   sorted <- sortHandlers ev handlers
   go fmt sorted relay0 baseMod mv
@@ -6982,10 +7025,15 @@ getActionSpeed dx a = do
 -- one (@calculateStat@: `boosts[boostName] = boost`); a handler's writes to the other keys are never read.
 modifyBoost :: MonadChance m => Dex -> Actor -> BoostStat -> Int -> Eng m Int
 modifyBoost dx statUser s stage = do
-  r <- runEvent dx EvModifyBoost statUser Nothing Nothing (RBoosts [(s, stage)])
-  pure (case r of
-    RBoosts t | Just v <- lookup s t -> v
-    _ -> stage)
+  b <- get
+  -- nothing listens: the event returns the table it was given, so the stage is read back as it went in (no table is built)
+  if not (eventHeard dx b EvModifyBoost statUser Nothing)
+    then pure stage
+    else do
+      (r, _) <- runSorted dx False Nothing EvModifyBoost statUser Nothing Nothing (RBoosts [(s, stage)]) (findEventHandlers dx b EvModifyBoost statUser Nothing)
+      pure (case r of
+        RBoosts t | Just v <- lookup s t -> v
+        _ -> stage)
 
 -- | @battle.updateSpeed()@: refresh the cached speed of every Pokemon in play.
 updateSpeedAll :: MonadChance m => Dex -> Eng m ()
