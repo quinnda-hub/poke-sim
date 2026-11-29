@@ -6648,7 +6648,10 @@ moveBeforeTurn dx user mv = case moveSpec mv POwn EvBeforeTurnCallback >>= hsBod
 
 -- | @battle.canSwitch(side)@ (battle.ts 1580): the number of 'switchCandidates'.
 canSwitch :: Battle -> Player -> Int
-canSwitch b p = length (switchCandidates b p)
+canSwitch b p
+  | sLeft s == 0 = 0
+  | otherwise = U.ifoldl' (\n i o -> if i > 0 && switchCandidate b p o then n + 1 else n) 0 (sSlots s)
+  where s = sideOf p b
 
 -- | `for (const active of this.getAllActive()) if (active.switchFlag === true)`: an unfainted active Pokemon with the flag of a faint or an
 -- item (not a pivot's move id). Eject Button and Eject Pack's @onUseItem@ test it.
@@ -6664,17 +6667,18 @@ switchCandidates b p
       [ o
       | i <- [1 .. U.length (sSlots s) - 1]
       , Just o <- [sSlots s U.!? i]
-      , not (monFainted (monOf b (Actor p o)))
-      , o `notElem` queued
+      , switchCandidate b p o
       ]
   where
     s = sideOf p b
-    queued =
-      [ acArg a
-      | a <- SV.toList (bQueue b)
-      , acKind a `elem` [KSwitch, KInstaSwitch]
-      , fmap (\(Actor q _) -> q) (acActor a) == Just p
-      ]
+
+-- | One back-slot Pokemon (by orig) of 'switchCandidates': not fainted and not already queued to switch in (a queued 'KSwitch' or 'KInstaSwitch' of the side with this orig).
+switchCandidate :: Battle -> Player -> Int -> Bool
+switchCandidate b p o =
+  not (monFainted (monOf b (Actor p o)))
+    && not (SV.any queuedTo (bQueue b))
+  where
+    queuedTo a = acArg a == o && (acKind a == KSwitch || acKind a == KInstaSwitch) && fmap (\(Actor q _) -> q) (acActor a) == Just p
 
 -- | @singleEvent('TryImmunity', move, {}, target, pokemon, move)@ (battle-actions.ts 739, @hitStepTryImmunity@, after the powder
 -- check): the move's own @onTryImmunity@, whose falsy result makes the target immune. Trick and Switcheroo: `!target.hasAbility('stickyhold')`.
