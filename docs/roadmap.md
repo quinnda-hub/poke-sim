@@ -486,7 +486,7 @@ Gen 9 OU battles simulated sooner, and each makes the later ones cheaper.
    have, Ubers and OU bans included: 896 team-selectable species, 250 items, 688 moves (the four
    Unobtainable moves that Metronome can call among them) and 274 abilities. The 37 abilities no
    legal Pokemon can hold stay rejected. 10z added Baton Pass, Shed Tail, Dancer, Block, Jaw Lock,
-   Splash, Present, Round and Metronome, and found eight engine divergences in the combined set,
+   Splash, Present, Round and Metronome, and found ten engine divergences in the combined set,
    which it fixed (handlers.md, "10z findings"). One inexactness is recorded: a Metal Burst or
    Comeuppance hit into a Substitute that would leave it fractional HP, which neither the trace
    format nor the engine can hold; the generators re-record such a battle.
