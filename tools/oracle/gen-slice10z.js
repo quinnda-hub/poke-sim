@@ -269,7 +269,7 @@ function assign(scenario0, pool, seed) {
 		steady(benchH(1), 100, 0); steady(benchO(1), 100, 0);
 		scenario.choices = [full(), hc('move 1', 'move 2'), hc('switch 2', 'move 1'), hc('move 1', 'switch 2'), hc('move 2', 'move 1'), hc('switch 2', 'switch 2'), hc('move 2', 'move 2'), hc('move 1', 'move 3')];
 	} else if (kind === 'batonpass') {
-		const v = int(8);
+		const v = (r => (process.env.SLICE10Z_V ? +process.env.SLICE10Z_V : r))(int(11)); // 8 to 10 are Heal Block again (the foe's volatile that a Baton Pass carries, the rarest of the counters)
 		duel(int(2) === 0, 100, 100);
 		const selfs = only(BP_SELF), foes = only(BP_FOE);
 		const s1 = pick(selfs), s2 = pick(selfs), f1 = pick(foes);
@@ -282,12 +282,16 @@ function assign(scenario0, pool, seed) {
 		if (v === 2) set(b1, 'batonpass', strike(), idle(), strike()); // a chain
 		// the foe's Curse (a Ghost foe pays half its HP) and Heal Block on the passer: the volatiles that only a foe's move gives
 		if (v === 4 && has('curse')) { species(O, pick(real.filter(id => dex.species.get(id).types.includes('Ghost')))); set(O, 'curse', strikeAt(H), idle(), strikeAt(H)); set(H, s1, 'batonpass', strike(), idle()); }
-		if (v === 5 && has('healblock')) { set(O, 'healblock', strikeAt(H), idle(), strikeAt(H)); set(H, s1, 'batonpass', strike(), idle()); }
+		// Heal Block is a Past move: Psychic Noise's 100% secondary gives the volatile (2 turns), so the pass is in the turn after it (`healBlockTurn`)
+		const healBlockTurn = (v === 5 || v >= 8) && has('psychicnoise');
+		if (healBlockTurn) { set(O, 'psychicnoise', strikeAt(H), idle(), strikeAt(H)); set(H, s1, 'batonpass', strike(), idle()); }
 		if (v === 3) { set(H, s1, 'batonpass', strike(), idle()); weak(benchH(2), 5); weak(benchH(3), 5); weak(benchH(4), 5); weak(benchH(5), 5); }
 		const bp = slotOf(H, 'batonpass');
-		const first = (v === 4 || v === 5) ? 1 : slotOf(H, s1) || 1;
-		scenario.choices = [full(), hc(`move ${first}`, 'move 1'), hc(`move ${slotOf(H, s2) || 4}`, 'move 2'), hc(`move ${bp}`, 'move 2'), hc('switch 2', null),
-			...cycle(7, [1, 2, 3, 4], [1, 2, 3, 4])];
+		const first = (v === 4 || healBlockTurn) ? 1 : slotOf(H, s1) || 1;
+		scenario.choices = healBlockTurn
+			? [full(), hc(`move ${first}`, 'move 1'), hc(`move ${bp}`, 'move 2'), hc('switch 2', null), ...cycle(7, [1, 2, 3, 4], [1, 2, 3, 4])]
+			: [full(), hc(`move ${first}`, 'move 1'), hc(`move ${slotOf(H, s2) || 4}`, 'move 2'), hc(`move ${bp}`, 'move 2'), hc('switch 2', null),
+				...cycle(7, [1, 2, 3, 4], [1, 2, 3, 4])];
 	} else if (kind === 'shedtail') {
 		const v = int(5);
 		duel(int(2) === 0, 100, 100);
