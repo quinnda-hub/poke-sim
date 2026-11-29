@@ -231,7 +231,7 @@ turnLoop dx = do
 
 -- | @battle.setActiveMove@ (battle.ts 375-379): the move in use and its user.
 setActiveMove :: Monad m => Dex -> Actor -> MoveData -> Eng m ()
-setActiveMove dx user mv = modify' (\b -> b {bActiveMove = Just (MoveInUse user (mvIgnoreAbility mv) (M.findWithDefault (-1) (mvId mv) (dxMoveIx dx)) (mvHasSheerForce mv) (mvExternal mv))})
+setActiveMove dx user mv = modify' (\b -> b {bActiveMove = Just (MoveInUse user (mvIgnoreAbility mv) (M.findWithDefault (-1) (mvId mv) (dxMoveIx dx)) (mvHasSheerForce mv) (mvExternal mv) (mvType mv))})
 
 -- | @battle.clearActiveMove()@ (battle.ts 381-389) without @failed@: the move in use becomes @battle.lastMove@ (slice 10 base).
 clearActiveMove :: Monad m => Eng m ()
@@ -932,7 +932,8 @@ runMoveFull fmt dx user@(Actor p _) slot qprio src ext = do
           -- the active move leaves the chosen one. A move stopped before useMove (BeforeMove, the PP check) returns earlier and reaches neither.
           active <- gets bActiveMove
           let lastMv = case active of
-                Just (MoveInUse _ _ ix _ _) | ix >= 0, ix /= M.findWithDefault (-1) (mvId mv) (dxMoveIx dx) -> moveData dx ix
+                Just (MoveInUse _ _ ix _ _ ty) | ix >= 0, ix /= M.findWithDefault (-1) (mvId mv) (dxMoveIx dx) -> (moveData dx ix) {mvType = ty}
+                Just (MoveInUse _ _ _ _ _ ty) -> mv {mvType = ty}
                 _ -> mv
           void (singleMoveEvent dx EvAfterMove user (Just target) lastMv)
           -- (slice 9g: the move's own onAfterMove has a body to run: Sparkling Aria's volatile and burn cure)

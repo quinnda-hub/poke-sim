@@ -280,7 +280,7 @@ ignoringAbilityMon dx b m
 -- @onModifyMove@ sets ('Engine.Event.MEIgnoreAbility', applied by 'Engine.Turn.useMove').
 suppressingAbility :: Dex -> Battle -> Actor -> Bool
 suppressingAbility dx b a = case bActiveMove b of
-  Just (MoveInUse user ignore _ _ _) -> ignore && monActive (monOf b user) && user /= a && not (hasItemNamed dx b "abilityshield" (monOf b a))
+  Just (MoveInUse user ignore _ _ _ _) -> ignore && monActive (monOf b user) && user /= a && not (hasItemNamed dx b "abilityshield" (monOf b a))
   Nothing -> False
 
 -- | @battle.suppressingSecondaries()@ (battle.ts 371-373): `this.activeMove?.hasSheerForce && this.activePokemon?.hasAbility('sheerforce')`, the move in use has had its
@@ -288,7 +288,7 @@ suppressingAbility dx b a = case bActiveMove b of
 -- Read at battle-actions.ts 604 (@AfterMoveSecondarySelf@) and 1068 (@AfterMoveSecondary@) and by Berserk and Anger Shell's @onDamage@. Slice 10 base: nothing sets @hasSheerForce@ yet.
 suppressingSecondaries :: Dex -> Battle -> Bool
 suppressingSecondaries dx b = case bActiveMove b of
-  Just (MoveInUse user _ _ sf _) -> sf && hasAbility dx b user "sheerforce"
+  Just (MoveInUse user _ _ sf _ _) -> sf && hasAbility dx b user "sheerforce"
   Nothing -> False
 
 -- | @pokemon.hasAbility(ability)@ (pokemon.ts): false while 'ignoringAbility', otherwise the ability's id is @ability@. Every test of a

@@ -697,6 +697,10 @@ data MoveInUse = MoveInUse
   , muExternal :: !Bool
   -- ^ slice 10z: @activeMove.isExternal@ (battle-actions.ts 300), set by @runMove@ for a move Dancer runs (`externalMove: true`); Disable's @onStart@ reads it (Cursed Body).
   -- Mirrors 'Engine.Dex.mvExternal'.
+  , muType :: !Int
+  -- ^ slice 10z: @activeMove.type@ as the ModifyType events left it (Galvanize and the other -ate abilities, Normalize, Weather Ball, Judgment...): @runMove@'s tail passes the
+  -- active move to the AfterMove events (`if (this.battle.activeMove) move = this.battle.activeMove`, battle-actions.ts 367), and Charge's `onAfterMove` reads its type (moves.ts
+  -- 2304). Mirrors 'Engine.Dex.mvType'.
   }
   deriving (Eq, Show)
 

@@ -16,6 +16,7 @@
 //   dancer      an Oricorio with Dancer against each dance move, paralysed, asleep, confused, flinched, Taunted, Choice-locked, KO'd by the dance, semi-invulnerable
 //   metronome   Metronome on both leads for many turns (every move it can call, the nested call's source effect, the Metronome item)
 //   imprisondisable  a move of the foe's that Imprison covers (a hidden disable) and Disable disables, whichever handler runs first
+//   chargeate    Charge, then a Normal move that Galvanize (or another -ate ability) makes Electric: it ends the Charge, as does the one Metronome calls
 //   unobtainable  Cut, Hold Back, Burn Up (a Fire user and not) and Corrosive Gas (a target with an item and without)
 // and the interactions of the phases that the stacked engine has not met yet:
 //   charge      Cursed Body, Electromorphosis and Wind Power with Disable and Charge: a hit that triggers each (Disable on the attacker, Charge on the holder)
@@ -168,7 +169,7 @@ function assign(scenario0, pool, seed) {
 	}
 	const kinds = [
 		['random', 10], ['splash', 2], ['round', 5], ['present', 5], ['block', 3], ['jawlock', 3], ['batonpass', 14], ['shedtail', 4], ['dancer', 7], ['metronome', 6],
-		['unobtainable', 3], ['imprisondisable', 5], ['charge', 6], ['zacian', 3], ['flux', 2], ['judgment', 3], ['breaker', 12], ['sheerforce', 2], ['transformed', 6], ['mimikyu', 3], ['wonderroom', 2], ['latent', 4],
+		['unobtainable', 3], ['imprisondisable', 5], ['chargeate', 4], ['charge', 6], ['zacian', 3], ['flux', 2], ['judgment', 3], ['breaker', 12], ['sheerforce', 2], ['transformed', 6], ['mimikyu', 3], ['wonderroom', 2], ['latent', 4],
 	];
 	let kind = 'random', acc = 0;
 	const roll = int(100);
@@ -350,6 +351,15 @@ function assign(scenario0, pool, seed) {
 		set(O, shared, zs[0], zs[1], zs[2]);
 		scenario.choices = [full(), hc('move 4', 'move 1'), hc('move 1', 'move 2'), hc('move 2', 'move 2'), hc('move 3', 'move 2'),
 			...Array.from({ length: 6 }, (_, k) => hc(`move ${[4, 1, 4][k % 3]}`, `move ${1 + (k % 4)}`))];
+	} else if (kind === 'chargeate') {
+		// Charge ends at the AfterMove of the active move, whose type the ModifyType events changed: a Galvanize (or other -ate) user's Normal move is Electric then, and it
+		// is the move Metronome called too (`move = this.battle.activeMove`, battle-actions.ts 367; moves.ts 2304)
+		const v = int(4);
+		duel(int(2) === 0, 100, 100);
+		ab(H, ['galvanize', 'pixilate', 'refrigerate', 'aerilate', 'normalize'][v === 3 ? 4 : int(4)]);
+		set(H, 'charge', has('scratch') ? 'scratch' : 'tackle', 'metronome', v === 1 && has('thunderbolt') ? 'thunderbolt' : idle());
+		set(O, idle(), idle(), strikeAt(H), idle());
+		scenario.choices = [full(), ...Array.from({ length: 10 }, (_, k) => hc(`move ${[1, 2, 1, 3, 3, 1, 2, 3, 4, 3][k]}`, `move ${1 + (k % 4)}`))];
 	} else if (kind === 'unobtainable') {
 		const v = int(5);
 		duel(int(2) === 0, 100, 100);
@@ -666,6 +676,7 @@ function newTally() {
 		dancer: { ran: 0, selfMove: 0, targetMove: 0, cant: 0, skippedFainted: 0, skippedSemiInvulnerable: 0, petalDance: 0, byDancerForme: 0 },
 		metronome: { calls: 0, distinct: 0, calledPriority: 0 },
 		imprisondisable: { hiddenOverwritten: 0 },
+		chargeate: { endedByChangedType: 0 },
 		unobtainable: { cut: 0, holdback: 0, burnup: 0, burnupFailed: 0, corrosivegas: 0, corrosivegasNoItem: 0, revelationDanceUnknownType: 0 },
 		...moreTally(),
 	};
@@ -877,6 +888,13 @@ function install() {
 		if (t && args[0] === 'cant' && args[2] === 'Disable') t.charge.disableCant++;
 		if (t && args[0] === 'cant' && args[2] === 'move: Gravity' && args[3] && (args[3].id === 'splash' || args[3] === 'Splash')) t.splash.gravityFail++;
 		return add2.apply(this, args);
+	};
+	const removeVolatile = Pokemon.prototype.removeVolatile;
+	Pokemon.prototype.removeVolatile = function (status) {
+		const t = c();
+		const am = this.battle.activeMove;
+		if (t && String(status && status.id || status).toLowerCase() === 'charge' && this.volatiles.charge && am && am.type === 'Electric' && am.id !== 'charge' && dex.moves.get(am.id).type !== 'Electric') t.chargeate.endedByChangedType++;
+		return removeVolatile.call(this, status);
 	};
 	const disableMove = Pokemon.prototype.disableMove;
 	Pokemon.prototype.disableMove = function (moveid, isHidden, sourceEffect) {

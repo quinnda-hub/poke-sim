@@ -3059,7 +3059,7 @@ runNative dx n c relay = do
     -- It zeroes the stages that stat and accuracy reads see; the boost events (ChangeBoost, TryBoost, AfterEachBoost: Intimidate,
     -- Defiant, Contrary) see the real ones (slice 8g's set checks it against each). Breakable, so Mold Breaker skips it.
     NUnawareModifyBoost -> case (relay, bActiveMove b0) of
-      (RBoosts table, Just (MoveInUse active _ _ _ _))
+      (RBoosts table, Just (MoveInUse active _ _ _ _ _))
         | pokemon /= holder ->
             let activeTarget = activeActor (other (playerOf active)) b0
                 zeroed =
@@ -5427,7 +5427,7 @@ runNative10i dx n c relay = do
     _ -> keep
   where
     activeIsKnockOff bb = case bActiveMove bb of
-      Just (MoveInUse _ _ ix _ _) | ix >= 0 -> mvId (moveData dx ix) == "knockoff"
+      Just (MoveInUse _ _ ix _ _ _) | ix >= 0 -> mvId (moveData dx ix) == "knockoff"
       _ -> False
 
 -- ---------------------------------------------------------------------------
