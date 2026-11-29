@@ -125,3 +125,21 @@ POKESIM_TRACES=local/traces/campaign POKESIM_BENCH_TEAMS=100 taskset -c 1 $B
 
 Three rounds, base and change interleaved; report the range. Put `uptime`
 beside steps/s.
+
+## The stored event masks and the `checkmemo` flag
+
+`eventHeard` (`src/Engine/Heard.hs`) answers "does anything in reach listen to this event" from masks stored on each
+Pokemon (`monHeard`), side (`sCondsHeard`, `sSlotHeard`) and the field (`fHeard`). Every write of a Pokemon's
+status, volatiles, ability or item, of a side's conditions or slot conditions and of the field's weather, terrain or
+pseudo-weathers recomputes the holder's mask (`refreshMonHeard` and its kin). A property checks every stored mask at every
+decision point of the random playouts (`checkBattle`). The `checkmemo` cabal flag (off by default, and then not compiled)
+also makes every event point compare the stored answer with the scan's (`eventHeardScan`). A change that writes one of
+those fields has to refresh the mask, and one whole long-tier run with the flag on shows whether it did:
+
+```
+cabal test --flags=checkmemo --builddir=dist-checkmemo --test-show-details=direct
+```
+
+Hand-written tests build states by writing those fields directly; they refresh the masks with `refreshHeard`
+(`test/props/Main.hs`: `runEng`, `evalEng` and `execEng` do it on entry, and a test that compares a state with the one the
+engine returns refreshes the state it compares against).

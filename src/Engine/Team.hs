@@ -28,6 +28,7 @@ import qualified Data.Vector.Unboxed as U
 import Engine.Chance (MonadChance (..))
 import Engine.Dex
 import Engine.Format (Format)
+import Engine.Heard (refreshMonHeard)
 import Engine.State
 import Engine.Stats (hpStat, otherStat)
 
@@ -203,6 +204,9 @@ buildSide fmt dx (Team team) = do
     , sFaintedLastTurn = -1
     -- slice 9e
     , sSlotConds = SV.empty
+    -- speed pass 2: no conditions yet
+    , sCondsHeard = EvMask 0 0
+    , sSlotHeard = EvMask 0 0
     }
 
 {-# INLINABLE buildMon #-}
@@ -224,7 +228,7 @@ buildMon fmt dx s = do
         let md = moveData dx m
             pp = if mvNoPPBoosts md || mvId md == "trumpcard" then mvPP md else mvPP md * 8 `quot` 5
          in MoveSlot m pp pp False False
-  pure Mon
+  pure $ refreshMonHeard dx Mon
     { monSpecies = ssSpecies s
     , monLevel = level
     , monGender = gender
@@ -271,5 +275,6 @@ buildMon fmt dx s = do
     , monSyrupTriggered = False
     , monSwordBoost = False
     , monFormeRegression = False
+    , monHeard = EvMask 0 0 -- speed pass 2: refreshed from the ability and item by 'refreshMonHeard'
     , monTurn = freshTurn
     }

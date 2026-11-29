@@ -41,6 +41,7 @@ import Engine.Dex
 import Engine.Dispatch
 import Engine.Event
 import Engine.Format (Format, trunc)
+import Engine.Heard (refreshMonHeard, refreshSideConds)
 import Engine.Monad (evalEng, execEng, get, gets, modify')
 import Engine.Queue
 import Engine.Rule
@@ -443,7 +444,7 @@ revivalBlessing dx ac = case acActor ac of
   Just (Actor p _) -> do
     let target = Actor p (acArg ac)
     modify' (modifySide p (\s -> s {sLeft = sLeft s + 1}))
-    modify' (modifyMon target (\m -> m
+    modify' (modifyMon target (\m -> refreshMonHeard dx m
       { monFainted = False, monFaintQueued = False, monStatus = StatusNone
       , monHp = min (monMaxHp m) (max 1 (monMaxHp m `quot` 2)) }))
     forM_ (knownIds [dxFcRevivalblessing dx]) (void . removeSlotCondition dx p)
@@ -547,7 +548,7 @@ afterAction dx ac = do
   unless ended $ do
     next <- gets (peekQueue . bQueue)
     -- switching (fainted pokemon): only when the queue is exhausted
-    when (isNothing next) checkFainted
+    when (isNothing next) (checkFainted dx)
     -- gen >= 5: eachEvent('Update') unless the next action is an instaswitch
     when (acKind ac /= KStart && fmap acKind next /= Just KInstaSwitch) (eachEvent dx EvUpdate)
     flagged <- switchRequests dx
@@ -635,14 +636,14 @@ switchRequests dx = mapM one [P1, P2]
 
 -- | @battle.checkFainted@: flag fainted active Pokemon for replacement when their side can switch.
 {-# INLINABLE checkFainted #-}
-checkFainted :: Monad m => Eng m ()
-checkFainted = forM_ [P1, P2] $ \p -> do
+checkFainted :: Monad m => Dex -> Eng m ()
+checkFainted dx = forM_ [P1, P2] $ \p -> do
   b <- get
   let s = sideOf p b
       a = activeActor p b
   when (canSwitch b p > 0 && sHasActive s && monFainted (monOf b a)) $
     -- pokemon.status = 'fnt'; pokemon.switchFlag = true
-    modify' (modifyMon a (\m -> m {monSwitchFlag = SwitchForced, monStatus = StatusFainted}))
+    modify' (modifyMon a (\m -> refreshMonHeard dx m {monSwitchFlag = SwitchForced, monStatus = StatusFainted}))
 
 -- ---------------------------------------------------------------------------
 -- Switching
@@ -685,7 +686,7 @@ switchInWith dx how src p target = do
         illusionWas <- gets (monIllusion . (`monOf` o))
         endAbilityAndItem dx o
         -- slice 10g. clearVolatile (pokemon.ts 1548-1552): `removeLinkedVolatiles` for each linked volatile (trapped, trapper), before the volatiles go
-        removeLinkedVolatiles o
+        removeLinkedVolatiles dx o
         modify' (modifyMon o (modTurn (\tn -> tn {mtIllusion = illusionWas})))
         -- slice 10z. battle-actions.ts 93-95, 129-131: `switchCopyFlag = sourceEffect.selfSwitch` when it is a string, and after the old Pokemon's ability and item End events and the
         -- cancelled queue actions `pokemon.copyVolatileFrom(oldActive, switchCopyFlag)` (ESCAPE HATCH: Baton Pass's copy), before `oldActive.clearVolatile()`
@@ -702,7 +703,7 @@ switchInWith dx how src p target = do
         -- `volatileStaleness` (pokemon.ts 1565-1576): 'clearVolatileTurnState')
         -- (slice 10 base: and `setSpecies(baseSpecies)` (pokemon.ts 1581): 'revertForme' gives back the species, its types (Libero and Protean's setType is undone: slice 8e),
         -- `addedType`, the stats and the cached speed)
-        modify' (\b -> modifyMon o (clearVolatileTurnState . revertForme (bFormat b) dx (setSpreadOf b o) . revertAbility {- slice 10c -} . \m -> m {monBoosts = noBoosts, monVolatiles = SV.empty, monLastMove = -1 {- slice 7c: clearVolatile, pokemon.ts 1563 -}, monLastMoveUsed = -1 {- slice 10 base: 1565 -}, monLastMoveUsedType = noType, 
+        modify' (\b -> modifyMon o (refreshMonHeard dx . clearVolatileTurnState . revertForme (bFormat b) dx (setSpreadOf b o) . revertAbility {- slice 10c -} . \m -> m {monBoosts = noBoosts, monVolatiles = SV.empty, monLastMove = -1 {- slice 7c: clearVolatile, pokemon.ts 1563 -}, monLastMoveUsed = -1 {- slice 10 base: 1565 -}, monLastMoveUsedType = noType, 
           monSwitchFlag = NoSwitch, monForceSwitchFlag = False}) b {bQueue = cancelAction o (bQueue b)})
       _ -> pure ()
     case old of
@@ -710,7 +711,7 @@ switchInWith dx how src p target = do
         -- oldActive.isActive = false; `if (oldActive.fainted) oldActive.status = ''`
         -- (slice 9 base: battle-actions.ts 138-142, for a live and a fainted old active alike: `usedItemThisTurn`, `statsRaisedThisTurn` and
         -- `statsLoweredThisTurn` are reset)
-        modify' (modifyMon o (modTurn (\tn -> tn {mtUsedItemThisTurn = False, mtStatsRaisedThisTurn = False, mtStatsLoweredThisTurn = False}) . \m -> m {monActive = False, monStatus = if monFainted m then StatusNone else monStatus m}))
+        modify' (modifyMon o (modTurn (\tn -> tn {mtUsedItemThisTurn = False, mtStatsRaisedThisTurn = False, mtStatsLoweredThisTurn = False}) . \m -> refreshMonHeard dx m {monActive = False, monStatus = if monFainted m then StatusNone else monStatus m}))
         -- the old active and the incoming Pokemon trade slots
         modify' (modifySide p (\s -> s {sSlots = swapSlot0 target (sSlots s)}))
       Nothing -> pure ()
@@ -756,7 +757,7 @@ copyVolatileFrom dx shed old new = do
   let om = monOf b old
       keep (Volatile i _) = if shed then i == fromEnum CSubstitute else not (cnNoCopy (conditionOf dx (toEnum i)))
       copied = [Volatile i st {esOrder = 0} | v@(Volatile i st) <- SV.toList (monVolatiles om), keep v]
-  modify' (modifyMon new (\m -> m {monVolatiles = SV.fromList copied, monBoosts = if shed then monBoosts m else monBoosts om}))
+  modify' (modifyMon new (\m -> refreshMonHeard dx m {monVolatiles = SV.fromList copied, monBoosts = if shed then monBoosts m else monBoosts om}))
   forM_ copied $ \(Volatile i _) -> do
     when (i == fromEnum CPowerTrick) $ modify' (modifyMon new (\m -> m {monStats = (monStats m) {stAtk = stDef (monStats m), stDef = stAtk (monStats m)}}))
     when (i == fromEnum CGastroAcid) $ do
@@ -955,7 +956,7 @@ runMoveFull fmt dx user@(Actor p _) slot qprio src ext = do
           -- slice 10z. battle-actions.ts 374-401: Dancer's re-entrant `runMove`, after the AfterMove events and before the faints are resolved
           when (didSomething && moveHasFlag FlDance (mvRule lastMv) && not (mvExternal lastMv)) (dancers fmt dx user lastMv)
           -- battle-actions.ts 402: `if (noLock && pokemon.volatiles['lockedmove']) delete pokemon.volatiles['lockedmove']` (a plain delete: no End event)
-          when noLock (modify' (modifyMon user (removeVolatile (fromEnum CLockedMove))))
+          when noLock (modify' (modifyMon user (removeVolatile dx (fromEnum CLockedMove))))
           -- resolveFaints(); checkWin()
           resolveFaints dx False True
           void (checkWin Nothing)
@@ -1340,11 +1341,11 @@ breakProtect dx target@(Actor tp _) = do
   -- slice 10g: silktrap is in the list, and (gen >= 6) so are the side conditions quickguard and wideguard (craftyshield and matblock are not supported); none has an @onEnd@
   let sideIds = knownIds [dxFcQuickguard dx, dxFcWideguard dx]
   sideBroke <- gets (\b -> any (\(CondEntry j _) -> j `elem` sideIds) (sConds (sideOf tp b)))
-  modify' (modifySide tp (\s -> s {sConds = SV.filter (\(CondEntry j _) -> j `notElem` sideIds) (sConds s)}))
+  modify' (modifySide tp (\s -> refreshSideConds dx s {sConds = SV.filter (\(CondEntry j _) -> j `notElem` sideIds) (sConds s)}))
   modify' (modifyMon target (\m ->
     let ids = map fromEnum [CBanefulBunker, CBurningBulwark, CProtect, CSilkTrap, CSpikyShield]
         broke = sideBroke || any (\(Volatile j _) -> j `elem` ids) (monVolatiles m)
-     in if broke then removeVolatile (fromEnum CStall) (foldr removeVolatile m ids) else m))
+     in if broke then removeVolatile dx (fromEnum CStall) (foldr (removeVolatile dx) m ids) else m))
 
 -- | ESCAPE HATCH: magicbounce (slice 8f). The nested @useMove(newMove, target, { target: source })@ of Magic Bounce's @onTryHit@ and
 -- @onAllyTryHitSide@ (data/abilities.ts 2444-2447, 2454-2457): the bouncer uses the move again on the Pokemon that used it.
@@ -2009,7 +2010,7 @@ hitSubstituteDamage dx user target mv mv' dmg = do
       left = subHp - dealt
   -- `target.volatiles['substitute'].hp -= damage; ... if (hp <= 0) target.removeVolatile('substitute')` (the End event only logs)
   if left <= 0
-    then modify' (modifyMon target (removeVolatile (fromEnum CSubstitute)))
+    then modify' (modifyMon target (removeVolatile dx (fromEnum CSubstitute)))
     else modify' (modifyMon target (\x -> x {monVolatiles = SV.map (\v@(Volatile j st) -> if j == fromEnum CSubstitute then Volatile j st {esA = left} else v) (monVolatiles x)}))
   -- `if (damage) this.actions.applyRecoilDamage(damage, move, source)`
   when (dealt > 0) $ case (mvStruggleRecoil mv, mrRecoil rule) of
