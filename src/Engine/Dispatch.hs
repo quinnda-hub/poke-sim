@@ -5451,7 +5451,8 @@ weatherIs dx b a names = maybe False (`elem` fieldIds dx names) (effectiveWeathe
 -- the verdict is read from the result. The event is not run for the typeless move (`if (!type || type === '???') return true`).
 isImmuneEv :: MonadChance m => Dex -> Actor -> Int -> Eng m Bool
 isImmuneEv dx a atkType
-  | atkType == noType = pure False
+  -- (slice 10z: a Revelation Dance of a Burn Up or Double Shock user has the type `???` ('unknownType'): `type === '???'` returns too)
+  | atkType == noType || atkType == unknownType = pure False
   | otherwise = do
       r <- runEvent dx EvNegateImmunity a Nothing Nothing (RText (dxTypeNames dx V.! atkType))
       b <- get

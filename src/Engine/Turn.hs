@@ -2175,7 +2175,7 @@ getDamageRest fmt dx user target b bp0 mv = do
   -- No listener yet ('Engine.Event.EvModifySTAB'): the event draws nothing without one.
   -- (slice 10a: the branch is the user's being Stellar, not the type being unboosted: an already-boosted type has no ModifySTAB either, and keeps `isSTAB`'s 1.5, which
   -- 'modifyDamage' reads from 'stabModifier'; Adaptability is the first listener that can tell)
-  stabMod <- if mvType mv == noType || isStellar dx um
+  stabMod <- if mvType mv == noType || mvType mv == unknownType || isStellar dx um
     then pure (stabModifier dx um mv)
     else fromRelay (stabModifier dx um mv) <$> runEvent dx EvModifySTAB user (Just target) (Just mv) (RInt (stabModifier dx um mv))
   -- slice 10i. modifyDamage's `target.runEffectiveness(move)` (battle-actions.ts 1854), after the STAB step: Tera Shell's state. A full-HP Terapagos-Terastal

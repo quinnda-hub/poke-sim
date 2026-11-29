@@ -336,13 +336,21 @@ function assign(scenario0, pool, seed) {
 		if (v === 2) { H.level = 100; O.level = 100; H.evs.hp = 252; }
 		scenario.choices = [full(), ...Array.from({ length: 14 }, (_, k) => hc(`move ${k % 2 === 0 ? 1 : 2}`, `move ${k % 2 === 0 ? 1 : 3}`))];
 	} else if (kind === 'unobtainable') {
-		const v = int(4);
+		const v = int(5);
 		duel(int(2) === 0, 100, 100);
 		set(H, 'cut', 'holdback', 'burnup', 'corrosivegas');
 		set(O, 'corrosivegas', 'cut', 'holdback', 'burnup');
 		if (v === 1) { species(H, pick(real.filter(id => dex.species.get(id).types.includes('Fire')))); }
 		if (v === 2) { item(H, ''); item(O, 'leftovers'); }
 		if (v === 3) { item(H, 'sitrusberry'); item(O, 'lifeorb'); H.level = 60; }
+		if (v === 4) {
+			// a Fire user that has used Burn Up has the type `???` first, which Revelation Dance takes as its own (`move.type = types[0]`)
+			species(H, pick(real.filter(id => dex.species.get(id).types.includes('Fire'))));
+			set(H, 'burnup', has('revelationdance') ? 'revelationdance' : strike(), 'cut', has('roost') ? 'roost' : idle());
+			scenario.choices = [full(), hc('move 1', 'move 1'), hc('move 2', 'move 2'), hc('move 2', 'move 3'), hc('move 3', 'move 1'), hc('move 2', 'move 4'), ...cycle(5, [1, 2, 3, 4], [1, 2, 3, 4])];
+			noteTeams();
+			return scenario;
+		}
 		scenario.choices = [full(), ...Array.from({ length: 8 }, (_, k) => hc(`move ${1 + (k % 4)}`, `move ${1 + ((k + v) % 4)}`))];
 	} else {
 		moreKinds(kind);
@@ -642,7 +650,7 @@ function newTally() {
 		shedtail: { passed: 0, failedHp: 0, failedSubstitute: 0, noBench: 0 },
 		dancer: { ran: 0, selfMove: 0, targetMove: 0, cant: 0, skippedFainted: 0, skippedSemiInvulnerable: 0, petalDance: 0, byDancerForme: 0 },
 		metronome: { calls: 0, distinct: 0, calledPriority: 0 },
-		unobtainable: { cut: 0, holdback: 0, burnup: 0, burnupFailed: 0, corrosivegas: 0, corrosivegasNoItem: 0 },
+		unobtainable: { cut: 0, holdback: 0, burnup: 0, burnupFailed: 0, corrosivegas: 0, corrosivegasNoItem: 0, revelationDanceUnknownType: 0 },
 		...moreTally(),
 	};
 }
@@ -707,6 +715,7 @@ function install() {
 				t.metronome.distinct = calledByMetronome.size;
 				if (dex.moves.get(id).priority !== 0) t.metronome.calledPriority++;
 			}
+			if (id === 'revelationdance' && pokemon.getTypes()[0] === '???') t.unobtainable.revelationDanceUnknownType++;
 			if (id === 'cut') t.unobtainable.cut++;
 			if (id === 'holdback') t.unobtainable.holdback++;
 			if (id === 'burnup') { if (pre.fire) t.unobtainable.burnup++; else t.unobtainable.burnupFailed++; }

@@ -107,7 +107,7 @@ isStellar dx m = monTerastallized m && typeIsNamed dx (monTeraType m) "Stellar"
 -- @stellarBoosted@ (an earlier hit of the same use). The branch then marks the move and pushes the type.
 stellarBoosts :: Dex -> Mon -> MoveData -> Bool
 stellarBoosts dx m mv =
-  isStellar dx m && mvType mv /= noType && (not (testBit (monStellarBoosted m) (mvType mv)) || mvStellarBoosted mv)
+  isStellar dx m && mvType mv /= noType && mvType mv /= unknownType {- slice 10z: `type !== '???'` -} && (not (testBit (monStellarBoosted m) (mvType mv)) || mvStellarBoosted mv)
 
 -- | @pokemon.getTypes(false, true)@ (@preterastallized@): the stored types through the @Type@ event, as 'monTypes' computes
 -- them for a Pokemon that has not Terastallized.
@@ -481,7 +481,7 @@ baseDamage f level power atk def =
 -- go through @getTypes()@ ('monTypes', 'monTypesPreTera'). The caller handles the typeless move.
 -- LATENT(doubles): @move.forceSTAB@ is not read (10a: nor in Adaptability's body); only the Pledge combinations set it (moves.ts 5419-5424, 7618-7623, 20562), which need an ally.
 stabIsSTAB :: Dex -> Mon -> MoveData -> Bool
-stabIsSTAB dx attacker mv = ty /= noType && (ty == at1 || ty == at2 || ty == at3 || ty == pt1 || ty == pt2 || ty == pt3)
+stabIsSTAB dx attacker mv = ty /= noType && ty /= unknownType {- slice 10z: `type !== '???'` (battle-actions.ts 1819): a Revelation Dance of a Burn Up user is typeless -} && (ty == at1 || ty == at2 || ty == at3 || ty == pt1 || ty == pt2 || ty == pt3)
   where
     (at1, at2, at3) = monTypes dx attacker
     (pt1, pt2, pt3) = monTypesPreTera dx attacker
@@ -545,7 +545,7 @@ teraFloor dx user mv power
     -- move's priority (useMoveInner 474), and a Prankster-boosted Sleep Talk has 1 but the move it calls keeps its own floor
     dexPriority = maybe (mvPriority mv) (mvPriority . moveData dx) (M.lookup (mvId mv) (dxMoveIx dx))
     ofType
-      | isStellar dx user = mvType mv == noType || not (testBit (monStellarBoosted user) (mvType mv))
+      | isStellar dx user = mvType mv == noType || mvType mv == unknownType || not (testBit (monStellarBoosted user) (mvType mv))
       | otherwise = mvType mv /= noType && (let (u1, u2, u3) = monTypes dx user in mvType mv `elem` [u1, u2, u3])
     hasCallback = case moveSpec mv POwn EvBasePowerCallback of
       Just _ -> True
