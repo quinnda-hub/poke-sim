@@ -1125,14 +1125,14 @@ data Handler = Handler
 
 -- | @battle.getAllActive@: the Pokemon in play, p1 first.
 getAllActive :: Bool -> Battle -> [Actor]
-getAllActive includeFainted b =
-  [ a
-  | p <- [P1, P2]
-  , let s = sideOf p b
-  , sHasActive s
-  , let a = activeActor p b
-  , includeFainted || not (monFainted (monOf b a))
-  ]
+getAllActive includeFainted b = pick P1 (pick P2 [])
+  where
+    -- p2's entry is consed first, so p1 comes out first, and each cell is built only for a Pokemon that is in the list
+    pick p rest
+      | sHasActive (sideOf p b) =
+          let !a = activeActor p b
+           in if includeFainted || not (monFainted (monOf b a)) then a : rest else rest
+      | otherwise = rest
 
 -- | @findPokemonEventHandlers@ (battle.ts 1111): the status, then the volatiles in insertion order. With
 -- @byDuration@ (@getKey = 'duration'@, @Residual@) an effect whose state has a duration is collected even when it has
@@ -1752,7 +1752,7 @@ fieldEventWith dx futureHit ev targets = do
       -- pokemon.removeVolatile: `if (!this.hp) return false`, then by id (false when it is not there)
       -- (slice 9d: through the @End@ event, which lockedmove's, twoturnmove's and the charge moves' volatiles run; the other volatiles' @End@ only
       -- logs, so the plain removal they had is the same)
-      (OwnMon holder, EffectKey EffVolatile i) -> forM_ [c | c <- [minBound .. maxBound], fromEnum c == i] (void . removeVolatileEnd dx holder)
+      (OwnMon holder, EffectKey EffVolatile i) -> when (i >= fromEnum (minBound :: CondId) && i <= fromEnum (maxBound :: CondId)) (void (removeVolatileEnd dx holder (toEnum i)))
       (OwnSide p, EffectKey EffSideCond i) -> void (removeSideCondition dx p i)
       (OwnSlot p, EffectKey EffSlotCond i) -> void (removeSlotConditionWith futureHit dx p i) -- slice 9e (a slot condition has no duration: never reached)
       (OwnField, EffectKey EffWeather _) -> clearWeather dx
