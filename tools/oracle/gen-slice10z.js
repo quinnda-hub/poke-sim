@@ -68,7 +68,7 @@ const ENTRY_MOVES = ['batonpass', 'shedtail', 'block', 'jawlock', 'splash', 'pre
 const DANCE_MOVES = ['swordsdance', 'dragondance', 'quiverdance', 'clangoroussoul', 'victorydance', 'fierydance', 'featherdance', 'revelationdance', 'aquastep', 'teeterdance',
 	'petaldance', 'lunardance'];
 const ORICORIO = ['oricorio', 'oricoriopompom', 'oricoriopau', 'oricoriosensu'];
-const PLATES = ['draconicplate', 'dreadplate', 'earthplate', 'fistplate', 'flameplate', 'icicleplate', 'insectplate', 'ironplate', 'meadowplate', 'mindplate', 'pixieplate',
+const PLATES = ['dracoplate', 'dreadplate', 'earthplate', 'fistplate', 'flameplate', 'icicleplate', 'insectplate', 'ironplate', 'meadowplate', 'mindplate', 'pixieplate',
 	'skyplate', 'splashplate', 'spookyplate', 'stoneplate', 'toxicplate', 'zapplate'];
 // what the passer of a Baton Pass holds that the phases added: the user's own set-up moves and the foe's moves that put a volatile on the passer
 const BP_SELF = ['swordsdance', 'nastyplot', 'dragondance', 'calmmind', 'bulkup', 'quiverdance', 'shellsmash', 'coil', 'agility', 'curse', 'aquaring', 'ingrain', 'magnetrise',
@@ -77,8 +77,11 @@ const BP_SELF = ['swordsdance', 'nastyplot', 'dragondance', 'calmmind', 'bulkup'
 const BP_FOE = ['leechseed', 'confuseray', 'swagger', 'flatter', 'gastroacid', 'torment', 'taunt', 'healblock', 'attract', 'saltcure', 'syrupbomb', 'tarshot', 'yawn', 'disable',
 	'encore', 'spore', 'willowisp', 'toxic', 'thunderwave', 'embargo', 'imprison', 'screech', 'growl', 'sandattack', 'charm'];
 // the volatiles and boosts a Baton Pass is checked to carry (every condition of slice 10 that is not noCopy and that a move adds to the user or to the foe)
-const BP_VOLATILES = ['aquaring', 'ingrain', 'magnetrise', 'focusenergy', 'substitute', 'leechseed', 'confusion', 'powertrick', 'gastroacid', 'stockpile', 'defensecurl',
-	'minimize', 'charge', 'noretreat', 'curse', 'healblock', 'attract', 'torment', 'embargo', 'perishsong', 'tarshot', 'syrupbomb', 'saltcure', 'lockon'];
+// (Embargo is a Past move, so no battle holds it)
+const BP_ALL = ['aquaring', 'ingrain', 'magnetrise', 'focusenergy', 'substitute', 'leechseed', 'confusion', 'powertrick', 'gastroacid', 'stockpile', 'defensecurl',
+	'minimize', 'charge', 'noretreat', 'curse', 'healblock', 'attract', 'torment', 'perishsong', 'tarshot', 'syrupbomb', 'saltcure', 'lockon'];
+const BP_VOLATILES = BP_ALL.filter(v => !dex.conditions.get(v).noCopy); // carried by Baton Pass
+const BP_NOCOPY = BP_ALL.filter(v => dex.conditions.get(v).noCopy); // held by the passer and not carried (noCopy)
 
 let lastKind = 'random';
 const teamMoves = new Set(), teamAbilities = new Set(), teamSpecies = new Set(), teamItems = new Set();
@@ -161,8 +164,8 @@ function assign(scenario0, pool, seed) {
 		if (int(100) < 30) item(s, pick(SPRINKLE));
 	}
 	const kinds = [
-		['random', 10], ['splash', 2], ['round', 5], ['present', 5], ['block', 3], ['jawlock', 3], ['batonpass', 12], ['shedtail', 4], ['dancer', 7], ['metronome', 6],
-		['unobtainable', 3], ['charge', 6], ['zacian', 3], ['flux', 2], ['judgment', 3], ['breaker', 8], ['sheerforce', 2], ['transformed', 6], ['mimikyu', 3], ['wonderroom', 2],
+		['random', 10], ['splash', 2], ['round', 5], ['present', 5], ['block', 3], ['jawlock', 3], ['batonpass', 14], ['shedtail', 4], ['dancer', 7], ['metronome', 6],
+		['unobtainable', 3], ['charge', 6], ['zacian', 3], ['flux', 2], ['judgment', 3], ['breaker', 12], ['sheerforce', 2], ['transformed', 6], ['mimikyu', 3], ['wonderroom', 2],
 	];
 	let kind = 'random', acc = 0;
 	const roll = int(100);
@@ -223,10 +226,12 @@ function assign(scenario0, pool, seed) {
 
 	if (kind === 'splash') {
 		const v = int(3);
-		duel(int(2) === 0, 100, 100);
-		set(H, 'splash', strike(), has('gravity') && v === 1 ? 'gravity' : idle(), idle());
+		duel(v === 1 ? false : int(2) === 0, 100, 100);
+		set(H, 'splash', strike(), idle(), idle());
 		set(O, strikeAt(H), 'splash', has('gravity') && v === 1 ? 'gravity' : idle(), strike());
-		scenario.choices = [full(), ...Array.from({ length: 8 }, (_, k) => hc(`move ${1 + (k % 3)}`, `move ${1 + ((k + v) % 3)}`))];
+		// v 1: the faster foe puts Gravity up in the turn in which the user chose Splash (the move is disabled for the next choice, but not for this one): `cant`
+		scenario.choices = v === 1 ? [full(), hc('move 1', 'move 3'), ...Array.from({ length: 7 }, (_, k) => hc(`move ${1 + (k % 2) * 1}`, `move ${1 + (k % 3)}`))]
+			: [full(), ...Array.from({ length: 8 }, (_, k) => hc(`move ${1 + (k % 3)}`, `move ${1 + ((k + v) % 3)}`))];
 	} else if (kind === 'round') {
 		const v = int(6);
 		duel(int(2) === 0, 100, 100);
@@ -260,7 +265,7 @@ function assign(scenario0, pool, seed) {
 		steady(benchH(1), 100, 0); steady(benchO(1), 100, 0);
 		scenario.choices = [full(), hc('move 1', 'move 2'), hc('switch 2', 'move 1'), hc('move 1', 'switch 2'), hc('move 2', 'move 1'), hc('switch 2', 'switch 2'), hc('move 2', 'move 2'), hc('move 1', 'move 3')];
 	} else if (kind === 'batonpass') {
-		const v = int(6);
+		const v = int(8);
 		duel(int(2) === 0, 100, 100);
 		const selfs = only(BP_SELF), foes = only(BP_FOE);
 		const s1 = pick(selfs), s2 = pick(selfs), f1 = pick(foes);
@@ -271,9 +276,12 @@ function assign(scenario0, pool, seed) {
 		steady(b1, 100, 0);
 		set(b1, pick(only(['batonpass', 'swordsdance'])), strike(), strike(), idle());
 		if (v === 2) set(b1, 'batonpass', strike(), idle(), strike()); // a chain
+		// the foe's Curse (a Ghost foe pays half its HP) and Heal Block on the passer: the volatiles that only a foe's move gives
+		if (v === 4 && has('curse')) { species(O, pick(real.filter(id => dex.species.get(id).types.includes('Ghost')))); set(O, 'curse', strikeAt(H), idle(), strikeAt(H)); set(H, s1, 'batonpass', strike(), idle()); }
+		if (v === 5 && has('healblock')) { set(O, 'healblock', strikeAt(H), idle(), strikeAt(H)); set(H, s1, 'batonpass', strike(), idle()); }
 		if (v === 3) { set(H, s1, 'batonpass', strike(), idle()); weak(benchH(2), 5); weak(benchH(3), 5); weak(benchH(4), 5); weak(benchH(5), 5); }
 		const bp = slotOf(H, 'batonpass');
-		const first = slotOf(H, s1) || 1;
+		const first = (v === 4 || v === 5) ? 1 : slotOf(H, s1) || 1;
 		scenario.choices = [full(), hc(`move ${first}`, 'move 1'), hc(`move ${slotOf(H, s2) || 4}`, 'move 2'), hc(`move ${bp}`, 'move 2'), hc('switch 2', null),
 			...cycle(7, [1, 2, 3, 4], [1, 2, 3, 4])];
 	} else if (kind === 'shedtail') {
@@ -378,11 +386,12 @@ kinds10z.charge = (c) => {
 		set(O, w, wind.length ? pick(wind) : strikeAt(H), strikeAt(H), has('tailwind') ? 'tailwind' : idle());
 		scenario.choices = [full(), hc('move 2', 'move 1'), hc('move 1', 'move 2'), hc('move 1', 'move 1'), ...cycle(8, [1, 2, 3, 4], [1, 2, 3, 4])];
 	} else {
-		// Charge and Disable together: Charge, then the Electric move; the foe disables it
+		// Charge and Disable together: Charge, then the Electric move twice; the faster foe disables it between the two uses, so that the second `cant`s
+		duel(false, 100, 100);
 		ab(H, pick(['electromorphosis', 'windpower', 'cursedbody']));
 		set(H, has('charge') ? 'charge' : idle(), electricMove, strike(), idle());
-		set(O, has('disable') ? 'disable' : idle(), strikeAt(H), strikeAt(H), wind.length ? pick(wind) : strikeAt(H));
-		scenario.choices = [full(), hc('move 1', 'move 2'), hc('move 2', 'move 1'), hc('move 2', 'move 3'), ...cycle(8, [1, 2, 3, 4], [1, 2, 3, 4])];
+		set(O, strikeAt(H), has('disable') ? 'disable' : idle(), strikeAt(H), wind.length ? pick(wind) : strikeAt(H));
+		scenario.choices = [full(), hc('move 1', 'move 1'), hc('move 2', 'move 1'), hc('move 2', 'move 2'), hc('move 2', 'move 1'), ...cycle(8, [1, 2, 3, 4], [1, 2, 3, 4])];
 	}
 };
 
@@ -440,8 +449,8 @@ kinds10z.breaker = (c) => {
 	duel(true, 100, 100);
 	const mode = n % 4; // 0, 1: a breaker against the new breakable abilities; 2: Neutralizing Gas against the new suppressible ones; 3: Mind's Eye against Mold Breaker
 	// the foe's six, each with its own ability
-	const list = mode === 2 ? NEW_SUPPRESSIBLE : NEW_BREAKABLE.concat(['stickyhold', 'flowerveil', 'iceface', 'terashell']);
-	const lead = Math.floor(n / 4) * 6;
+	const list = mode === 2 ? NEW_SUPPRESSIBLE : NEW_BREAKABLE.concat(['stickyhold', 'flowerveil', 'iceface', 'terashell']).filter((a, i, xs) => xs.indexOf(a) === i);
+	const lead = nextOf(mode === 2 ? 'breaker-gas' : 'breaker-mold') * 6;
 	for (let i = 0; i < 6; i++) {
 		const s = i === 0 ? O : benchO(i);
 		ab(s, list[(lead + i) % list.length]);
@@ -453,7 +462,11 @@ kinds10z.breaker = (c) => {
 	const kinds = ['thunderwave', 'toxic', 'willowisp', 'taunt', 'leechseed', 'confuseray', 'growl', 'screech', 'sandattack', 'sleeppowder', 'spore', 'stunspore', 'swagger', 'attract'].filter(has);
 	const types = ['Electric', 'Water', 'Fire', 'Ground', 'Grass', 'Ice', 'Fighting', 'Rock', 'Ghost', 'Fairy', 'Dark', 'Poison', 'Flying', 'Bug'];
 	const ofType = (t) => { const xs = pool.moves.filter(id => mv(id).type === t && mv(id).category !== 'Status' && mv(id).basePower >= 40 && mv(id).basePower <= 90 && !mv(id).flags.charge && !mv(id).flags.recharge && !mv(id).multihit && !mv(id).selfdestruct && !mv(id).self && !mv(id).selfSwitch && mv(id).accuracy === 100 && !ENTRY_MOVES.includes(id) && !mv(id).flags.dance && !mv(id).callsMove); return xs.length ? pick(xs) : strike(); };
-	set(H, ofType(pick(types)), ofType(pick(types)), kinds.length ? pick(kinds) : idle(), kinds.length ? pick(kinds) : idle());
+	// moves that the abilities of the six answer (a weight move, a forced switch, an item thief), so that each meeting has a move that the ability could have stopped
+	const HINTS = { heavymetal: ['lowkick', 'heavyslam'], lightmetal: ['grassknot', 'heatcrash'], suctioncups: ['roar', 'dragontail'], stickyhold: ['knockoff', 'trick'], simple: ['growl', 'screech'] };
+	const hints = [];
+	for (let i = 0; i < 6; i++) { const a = list[(lead + i) % list.length]; for (const m of (HINTS[a] || [])) if (has(m) && !hints.includes(m)) hints.push(m); }
+	set(H, ...hints.slice(0, 2), ofType(pick(types)), kinds.length ? pick(kinds) : idle(), ofType(pick(types)), kinds.length ? pick(kinds) : idle());
 	set(O, strike(), strike(), idle(), idle());
 	if (mode === 3) {
 		ab(O, 'mindseye'); ab(H, 'moldbreaker');
@@ -511,7 +524,7 @@ kinds10z.transformed = (c) => {
 		if (n % 2 === 1) script = [full(), hc('move 3', 'move 2'), hc('move 1', 'move 2'), hc('move 2 terastallize', 'move 2'), ...cycle(6, [1, 2, 3, 4], [1, 2, 3, 4])];
 	} else {
 		const type = ['Fire', 'Water', 'Electric', 'Grass', 'Ice', 'Ghost', 'Dragon', 'Fairy'][Math.floor(n / 6) % 8];
-		exact(O, `arceus${type.toLowerCase()}`); item(O, dex.items.get(`${type === 'Fairy' ? 'pixie' : type === 'Fire' ? 'flame' : type === 'Water' ? 'splash' : type === 'Electric' ? 'zap' : type === 'Grass' ? 'meadow' : type === 'Ice' ? 'icicle' : type === 'Ghost' ? 'spooky' : 'draconic'}plate`).id); ab(O, 'multitype');
+		exact(O, `arceus${type.toLowerCase()}`); item(O, dex.items.get(`${type === 'Fairy' ? 'pixie' : type === 'Fire' ? 'flame' : type === 'Water' ? 'splash' : type === 'Electric' ? 'zap' : type === 'Grass' ? 'meadow' : type === 'Ice' ? 'icicle' : type === 'Ghost' ? 'spooky' : 'draco'}plate`).id); ab(O, 'multitype');
 		set(O, strikeAt(H), strikeAt(H), 'judgment', idle());
 		script = [full(), hc('move 1', 'move 1'), ...cycle(9, [1, 2, 3, 4], [1, 2, 3, 4])];
 	}
@@ -536,9 +549,10 @@ kinds10z.mimikyu = (c) => {
 kinds10z.wonderroom = (c) => {
 	const { H, O, duel, set, strike, strikeAt, idle, cycle, full, hc, scenario, int, has } = c;
 	duel(int(2) === 0, 100, 100);
-	set(H, has('wonderroom') ? 'wonderroom' : idle(), has('confuseray') ? 'confuseray' : idle(), strike(), idle());
+	// Gravity first, then Wonder Room (so that Wonder Room has run no callback when Gravity has: the two handlers of ModifyMove are not tied), then the confusion
+	set(H, has('wonderroom') ? 'wonderroom' : idle(), has('confuseray') ? 'confuseray' : idle(), has('gravity') ? 'gravity' : idle(), strike());
 	set(O, strikeAt(H), strikeAt(H), idle(), strikeAt(H));
-	scenario.choices = [full(), hc('move 1', 'move 1'), hc('move 2', 'move 1'), ...cycle(10, [3, 3, 1], [1, 2, 4])];
+	scenario.choices = [full(), hc('move 3', 'move 1'), hc('move 1', 'move 1'), hc('move 2', 'move 2'), ...cycle(10, [4, 4, 1], [1, 2, 4])];
 };
 
 // The first step at which a side with a live bench has every move slot disabled and a legal list with no switch (see the main loop), or at which a scripted choice is not
@@ -572,7 +586,7 @@ function newTally() {
 		present: { used: 0, heal: 0, healed: 0, healFailed: 0, bp40: 0, bp80: 0, bp120: 0, intoSubstitute: 0 },
 		block: { trapped: 0, ghostImmune: 0, alreadyTrapped: 0 },
 		jawlock: { both: 0, ghostImmune: 0, alreadyTrapped: 0 },
-		batonpass: { passed: 0, boosts: 0, chained: 0, noBench: 0, volatiles: Object.fromEntries(BP_VOLATILES.map(v => [v, 0])) },
+		batonpass: { passed: 0, boosts: 0, chained: 0, noBench: 0, volatiles: Object.fromEntries(BP_VOLATILES.map(v => [v, 0])), notCarried: Object.fromEntries(BP_NOCOPY.map(v => [v, 0])) },
 		shedtail: { passed: 0, failedHp: 0, failedSubstitute: 0, noBench: 0 },
 		dancer: { ran: 0, selfMove: 0, targetMove: 0, cant: 0, skippedFainted: 0, skippedSemiInvulnerable: 0, petalDance: 0, byDancerForme: 0 },
 		metronome: { calls: 0, distinct: 0, calledPriority: 0 },
@@ -596,7 +610,7 @@ function moreTally() {
 		sheerforce: { electroshot: 0, orderup: 0 },
 		transformed: { mimicFailed: 0, sketchFailed: 0, shieldsDown: 0, battleBond: 0, relicSong: 0, morpekoTera: 0, multitype: 0 },
 		mimikyu: { shucaberry: 0, chopleberry: 0, passhoberry: 0 },
-		wonderroom: { confusionSelfHit: 0 },
+		wonderroom: { confusionSelfHit: 0, gravityWonderRoomTied: 0, gravityWonderRoomOrdered: 0 },
 	};
 }
 
@@ -611,20 +625,24 @@ function install() {
 			sub: !!pokemon.volatiles.substitute, hp: pokemon.hp, maxhp: pokemon.maxhp, canSwitch: this.battle.canSwitch(pokemon.side),
 			foe: pokemon.side.foe.active[0], item: pokemon.side.foe.active[0] && pokemon.side.foe.active[0].item, fire: pokemon.hasType('Fire'),
 			gravity: !!this.battle.field.getPseudoWeather('Gravity'),
+			foeFull: !!(pokemon.side.foe.active[0] && pokemon.side.foe.active[0].hp >= pokemon.side.foe.active[0].maxhp),
+			trappedEither: !!(pokemon.volatiles.trapped || (pokemon.side.foe.active[0] && pokemon.side.foe.active[0].volatiles.trapped)),
 		} : null;
 		const r = useMove.call(this, move, pokemon, options);
 		if (t) {
 			const am = this.battle.activeMove;
-			if (id === 'splash') { t.splash.used++; if (pre.gravity) t.splash.gravityFail++; }
+			if (id === 'splash') t.splash.used++;
 			if (id === 'round') t.round.used++;
 			if (id === 'present') {
 				t.present.used++;
 				if (am && am.id === 'present') {
 					if (am.heal) t.present.heal++; else if (am.basePower === 40) t.present.bp40++; else if (am.basePower === 80) t.present.bp80++; else if (am.basePower === 120) t.present.bp120++;
 					if (pre.foe && pre.foe.volatiles && pre.foe.volatiles.substitute) t.present.intoSubstitute++;
+					if (am.heal && pre.foeFull) t.present.healFailed++;
 				}
 			}
 			if (id === 'batonpass' && !pre.canSwitch) t.batonpass.noBench++;
+			if (id === 'jawlock' && pre.trappedEither) t.jawlock.alreadyTrapped++;
 			if (id === 'shedtail') {
 				if (!pre.canSwitch) t.shedtail.noBench++;
 				else if (pre.sub) t.shedtail.failedSubstitute++;
@@ -688,7 +706,7 @@ function install() {
 		if (t && status === 'trapped' && sourceEffect && ['block', 'jawlock'].includes(sourceEffect.id)) {
 			const k = sourceEffect.id;
 			if (r) { if (k === 'block') t.block.trapped++; else if (source && source.volatiles.trapped && this.volatiles.trapped) t.jawlock.both++; }
-			else if (had) t[k].alreadyTrapped++;
+			else if (had && k === 'block') t[k].alreadyTrapped++;
 		}
 		return r;
 	};
@@ -704,6 +722,8 @@ function install() {
 	Pokemon.prototype.copyVolatileFrom = function (pokemon, switchCause) {
 		const t = c();
 		const ids = t ? Object.keys(pokemon.volatiles).filter(i => !this.battle.dex.conditions.getByID(i).noCopy) : [];
+		const heldBefore = t ? Object.keys(pokemon.volatiles) : [];
+		void heldBefore;
 		const boosted = t && Object.values(pokemon.boosts).some(x => x !== 0);
 		const passedIn = !!pokemon.passedIn;
 		const r = copyVolatileFrom.call(this, pokemon, switchCause);
@@ -714,6 +734,7 @@ function install() {
 				if (boosted && Object.values(this.boosts).some(x => x !== 0)) t.batonpass.boosts++;
 				if (passedIn) t.batonpass.chained++;
 				for (const i of ids) if (i in t.batonpass.volatiles && this.volatiles[i]) t.batonpass.volatiles[i]++;
+				for (const i of heldBefore) if (i in t.batonpass.notCarried && !this.volatiles[i]) t.batonpass.notCarried[i]++;
 			}
 			this.passedIn = true;
 		}
@@ -728,6 +749,10 @@ function install() {
 		const t = c();
 		const id = typeof move === 'string' ? move : move.id;
 		if (t) {
+			// Mold Breaker and its kin move against a holder; Neutralizing Gas is on the field with a holder that is not its own: the abilities meet
+			const foe = pokemon.side.foe.active[0];
+			if (BREAKERS.includes(pokemon.ability) && foe && foe.ability in t.breaker.mold) t.breaker.mold[foe.ability]++;
+			if (this.battle.getAllActive().some(p => p.ability === 'neutralizinggas')) for (const p of this.battle.getAllActive()) if (p.ability in t.breaker.gas) t.breaker.gas[p.ability]++;
 			const m = dex.moves.get(id);
 			if (pokemon.volatiles.charge && m.type === 'Electric' && m.category !== 'Status') t.charge.chargeBoost++;
 			if (id === 'behemothblade' || id === 'behemothbash') t.zacian.behemoth++;
@@ -762,15 +787,16 @@ function install() {
 	const add2 = Battle.prototype.add;
 	Battle.prototype.add = function (...args) {
 		const t = c();
-		if (t && args[0] === 'cant' && args[2] === 'move: Disable') t.charge.disableCant++;
+		if (t && args[0] === 'cant' && args[2] === 'Disable') t.charge.disableCant++;
+		if (t && args[0] === 'cant' && args[2] === 'move: Gravity' && args[3] && (args[3].id === 'splash' || args[3] === 'Splash')) t.splash.gravityFail++;
 		return add2.apply(this, args);
 	};
-	const formeChange = Pokemon.prototype.formeChange;
-	Pokemon.prototype.formeChange = function (speciesId, source, isPermanent, ...rest) {
+	const setSpecies = Pokemon.prototype.setSpecies;
+	Pokemon.prototype.setSpecies = function (rawSpecies, ...rest) {
 		const t = c();
-		const r = formeChange.call(this, speciesId, source, isPermanent, ...rest);
-		if (t) {
-			const name = typeof speciesId === 'string' ? speciesId : speciesId.name;
+		const r = setSpecies.call(this, rawSpecies, ...rest);
+		if (t && r) {
+			const name = typeof rawSpecies === 'string' ? rawSpecies : rawSpecies.name;
 			if (name === 'Zacian-Crowned') t.zacian.zacianCrowned++;
 			if (name === 'Zamazenta-Crowned') t.zacian.zamazentaCrowned++;
 		}
@@ -793,7 +819,6 @@ function install() {
 		const t = c();
 		const r = suppressingAbility.call(this, target);
 		if (t && r && target && target.ability in t.breaker.mold) {
-			t.breaker.mold[target.ability]++;
 			if (target.ability === 'mindseye' && this.activeMove && this.activeMove.boosts && this.activeMove.boosts.accuracy < 0 && this.activePokemon && this.activePokemon.ability === 'moldbreaker') t.breaker.mindsEyeBroken++;
 		}
 		return r;
@@ -802,7 +827,6 @@ function install() {
 	Pokemon.prototype.ignoringAbility = function () {
 		const t = c();
 		const r = ignoringAbility.call(this);
-		if (t && r && this.ability in t.breaker.gas && this.battle.getAllActive().some(p => p !== this && p.ability === 'neutralizinggas' && !p.volatiles.gastroacid && !p.abilityState.ending)) t.breaker.gas[this.ability]++;
 		return r;
 	};
 	const terastallize = BattleActions.prototype.terastallize;
@@ -818,6 +842,16 @@ function install() {
 		const r = eatItem.call(this, force, source, sourceEffect);
 		if (t && r && this.species.baseSpecies === 'Mimikyu' && id in t.mimikyu) t.mimikyu[id]++;
 		return r;
+	};
+	// two pseudo-weathers with a handler for one event: tied when both have the fallback subOrder (both have run a callback, or neither), ordered when one is new
+	const speedSort = Battle.prototype.speedSort;
+	Battle.prototype.speedSort = function (list, comparator) {
+		const t = c();
+		if (t && list.length >= 2) {
+			const g = list.find(h => h.effect && h.effect.id === 'gravity'), w = list.find(h => h.effect && h.effect.id === 'wonderroom');
+			if (g && w && g.order === w.order && g.priority === w.priority) { if (g.subOrder === w.subOrder) t.wonderroom.gravityWonderRoomTied++; else t.wonderroom.gravityWonderRoomOrdered++; }
+		}
+		return speedSort.call(this, list, comparator);
 	};
 	const getConfusionDamage = BattleActions.prototype.getConfusionDamage;
 	BattleActions.prototype.getConfusionDamage = function (pokemon, basePower) {

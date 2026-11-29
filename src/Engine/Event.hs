@@ -828,6 +828,9 @@ data HandlerSpec = HandlerSpec
   , hsBody :: !(Maybe Body)
   -- ^ 'Nothing' for the handler Showdown collects with an undefined callback because the effect has a duration
   -- (@getKey = 'duration'@, @Residual@ only): it counts the duration down and does nothing else.
+  , hsSubDefault :: !Bool
+  -- ^ slice 10z. 'hsSubOrder' is the @effectTypeOrder@ fallback, not an @on<Event>SubOrder@ of the effect: for a pseudo-weather (a @Condition@) the fallback is 2 until
+  -- `runEvent` has run one of its callbacks, which sets `effectState.target` to the Field, and 5 from then on (battle.ts 908-909, 995-998).
   }
   deriving (Eq, Show)
 

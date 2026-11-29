@@ -1279,7 +1279,13 @@ fieldHandlersOnto dx b byDuration how ev rest =
         , (pfx, speed, holder, end) <- collectParts b ev PField how
         , Just spec <- condSpec cn pfx ev
         , isJust (hsBody spec) || (byDuration && esDuration st /= 0) ->
-            Handler key OwnField holder spec (sortKey ev spec speed st) (esDuration st) (esHasTarget st) (esOrder st) end : acc
+            -- slice 10z. resolvePriority (battle.ts 995-998): a pseudo-weather's fallback subOrder is 2 (`Condition`) while its state has no target and 5 (`state.target
+            -- instanceof Field`) once `runEvent` has run one of its callbacks ('esHasTarget'); an `on<Event>SubOrder` of its own is kept
+            let sk = sortKey ev spec speed st
+                sk' = case key of
+                  EffectKey EffPseudoWeather _ | hsSubDefault spec, esHasTarget st -> sk {skSubOrder = 5}
+                  _ -> sk
+             in Handler key OwnField holder spec sk' (esDuration st) (esHasTarget st) (esOrder st) end : acc
       _ -> acc
 
 -- | @findBattleEventHandlers@ (the format and its rules): none exist yet.

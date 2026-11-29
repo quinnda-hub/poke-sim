@@ -679,9 +679,9 @@ fieldConditions conditionsV moveEntries = do
   -- it runs (battle.ts 908-909), so after a pseudo-weather's first runEvent callback its subOrder fallback is 5, not 2
   -- (resolvePriority 995-998), and fieldEvent's in-place check (548-561) starts to apply to that field state.
   -- The in-place half is implemented ('Engine.State.esHasTarget') but UNVERIFIED: no trace can observe it (see the LATENT
-  -- in 'Engine.Dispatch.fieldEvent'). The subOrder half is not modelled, and is unreachable while no
-  -- pseudo-weather has a runEvent handler without an explicit subOrder (Trick Room has no runEvent handler). A weather's
-  -- subOrder is 5 and a terrain's 0 whatever their target.
+  -- in 'Engine.Dispatch.fieldEvent'). The subOrder half is modelled since slice 10z ('Engine.Dispatch.fieldHandlersOnto': a handler with the fallback subOrder
+  -- of a pseudo-weather that has run a callback sorts at 5): Gravity and Wonder Room both have an @onModifyMove@ with no subOrder of its own, and a trace of the
+  -- 10z set has them tied (both run before) and not tied (Wonder Room new). A weather's subOrder is 5 and a terrain's 0 whatever their target.
   weathers <- traverse (\(k, v) -> (,) k <$> effectFor k 5 PField False v (fieldCondBodies k))
     [(k, v) | (k, v) <- condEntries, field "effectType" v == Right (String "Weather")]
   fromMoves <- traverse (\(k, order, own, v) -> (,) k <$> effectFor k order own False v (fieldCondBodies k))
@@ -817,7 +817,7 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
         order <- maybe (Right 0) (maybe (Left (T.unpack (key "Order") ++ " is not an integer")) Right . toBoundedInteger) (num "Order")
         prio <- maybe (Right 0) (maybe (Left (T.unpack (key "Priority") ++ " times 10 is not an integer")) Right . toBoundedInteger . (* 10)) (num "Priority")
         sub <- maybe (Right 0) (maybe (Left (T.unpack (key "SubOrder") ++ " is not an integer")) Right . toBoundedInteger) (num "SubOrder")
-        pure (p, e, HandlerSpec order prio (if sub /= 0 then sub else typeOrder) body)
+        pure (p, e, HandlerSpec order prio (if sub /= 0 then sub else typeOrder) body (sub == 0))
   specs <- if reject == Nothing
     then traverse (\(pe, b) -> spec pe (Just b)) [((p, e), b) | (_, Just (p, e)) <- parsed, Just b <- [bodyOf p e]]
     else Right []
