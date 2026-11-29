@@ -105,7 +105,7 @@ import Engine.Rule (Effect (..), MoveFlag (..), MoveRule (..), Ohko (..), Second
 import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, ignoringItem, isGrounded, monTypes)
 import Engine.Choice (hardLocked)
 import Engine.Dispatch (mirrorBoostsOf, mirrorPack)
-import Engine.Event (CondId (..), EventId (..), Prefix (..))
+import Engine.Event (CondId (..), EventId (..), Prefix (..), condName)
 import Engine.State
 import Engine.Team (spreadStats)
 
@@ -1784,8 +1784,10 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
           -- (slice 10z: a Dancer holder in the middle of a two-turn move that copies a foe's dance move runs it through `runMove` first, whose BeforeMove can fail (a confusion self-hit,
           -- full paralysis, an attraction, battle-actions.ts 311-318); the failed one runs MoveAborted, which removes `twoturnmove` (data/conditions.ts 320-322), and the
           -- Pokemon's own move in the turn is then a fresh first turn that costs PP and charges again)
-          let dancerAborted = abilityId dx (monAbility m0) == "dancer" && not (ran CLockedMove) && usesMove dx b b' (other p) (moveHasFlag FlDance . mvRule)
-          if (ran CLockedMove || ran CTwoTurnMove) && ppSpent && not (spiteUsed dx b b') && not eerieOn && not instructed && not dancerAborted then Left (who ++ "a locked move cost PP") else Right ()
+          -- (a copied dance move also runs the holder's AfterMove, where a lock on its last turn ends (`lockedmove.onAfterMove`, data/conditions.ts 270-274: duration 1): the holder's own
+          -- Outrage in the turn is then a fresh first use, which costs PP and locks again)
+          let dancerAborted = abilityId dx (monAbility m0) == "dancer" && usesMove dx b b' (other p) (moveHasFlag FlDance . mvRule)
+          if (ran CLockedMove || ran CTwoTurnMove) && ppSpent && not (spiteUsed dx b b') && not eerieOn && not instructed && not dancerAborted then Left (who ++ "a locked move cost PP: " ++ show ([(mvId (dxMoves dx V.! msMove ms), msPP ms, msPP ms') | (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1))], [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves (activeMon (other p) b))], [abilityId dx (monAbility x) | x <- [m0, m1, activeMon (other p) b]], [condName (toEnum vi) | Volatile vi _ <- SV.toList (monVolatiles m0)], [condName (toEnum vi) | Volatile vi _ <- SV.toList (monVolatiles m1)], [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monBaseMoves m0)])) else Right ()
           if ran CTwoTurnMove && moveRequest && not dancerAborted && (holds m1 CTwoTurnMove || any (holds m1) ([CMeteorBeam, CSolarBeam, CSolarBlade, CPhantomForce] ++ [CFly, CBounce, CDig, CDive, CFreezeShock, CIceBurn, CElectroShot] {- slice 10f -} ++ [CShadowForce, CSkyAttack] {- slice 10k -}))
             then Left (who ++ "a charging Pokemon still holds twoturnmove or its move's volatile at a move request after its second turn") else Right ()
           pure mempty
@@ -2148,7 +2150,10 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     dropLimit p = usesOf p * (if foeHasPressure p then 2 else 1) + eerieTakes p + spiteTakes p
     -- (how many slots of one Pokemon can lose PP: one per use of its own (an instructed Pokemon that had not moved yet repeats its previous turn's move, from another slot than the one it then uses),
     -- and one per hit of the foe's Eerie Spell or of a Spite, which take it from the slot of its last move at the time)
-    slotLimit p = usesOf p + (if eerieHit p then usesOf (otherP p) else 0) + (if spiteBy p then spiteHits p else 0)
+    -- (slice 10z: a Pokemon that knows one move in two slots, which no legal team has (the validator refuses a repeated move) and no battle effect makes (Mimic and Sketch fail for a move the
+    -- user knows, moves.ts mimic, sketch), loses its Pressure PP from the first slot of that move, not the one it used: `deductPP` finds the slot by id, `getMoveData`, pokemon.ts 711-719, 909-923)
+    repeatedMove p = any (\x -> let ids = [msMove ms | ms <- SV.toList (monMoves x)] in length ids /= length (nub ids)) (SV.toList (sMons (sideOf p b)))
+    slotLimit p = usesOf p + (if eerieHit p then usesOf (otherP p) else 0) + (if spiteBy p then spiteHits p else 0) + (if repeatedMove p && foeHasPressure p then usesOf p else 0)
     pressureOk = case [(p, d) | (p, d) <- ppDrops, (d < 0 && not (lunarWaiting p)) || d > dropLimit p] of
       [] -> case [p | (p, ds, wasActive) <- ppDropsOfMon, not (null ds), not (lunarWaiting p && (not wasActive || all (< 0) ds)), not wasActive || length ds > slotLimit p] of
         [] -> Right ()
@@ -2736,7 +2741,8 @@ checkBattle dx b = do
           expected = if hardLocked m then [1] else if null allowedVis then [1] else if null allowed then map fst slots else allowed
           offered = nub [n | c <- legalChoices b p, n <- case c of Move k -> [k]; MoveTera k -> [k]; _ -> []]
       if sort offered == sort expected then Right ()
-        else Left (show p ++ ": offered move slots " ++ show (sort offered) ++ " where the disabling effects allow " ++ show expected)
+        else Left (show p ++ ": offered move slots " ++ show (sort offered) ++ " where the disabling effects allow " ++ show expected
+              ++ " (the Pokemon's moves with PP and disabled flag, its volatiles, ability, item, base moves, the foe's moves: " ++ show ([(mvId (dxMoves dx V.! msMove ms), msPP ms, msDisabled ms) | ms <- SV.toList (monMoves m)], [condName (toEnum vi) | Volatile vi _ <- SV.toList (monVolatiles m)], abilityId dx (monAbility m), itemId dx (monItem m), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monBaseMoves m)], [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves (activeMon (other p) b))]) ++ ")")
     -- slice 7e. At a move request every Pokemon in play has had endTurn's DisableMove event (which drops a stale lock), so a live choicelock
     -- (1) is on a Pokemon holding a Choice item, with the locked move among its slots; and (2) leaves it no other move in 'legalChoices':
     -- the Move and MoveTera choices name the locked slot only, or the single Struggle choice when that slot has no PP left. (Switches stay.)
@@ -3142,10 +3148,11 @@ checkBattle dx b = do
           -- slice 9d: duration 1 after a residual; 2 while the turn is not over
           lockDurationOk st = esDuration st == 1 || (esDuration st == 2 && (midTurnRequest || finished))
           -- (slice 10x: Copycat calls the battle's last move, whatever the user's slots hold: the lock or charge it starts names a move that is in none of them)
-          knows mm ix = any ((== ix) . msMove) (SV.toList (monMoves mm))
-            || (any (\ms -> mvId (dxMoves dx V.! msMove ms) == "copycat") (SV.toList (monMoves mm)) && not (moveHasFlag FlFailCopycat (mvRule (dxMoves dx V.! ix))))
+          -- (slice 10z: a transformed Pokemon's lock or charge may come from a move of its own slots before the Transform: 'monBaseMoves', the Part A warning)
+          knows mm ix = any ((== ix) . msMove) ((SV.toList (monMoves mm) ++ SV.toList (monBaseMoves mm)))
+            || (any (\ms -> mvId (dxMoves dx V.! msMove ms) == "copycat") ((SV.toList (monMoves mm) ++ SV.toList (monBaseMoves mm))) && not (moveHasFlag FlFailCopycat (mvRule (dxMoves dx V.! ix))))
             -- (slice 10z: Metronome calls any move with the `metronome` flag (data/moves.ts 11804-11811) with `useMove`, so a lock or a charge it starts names a move that is in none of the slots)
-            || (any (\ms -> mvId (dxMoves dx V.! msMove ms) == "metronome") (SV.toList (monMoves mm)) && moveHasFlag FlMetronome (mvRule (dxMoves dx V.! ix)))
+            || (any (\ms -> mvId (dxMoves dx V.! msMove ms) == "metronome") ((SV.toList (monMoves mm) ++ SV.toList (monBaseMoves mm))) && moveHasFlag FlMetronome (mvRule (dxMoves dx V.! ix)))
           -- the volatile that a charge move adds under its own id
           charged ix = maybe CPhantomForce id (lookup (mvId (dxMoves dx V.! ix)) [("meteorbeam", CMeteorBeam), ("solarbeam", CSolarBeam), ("solarblade", CSolarBlade), ("phantomforce", CPhantomForce), ("shadowforce", CShadowForce), ("skyattack", CSkyAttack) {- slice 10k -}
             -- slice 10f
@@ -3157,7 +3164,7 @@ checkBattle dx b = do
       if inPlay && gravityUp' && any heldNow [CFly, CBounce, CMagnetRise] then bad "in Fly, Bounce or Magnet Rise under Gravity" else Right ()
       -- slice 9d: a hard lock traps, at the move request that offers it (`getMoveRequestData`: `if (lockedMove) this.trapped = true`)
       if moveRequest && inPlay && hardLocked m && not (monTrapped m) then bad "hard-locked but not trapped at a move request" else Right ()
-      if all volatileOk (SV.toList (monVolatiles m)) then Right () else bad ("a volatile that breaks its invariant (id, esA, esB, duration): " ++ show [(i, esA st, esB st, esDuration st) | Volatile i st <- SV.toList (monVolatiles m)])
+      if all volatileOk (SV.toList (monVolatiles m)) then Right () else bad ("a volatile that breaks its invariant (id, esA, esB, duration): " ++ show [(i, esA st, esB st, esDuration st) | Volatile i st <- SV.toList (monVolatiles m)] ++ " (moves, base moves, last move; every member's moves: " ++ show ([mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m)], [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monBaseMoves m)], monLastMove m, [[mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x)] | q <- [P1, P2], x <- SV.toList (sMons (sideOf q b))]) ++ ")")
       if length ids == length (nub ids) then Right () else bad "a volatile twice"
       -- a Pokemon with no item has a default item state (useItem clears the state with the item)
       if monItem m == noItem && monItemState m /= noEffectState then bad "no item but an item state" else Right ()

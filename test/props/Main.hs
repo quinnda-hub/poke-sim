@@ -1203,7 +1203,7 @@ selfCostMoves dex = property $ do
           foeBench = SV.toList (sMons (sideOf foe b))
           -- (a foe that switches in with Mirror Armor reflects a drop back at the holder: the Sticky Web on its side lowers the incoming Pokemon's Speed with the holder as the source,
           -- abilities.ts mirrorarmor `onTryBoost`, moves.ts stickyweb `onSwitchIn`)
-          foeDisturbs = any (\x -> abilityId dex (monAbility x) `elem` (["intimidate", "neutralizinggas", "mirrorarmor", "supersweetsyrup"] ++ [ab | itemId dex (monItem m) == "mirrorherb", ab <- ["dauntlessshield", "intrepidsword", "download" {- slice 10z: abilities.ts download onStart -}]])) foeBench
+          foeDisturbs = any (\x -> abilityId dex (monAbility x) `elem` (["intimidate", "neutralizinggas", "mirrorarmor", "supersweetsyrup"] ++ [ab | itemId dex (monItem m) == "mirrorherb" || abilityId dex (monAbility m) == "opportunist" {- slice 10z: abilities.ts 3042-3053 -}, ab <- ["moody", "speedboost", "dauntlessshield", "intrepidsword", "download" {- slice 10z: abilities.ts download onStart -}]])) foeBench
             -- (slice 10z: an Imposter foe that switches in takes the user's ability, whose Start runs for the copy: an Intimidate user's copy lowers the user's Attack first, abilities.ts
             -- imposter onSwitchIn, pokemon.ts 1373)
             || (any (\x -> abilityId dex (monAbility x) == "imposter") foeBench && abilityId dex (monAbility m) `elem` ["intimidate", "supersweetsyrup"])
@@ -1561,7 +1561,7 @@ filletAwayCost dex = property $ do
         -- (slice 10z: and an Imposter foe copies an Intimidate user's ability at its switch-in, whose Start lowers the user's Attack: abilities.ts imposter onSwitchIn, pokemon.ts 1373)
         && not (any (\x -> abilityId dex (monAbility x) == "imposter") (SV.toList (sMons (sideOf (other p) b))) && abilityId dex (monAbility m) `elem` ["intimidate", "supersweetsyrup"])
         -- (slice 10i, stacking: and a foe that brings Intimidate or Supersweet Syrup in lowers a stage of the user at its switch-in, which Defiant or Competitive answers: abilities.ts 4713-4730; a Mirror Armor holder reflects the Sticky Web's Speed drop back, as in 'selfCostMoves')
-        && not (any (\x -> abilityId dex (monAbility x) `elem` (["intimidate", "supersweetsyrup", "mirrorarmor"] ++ [ab | itemId dex (monItem m) == "mirrorherb", ab <- ["download", "dauntlessshield", "intrepidsword"]])) (SV.toList (sMons (sideOf (other p) b)))) {- slice 10z: a Mirror Herb holder copies a foe's switch-in raise, items.ts mirrorherb onFoeAfterBoost -}
+        && not (any (\x -> abilityId dex (monAbility x) `elem` (["intimidate", "supersweetsyrup", "mirrorarmor"] ++ [ab | itemId dex (monItem m) == "mirrorherb" || abilityId dex (monAbility m) == "opportunist" {- slice 10z: abilities.ts 3042-3053, the same copy -}, ab <- ["download", "dauntlessshield", "intrepidsword", "moody", "speedboost" {- slice 10z: a foe's Residual raise, abilities.ts moody, speedboost -}]])) (SV.toList (sMons (sideOf (other p) b)))) {- slice 10z: a Mirror Herb holder copies a foe's switch-in raise, items.ts mirrorherb onFoeAfterBoost -}
         then
           if works
             then (monHp m' === monHp m - max 1 (monMaxHp m `quot` 2)) >> (after === raised)
@@ -1595,7 +1595,7 @@ noTargetMoves dex = property $ do
           -- (slice 10d, stacking: a Moody holder's Residual raises one stat by 2 and lowers another by 1, abilities.ts 2702-2727)
           -- (slice 10i, stacking: and a foe that brings Intimidate or Supersweet Syrup in lowers the user's Attack or evasion at its switch-in, abilities.ts Intimidate, 4713-4730)
           -- (slice 10z: and a Mirror Herb holder copies the stage that a foe's Download raises as it switches in, abilities.ts download onStart, items.ts mirrorherb onFoeAfterBoost)
-          let foeLowers = any (\x -> abilityId dex (monAbility x) `elem` (["intimidate", "supersweetsyrup", "mirrorarmor"] ++ [ab | itemId dex (monItem m) == "mirrorherb", ab <- ["download", "dauntlessshield", "intrepidsword"]])) (SV.toList (sMons (sideOf (other p) b)))
+          let foeLowers = any (\x -> abilityId dex (monAbility x) `elem` (["intimidate", "supersweetsyrup", "mirrorarmor"] ++ [ab | itemId dex (monItem m) == "mirrorherb" || abilityId dex (monAbility m) == "opportunist" {- slice 10z: abilities.ts 3042-3053, the same copy -}, ab <- ["download", "dauntlessshield", "intrepidsword", "moody", "speedboost" {- slice 10z: a foe's Residual raise, abilities.ts moody, speedboost -}]])) (SV.toList (sMons (sideOf (other p) b)))
           footnote ("the user's ability and item, then the foe's members' abilities, items and moves: " ++ show (abilityId dex (monAbility m), itemId dex (monItem m))
             ++ show [(abilityId dex (monAbility x), itemId dex (monItem x), [mvId (moveData dex (msMove ms)) | ms <- SV.toList (monMoves x)]) | x <- SV.toList (sMons (sideOf (other p) b))])
           -- (slice 10z: and an Imposter foe that switches in transforms into the user and takes its ability, whose Start then runs for the copy: an Intimidate user's copy lowers the

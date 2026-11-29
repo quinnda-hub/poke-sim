@@ -4877,7 +4877,7 @@ runNative10f dx n c relay = do
       _ -> keep
     -- gravity.condition.onDisableMove(pokemon) (7827-7833): every move slot with the `gravity` flag is disabled
     NGravityDisableMove -> do
-      modify' (modifyMon holder (\x -> x {monMoves = SV.map (\ms -> if moveHasFlag FlGravity (mvRule (moveData dx (msMove ms))) then ms {msDisabled = True} else ms) (monMoves x)}))
+      modify' (modifyMon holder (disableSlots (moveHasFlag FlGravity . mvRule . moveData dx . msMove))) -- slice 10z: `disableMove` overwrites a hidden disable (pokemon.ts 1654), as every visible one
       keep
     -- gravity.condition.onBeforeMove(pokemon, target, move) (7835-7840) and onModifyMove (7841-7846): a move with the `gravity` flag is `cant` and returns false
     NGravityBeforeMove -> if maybe False (moveHasFlag FlGravity . mvRule) (cMove c) then returning stop else keep
@@ -4952,7 +4952,7 @@ runNative10f dx n c relay = do
     -- disable.condition.onDisableMove(pokemon) (3708-3714): the slots of the remembered move are disabled
     NDisableDisableMove -> do
       forM_ myState $ \st ->
-        modify' (modifyMon holder (\x -> x {monMoves = SV.map (\ms -> if msMove ms == esA st then ms {msDisabled = True} else ms) (monMoves x)}))
+        modify' (modifyMon holder (disableSlots ((== esA st) . msMove))) -- slice 10z: a visible disable overwrites Imprison's hidden one (pokemon.ts 1654: `disabled !== true`)
       keep
     -- lockon.condition.onSourceInvulnerability(target, source, move) (priority 1, 10425-10427): when the holder (the event's source) hits the Pokemon it locked on, the
     -- result is 0: not `false`, so the move does not miss, and it ends the event before a semi-invulnerable volatile's `false`. The locked Pokemon is the state's esA
@@ -7675,7 +7675,7 @@ runNative10g dx n c relay = do
     NTormentDisable -> do
       let lm = monLastMove m
       when (lm >= 0 && not (lastIsStruggle m)) $
-        modify' (modifyMon holder (\x -> x {monMoves = SV.map (\ms -> if msMove ms == lm then ms {msDisabled = True} else ms) (monMoves x)}))
+        modify' (modifyMon holder (disableSlots ((== lm) . msMove))) -- slice 10z: as Disable's
       keep
     -- uproar.condition.onResidual(target) (data/moves.ts 20243-20252), order 28 subOrder 1: Throat Chop (`target.volatiles['throatchop']`) removes the volatile (`removeVolatile`: its End
     -- logs) and returns; a last move of Struggle `delete`s it (no End)

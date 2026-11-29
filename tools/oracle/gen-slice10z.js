@@ -15,6 +15,7 @@
 //   shedtail    Shed Tail at full HP, at half HP or less (it fails), with a Substitute already and with a bench of one; the Substitute handed on, and broken
 //   dancer      an Oricorio with Dancer against each dance move, paralysed, asleep, confused, flinched, Taunted, Choice-locked, KO'd by the dance, semi-invulnerable
 //   metronome   Metronome on both leads for many turns (every move it can call, the nested call's source effect, the Metronome item)
+//   imprisondisable  a move of the foe's that Imprison covers (a hidden disable) and Disable disables, whichever handler runs first
 //   unobtainable  Cut, Hold Back, Burn Up (a Fire user and not) and Corrosive Gas (a target with an item and without)
 // and the interactions of the phases that the stacked engine has not met yet:
 //   charge      Cursed Body, Electromorphosis and Wind Power with Disable and Charge: a hit that triggers each (Disable on the attacker, Charge on the holder)
@@ -167,7 +168,7 @@ function assign(scenario0, pool, seed) {
 	}
 	const kinds = [
 		['random', 10], ['splash', 2], ['round', 5], ['present', 5], ['block', 3], ['jawlock', 3], ['batonpass', 14], ['shedtail', 4], ['dancer', 7], ['metronome', 6],
-		['unobtainable', 3], ['charge', 6], ['zacian', 3], ['flux', 2], ['judgment', 3], ['breaker', 12], ['sheerforce', 2], ['transformed', 6], ['mimikyu', 3], ['wonderroom', 2], ['latent', 4],
+		['unobtainable', 3], ['imprisondisable', 5], ['charge', 6], ['zacian', 3], ['flux', 2], ['judgment', 3], ['breaker', 12], ['sheerforce', 2], ['transformed', 6], ['mimikyu', 3], ['wonderroom', 2], ['latent', 4],
 	];
 	let kind = 'random', acc = 0;
 	const roll = int(100);
@@ -335,6 +336,20 @@ function assign(scenario0, pool, seed) {
 		if (v === 1) { item(H, 'metronome'); item(O, 'metronome'); }
 		if (v === 2) { H.level = 100; O.level = 100; H.evs.hp = 252; }
 		scenario.choices = [full(), ...Array.from({ length: 14 }, (_, k) => hc(`move ${k % 2 === 0 ? 1 : 2}`, `move ${k % 2 === 0 ? 1 : 3}`))];
+	} else if (kind === 'imprisondisable') {
+		// a move of O's that is Disabled (visibly) and covered by H's Imprison (a hidden disable), and every other slot Encored away: `disableMove` overwrites a hidden mark
+		// (pokemon.ts 1654), whichever of the handlers runs first, so every slot is visibly disabled and the request is Struggle's alone (`move 1`). An engine that kept the hidden mark
+		// offers Tackle's slot as enabled. v 0: H is faster, so Imprison's handler (the faster holder's) runs first and Disable's second; v 1: O is faster, so the other way round
+		const v = int(2);
+		duel(v === 0, 100, 100);
+		const shared = 'tackle';
+		const zs = [];
+		for (let k = 0; k < 200 && zs.length < 3; k++) { const z = idle(); if (z !== shared && !zs.includes(z) && !['imprison', 'disable', 'encore'].includes(z)) zs.push(z); }
+		for (const z of ['splash', 'harden', 'growl', 'sing']) if (zs.length < 3 && !zs.includes(z) && has(z)) zs.push(z);
+		set(H, 'disable', 'encore', 'imprison', shared);
+		set(O, shared, zs[0], zs[1], zs[2]);
+		scenario.choices = [full(), hc('move 4', 'move 1'), hc('move 1', 'move 2'), hc('move 2', 'move 2'), hc('move 3', 'move 2'),
+			...Array.from({ length: 6 }, (_, k) => hc(`move ${[4, 1, 4][k % 3]}`, `move ${1 + (k % 4)}`))];
 	} else if (kind === 'unobtainable') {
 		const v = int(5);
 		duel(int(2) === 0, 100, 100);
@@ -650,6 +665,7 @@ function newTally() {
 		shedtail: { passed: 0, failedHp: 0, failedSubstitute: 0, noBench: 0 },
 		dancer: { ran: 0, selfMove: 0, targetMove: 0, cant: 0, skippedFainted: 0, skippedSemiInvulnerable: 0, petalDance: 0, byDancerForme: 0 },
 		metronome: { calls: 0, distinct: 0, calledPriority: 0 },
+		imprisondisable: { hiddenOverwritten: 0 },
 		unobtainable: { cut: 0, holdback: 0, burnup: 0, burnupFailed: 0, corrosivegas: 0, corrosivegasNoItem: 0, revelationDanceUnknownType: 0 },
 		...moreTally(),
 	};
@@ -861,6 +877,12 @@ function install() {
 		if (t && args[0] === 'cant' && args[2] === 'Disable') t.charge.disableCant++;
 		if (t && args[0] === 'cant' && args[2] === 'move: Gravity' && args[3] && (args[3].id === 'splash' || args[3] === 'Splash')) t.splash.gravityFail++;
 		return add2.apply(this, args);
+	};
+	const disableMove = Pokemon.prototype.disableMove;
+	Pokemon.prototype.disableMove = function (moveid, isHidden, sourceEffect) {
+		const t = c();
+		if (t && !isHidden && this.moveSlots.some(ms => ms.id === String(moveid).toLowerCase().replace(/[^a-z0-9]/g, '') && ms.disabled === 'hidden')) t.imprisondisable.hiddenOverwritten++;
+		return disableMove.call(this, moveid, isHidden, sourceEffect);
 	};
 	const setSpecies = Pokemon.prototype.setSpecies;
 	Pokemon.prototype.setSpecies = function (rawSpecies, ...rest) {
