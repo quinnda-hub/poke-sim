@@ -1403,6 +1403,12 @@ statusMoveHit dx user tgt mv0 = do
     -- `target.trySetStatus(moveData.status, ...)`; `!hitResult && move.status` fails the move
     -- (slice 8d: `target.trySetStatus(moveData.status, source, move)`: the user is the source and the move the effect, which Synchronize reads)
     [EStatus st] -> (\r -> (r, mv0)) <$> trySetStatusFxMv dx tgt st (Just user) moveCause (Just mv0)
+    -- the boost, then the status (Toxic Thread): `if (!hitResult && move.status) { damage[i] = combineResults(damage[i], false); ...; continue }` (1278-1284): a status that
+    -- did not take fails the move, the boost already made staying; a status that took makes the move succeed whatever the boost did
+    [EBoost bs, EStatus st] -> do
+      void (boostMon dx (Just user) (Just mv0) moveCause tgt bs)
+      statused <- trySetStatusFx dx tgt st (Just user) moveCause
+      pure (statused, mv0)
     -- runMoveEffects (battle-actions.ts 1319-1322): `if (moveData.forceSwitch) hitResult = !!canSwitch(target.side)`, the move's only
     -- effect (Roar, Whirlwind), so it did something only if the target's side can switch
     -- slice 9e. runMoveEffects (battle-actions.ts 1303-1306): `target.side.addSlotCondition(target, moveData.slotCondition, source, move)` (Wish, Healing Wish,

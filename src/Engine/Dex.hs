@@ -730,6 +730,11 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
       -- never run for a move on `allySide` (`TryHitSide`, battle-actions.ts 1102-1103). No event point and no body.
       names7j = if ident == "comeuppance" then filter (/= "onModifyTarget") names7b else names7b
       names7k = if ident `elem` ["helpinghand", "happyhour"] then filter (/= "onTryHit") names7j else names7j
+      -- slice 10k. ragepowder.condition.onFoeRedirectTarget (data/moves.ts 14618) is run by `priorityEvent('RedirectTarget')` in @getMoveTargets@ (pokemon.ts 850), only when
+      -- `activePerHalf > 1`: never in singles (and the volatile is never added: the move's onTry fails it). metalburst.onModifyTarget (11680) is `runEvent('ModifyTarget')`
+      -- (battle-actions.ts 480) in @useMoveInner@, which sets the target to the slot of the last Pokemon that damaged the user: in singles the foe, the default target of a
+      -- `scripted` move already. No event point and no body, as Counter's.
+      names7m = if ident == "ragepowder" then filter (/= "onFoeRedirectTarget") names7k else if ident == "metalburst" then filter (/= "onModifyTarget") names7k else names7k
   -- slice 10 base. A handler whose value is no function, but a constant (Shell Armor's @onCriticalHit: false@, Ring Target's @onNegateImmunity: false@, Lagging Tail's
   -- and Stall's @onFractionalPriority: -0.1@, the Eat-less berries' @onEat: false@, mustrecharge's @onLockMove: 'recharge'@, a charge move's @onInvulnerability: false@) is not
   -- listed under @handlers@ by the export, yet Showdown collects it with the constant as its callback (battle.ts 'findPokemonEventHandlers', 'runEvent' 903-905). It is a
@@ -743,10 +748,10 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
           , let n = K.toText k
           , isConstant val
           , Just (_, e) <- [parseHandlerName n]
-          , n `notElem` names7k
+          , n `notElem` names7m
           ]
         _ -> []
-      names = filter (/= "secondaries.0.onHit") (names7k ++ map fst constants)
+      names = filter (/= "secondaries.0.onHit") (names7m ++ map fst constants)
   boosts <- case v of
     Object o | startAsSwitchIn, Just (Object bo) <- KM.lookup "boosts" o ->
       traverse (\(k, x) -> (,) <$> boostStatOf (K.toText k) <*> asInt x) (KM.toList bo)
@@ -929,16 +934,16 @@ moveOf tix condLookup conds v = do
       twoturn = conds V.! fromEnum CTwoTurnMove
       rejected = case rejected0 of
         Nothing | ((k, cn) : _) <- unsupportedNeeded -> Just ("condition " <> k <> " is not supported: " <> fromMaybe "" (cnReject cn))
-        Nothing | ident `elem` ["meteorbeam", "solarbeam", "solarblade", "phantomforce"
+        Nothing | ident `elem` ["meteorbeam", "solarbeam", "solarblade", "phantomforce", "shadowforce", "skyattack" {- slice 10k -}
                                -- slice 10f
                                , "bounce", "dig", "dive", "fly", "freezeshock", "iceburn", "electroshot"]
                 , (cn : _) <- [cn | cn <- twoturn : [conds V.! fromEnum c | Just c <- [condByName ident]], not (cnSupported cn)] ->
                   Just ("condition twoturnmove or " <> ident <> " is not supported: " <> fromMaybe "" (cnReject cn))
         -- slice 9e: Future Sight's onTry adds the futuremove slot condition, so the move is supported when the condition is
         Nothing | ident `elem` ["futuresight", "doomdesire"], Left why <- condLookup "futuremove" -> Just why
-        -- slice 10j. The rules that 10j makes executable (a sleep status, a confusion with or without boosts) also fit the translation-only moves of 10k, which no trace of this
-        -- phase holds: they stay out until 10k's set records them (slice 10k deletes this clause)
-        Nothing | ident `elem` ["spore", "sleeppowder", "sing", "supersonic", "sweetkiss", "teeterdance", "swagger"] -> Just "slice 10k records it"
+        -- slice 10k, stacking: Splash (10k's) has a body ('NSplashTry', its Gravity check) and, with 10j's no-effect self shape, a rule that runs, but no trace set lists it: 10k's tree
+        -- had no shape for it, and the stacked sets (10j: Celebrate, Happy Hour) do not hold it. It stays out until 10z records it (a set must list every accepted move).
+        Nothing | ident == "splash" -> Just "slice 10z records it"
         -- slice 7a: a move that adds its own volatile (the protect family) also adds stall, so both conditions must be supported
         Nothing | EOwnVolatile `elem` mrOnHit rule, any ((== ident) . condName) [minBound .. maxBound :: CondId]
                 , cn <- conds V.! fromEnum CStall, not (cnSupported cn) ->

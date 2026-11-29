@@ -4263,3 +4263,86 @@ Slice 10j accepts 41 moves (the rows of `assignment.tsv` marked 10j) and records
 - `Engine.Dex` keeps Spore, Sleep Powder, Sing, Supersonic, Sweet Kiss, Teeter Dance and Swagger out (`slice 10k records it`): the shapes this phase makes executable would accept them, and no trace of this set holds them. 10k deletes that clause.
 
 **Tests.** New: `tenJPlayouts` (playouts over teams heavy in the phase's moves, with the invariants of `checkBattle` and `checkStep`), `filletAwayCost` (the cost and boosts, or nothing), `noTargetMoves` (one PP, nothing else changes; the volatiles with no duration, minus the Choice lock that `onModifyMove` adds before the failure), `falseSwipeLeaves` (the replacement the foe switches in keeps 1 HP or more). Changed: the Future Sight timing property now also sets Doom Desire and checks which move came due; `sliceTenRules` no longer refuses a sleep status of the move or `TargetNone`; `movesSupported` knows the three filtered handlers. Invariants relaxed, each for exactly its case: the PP loss (Eerie Spell above), the stale Pokemon (Floral Healing and Heal Pulse above), the sleep counter (a sleeper that woke at its move and was put to sleep again later in the step by a foe that knows Hypnosis, Dark Void or Dire Claw), and the futuremove state's user code (below 32 now).
+
+
+### 10k findings
+
+10k accepts 41 moves: the 14 that only needed a translation, and 27 one-off bodies. Splash is not accepted (see below). Three moves of phase 10j come in with the shared translation:
+Hypnosis, Confuse Ray and Flatter. They are in the set too.
+
+**Translation** (`Engine.Rule`):
+- Executable shapes, all from base-b's closed list: `[EConfuse]` on the foe (Supersonic, Sweet Kiss, Teeter Dance), `[EBoost, EConfuse]` (Swagger) and
+  `[EBoost, EStatus]` (Toxic Thread). `statusMoveHit` runs each effect in Showdown's order and combines the results as `combineResults` does (battle-actions.ts 1255-1294,
+  1619). A boost then a status that fails still fails the move, with the boost kept (1278-1284).
+- The `executable` clauses for `ignoreAbility` and for a sleep status are deleted. The `sliceTenRules` property loses the same two terms.
+- Rows of `volatileRows` for Sand Tomb, Thunder Cage and Wrap. Bind is 10j's.
+- `tracksTarget` is an inert key. Only `getTarget` and `getMoveTargets` read it, and in singles the target is the one foe either way.
+- `hasSheerForceBoost` is translated to a new field `mrSheerForceBoost` of `MoveRule` (Order Up, and Electro Shot of 10f). Sheer Force's handlers read it (abilities.ts 4205,
+  4216): LATENT(10e). This is one Bool field, not a rule kind, but base-b did not list it. 10f needs the same field.
+- Water Pledge's `condition` block (onSideStart, onSideResidual, onSideEnd, onModifyMove) is skipped by name. Only the Pledge combination adds that side condition (its
+  `onModifyMove` sets `self.sideCondition` for a `sourceEffect` of firepledge), and that needs an ally.
+
+**Bodies** (`Engine.Effects.moveBodies`, `Engine.Dispatch`):
+- Power callbacks: Last Respects, Reversal, Spit Up, Triple Kick (new natives); Water Spout reuses Eruption's; Water Shuriken and Water Pledge have a log-only body (their
+  clauses need Greninja-Ash and an ally Pledge).
+- Metal Burst: `damageCallback` and `onTry` (`getLastDamagedBy(true)`). Its `onModifyTarget` is filtered by name, as Counter's `onRedirectTarget` is: it sets the foe, the
+  default target of a `scripted` move.
+- `singleMoveEvent` is now `MonadChance`: Shell Side Arm's `onModifyMove` draws `randomChance(1, 2)` on a tie of the two damages. Photon Geyser and Revelation Dance are
+  `ModifyMove` and `ModifyType` bodies. The stats are `getStat(stat, false, true)`: staged, with no modifier event.
+- Power Swap, Psych Up, Topsy-Turvy, Spite, Swallow, Steel Roller, Quash: `onHit` bodies (Spite takes 4 PP and marks the slot `used` first, as `deductPP` does, pokemon.ts 913).
+  Quash fails in singles after the accuracy draw.
+- Spit Up and Swallow share one `onTry` (needs the stockpile volatile). Spit Up's `onAfterMove` removes it whether or not the move hit.
+- Snore reuses Sleep Talk's `onTry`. Sandsear Storm and Wildbolt Storm reuse Bleakwind Storm's `onModifyMove`. Shadow Force and Sky Attack reuse Phantom Force's `onTryMove`.
+- Rage Powder: `onTry` always fails (`activePerHalf > 1`), so the volatile is never added. Its `onFoeRedirectTarget` is filtered by name (pokemon.ts 850, behind
+  `activePerHalf > 1`). Order Up, Pollen Puff and Water Pledge have log-only bodies for handlers singles runs and that do nothing there.
+- Tri Attack: the secondary's `onHit` draws `random(3)` after the chance draw. `pendingCondIds` loses the 10k block: Rage Powder, Shadow Force and Sky Attack.
+
+**Surprises:**
+- Quash returns true 19 times in the set: a Substitute blocks it and the move counts as done (the null result).
+- Showdown accepts `move 1 terastallize` for a Pokemon locked into a charge move, though the request does not offer it. The trace's choice must be legal, so the generator
+  strips the `terastallize` from a scripted choice that is not in the legal list and records again.
+- The playout invariants had to learn the new moves. Each exemption is for a step in which a Pokemon that knows the move lost PP (it used it, or Sleep Talk called it), on
+  either side because Magic Bounce sends a reflectable move back (abilities.ts 2441):
+  - a sleeper that wakes at its own BeforeMove and is put to sleep again in the same step by a sleep move (a new status state);
+  - Spite takes up to 4 PP from the slot of its target's last move (moves.ts 17646-17660): the 2-PP-per-slot bound, a sleeper's PP, a recharging or locked Pokemon's PP;
+  - Snore is `sleepUsable` like Sleep Talk, so a sleeper may lose its PP;
+  - a confusion that a berry cured can be put on again by a confusion move with a fresh counter, so the "falls by at most one" bound holds only where no such move was used;
+  - Substitute's cost is checked only when the step ends at a move request or the end of the battle: the foe's switch-in can make a mid-turn request (Eject Pack after
+    Sticky Web) before the Substitute is used. That one is not about the new moves: it is a flake of the old property, found by the long run;
+  - the Substitute and Belly Drum cost checks leave out a confused user (it may hit itself before its move, conditions.ts confusion onBeforeMove; Magic Guard does not stop it)
+    and, for Substitute, a holder of a berry the cost triggers (Sitrus, Salac, Lansat), as the Belly Drum check already did. The second is also an old hole.
+
+**For the lead:**
+- **Splash** is not accepted. It has no effect at all (`onTry` for Gravity, `onTryHit` log) and no `executable` shape covers a status move on the user with no effect. The
+  shape is not in base-b's closed list, so I left it. The bodies (`NSplashTry`, `NLogOnly`) are written: the shape is `([], [], TargetSelf, ...) -> True` in `executable`.
+  Celebrate and Happy Hour need the same shape (10j).
+- **Metal Burst against a Substitute** is inexact for an odd damage. Showdown subtracts the float `1.5 * damage` from the Substitute's HP (moves.ts 18361), which leaves a half
+  point. The state holds an integer and so does the trace's `hp`. The engine floors it. The generator records such a battle again with another policy seed, and from the
+  fourth attempt without Metal Burst. The set never met it (`metalBurstOnSub` 0). I recommend keeping this as a LATENT unless the trace format gains fractional HP.
+- Hypnosis, Confuse Ray and Flatter (10j) are accepted by the shared shapes. Whoever merges 10j with 10k should expect both phases to add the same three clauses to `executable`.
+- Reversal's callback is Flail's (10j).
+
+**LATENT notes:** `LATENT(10e)` Sheer Force reads `mrSheerForceBoost`. `LATENT(10g)`: Wonder Room's swap in `getStat` (Photon Geyser, Shell Side Arm), and Safeguard's
+`onSetStatus` for Tri Attack's status, which Showdown runs with no move as the effect. `LATENT(10h)`: Revelation Dance's types with an added type or a `???` first type.
+`LATENT(10j)`: Psych Up and Dragon Cheer.
+
+**The set** (`tools/oracle/gen-slice10k.js`, 1,200 battles from the stacked engine's pool, 1,014 scripted). 15 kinds: random 186, sleep 78, confuse 124, bind 64, ignore 73,
+swapboost 89, stockpile 64, hp 68, metalburst 79, charge 74, misc 137, wind 47, terrain 47, shell 35, spite 35. Every move of the phase is on a team and was used.
+Parity: 1,200 of 1,200 traces, 108,392 decision points, 228,701 draws; the whole long tier 38,400 of 38,400, 3,533,092 decision points, 6,372,605 draws. Tally from Showdown's own methods (events, not battles):
+
+| Family | Counts |
+|---|---|
+| Sleep | applied 1,246 (Spore, Sleep Powder, Sing, Hypnosis), refused 579; Snore asleep 226, awake 1,729 |
+| Confusion | applied 3,340; Swagger at +6 or more 31; Toxic Thread: status took 369, refused 718 |
+| Binding | Sand Tomb, Thunder Cage, Wrap took hold 885 |
+| Ignore ability | against a breakable ability 414; Photon Geyser Physical 236, Special 238 |
+| Stages | Power Swap with stages 251, without 477; Psych Up on Focus Energy 149; Topsy-Turvy with stages 325, without 710 |
+| Stockpile | Spit Up with 1, 2, 3 layers: 36, 26, 14; Swallow 54, 18, 21, none 753 |
+| HP | Reversal at a third of the HP or less 127, above 493; Last Respects after a faint 429 |
+| Metal Burst | answered a hit 231, failed 809 |
+| Charge | Shadow Force and Sky Attack: charge turn 1,112, hit 919, against Protect 54, against a Substitute 51 |
+| Steel Roller | cleared a terrain 200, no terrain 455, on a Substitute 8 |
+| Shell Side Arm | Physical 311, Special 211, a tie that drew 58; Revelation Dance Terastallized 99 |
+| Others | Spite deducted 590, failed 14; Tri Attack burn 18, paralysis 25, freeze 14; Wildbolt and Sandsear Storm in rain 261; Triple Kick's third hit 493 |
+
+Never succeeded: Rage Powder (it always fails in singles). Never triggered: Metal Burst on a Substitute.

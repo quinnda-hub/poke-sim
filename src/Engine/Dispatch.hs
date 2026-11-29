@@ -4927,13 +4927,6 @@ codeActor :: Int -> Actor
 codeActor n = Actor (if n >= 8 then P2 else P1) (n `rem` 8)
 
 -- | Whether a Pokemon holds a volatile.
--- | slice 10j. @pokemon.getLastDamagedBy(true)@ (pokemon.ts 956-963): the last entry of @attackedBy@ whose damage is a number and whose source is no ally (in
--- singles, every source).
-lastDamagedBy :: Mon -> Maybe Attacker
-lastDamagedBy m = case filter atNumeric (SV.toList (monAttackedBy m)) of
-  [] -> Nothing
-  xs -> Just (last xs)
-
 hasVolatileId :: CondId -> Mon -> Bool
 hasVolatileId c m = SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
 
@@ -5518,6 +5511,17 @@ basePowerCallback dx user target mv = case moveSpec mv POwn EvBasePowerCallback 
       NRageFistPower -> min 350 (50 + 50 * monTimesAttacked u)
       -- terablast (19211): `if (pokemon.terastallized === 'Stellar') return 100`, else the move's own power
       NTeraBlastPower -> if isStellar dx u then 100 else mvPower mv
+      -- slice 10k. triplekick (data/moves.ts 20044): `10 * move.hit`
+      NTripleKickPower -> 10 * mvHit mv
+      -- lastrespects (10098): `50 + 50 * pokemon.side.totalFainted`
+      NLastRespectsPower -> 50 + 50 * sTotalFainted (sideOf (playerOf user) b)
+      -- reversal (15082): `ratio = Math.max(Math.floor(pokemon.hp * 48 / pokemon.maxhp), 1)`, then the power by the ratio's bracket
+      NReversalPower ->
+        let ratio = max 1 (monHp u * 48 `quot` monMaxHp u)
+         in if ratio < 2 then 200 else if ratio < 5 then 150 else if ratio < 10 then 100 else if ratio < 17 then 80 else if ratio < 33 then 40 else 20
+      -- spitup (17669): `if (!pokemon.volatiles['stockpile']?.layers) return false; return pokemon.volatiles['stockpile'].layers * 100`. onTry has kept a user with no
+      -- stockpile out, and a stockpile has at least one layer; the volatile's layers are its state's 'esA'
+      NSpitUpPower -> maybe 0 ((* 100) . esA) (effectState u (EffectKey EffVolatile (fromEnum CStockpile)))
       _ -> mvPower mv
 
 -- | @pokemon.getStat('spe')@ (pokemon.ts 639-657): the Speed stat with its stage after @ModifyBoost@ and through the @ModifySpe@ event, capped at 10000. Not
@@ -5562,7 +5566,23 @@ damageCallback mv user target = case moveSpec mv POwn EvDamageCallback >>= hsBod
     hp <- gets (\b -> monHp (monOf b user))
     modify' (faintMon user Nothing Nothing)
     pure (Just hp)
+  -- slice 10k. metalburst (data/moves.ts 11665): `const lastDamagedBy = pokemon.getLastDamagedBy(true); if (lastDamagedBy !== undefined) return (lastDamagedBy.damage *
+  -- 1.5) || 1; return 0`. The product is a float that `spreadDamage`'s `clampIntRange` floors (battle.ts 2130; utils.ts 320): `floor(1.5 * damage)`, exact as
+  -- `3 * damage / 2` in integers, and 1 for a recorded damage of 0. onTry has made sure a damage of this turn is on record.
+  -- LATENT: against a Substitute the float is subtracted from the Substitute's HP as it is (moves.ts 18361: `target.volatiles['substitute'].hp -= damage`), so an odd damage leaves a
+  -- half point there, which the state ('esA') and the trace's `hp` (an integer) cannot hold; the engine floors it. The scripts keep this move off a foe with a Substitute.
+  Just (BNative NMetalBurstDamage) -> gets (\b -> Just (case lastDamagedBy (monOf b user) of
+    Just a | atDamage a == 0 -> 1
+           | otherwise -> 3 * atDamage a `quot` 2
+    Nothing -> 0))
   _ -> pure Nothing
+
+-- | slice 10j and 10k (one definition). @pokemon.getLastDamagedBy(true)@ (pokemon.ts 956-963): the last @attackedBy@ entry whose damage value was a number, whose source is no ally (every source is a foe
+-- in singles).
+lastDamagedBy :: Mon -> Maybe Attacker
+lastDamagedBy m = case filter atNumeric (SV.toList (monAttackedBy m)) of
+  [] -> Nothing
+  xs -> Just (last xs)
 
 -- | The volatile of Counter or Mirror Coat (slice 9f): the key of the move's own condition, @pokemon.volatiles['counter']@ or @['mirrorcoat']@.
 counterKey :: MoveData -> EffectKey
@@ -5583,6 +5603,22 @@ singleMoveEvent dx ev user target mv = case moveSpec mv POwn ev >>= hsBody of
     let um = monOf b user
     forM_ target $ \t -> unless (hasVolatileId CRollout um || monStatus um == StatusSlp) (void (addVolatileSrc dx user CRollout (Just t) (Just mv) moveCause))
     pure mv
+  -- slice 10k. shellsidearm.onModifyMove(move, pokemon, target) (data/moves.ts 16218-16232): `if (!target) return`; both damages as the formula's first steps work them out
+  -- from the stats with their stages and no modifier event (`getStat(stat, false, true)`):
+  -- `Math.floor(Math.floor(Math.floor(Math.floor(2 * level / 5 + 2) * 90 * atk) / def) / 50)`, the level the user's for both. Physical wins with the larger value, or on a tie
+  -- with one `randomChance(1, 2)` (drawn only on a tie); then `move.category = 'Physical'; move.flags.contact = 1`.
+  -- LATENT(10g): Wonder Room swaps def and spd in `getStat` unless unmodified, and for an unmodified call swaps only the stage (pokemon.ts 618-626).
+  Just (BNative NShellSideArmModifyMove) | Just t <- target -> do
+    b <- get
+    let um = monOf b user
+        tm = monOf b t
+        level = 2 * monLevel um `quot` 5 + 2
+        stat sel m boosts = boostedStat (sel (monStats m)) (boosts (monBoosts m))
+        damageOf off def = level * 90 * off `quot` def `quot` 50
+        physical = damageOf (stat stAtk um bsAtk) (stat stDef tm bsDef)
+        special = damageOf (stat stSpa um bsSpa) (stat stSpd tm bsSpd)
+    toPhysical <- if physical > special then pure True else if physical == special then randomChance 1 2 else pure False
+    pure (if toPhysical then mv {mvPhysical = True, mvRule = (mvRule mv) {mrContact = True}} else mv)
   Just (BNative n) -> gets (\b -> changed b n)
   _ -> pure mv
   where
@@ -5638,6 +5674,17 @@ singleMoveEvent dx ev user target mv = case moveSpec mv POwn ev >>= hsBody of
         , monItem (monOf b user) /= noItem
         , let ty = dxPlateType dx V.! monItem (monOf b user), ty /= noType -> mv {mvType = ty}
         | otherwise -> mv
+      -- slice 10k. photongeyser.onModifyMove(move, pokemon) (data/moves.ts 13341): `if (pokemon.getStat('atk', false, true) > pokemon.getStat('spa', false, true))
+      -- move.category = 'Physical'`: the stats with their stages and no modifier event (LATENT(10g): Wonder Room does not touch these two stats)
+      NPhotonGeyserModifyMove ->
+        let um = monOf b user
+         in if boostedStat (stAtk (monStats um)) (bsAtk (monBoosts um)) > boostedStat (stSpa (monStats um)) (bsSpa (monBoosts um)) then mv {mvPhysical = True} else mv
+      -- revelationdance.onModifyType(move, pokemon) (15038): `types = pokemon.getTypes(); type = types[0]; if (type === 'Bird') type = '???'; if (type === '???' && types[1])
+      -- type = types[1]; move.type = type`. A Terastallized user has its Tera type alone (monTypes). Slice 10h's triple is `getTypes()` with the added type last, so the second slot
+      -- is `types[1]`, and a `???` first type (Burn Up, Double Shock) is 'unknownType'.
+      NRevelationDanceType ->
+        let (t0, t1, _) = monTypes dx (monOf b user)
+         in mv {mvType = if t0 == unknownType && t1 /= noType then t1 else t0}
       -- ivycudgel onModifyType: Ogerpon-Wellspring, -Hearthflame and -Cornerstone (and their Tera forms) change the type.
       -- (slice 9a: the formes are species now. `switch (pokemon.species.name)`: the species' own name, so an Ogerpon in its Tera forme
       -- is the Tera forme's species, and Ogerpon and its Teal Tera forme keep Grass)
@@ -6033,6 +6080,48 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
             modify' (modifyMon target (modTurn (\tn -> tn {mtLastItem = noItem})))
             void (setItem dx target (monLastItem t))
             pure HitOk
+      -- slice 10k. powerswap.onHit(target, source) (data/moves.ts 13787): the two Pokemon swap their Attack and Special Attack stages (`setBoost`: plain assignments, no
+      -- boost event and no `statsRaisedThisTurn`)
+      NPowerSwapHit -> do
+        let u = monOf b user
+            swapped x y = x {monBoosts = (monBoosts x) {bsAtk = bsAtk (monBoosts y), bsSpa = bsSpa (monBoosts y)}}
+        modify' (modifyMon user (`swapped` t) . modifyMon target (`swapped` u))
+        pure HitOk
+      -- psychup.onHit(target, source) (14216): every stage of the target is copied (`source.boosts[i] = target.boosts[i]`), then the user's `focusenergy` goes and the target's
+      -- comes over (`addVolatile`: the user is its own source). Dragon Cheer, Laser Focus and G-Max Chi Strike: LATENT(10j) for the first (a doubles-only volatile, never on a foe
+      -- in singles), the others are not Gen 9 moves.
+      NPsychUpHit -> do
+        modify' (modifyMon user (\x -> x {monBoosts = monBoosts t}))
+        void (removeVolatileEnd dx user CFocusEnergy)
+        when (hasVolatileId CFocusEnergy t) (void (addVolatile dx user CFocusEnergy))
+        pure HitOk
+      -- quash.onHit(target) (14459): `if (this.activePerHalf === 1) return false`: fails in singles (the hit steps, accuracy included, ran before)
+      NQuashHit -> pure HitFail
+      -- spite.onHit(target) (17646): `move = target.lastMove; if (!move || move.isZ) return false` (no Z or Max move exists); `ppDeducted = target.deductPP(move.id, 4)`: no slot
+      -- for the move (Struggle) or no PP left is 0 (false), and the slot is marked used before that test (pokemon.ts 913); the PP stops at 0
+      NSpiteHit
+        | monLastMove t < 0 -> pure HitFail
+        | otherwise -> case SV.findIndex (\ms -> msMove ms == monLastMove t) (monMoves t) of
+            Nothing -> pure HitFail
+            Just i -> do
+              let slot = monMoves t SV.! i
+              modify' (modifyMon target (\x -> x {monMoves = SV.imap (\j ms -> if j == i then ms {msUsed = True, msPP = max 0 (msPP ms - 4)} else ms) (monMoves x)}))
+              pure (if msPP slot == 0 then HitFail else HitOk)
+      -- swallow.onHit(pokemon) (18580): `layers = pokemon.volatiles['stockpile']?.layers || 1`, `success = !!this.heal(this.modify(pokemon.maxhp, [0.25, 0.5, 1][layers - 1]))`,
+      -- `-fail` when it healed nothing, the stockpile removed either way (its onEnd gives back the stages), and `return success || this.NOT_FAIL`
+      NSwallowHit -> do
+        let layers = maybe 1 esA (effectState t (EffectKey EffVolatile (fromEnum CStockpile)))
+            factor = case layers of 1 -> 1024; 2 -> 2048; _ -> 4096
+        healed <- battleHeal dx target (Just user) (Just mv) moveCause (modify fmt (monMaxHp t) factor)
+        void (removeVolatileEnd dx target CStockpile)
+        pure (if healed then HitOk else HitNotFail)
+      -- topsyturvy.onHit(target) (19662): every stage that is not 0 is negated (accuracy and evasion too); with none the move fails
+      NTopsyTurvyHit -> do
+        let bs = monBoosts t
+            neg = Boosts (negate (bsAtk bs)) (negate (bsDef bs)) (negate (bsSpa bs)) (negate (bsSpd bs)) (negate (bsSpe bs)) (negate (bsAccuracy bs)) (negate (bsEvasion bs))
+        if bs == noBoosts then pure HitFail else modify' (modifyMon target (\x -> x {monBoosts = neg})) >> pure HitOk
+      -- steelroller.onHit() (17900): `this.field.clearTerrain()`
+      NSteelRollerHit -> clearTerrain dx >> pure HitOk
       -- slice 10h: the rewrite moves, in 'moveOwnHit10h'
       _ -> moveOwnHit10h dx user target mv n
   _ -> pure HitOk
@@ -6081,6 +6170,13 @@ moveSecondaryHit dx user target mv = case moveSpec mv POwn EvSecondaryHit >>= hs
         lm = monLastMove t
     when (monHp t > 0 && lm >= 0) $
       modify' (modifyMon target (\x -> x {monMoves = SV.map (\ms -> if msMove ms == lm then ms {msUsed = True, msPP = max 0 (msPP ms - 3)} else ms) (monMoves x)}))
+  -- slice 10k. triattack.secondary.onHit(target, source) (data/moves.ts 19852): `const status = this.sample(['brn', 'par', 'frz']); target.trySetStatus(status, source)`: one
+  -- `random(3)` draw (after the secondary's chance draw), then the status with the user as source. Showdown passes no effect, so the status runs under the running
+  -- effect, the secondary object (no effect type, so no `infiltrates` and no `status` flag).
+  -- LATENT(10g): Safeguard's `onSetStatus` reads `effect.effectType === 'Move' && effect.infiltrates` and `!effect || !source`; the engine gives the move as the cause.
+  Just (BNative NTriAttackSecondaryHit) -> do
+    i <- roll 0 3
+    void (trySetStatusFx dx target ([Brn, Par, Frz] !! i) (Just user) moveCause)
   _ -> pure ()
 -- | @battle.singleEvent('Eat', item, state, target, source, move)@ of a berry that Bug Bite or Fling feeds to a Pokemon: the berry's own @onEat@, with the
 -- state of its former holder (@owner@) and the Pokemon that eats it (@eater@) as the event's target. The move is the source effect. True when the berry
@@ -6224,6 +6320,16 @@ moveTry dx user target mv = case moveSpec mv POwn EvTry >>= hsBody of
   -- (the item as it is held, whether or not it is ignored)
   Just (BNative NBelchTry) -> gets (\b -> monAteBerry (monOf b user))
   Just (BNative NStuffCheeksTry) -> gets (\b -> isBerryItem dx (monItem (monOf b user)))
+  -- slice 10k. metalburst.onTry(source) (data/moves.ts 11678): `const lastDamagedBy = source.getLastDamagedBy(true); if (!lastDamagedBy?.thisTurn) return false`
+  Just (BNative NMetalBurstTry) -> gets (\b -> maybe False atThisTurn (lastDamagedBy (monOf b user)))
+  -- ragepowder.onTry(source) (14611): `return this.activePerHalf > 1`: never in singles, so the move always fails (before its volatile is added)
+  Just (BNative NRagePowderTry) -> pure False
+  -- spitup.onTry(source) (17669), swallow.onTry(source, target, move) (18580: `if (move.sourceEffect === 'snatch') return`, a Past move's): `return !!source.volatiles['stockpile']`
+  Just (BNative NSpitUpTry) -> gets (\b -> hasVolatileId CStockpile (monOf b user))
+  -- steelroller.onTry() (17900): `return !this.field.isTerrain('')`: a terrain must be up ('isTerrain' with an empty id is true when there is none)
+  Just (BNative NSteelRollerTry) -> gets (isJust . effectiveTerrain)
+  -- splash.onTry(source, target, move) (17692): `if (this.field.getPseudoWeather('Gravity')) { add('cant', ...); return null }`
+  Just (BNative NSplashTry) -> gets (\b -> not (SV.any (\(CondEntry i _) -> i `elem` fieldIds dx ["gravity"]) (fPseudo (bField b))))
   -- slice 9a. hyperspacefury.onTry(source) (data/moves.ts 9172-9186): `source.species.name === 'Hoopa-Unbound'` returns (the move goes on);
   -- every other user fails it with `-fail` (Hoopa, with `[forme]`) and null: a falsy result that is not NOT_FAIL, so no `moveThisTurnResult`
   -- null (the move result is false, as for Poltergeist)
@@ -6520,6 +6626,8 @@ moveAfterSubDamage dx user target mv dmg = do
     Just (BNative NAfterSubDamage) -> do
       alive <- gets (\b -> monHp (monOf b user) > 0)
       when alive (moveAfterHit dx user target mv)
+    -- slice 10k. steelroller.onAfterSubDamage() (data/moves.ts 17900): `this.field.clearTerrain()` too, whoever has HP
+    Just (BNative NSteelRollerHit) -> clearTerrain dx
     _ -> pure ()
   void (runEvent dx EvAfterSubDamage target (Just user) (Just mv) (RInt dmg))
 
@@ -6848,6 +6956,8 @@ moveAfterMove :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
 moveAfterMove dx user target mv = case moveSpec mv POwn EvAfterMove >>= hsBody of
   -- slice 10f. beakblast.onAfterMove(pokemon) (data/moves.ts 1141-1143): `pokemon.removeVolatile('beakblast')`
   Just (BNative NBeakBlastAfterMove) -> void (removeVolatileEnd dx user CBeakBlast)
+  -- slice 10k. spitup.onAfterMove(pokemon) (data/moves.ts 17669): `pokemon.removeVolatile('stockpile')`, whether or not the move hit (its onEnd gives back the stages)
+  Just (BNative NSpitUpAfterMove) -> void (removeVolatileEnd dx user CStockpile)
   Just (BNative NSparklingAriaAfterMove) -> do
     b <- get
     let ariaI = fromEnum CSparklingAria

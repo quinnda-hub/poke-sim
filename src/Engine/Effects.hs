@@ -1337,6 +1337,54 @@ moveBodies name = case name of
   -- firepledge (5385), grasspledge (7584): basePowerCallback, onPrepareHit and onModifyMove run in singles and find nothing to combine with
   "firepledge" -> Just pledgeMove
   "grasspledge" -> Just pledgeMove
+  -- slice 10k (data/moves.ts line in brackets). The basePowerCallbacks: lastrespects (10098), reversal (15082), spitup (17669), triplekick (20044); waterspout (20668) is
+  -- eruption's; watershuriken (20613) returns `move.basePower` (its Greninja-Ash clause needs a forme that is no Gen 9 forme), and waterpledge (20525) too (its
+  -- combination clause needs an ally's Fire or Grass Pledge): no body changes the power
+  "lastrespects" -> Just [(POwn, EvBasePowerCallback, BNative NLastRespectsPower)]
+  "reversal" -> Just [(POwn, EvBasePowerCallback, BNative NReversalPower)]
+  "triplekick" -> Just [(POwn, EvBasePowerCallback, BNative NTripleKickPower)]
+  "waterspout" -> Just [(POwn, EvBasePowerCallback, BNative NEruptionPower)]
+  "watershuriken" -> Just [(POwn, EvBasePowerCallback, BNative NLogOnly)]
+  -- waterpledge: basePowerCallback, onPrepareHit (looks for an ally's Fire or Grass Pledge in the queue: none in singles) and onModifyMove (a `sourceEffect` of a
+  -- combined pledge: none) change nothing in singles
+  "waterpledge" -> Just [(POwn, EvBasePowerCallback, BNative NLogOnly), (POwn, EvPrepareHit, BNative NLogOnly), (POwn, EvModifyMove, BNative NLogOnly)]
+  -- metalburst (11665): damageCallback and onTry; its onModifyTarget (runEvent 'ModifyTarget', battle-actions.ts 480) only sets the target to the foe that hit the user,
+  -- which in singles is the foe already (filtered by name in 'Engine.Dex.effectFor', as Counter's onRedirectTarget)
+  "metalburst" -> Just [(POwn, EvDamageCallback, BNative NMetalBurstDamage), (POwn, EvTry, BNative NMetalBurstTry)]
+  -- orderup (13045): onAfterMoveSecondarySelf returns at once without the `commanded` volatile, which only Commander adds, with an ally Dondozo
+  "orderup" -> Just [(POwn, EvAfterMoveSecondarySelf, BNative NLogOnly)]
+  -- photongeyser (13341): onModifyMove; revelationdance (15038): onModifyType
+  "photongeyser" -> Just [(POwn, EvModifyMove, BNative NPhotonGeyserModifyMove)]
+  "revelationdance" -> Just [(POwn, EvModifyType, BNative NRevelationDanceType)]
+  -- pollenpuff (13567): onTryHit, onTryMove and onHit all test `source.isAlly(target)`, false in singles
+  "pollenpuff" -> Just [(POwn, EvTryHit, BNative NLogOnly), (POwn, EvTryMove, BNative NLogOnly), (POwn, EvHit, BNative NLogOnly)]
+  -- powerswap (13787), psychup (14216), quash (14459), spite (17646), topsyturvy (19662): onHit
+  "powerswap" -> Just [(POwn, EvHit, BNative NPowerSwapHit)]
+  "psychup" -> Just [(POwn, EvHit, BNative NPsychUpHit)]
+  "quash" -> Just [(POwn, EvHit, BNative NQuashHit)]
+  "spite" -> Just [(POwn, EvHit, BNative NSpiteHit)]
+  "topsyturvy" -> Just [(POwn, EvHit, BNative NTopsyTurvyHit)]
+  -- ragepowder (14603): onTry (its volatile's onFoeRedirectTarget never runs in singles)
+  "ragepowder" -> Just [(POwn, EvTry, BNative NRagePowderTry)]
+  -- sandsearstorm (15682), wildboltstorm (20859): bleakwindstorm's onModifyMove
+  "sandsearstorm" -> Just [(POwn, EvModifyMove, BNative NBleakwindModifyMove)]
+  "wildboltstorm" -> Just [(POwn, EvModifyMove, BNative NBleakwindModifyMove)]
+  -- shadowforce (16077), skyattack (16655): phantomforce's onTryMove
+  "shadowforce" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
+  "skyattack" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
+  -- shellsidearm (16218): onModifyMove; onPrepareHit, onHit and onAfterSubDamage only hint (`!source.isAlly(target)`: log lines)
+  "shellsidearm" -> Just [(POwn, EvModifyMove, BNative NShellSideArmModifyMove), (POwn, EvPrepareHit, BNative NLogOnly), (POwn, EvHit, BNative NLogOnly), (POwn, EvAfterSubDamage, BNative NLogOnly)]
+  -- snore (17156): onTry is sleeptalk's
+  "snore" -> Just [(POwn, EvTry, BNative NSleepTalkTry)]
+  -- spitup (17669): basePowerCallback, onTry, onAfterMove; swallow (18580): onTry (the same test), onHit
+  "spitup" -> Just [(POwn, EvBasePowerCallback, BNative NSpitUpPower), (POwn, EvTry, BNative NSpitUpTry), (POwn, EvAfterMove, BNative NSpitUpAfterMove)]
+  "swallow" -> Just [(POwn, EvTry, BNative NSpitUpTry), (POwn, EvHit, BNative NSwallowHit)]
+  -- splash (17692): onTry (Gravity), onTryHit (log)
+  "splash" -> Just [(POwn, EvTry, BNative NSplashTry), (POwn, EvTryHit, BNative NLogOnly)]
+  -- steelroller (17900): onTry, onHit and onAfterSubDamage
+  "steelroller" -> Just [(POwn, EvTry, BNative NSteelRollerTry), (POwn, EvHit, BNative NSteelRollerHit), (POwn, EvAfterSubDamage, BNative NSteelRollerHit)]
+  -- triattack (19852): the secondary's onHit
+  "triattack" -> Just [(POwn, EvSecondaryHit, BNative NTriAttackSecondaryHit)]
   _ -> Nothing
   where
     -- slice 9f: the handlers counter and mirrorcoat share
