@@ -1956,7 +1956,7 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         -- (slice 10d: an Effect Spore holder in play puts a sleeper that woke at its BeforeMove and then made a contact move to sleep again (abilities.ts 1161-1175:
         -- `source.trySetStatus('slp', target)` after the move's hit), a new state with time and startTime equal (conditions.ts 52-69, slp.onStart))
         let freshSpore = esA (monStatusState m1) == esB (monStatusState m1) && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
-              && or [abilityId dx (monAbility x) == "effectspore" | bb <- [b, b'], p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' bb)), monActive x]
+              && or [abilityId dx (monAbility x) == "effectspore" | bb <- [b, b'], p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' bb)), monActive x || monFainted x {- slice 10z: a holder that the contact hit knocked out still answers it: DamagingHit runs for a fainted target, abilities.ts 1161 -}]
         -- (slice 10j: a sleeper whose counter reached 0 woke at its BeforeMove, and a foe's Hypnosis, Dark Void or Dire Claw, which run later in the step, put it to sleep again:
         -- a new state, `time` equal to `startTime` (conditions.ts 52-69), which only a Pokemon whose foe knows one of those moves can have. Slice 10i: and a foe's Relic Song
         -- (moves.ts 14939, `secondary: {chance: 10, status: 'slp'}`) does the same)
@@ -1975,7 +1975,8 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest && not freshRest && not freshSpore && not freshSleep && not reslept && not (instructAgainst p {- slice 10x: an instructed Rest or Sleep Talk is a use the choice does not show -})
           then do
             if esA (monStatusState m1) > esA (monStatusState m0) || esA (monStatusState m1) < esA (monStatusState m0) - (if instructAgainst p then 4 else 2) {- slice 10x: Instruct makes its target move twice -} || esB (monStatusState m1) /= esB (monStatusState m0)
-              then Left (who ++ "the sleep counter went up or down by more than a turn's step (Early Bird's two), or its start time changed, while it stayed asleep: " ++ show (monStatusState m0, monStatusState m1, chose p, itemId dx (monItem m0), itemId dx (monLastItem m1), abilityId dx (monAbility m0), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m0)])) else Right ()
+              then Left (who ++ "the sleep counter went up or down by more than a turn's step (Early Bird's two), or its start time changed, while it stayed asleep: " ++ show (monStatusState m0, monStatusState m1, chose p, itemId dx (monItem m0), itemId dx (monLastItem m1), abilityId dx (monAbility m0), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m0)])
+                ++ " the foe's members (ability, item, moves): " ++ show [(abilityId dx (monAbility x), itemId dx (monItem x), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x)]) | x <- SV.toList (sMons (sideOf (otherP p) b))]) else Right ()
             -- (slice 10j: a foe's Eerie Spell takes 3 PP from the slot of the sleeper's last move, moves.ts 4481)
             if all (`elem` sleepTalkSlots) lost || eerieHit p || spiteBy p then Right () else Left (who ++ "a sleeper lost PP in a slot that is not Sleep Talk's: " ++ show lost)
             -- (slice 10k: and the foe's Spite takes 4 PP from the slot of the sleeper's last move, data/moves.ts 17646-17660; 'spiteBy')

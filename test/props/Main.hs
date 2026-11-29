@@ -2806,7 +2806,10 @@ magicBounceHolds dex = property $ do
       -- and the nested use runs TryMove (battle-actions.ts 555-556), which rewrites a Metronome holder's volatile (its last move and count)
       -- and a stat raise that the bounced move gives its user (Spicy Extract's +2 Attack for the target) is copied by the holder's Mirror Herb
       -- (mirrorherb.onFoeAfterBoost, then its onAnyAfterMove)
-      , not (any (\i -> hasItemNamed dex b0 i (monOf b0 holder)) ["throatspray", "metronome", "mirrorherb"]) -> do
+      , not (any (\i -> hasItemNamed dex b0 i (monOf b0 holder)) ["throatspray", "metronome", "mirrorherb"])
+      -- (slice 10z: a bounced Attract that the user's Destiny Knot sends back (items.ts 1402-1410) attracts the holder, whose Mental Herb then cures it and is used up: items.ts mentalherb
+      -- `onUpdate`; the 'knot' case below compares the holder without the volatile, and the item's use is a change of its own)
+      , not (mvId (dxMoves dex V.! msMove ms) == "attract" && hasItemNamed dex b0 "mentalherb" (monOf b0 holder) && hasItemNamed dex b0 "destinyknot" (monOf b0 user)) -> do
           let (((), b'), _) = runSample (mkSMGen seed) (runStateT (runMove (bFormat b0) dex user 0) b0)
               holderSide x = sConds (sideOf (other who) x)
               userSide x = sConds (sideOf who x)
