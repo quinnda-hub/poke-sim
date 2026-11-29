@@ -38,14 +38,14 @@ import System.Random.SplitMix (mkSMGen)
 import Engine
 import Engine.Chance (runSample, speedSortWith)
 import Engine.Dex (Condition (..), Dex (..), FlingData (..), EvMask (..), MoveData (..), SpeciesData (..), abilityId, evBit, evMaskHas, moveSpec, prefixMask, dexCondLookup, itemId, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
-import Engine.Dispatch (HitResult (..), addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry, eatItem, flingOf, futureMoveCause, mirrorBoostsOf, mirrorPack)
+import Engine.Dispatch (HitResult (..), getActionSpeed, addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry, eatItem, flingOf, futureMoveCause, mirrorBoostsOf, mirrorPack)
 import Engine.Queue (resolveAction)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
 import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, isGrounded, isImmune, moveTypeMod, typeIsNamed)
 import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condByName, condName, parseHandlerName, pendingCondIds, lockVolatiles, priorityScale)
 import Engine.Format (trunc, truncBits)
-import Engine.Rule (BoostStat (..), DamageKind (..), Effect (..), MoveRule (..), Ohko (..), RuleTarget (..), Secondary (..), StatusId (..), VolRow (..), VolSite (..), executable, moveFlagName, moveHasFlag, moveRule, volatileRows)
+import Engine.Rule (BoostStat (..), DamageKind (..), Effect (..), MoveRule (..), Ohko (..), MoveFlag (..), RuleTarget (..), Secondary (..), StatusId (..), VolRow (..), VolSite (..), executable, moveFlagName, moveHasFlag, moveRule, volatileRows)
 import Engine.State
 import Engine.Modifier (baseMod, chain, chainModify, finalModify, modify, modifyBy)
 import Engine.Stats (actionSpeed, boostedStat, finalSpeed, parSpe)
@@ -102,7 +102,9 @@ main = do
             -- slice 9h
             , ("random playouts over the berry teams", berryPlayouts dex)
             -- slice 9i
-            , ("random playouts over the item teams", itemPlayouts dex) ] ]
+            , ("random playouts over the item teams", itemPlayouts dex)
+            -- slice 10a
+            , ("random playouts over the modifier teams", modifierPlayouts dex), ("modifier abilities", modifierAbilities dex) ] ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   H.defaultMain
     [ checkSequential $ Group "engine" $ sel $
@@ -250,6 +252,15 @@ main = do
         , ("random playouts over small teams heavy in the held items of slice 9i (Air Balloon, Focus Sash, Weakness Policy, Throat Spray, Mental Herb, Mirror Herb, Sticky Barb, Metronome and the rest) keep the invariants, the items' state included, and no item is ever created",
             stat (itemPlayouts dex))
         , ("a Mirror Herb's packed boost table holds back the boosts that went in, in order", withTests (fromIntegral n) mirrorTable)
+        -- slice 10a
+        , ("random playouts over small teams heavy in the modifier abilities of slice 10a (the Ruin abilities, Armor Tail and Dazzling, Quick Feet, Hustle, Analytic, Adaptability and the rest) and the moves that meet them keep the invariants, and reach the Ruin, Quick Feet and priority-blocking holders",
+            stat (modifierPlayouts dex))
+        , ("modifier abilities: each one only raises or only lowers the damage of the hits it names, and leaves every other hit alone",
+            stat (modifierAbilities dex))
+        , ("Quick Feet: a holder with a status is faster than the same Pokemon with no ability, and one with none is as fast",
+            withTests (fromIntegral n) (quickFeetSpeed dex))
+        , ("Heavy Metal and Light Metal: Low Kick and Grass Knot never give less against a heavier holder, and Heavy Slam never gives more, and the holder of neither is between them",
+            withTests (fromIntegral n) (metalWeights dex))
         ] ++ allCases
     , checkSequential $ Group "arithmetic (against JavaScript semantics)" $ sel
         [ ("roundDiv is Math.round(n / d)", withTests (fromIntegral n) propRoundDiv)
@@ -696,7 +707,9 @@ selfCostMoves dex = property $ do
           let m' = monOf b' (activeActor p b')
               contrary = hasAbility dex b a "contrary"
               atk0 = boostOf BAtk (monBoosts m)
-              stepStage s = if contrary then max (-6) (s - 1) else min 6 (s + 1)
+              -- (slice 10a: Simple doubles every change, data/abilities.ts 4285-4297: Clangorous Soul's +1 is +2; Belly Drum's +12 is capped at +6 either way)
+              simple = hasAbility dex b a "simple"
+              stepStage s = if contrary then max (-6) (s - 1) else if simple then min 6 (s + 2) else min 6 (s + 1)
               stats = [BAtk, BDef, BSpa, BSpd, BSpe]
               stages x = [boostOf st (monBoosts x) | st <- stats]
               hpHalf = monMaxHp m `quot` 2
@@ -742,6 +755,167 @@ itemPlayouts dex = property $ do
       case request b of
         Finished _ -> success
         Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | slice 10a. 'playouts' over 'genModifierTeams': the invariants of 'checkBattle' and 'checkStep' at every state and step, on small teams that hold the
+-- modifier abilities of the phase and the moves that meet them. The covers keep the generator reaching the rarer holders (a Ruin ability with a foe in play,
+-- a Quick Feet holder with a status, an Armor Tail or Dazzling holder with a foe in play).
+modifierPlayouts :: Dex -> Property
+modifierPlayouts dex = property $ do
+  (t1, t2) <- forAll (genModifierTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  case fst (runSample (mkSMGen seed) (playChecked dex t1 t2)) of
+    Left e -> footnote e >> failure
+    Right (b, seen) -> do
+      cover 3 "a Beads, Sword or Tablets of Ruin holder was in play beside a Pokemon of the other side at the end of a step" (seenRuin seen > 0)
+      cover 1 "a Quick Feet holder was in play with a status at the end of a step" (seenQuickFeet seen > 0)
+      cover 2 "an Armor Tail or Dazzling holder was in play beside a Pokemon of the other side at the end of a step" (seenPriorityBlock seen > 0)
+      case request b of
+        Finished _ -> success
+        Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | slice 10a. As 'damageAbilities' (slice 8b): a random state, one hit with the move, and an ability on one Pokemon against the damage without it, over
+-- the abilities whose handler is a plain modifier. Each only raises or only lowers the hits it names, and the others come out the same:
+--
+-- * on the attacker, Tough Claws (a contact move), Iron Fist (a punch), Mega Launcher (a pulse move), Punk Rock (a sound move), Reckless (a recoil or crash
+--   move), Dragon's Maw, Rocky Payload and Steely Spirit (a move of their type), Flare Boost (a burned attacker, a Special move), Toxic Boost (a poisoned
+--   one, a Physical move), Hustle (a Physical move), Stakeout (a target that has not ended a turn in play), Rivalry (raises against the same gender,
+--   lowers against the other, and does nothing with a genderless one), and Adaptability and Analytic (never lower);
+-- * on the target, Fluffy (a Fire move that does not make contact raises; a contact move that is not Fire lowers; the rest are as they were), Ice Scales
+--   (a Special move), Punk Rock (a sound move), Thick Fat (an Ice or Fire move), Fur Coat (a Physical move), Marvel Scale (a Physical move with a
+--   status), Shadow Shield (a hit on a holder at full HP);
+-- * the Ruin abilities on the other Pokemon: Sword of Ruin raises a Physical hit, Beads of Ruin a Special one, and Tablets of Ruin on the target lowers a Physical one.
+--
+-- (a move that reads another stat than its own category's, Body Press, Foul Play and Psyshock, is left out of the stat-based ones.)
+modifierAbilities :: Dex -> Property
+modifierAbilities dex = property $ do
+  (t1, t2) <- forAll (genTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  steps <- forAll (Gen.int (Range.linear 0 40))
+  who <- forAll Gen.enumBounded
+  mvIx <- forAll (Gen.element damaging)
+  draws <- forAll (Gen.list (Range.singleton 8) (Gen.int (Range.linear 0 1000)))
+  status <- forAll (Gen.element [StatusBrn, StatusPar, StatusPsn, StatusTox, StatusFrz])
+  b0 <- evalEither (fst (runSample (mkSMGen seed) (startBattle dex t1 t2 >>= advanceWhile dex steps (const True))))
+  let user = activeActor who b0
+      target = activeActor (other who) b0
+      mv = dxMoves dex V.! mvIx
+      ix name = fromMaybe (-1) (M.lookup name (dxAbilityIx dex))
+      clean m = m {monAbility = ix "noability", monAbilityState = noEffectState, monItem = noItem, monItemState = noEffectState, monStatus = StatusNone, monStatusState = noEffectState, monVolatiles = SV.empty, monBoosts = noBoosts}
+      base = modifyMon target clean (modifyMon user clean b0)
+      dmg st = fst (fst (runTape draws (evalStateT (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1) False)})))
+      with a name = modifyMon a (\m -> m {monAbility = ix name})
+      full = modifyMon target (\m -> m {monHp = monMaxHp m})
+      below = modifyMon target (\m -> m {monHp = max 1 (monMaxHp m - 1)})
+      statusOn a st = modifyMon a (\m -> m {monStatus = st})
+      isT t = typeIsNamed dex (mvType mv) t
+      physical = mvPhysical mv
+      rule = mvRule mv
+      -- the stat of the move's own category is the one read (no Body Press, Foul Play or Psyshock)
+      plainStats = mrOverrideOffensiveStat rule == Nothing && mrOverrideDefensiveStat rule == Nothing && not (mrOverrideOffensivePokemon rule)
+      atLeast st a name = let (d0, d1) = (dmg st, dmg (with a name st)) in footnote (T.unpack name ++ ": " ++ show d0 ++ " -> " ++ show d1) >> assert (d1 >= d0)
+      atMost st a name = let (d0, d1) = (dmg st, dmg (with a name st)) in footnote (T.unpack name ++ ": " ++ show d0 ++ " -> " ++ show d1) >> assert (d1 <= d0)
+      same st a name = let (d0, d1) = (dmg st, dmg (with a name st)) in footnote (T.unpack name ++ ": " ++ show d0 ++ " -> " ++ show d1) >> d1 === d0
+      only cond dir st a name = if cond then dir st a name else same st a name
+      gu = monGender (monOf base user)
+      gt = monGender (monOf base target)
+      gendered = gu /= GenderNone && gt /= GenderNone
+  case request b0 of
+    Finished _ -> success
+    Awaiting {} | user == target || not (all (\a -> monActive (monOf b0 a) && monHp (monOf b0 a) > 0) [user, target]) -> success
+    Awaiting {} -> do
+      -- on the attacker
+      only (mrContact rule) atLeast base user "toughclaws"
+      only (mrPunch rule) atLeast base user "ironfist"
+      only (moveHasFlag FlPulse rule) atLeast base user "megalauncher"
+      only (mrSound rule) atLeast base user "punkrock"
+      only ((mrRecoil rule /= Nothing || mrCrashDamage rule) && mvId mv /= "struggle") atLeast base user "reckless"
+      only (isT "Dragon") atLeast base user "dragonsmaw"
+      only (isT "Rock") atLeast base user "rockypayload"
+      only (isT "Steel") atLeast base user "steelyspirit"
+      only (not physical) atLeast (statusOn user StatusBrn base) user "flareboost"
+      only (physical && status `elem` [StatusPsn, StatusTox]) atLeast (statusOn user status base) user "toxicboost"
+      if plainStats then only physical atLeast base user "hustle" else success
+      only (monActiveTurns (monOf base target) == 0) atLeast base user "stakeout"
+      atLeast base user "adaptability"
+      atLeast base user "analytic"
+      if not gendered then same base user "rivalry"
+        else if gu == gt then atLeast base user "rivalry" else atMost base user "rivalry"
+      -- on the target
+      let fire = isT "Fire"
+          contact = mrContact rule
+      if fire && not contact then atLeast base target "fluffy" else if contact && not fire then atMost base target "fluffy" else same base target "fluffy"
+      only (not physical) atMost base target "icescales"
+      only (mrSound rule) atMost base target "punkrock"
+      only (isT "Ice" || isT "Fire") atMost base target "thickfat"
+      if plainStats then only physical atMost base target "furcoat" else success
+      if plainStats then only physical atMost (statusOn target status base) target "marvelscale" else success
+      only True atMost (full base) target "shadowshield"
+      if monMaxHp (monOf base target) > 1 then same (below base) target "shadowshield" else success
+      -- the Ruin abilities: the holder is the other Pokemon, and a holder that is the target of its own stat is not lowered
+      if plainStats then do
+          only (not physical) atLeast base user "beadsofruin"
+          only physical atLeast base user "swordofruin"
+          only physical atMost base target "tabletsofruin"
+        else success
+      cover 20 "a modifier ability changed the damage of a hit" (or [dmg (with user n base) /= dmg base | n <- ["toughclaws", "ironfist", "adaptability", "hustle", "stakeout", "rivalry", "analytic"]]
+        || or [dmg (with target n base) /= dmg base | n <- ["fluffy", "icescales", "furcoat", "thickfat", "shadowshield"]])
+  where
+    damaging =
+      [ i
+      | (i, m) <- zip [0 ..] (V.toList (dxMoves dex))
+      , mvSupported m, mrDamaging (mvRule m), mrDamage (mvRule m) == Nothing, mvPower m > 0
+      , moveSpec m POwn EvDamageCallback == Nothing
+      ]
+
+-- | slice 10a. Quick Feet (data/abilities.ts 3749, conditions.ts 31-37): a Pokemon with a status that has the ability is faster than the same one with no
+-- ability (the paralysis halves the other, and Quick Feet's 1.5 is chained before it), and a Pokemon with no status is as fast with the ability as without.
+quickFeetSpeed :: Dex -> Property
+quickFeetSpeed dex = property $ do
+  (t1, t2) <- forAll (genTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  steps <- forAll (Gen.int (Range.linear 0 40))
+  who <- forAll Gen.enumBounded
+  draws <- forAll (Gen.list (Range.singleton 8) (Gen.int (Range.linear 0 1000)))
+  status <- forAll (Gen.element [StatusNone, StatusBrn, StatusPar, StatusPsn, StatusTox, StatusFrz])
+  b0 <- evalEither (fst (runSample (mkSMGen seed) (startBattle dex t1 t2 >>= advanceWhile dex steps (const True))))
+  let a = activeActor who b0
+      ix name = fromMaybe (-1) (M.lookup name (dxAbilityIx dex))
+      -- (no Trick Room: it turns the speed round, battle.ts getActionSpeed)
+      prep ab st0 = let st1 = modifyMon a (\m -> m {monAbility = ix ab, monAbilityState = noEffectState, monItem = noItem, monStatus = status, monVolatiles = SV.empty}) st0
+                     in st1 {bField = (bField st1) {fPseudo = SV.empty}}
+      speed st = fst (runTape draws (evalStateT (getActionSpeed dex a) st))
+      (plain, quick) = (speed (prep "noability" b0), speed (prep "quickfeet" b0))
+  footnote (show status ++ ": " ++ show plain ++ " -> " ++ show quick)
+  case request b0 of
+    Awaiting {} | sHasActive (sideOf who b0) && monHp (monOf b0 a) > 0 -> if status == StatusNone then quick === plain else assert (quick >= plain)
+    _ -> success
+  cover 20 "a Pokemon with a status was faster with Quick Feet" (status /= StatusNone && quick > plain)
+
+-- | slice 10a. Heavy Metal doubles and Light Metal halves @weighthg@ (data/abilities.ts 1859, 2335; pokemon.ts 706-709): against a heavier target a weight-based
+-- base power never falls for Low Kick and Grass Knot, nor rises for Heavy Slam, whichever of the three a target has, and the target with Heavy Metal is at
+-- least as heavy as the one with no ability, which is at least as heavy as the one with Light Metal.
+metalWeights :: Dex -> Property
+metalWeights dex = property $ do
+  let species = [spId sp | sp <- V.toList (dxSpecies dex), spSupported sp]
+  user <- forAll (Gen.element species)
+  tgt <- forAll (Gen.element species)
+  -- (one step past team preview: a Pokemon not in play has its ability ignored, 'Engine.Damage.ignoringAbility')
+  case oneVsOne dex user tgt of
+    Nothing -> footnote "a supported species was not accepted as a team" >> failure
+    Just b0 -> do
+      b <- evalEither (fst (runSample (mkSMGen 1) (advanceWhile dex 1 (const True) b0)))
+      let ix name = fromMaybe (-1) (M.lookup name (dxAbilityIx dex))
+          withAb name = modifyMon (Actor P2 0) (\m -> m {monAbility = ix name}) b
+          power name st = callbackPower dex name st
+          (heavy, plain, light) = (withAb "heavymetal", withAb "noability", withAb "lightmetal")
+      mapM_ (\mvName -> do
+        footnote (T.unpack mvName)
+        assert (power mvName heavy >= power mvName plain)
+        assert (power mvName plain >= power mvName light)) ["lowkick", "grassknot"]
+      assert (power "heavyslam" heavy <= power "heavyslam" plain)
+      assert (power "heavyslam" plain <= power "heavyslam" light)
+      cover 5 "Heavy Metal raised a weight-based base power" (power "lowkick" heavy > power "lowkick" plain)
+      cover 5 "Light Metal lowered a weight-based base power" (power "lowkick" light < power "lowkick" plain)
 
 -- | slice 9i. A Mirror Herb's item state is a packed table of stat totals in the order the stats were added ('mirrorPack', 'mirrorBoostsOf'):
 -- reading back what was packed gives the table, for any distinct stats with totals that a battle can reach (1 to 63), and an empty table is the
@@ -1157,7 +1331,8 @@ effectsSupported dex = withTests 1 $ property $ do
           let run = [(p, e) | (p, e, spec) <- cnHandlers c, Just _ <- [hsBody spec]]
               -- an onStart is also run as the onSwitchIn (battle.ts getCallback 1025-1036)
               written = [(p, e) | (p, e, _) <- bs]
-              expected = written ++ [(POwn, EvSwitchIn) | (POwn, EvStart) <- written, (POwn, EvSwitchIn) `notElem` written]
+              -- (slice 10a: not for an ability with an `onAnySwitchIn`, Commander's: battle.ts 1031, `!effect.onAnySwitchIn`)
+              expected = written ++ [(POwn, EvSwitchIn) | (POwn, EvStart) <- written, (POwn, EvSwitchIn) `notElem` written, (PAny, EvSwitchIn) `notElem` written]
           footnote (what ++ " " ++ T.unpack (cnId c) ++ ": bodies " ++ show written ++ ", run " ++ show run)
           assert (all (`elem` run) expected && all (`elem` expected) run && length run == length expected))
         (V.toList table)

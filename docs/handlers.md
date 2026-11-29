@@ -3573,3 +3573,57 @@ moves; helpers read them) and stay. Side conditions and pseudo-weathers already 
 constant false (`itemHasOnEat`); `eatItem`'s 0-HP refusal exempts Jaboca and Rowap; Fling's kinds gain `FlingVolatile` (King's Rock, Razor Fang: a no-chance secondary
 through the volatile table) and the effect is dispatched by item (`flingEffect`; Mental Herb's is the one with a body).
 
+
+### 10a findings
+
+**What 10a adds.** 76 abilities, all handlers on events that exist: `abilityBodies` holds them in a block headed `-- slice 10a`, their natives are in `Engine.Event` and
+`Engine.Dispatch` under the same heading. The set is `slice10a` (1500 traces, `tools/oracle/gen-slice10a.js`). It passed on the first full run (1500 of 1500); the only
+divergence on the way was the one below, in the first 300.
+
+**Shared natives** (one body, several abilities; the parameter types sit in `Engine.Event`):
+- `NPriorityBlockTryMove`: Armor Tail and Dazzling; 10d's Queenly Majesty is the same body and only needs the line `(PFoe, EvTryMove, BNative NPriorityBlockTryMove)`.
+- `NRuinModify RuinStat`: Tablets (Atk), Sword (Def), Beads (SpD). Vessel's `NVesselOfRuinSpA` is the fourth and was left as it was.
+- `NAbsorbTryHit AbsorbKind`: Volt Absorb, Storm Drain, Well-Baked Body. 10d's absorbs may add constructors to `AbsorbKind`.
+- `NHitBoostDamagingHit HitBoostKind`: Stamina, Water Compaction, Steam Engine, Thermal Exchange. `NAccuracyModify AccuracyKind`: Sand Veil, Snow Cloak, Tangled Feet,
+  Wonder Skin (the holder's), Compound Eyes and Hustle (the user's). `NFlagBasePower PowerFlag`: Iron Fist, Mega Launcher, Tough Claws, Punk Rock. `NSourceDamage
+  SourceDamageKind`: Fluffy, Ice Scales, Punk Rock.
+- Reused as they were: Keen Eye's pair (Illuminate), Clear Body (White Smoke), Guard Dog's `DragOut` (Suction Cups), Insomnia's three (Vital Spirit), Water Bubble's two (Water
+  Veil, Thermal Exchange), Gooey (Tangling Hair), Scope Lens (Super Luck), Multiscale (Shadow Shield, which is not `breakable`), Mold Breaker (Teravolt, Turboblaze), Sand Rush's
+  immunity (Sand Force, Sand Veil), Electric Surge and Drought (Hadron Engine, Orichalcum Pulse). Data rules: Dragon's Maw, Rocky Payload, Fur Coat, Grass Pelt, Surge Surfer,
+  Steely Spirit, and the stat halves of Hadron Engine, Orichalcum Pulse and Solar Power. Battle Armor is Shell Armor's constant.
+- Adaptability (`ModifySTAB`), Heavy Metal and Light Metal (`ModifyWeight`; Light Metal's body is Float Stone's too, for 10b) use the base's events.
+
+**Singles no-ops** (`NSinglesNoOp`: a real body that does nothing, so the handler still enters the speed sort). Each Showdown line, in data/abilities.ts:
+- Commander (604): `onStart`, `onUpdate` and `onAnySwitchIn` (priority -2). `onUpdate` returns at `gameType !== 'doubles'`, and the other two only call it. Showdown runs `Start` for
+  an ability that has `onAnySwitchIn` only through `singleEvent('Start')` (battle.ts 1030-1037 gives `onStart` as `onSwitchIn` only when there is no `onAnySwitchIn`).
+- Minus (2644), Plus (3318): `pokemon.allies()` leaves the Pokemon itself out. Power Spot (3413): `attacker !== this.effectState.target`, and `alliesAndSelf` of the attacker is the
+  attacker. Telepathy (4933): `target !== source && target.isAlly(source)`. Symbiosis (4839): the holder's own item use clears the item first (pokemon.ts 1827, 1863-1867), so
+  `takeItem()` finds none.
+- Propeller Tail (3487) and Stalwart (4504) set `tracksTarget`, read by `getTarget` (battle.ts 2453-2463) and `getMoveTargets` (pokemon.ts 850), which agree with the plain
+  choice for the one foe of singles. Storm Drain's `onAnyRedirectTarget` is dropped by name in `Engine.Dex.effectFor`, with the citation pokemon.ts 850 (`activePerHalf > 1`).
+- Honey Gather and Run Away have no handler and no test of their id in `sim/`: `Just []`.
+
+**Behaviour that surprised me.**
+- Armor Tail and Dazzling do act in singles. `runEvent('TryMove', pokemon, target, move)` has no relay value (battle-actions.ts 554-556), so the handler's `source` is the move's
+  target, and in singles that is the holder itself, which is its own ally. Any foe move with priority above 0.1 is refused. For a move on the user, a side or the field the target is
+  the user (`getRandomTarget`, battle.ts 2516-2517), so a foe's Recover is not blocked. `moveTryMove` now passes that target; the first 300 traces had one divergence from it.
+- `chainModify` returns undefined (battle.ts 2337-2346); Hustle's `onModifyAtk` uses `this.modify`, a replacement of the stat, and Tablets of Ruin tests `!move.ruinedAtk`
+  where Beads and Sword test `!move.ruinedX?.hasAbility(...)`: the same in singles.
+- Quick Draw's `move.category !== 'Status'` is true for the `recharge` placeholder (a move Showdown does not have: `category` is undefined), so a Quick Draw holder that recharges
+  draws `randomChance(3, 10)`. The native does the same for the `Nothing` move.
+- Quick Feet is read by name in par's `onModifySpe` (conditions.ts 31-37): `finalModify` still runs, the halving does not. Mycelium Might is read by name in Quick Claw's and
+  Custap Berry's `onFractionalPriority` (items.ts 1257, 5016): both natives return first for a Status move.
+- A Stellar Terastallized user never runs `ModifySTAB` (battle-actions.ts 1828-1847: the `else` belongs to `terastallized === 'Stellar'`), including for a type it has boosted.
+  base-b's gate was `stellarBoosts`; it is `isStellar` now, with the 1.5 or 1 of `isSTAB` in that case (`stabModifier`). Neutral on the corpus; Adaptability is the first listener.
+- Adaptability's `hasType` reads the current types, so a Tera user of another type keeps the 1.5 it had for an original type.
+
+**Properties.**
+- `modifierPlayouts`: random playouts over `genModifierTeams` keep the invariants; covers for a Ruin holder, a Quick Feet holder with a status and an Armor Tail or Dazzling holder in play.
+- `modifierAbilities`: as 8b's `damageAbilities`, the sign of each plain modifier ability against the damage without it, and that every hit it does not name is unchanged. Exemptions: the
+  stat-based ones (Hustle, Fur Coat, Marvel Scale, the Ruin abilities) skip a move with `overrideOffensiveStat`, `overrideDefensiveStat` or `overrideOffensivePokemon` (Body Press, Foul
+  Play, Psyshock: they read another stat than the category's, battle-actions.ts 1729-1734, 1766-1767).
+- `quickFeetSpeed` (a statused holder is at least as fast as with no ability, an unstatused one equal) and `metalWeights` (a heavier target never lowers Low Kick and Grass Knot nor raises
+  Heavy Slam, and Heavy Metal is at least as heavy as none, which is at least as heavy as Light Metal).
+
+**LATENT notes left in the source.** `LATENT(doubles)` for Adaptability's `forceSTAB` (Pledge combinations), Storm Drain's redirect, the Ruin marks (more than one foe); Megalauncher's
+Heal Pulse and the Plus and Minus readers in Gear Up and Magnetic Flux are other phases' moves, and read the ability by name (moves.ts 8416, 6496, 10844). Simple Beam (10h) gives Simple.

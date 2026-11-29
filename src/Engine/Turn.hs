@@ -1861,8 +1861,10 @@ getDamage fmt dx user target mv0 = do
   -- slice 10 base. modifyDamage's STAB step (battle-actions.ts 1826-1847), after the random factor: not for the typeless move (`type !== '???'`), and on the
   -- non-Stellar branch `stab = runEvent('ModifySTAB', pokemon, target, move, stab)`. The relay value is the multiplier scaled by 4096 ('stabModifier').
   -- No listener yet ('Engine.Event.EvModifySTAB'): the event draws nothing without one.
-  stabMod <- if mvType mv == noType || stellarBoosts dx um mv
-    then pure 4096
+  -- (slice 10a: the branch is the user's being Stellar, not the type being unboosted: an already-boosted type has no ModifySTAB either, and keeps `isSTAB`'s 1.5, which
+  -- 'modifyDamage' reads from 'stabModifier'; Adaptability is the first listener that can tell)
+  stabMod <- if mvType mv == noType || isStellar dx um
+    then pure (stabModifier dx um mv)
     else fromRelay (stabModifier dx um mv) <$> runEvent dx EvModifySTAB user (Just target) (Just mv) (RInt (stabModifier dx um mv))
   -- modifyDamage: ... runEvent('ModifyDamage', pokemon, target, move, baseDamage), then the minimum 1 and the 16-bit truncation
   -- (slice 8b: the burn's halving skips a Guts holder, `!pokemon.hasAbility('guts')`, battle-actions.ts 1874)

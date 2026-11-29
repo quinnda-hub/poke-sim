@@ -370,7 +370,7 @@ baseDamage f level power atk def =
 
 -- | @isSTAB@ of @modifyDamage@ (battle-actions.ts 1827): `move.forceSTAB || pokemon.hasType(type) || pokemon.getTypes(false, true).includes(type)`. Both type reads
 -- go through @getTypes()@ ('monTypes', 'monTypesPreTera'). The caller handles the typeless move.
--- LATENT(10a): @move.forceSTAB@ is not read; no accepted move has it.
+-- LATENT(doubles): @move.forceSTAB@ is not read (10a: nor in Adaptability's body); only the Pledge combinations set it (moves.ts 5419-5424, 7618-7623, 20562), which need an ally.
 stabIsSTAB :: Dex -> Mon -> MoveData -> Bool
 stabIsSTAB dx attacker mv = ty /= noType && (ty == at1 || ty == at2 || ty == pt1 || ty == pt2)
   where
