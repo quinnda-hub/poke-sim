@@ -340,7 +340,7 @@ data Dex = Dex
   , dxMetronome :: !(U.Vector Int)
   -- ^ The move indices Metronome can call, in the order it samples them (data/moves.ts 11804-11811): every move with the @metronome@ flag whose @isNonstandard@ is empty or
   -- @'Unobtainable'@, by number (`moves.sort((a, b) => a.num - b.num)`; no two share a number). Metronome is accepted only when every one of them is.
-  -- speed pass 1c: well-known ids, resolved once here so that engine code compares integers, not names (-1 when the dex lacks the entry; 'knownId', 'isMove', 'typeIsId').
+  -- speed pass 1c: well-known ids, resolved once here so that engine code compares integers, not names (each must be in the dex, or 'loadDex' fails; -1 stays the marker of no entry for 'knownId', 'isMove', 'typeIsId').
   -- Named @dx@ + kind (Ab ability, It item, Mv move, Fc field condition, Sp species, Ty type) + the id with its first letter capitalised.
   , dxAbAngershell :: !Int
   , dxAbComatose :: !Int
@@ -738,7 +738,9 @@ loadDex dir = do
         abilityIxM = M.fromList (zip (map fst abilityEntries) [0 ..]) :: M.Map T.Text Int
         itemIxM = M.fromList (zip (map fst itemEntries) [0 ..]) :: M.Map T.Text Int
         speciesIxM = M.fromList (zip (map spId speciesL) [0 ..]) :: M.Map T.Text Int
-        idIn m n = M.findWithDefault (-1) n m
+        -- every well-known id names an entry of the gen9 dex: a misspelt name stops the load here (the fields are strict) rather than
+        -- reading as -1 and silently turning a mechanic off
+        idIn m n = M.findWithDefault (error ("loadDex: a well-known id is not in the dex: " ++ T.unpack n)) n m
     pure Dex
       { dxSpecies = V.fromList speciesL
       , dxMoves = V.fromList movesFinal
