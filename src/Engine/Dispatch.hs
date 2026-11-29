@@ -82,6 +82,8 @@ module Engine.Dispatch
   , tryTrap
   , checkMoveMakesContact -- slice 10 base
   , battleStartSpecies
+  , moveOwnDisable -- slice 10c
+  , revertAbility
   , clampStage
   , trySetStatus
   -- slice 8d
@@ -134,6 +136,7 @@ import Engine.Event
 import Engine.Format (Format (fmtTrunc), TruncRule (..))
 import Engine.Modifier (baseMod, chainModify, finalModify, modify)
 import Engine.Rule (BoostStat (..), Effect (..), Hits (..), MoveRule (..), RuleTarget (..), Secondary (..), StatusId (..), VolRow (..), VolSite (..), MoveFlag (..), moveDeleteFlag, moveHasFlag, volatileRowFor)
+import Engine.Rule (Ohko (NoOhko)) -- slice 10c
 import Engine.State
 import Engine.Format (trunc, truncBits)
 import Engine.Stats (actionSpeed, boostedStat, parSpe)
@@ -400,6 +403,37 @@ bestStatIx m = fst (foldl pick (0, 0) (zip [0 ..] values))
 -- LATENT: @TryTerrain@ (Gravity-like effects, abilities) has no handler, so it is not run.
 effectiveTerrain :: Battle -> Maybe Int
 effectiveTerrain b = if fTerrain (bField b) == noCond then Nothing else Just (fTerrain (bField b))
+
+-- | slice 10c. The pinch test of the berries that eat at a quarter of the HP: `pokemon.hp <= pokemon.maxhp / 4 || (pokemon.hp <= pokemon.maxhp / 2 &&
+-- pokemon.hasAbility('gluttony') && pokemon.abilityState.gluttony)` (items.ts: aguav, apicot, custap, figy, ganlon, iapapa, lansat, liechi, mago, micle, petaya, salac, starf,
+-- wiki). Gluttony's flag is its ability state's 'esA' (1), set by its onStart and every Damage event.
+pinchBerryReady :: Dex -> Battle -> Actor -> Bool
+pinchBerryReady dx b a =
+  let m = monOf b a
+   in monHp m * 4 <= monMaxHp m
+        || (monHp m * 2 <= monMaxHp m && hasAbility dx b a "gluttony" && esA (monAbilityState m) == 1)
+
+-- | slice 10c. Whether a status berry's test holds: cheriberry (par), aspearberry (frz), rawstberry (brn), pechaberry (psn or tox).
+statusBerryCures :: T.Text -> MonStatus -> Bool
+statusBerryCures berry st = case berry of
+  "cheriberry" -> st == StatusPar
+  "aspearberry" -> st == StatusFrz
+  "rawstberry" -> st == StatusBrn
+  _ -> st == StatusPsn || st == StatusTox
+
+-- | slice 10c. Ripen's `weakenBerries` (abilities.ts 3862-3866), as item ids.
+ripenWeakenBerries :: [T.Text]
+ripenWeakenBerries =
+  [ "babiriberry", "chartiberry", "chilanberry", "chopleberry", "cobaberry", "colburberry", "habanberry", "kasibberry", "kebiaberry", "occaberry", "passhoberry"
+  , "payapaberry", "rindoberry", "roseliberry", "shucaberry", "tangaberry", "wacanberry", "yacheberry" ]
+
+-- | slice 10c. A move's own @onDisableMove@ (battle.ts 1711, `singleEvent('DisableMove', activeMove, null, pokemon)` for each move slot), true when it disables the slot's
+-- move: Belch without a berry eaten (`!pokemon.ateBerry`), Stuff Cheeks without a berry held (`!pokemon.getItem().isBerry`).
+moveOwnDisable :: Dex -> Mon -> MoveData -> Bool
+moveOwnDisable dx m mv = case moveSpec mv POwn EvDisableMove >>= hsBody of
+  Just (BNative NBelchDisableMove) -> not (monAteBerry m)
+  Just (BNative NStuffCheeksDisableMove) -> not (isBerryItem dx (monItem m))
+  _ -> False
 
 -- | @pokemon.eatItem(force, source, sourceEffect)@ (pokemon.ts 1790-1831), slice 9h. Callers pass the @source@ and @sourceEffect@ that Showdown would
 -- have found (`source ||= this.battle.event.target`, `sourceEffect ||= this.battle.effect`): the Pokemon the running event is on and the running
@@ -2519,6 +2553,14 @@ runNative dx n c relay = do
     NBugBiteHit -> keep
     NRecycleHit -> keep
     NFlingPrepareHit -> keep
+    -- slice 10c: the moves' bodies that run at a call site ('moveTry', 'moveOwnHitOwn', 'moveFieldHit', 'moveOwnDisable')
+    NIncinerateHit -> keep
+    NBelchTry -> keep
+    NBelchDisableMove -> keep
+    NStuffCheeksTry -> keep
+    NStuffCheeksDisableMove -> keep
+    NStuffCheeksHit -> keep
+    NTeatimeHitField -> keep
     -- slice 7c
     -- encore.onStart(target) (data/moves.ts 4741-4757): `let move = target.lastMove; if (!move || target.volatiles['dynamax']) return false`;
     -- `moveSlot = target.getMoveData(move.id)`; it fails for a `failencore` move, no slot for the move, or a slot with no PP (Struggle has
@@ -3013,7 +3055,13 @@ runNative dx n c relay = do
           , Just att <- lastAttackedBy m ->
               let damage = if mrHits (mvRule mv) /= OneHit then total else atDamage att
                in when (monHp m * 2 <= monMaxHp m && (monHp m + damage) * 2 > monMaxHp m)
-                    (void (boostMon dx (Just holder) Nothing (Just (cKey c)) holder [(BSpa, 1)]))
+                    -- slice 10c. angershell.onAfterMoveSecondary (abilities.ts 158-171 with `this.boost({ atk: 1, spa: 1, spe: 1, def: -1, spd: -1 }, target, target)`)
+                    -- is Berserk's body with that boost (`move.multihit` without the `smartTarget` test, which is false in singles); onDamage and onTryEatItem
+                    -- are the same too (the effect state is 'esA' under either ability)
+                    (void (boostMon dx (Just holder) Nothing (Just (cKey c)) holder
+                      (case cKey c of
+                        EffectKey EffAbility ai | abilityId dx ai == "angershell" -> [(BAtk, 1), (BSpa, 1), (BSpe, 1), (BDef, -1), (BSpd, -1)]
+                        _ -> [(BSpa, 1)])))
         _ -> pure ()
       keep
     -- moxie.onSourceAfterFaint(length, target, source, effect) (data/abilities.ts 2744-2750): `if (effect?.effectType === 'Move') this.boost({atk:
@@ -3088,7 +3136,7 @@ runNative dx n c relay = do
     -- the suppression: return. Else `-end`; `source.abilityState.ending` set returns (a second End); `ending = true`;
     -- `speedSort(getAllActive())`: the Pokemon in play, the source included, by cached speed (a tie draws, as in 'eachEvent');
     -- every one but the source restarts its ability (`singleEvent('Start', ...)`) unless it is `cantsuppress` or holds an Ability Shield
-    -- (it was never suppressed), and a Gluttony holder's `gluttony` state is reset (LATENT: Gluttony is not supported).
+    -- (it was never suppressed), and a Gluttony holder's `gluttony` state is reset (slice 10c).
     -- The restart runs every supported ability's @onStart@: Intimidate, Dauntless Shield and the other switch-in abilities of 8a (their stat
     -- boosts go through 'boostMon') and the log-only ones. LATENT: Download and the other @onStart@ abilities that are not supported yet.
     NNeutralizingGasEnd -> do
@@ -3105,8 +3153,11 @@ runNative dx n c relay = do
             bb <- get
             let am = monOf bb a
                 cantSuppress = maybe False cnCantSuppress (effectOf dx (EffectKey EffAbility (monAbility am)))
-            unless (cantSuppress || hasItemNamed dx bb "abilityshield" am) $
+            unless (cantSuppress || hasItemNamed dx bb "abilityshield" am) $ do
               void (singleEvent dx EvStart (EffectKey EffAbility (monAbility am)) (OwnMon a) Nothing Nothing RNone)
+              -- slice 10c. abilities.ts 2960-2962: `if (pokemon.ability === "gluttony") pokemon.abilityState.gluttony = false` (the raw ability), after the restart
+              when (abilityId dx (monAbility am) == "gluttony") $
+                modify' (modifyMon a (\x -> x {monAbilityState = (monAbilityState x) {esA = 0}}))
           keep
     -- ESCAPE HATCH: magicbounce. onTryHit(target, source, move) and onAllyTryHitSide(target, source, move) (data/abilities.ts 2440-2460), the
     -- test only: `target === source || move.hasBounced || !move.flags['reflectable'] || target.isSemiInvulnerable()` returns. Otherwise the
@@ -3360,9 +3411,10 @@ runNative dx n c relay = do
     -- amount (a fraction at most 1 is 1)
     NSitrusEat -> void (battleHeal dx holder (cSource c) Nothing (Just (cKey c)) (max 1 (monMaxHp m `quot` 4))) >> keep
     -- lansatberry, salacberry .onUpdate(pokemon): `pokemon.hp <= pokemon.maxhp / 4 || (pokemon.hp <= pokemon.maxhp / 2 && pokemon.hasAbility('gluttony')
-    -- && pokemon.abilityState.gluttony)` (Gluttony is not on the whitelist)
+    -- && pokemon.abilityState.gluttony)` (slice 10c: Gluttony is accepted now)
     NPinchBerryUpdate -> do
-      when (monHp m * 4 <= monMaxHp m) (void (eatItem dx holder False (Just holder) (Just (cKey c))))
+      -- slice 10c: Gluttony's half ('pinchBerryReady'), and the body of ganlonberry, liechiberry, petayaberry, apicotberry and starfberry too
+      when (pinchBerryReady dx b0 holder) (void (eatItem dx holder False (Just holder) (Just (cKey c))))
       keep
     -- lansatberry.onEat(pokemon): `pokemon.addVolatile('focusenergy')` (the effect is the berry, the source the Pokemon). Focus Energy's
     -- body is 9c's; the two handlers it needs are in 'Engine.Event.nativeBody'.
@@ -3371,11 +3423,13 @@ runNative dx n c relay = do
     NSalacEat -> void (boostMon dx (cSource c) Nothing (Just (cKey c)) holder [(BSpe, 1)]) >> keep
     -- keeberry.onAfterMoveSecondary(target, source, move): `move.category === 'Physical'` (`present` with a `heal` returns first: Present is not
     -- on the whitelist) -> `target.eatItem()`. The event's target is an array in Showdown, so the eat's source is never the Pokemon itself.
+    -- slice 10c: marangaberry.onAfterMoveSecondary (3805) is the same for `move.category === 'Special'`, and its onEat boosts Special Defense
     NKeeAfterMoveSecondary -> do
-      when (maybe False mvPhysical (cMove c)) (void (eatItem dx holder False Nothing (Just (cKey c))))
+      let special = itemId dx (itemIx (cKey c)) == "marangaberry"
+      when (maybe False (\mv -> if special then not (mvPhysical mv) && not (mvStatus mv) else mvPhysical mv) (cMove c)) (void (eatItem dx holder False Nothing (Just (cKey c))))
       keep
     -- keeberry.onEat: `this.boost({ def: 1 })`
-    NKeeEat -> void (boostMon dx (cSource c) Nothing (Just (cKey c)) holder [(BDef, 1)]) >> keep
+    NKeeEat -> void (boostMon dx (cSource c) Nothing (Just (cKey c)) holder [(if itemId dx (itemIx (cKey c)) == "marangaberry" then BSpd else BDef, 1)]) >> keep
     -- lumberry.onAfterSetStatus(status, pokemon) (priority -1): `pokemon.eatItem()`
     NLumAfterSetStatus -> void (eatItem dx holder False (Just holder) (Just (cKey c))) >> keep
     -- lumberry.onUpdate(pokemon): `pokemon.status || pokemon.volatiles['confusion']` -> `pokemon.eatItem()`.
@@ -3414,7 +3468,7 @@ runNative dx n c relay = do
     NCustapFractionalPriority -> case relay of
       -- slice 10a: `move.category === 'Status' && pokemon.hasAbility('myceliummight')` returns first (items.ts 1257)
       _ | Just mv <- cMove c, mvStatus mv, hasAbility dx b0 holder "myceliummight" -> keep
-      RInt p | p <= 0, monHp m * 4 <= monMaxHp m -> do
+      RInt p | p <= 0, pinchBerryReady dx b0 holder -> do
         ate <- eatItem dx holder False (Just holder) (Just (cKey c))
         if ate then returning (Replace (RInt 1)) else keep
       _ -> keep
@@ -3849,6 +3903,202 @@ runNative dx n c relay = do
       umbrellaFire
       setState c (\st -> st {esA = 1})
       keep
+    -- ------------------------------------------------------------------------------------------------------------------------------
+    -- slice 10c (berries and eating, data/items.ts and data/abilities.ts). The holder of an Eat handler is the Pokemon that eats (`pokemon`, the event's target):
+    -- the berry's holder for 'eatItem', the user of Bug Bite, Pluck and Cud Chew, the target of a Fling.
+    -- cheriberry (848), aspearberry (292), rawstberry (5092), pechaberry (4521): `onUpdate` eats when the status is the berry's; `onEat` cures it under the same test
+    NStatusBerryUpdate -> do
+      when (statusBerryCures (itemId dx (itemIx (cKey c))) (monStatus m)) (void (eatItem dx holder False (Just holder) (Just (cKey c))))
+      keep
+    NStatusBerryEat -> do
+      when (statusBerryCures (itemId dx (itemIx (cKey c))) (monStatus m)) (modify' (cureStatus holder))
+      keep
+    -- persimberry.onUpdate (4542): `pokemon.volatiles['confusion']` -> `pokemon.eatItem()`; onEat: `pokemon.removeVolatile('confusion')` (as Lum's, no End event of its own)
+    NPersimUpdate -> do
+      when (hasVolatileId CConfusion m) (void (eatItem dx holder False (Just holder) (Just (cKey c))))
+      keep
+    NPersimEat -> modify' (modifyMon holder (removeVolatile (fromEnum CConfusion))) >> keep
+    -- ganlonberry (2398, Defense), liechiberry (3402, Attack), petayaberry (4561, Special Attack), apicotberry (262, Special Defense): `onEat` is `this.boost({ stat: 1 })`
+    -- (the event's target and source, the berry as the effect: Ripen's ChangeBoost doubles it)
+    NPinchBoostEat -> do
+      let st = case itemId dx (itemIx (cKey c)) of
+            "ganlonberry" -> BDef
+            "liechiberry" -> BAtk
+            "petayaberry" -> BSpa
+            _ -> BSpd
+      void (boostMon dx (cSource c) Nothing (Just (cKey c)) holder [(st, 1)])
+      keep
+    -- starfberry.onEat (6013-6035): the stats other than accuracy and evasion that are below +6, in `pokemon.boosts` order; `if (stats.length)` one is
+    -- `this.sample(stats)` (a `random(n)` draw, even for one) and gets `this.boost({ stat: 2 })`
+    NStarfEat -> do
+      let cands = [s' | s' <- [BAtk, BDef, BSpa, BSpd, BSpe], boostOf s' (monBoosts m) < 6]
+      unless (null cands) $ do
+        i <- roll 0 (length cands)
+        void (boostMon dx (cSource c) Nothing (Just (cKey c)) holder [(cands !! i, 2)])
+      keep
+    -- aguavberry (159), figyberry (2057), iapapaberry (2925), magoberry (3722), wikiberry (7752): onUpdate at a quarter of the HP (half with Gluttony: 'pinchBerryReady');
+    -- onTryEatItem: `runEvent('TryHeal', pokemon, null, this.effect, pokemon.baseMaxhp / 3)`; onEat: `this.heal(pokemon.baseMaxhp / 3)`, then the nature that lowers
+    -- the berry's stat (`pokemon.getNature().minus`: spd, atk, def, spe, spa) adds confusion (no source: the event's, no move)
+    NHealBerryUpdate -> do
+      when (pinchBerryReady dx b0 holder) (void (eatItem dx holder False (Just holder) (Just (cKey c))))
+      keep
+    NHealBerryTryEatItem -> do
+      r <- runEventEff dx (Just (cKey c)) EvTryHeal holder Nothing Nothing (RInt (max 1 (monMaxHp m `quot` 3)))
+      returning (if relayTruthy r then Keep else stop)
+    NHealBerryEat -> do
+      void (battleHeal dx holder (cSource c) Nothing (Just (cKey c)) (max 1 (monMaxHp m `quot` 3)))
+      let minus = natMinus (dxNatures dx V.! spNature (setSpreadOf b0 holder))
+          disliked = case itemId dx (itemIx (cKey c)) of
+            "aguavberry" -> 3
+            "figyberry" -> 0
+            "iapapaberry" -> 1
+            "magoberry" -> 4
+            _ -> 2
+      when (minus == disliked) (void (addVolatileFx dx holder CConfusion (Just (cKey c))))
+      keep
+    -- oranberry (4415): onUpdate `pokemon.hp <= pokemon.maxhp / 2`, onTryEatItem TryHeal 10, onEat `this.heal(10)`
+    NOranUpdate -> do
+      when (monHp m * 2 <= monMaxHp m) (void (eatItem dx holder False (Just holder) (Just (cKey c))))
+      keep
+    NOranTryEatItem -> do
+      r <- runEventEff dx (Just (cKey c)) EvTryHeal holder Nothing Nothing (RInt 10)
+      returning (if relayTruthy r then Keep else stop)
+    NOranEat -> void (battleHeal dx holder (cSource c) Nothing (Just (cKey c)) 10) >> keep
+    -- leppaberry.onUpdate (3370): `if (!pokemon.hp) return; if (pokemon.moveSlots.some(move => move.pp === 0)) pokemon.eatItem()`
+    NLeppaUpdate -> do
+      when (monHp m > 0 && any ((== 0) . msPP) (SV.toList (monMoves m))) (void (eatItem dx holder False (Just holder) (Just (cKey c))))
+      keep
+    -- leppaberry.onEat: the first slot with 0 PP, else the first below its maximum, gets 10 PP (20 with Ripen, which `hasAbility` reads), at most its maximum
+    NLeppaEat -> do
+      let slots = zip [0 :: Int ..] (SV.toList (monMoves m))
+          pick = case [i | (i, ms) <- slots, msPP ms == 0] of
+            i : _ -> Just i
+            [] -> case [i | (i, ms) <- slots, msPP ms < msMaxPP ms] of
+              i : _ -> Just i
+              [] -> Nothing
+          added = if hasAbility dx b0 holder "ripen" then 20 else 10
+      forM_ pick $ \k ->
+        modify' (modifyMon holder (\x -> x {monMoves = SV.imap (\j ms -> if j == k then ms {msPP = min (msPP ms + added) (msMaxPP ms)} else ms) (monMoves x)}))
+      keep
+    -- enigmaberry.onHit(target, source, move) (1858): `target.getMoveHitData(move).typeMod > 0` -> `if (target.eatItem()) this.heal(target.baseMaxhp / 4)`; the heal's source is the
+    -- event's (the attacker) and its effect the berry. onTryEatItem: TryHeal for a quarter
+    NEnigmaHit -> do
+      case cMove c of
+        Just mv | hitTypeMod dx b0 holder mv > 0 -> do
+          ate <- eatItem dx holder False (Just holder) (Just (cKey c))
+          when ate (void (battleHeal dx holder (cSource c) Nothing (Just (cKey c)) (max 1 (monMaxHp m `quot` 4))))
+        _ -> pure ()
+      keep
+    NEnigmaTryEatItem -> do
+      r <- runEventEff dx (Just (cKey c)) EvTryHeal holder Nothing Nothing (RInt (max 1 (monMaxHp m `quot` 4)))
+      returning (if relayTruthy r then Keep else stop)
+    -- jabocaberry.onDamagingHit (3100, Physical), rowapberry.onDamagingHit (5408, Special): `move.category === ... && source.hp && source.isActive &&
+    -- !source.hasAbility('magicguard')` -> `if (target.eatItem()) this.damage(source.baseMaxhp / (target.hasAbility('ripen') ? 4 : 8), source, target)`. The event's target
+    -- is an array (battle-actions.ts 1182), so the eat has no `source`; the damage is the berry's, to the attacker, from the holder. The holder may be at 0 HP:
+    -- 'eatItem' lets these two berries eat then.
+    NJabocaDamagingHit -> do
+      case (cMove c, cSource c) of
+        (Just mv, Just src)
+          | (if itemId dx (itemIx (cKey c)) == "jabocaberry" then mvPhysical mv else not (mvPhysical mv) && not (mvStatus mv))
+          , sm <- monOf b0 src, monHp sm > 0, monActive sm, not (hasAbility dx b0 src "magicguard") -> do
+              ate <- eatItem dx holder False Nothing (Just (cKey c))
+              when ate $ do
+                let divisor = if hasAbility dx b0 holder "ripen" then 4 else 8
+                void (damageMon dx src (Just holder) Nothing (Just (cKey c)) (max 1 (monMaxHp sm `quot` divisor)))
+        _ -> pure ()
+      keep
+    -- chilanberry.onSourceModifyDamage (910): a Normal move, not on a Substitute, `target.eatItem()` (the event's target, the attacker, is its source) and chainModify(0.5)
+    NChilanModifyDamage -> case cMove c of
+      Just mv
+        | typeIsNamed dx (mvType mv) "Normal"
+        , not (isJust (monSubstituteHp m) && not (mrBypassSub (mvRule mv)) && not (mvInfiltrates mv)) -> do
+            ate <- eatItem dx holder False (Just (cTarget c)) (Just (cKey c))
+            if ate then chained (1, 2) else keep
+      _ -> keep
+    -- micleberry.onResidual (4090): the pinch test, `pokemon.eatItem()`; onEat: `pokemon.addVolatile('micleberry')`; the volatile's onSourceAccuracy (the user of
+    -- the move is the holder): `if (!move.ohko) { source.removeVolatile('micleberry'); if (typeof accuracy === 'number') return chainModify([4915, 4096]) }`
+    NMicleResidual -> do
+      when (pinchBerryReady dx b0 holder) (void (eatItem dx holder False (Just holder) (Just (cKey c))))
+      keep
+    NMicleEat -> void (addVolatileFx dx holder CMicleBerry (Just (cKey c))) >> keep
+    NMicleAccuracy -> case cMove c of
+      Just mv | mrOhko (mvRule mv) == NoOhko -> do
+        modify' (modifyMon holder (removeVolatile (fromEnum CMicleBerry)))
+        case relay of
+          RInt _ -> chained (4915, 4096)
+          _ -> keep
+      _ -> keep
+    -- gluttony.onStart and onDamage (1619): `pokemon.abilityState.gluttony = true` ('esA' 1)
+    NGluttonyStart -> setState c (\st -> st {esA = 1}) >> keep
+    NGluttonyDamage -> setState c (\st -> st {esA = 1}) >> keep
+    -- cheekpouch.onEatItem (492): `this.heal(pokemon.baseMaxhp / 3)`: the event's target and source, the ability the effect
+    NCheekPouchEatItem -> do
+      void (battleHeal dx holder (cSource c) Nothing (Just (cKey c)) (max 1 (monMaxHp m `quot` 3)))
+      keep
+    -- cudchew.onEatItem(item, pokemon, source, effect) (742): `item.isBerry && (!effect || !['bugbite', 'pluck'].includes(effect.id))` -> `berry = item` ('esA'),
+    -- `counter = 2` ('esB'), minus one when the queue is empty (`!this.queue.peek()`: eaten during the residual action). Bug Bite and Pluck run EatItem with their move
+    -- ('cMove'); every other eat (a berry's own, Stuff Cheeks, Teatime, Fling) has an effect that is none of them.
+    NCudChewEatItem -> do
+      case relay of
+        RText t
+          | Just ix <- M.lookup t (dxItemIx dx), isBerryItem dx ix
+          , not (maybe False ((`elem` ["bugbite", "pluck"]) . mvId) (cMove c)) ->
+              setState c (\st -> st {esA = ix, esB = if SV.null (bQueue b0) then 1 else 2})
+        _ -> pure ()
+      keep
+    -- cudchew.onResidual(pokemon) (order 28, subOrder 2): `if (!this.effectState.berry || !pokemon.hp) return; if (--this.effectState.counter <= 0)`: the berry is eaten
+    -- again (`singleEvent('Eat', item, null, pokemon, null, null)`, then `runEvent('EatItem', pokemon, null, null, item)` if that was truthy, then
+    -- `if (item.onEat) pokemon.ateBerry = true`), and the memory is deleted
+    NCudChewResidual -> do
+      case ownerState b0 (cOwner c) (cKey c) of
+        Just st | esA st >= 0, monHp m > 0 -> do
+          let left = esB st - 1
+          if left > 0
+            then setState c (\x -> x {esB = left})
+            else do
+              let ix = esA st
+                  key = EffectKey EffItem ix
+              ate <- case effectOf dx key >>= \cn -> condSpec cn POwn EvEat >>= hsBody of
+                Nothing -> pure True
+                Just body -> relayTruthy <$> singleBodyFx dx EvEat body key (OwnMon holder) holder Nothing Nothing Nothing RNone
+              when ate (void (runEvent dx EvEatItem holder Nothing Nothing (RText (itemId dx ix))))
+              when (itemHasOnEat dx ix) (modify' (modifyMon holder (modTurn (\tn -> tn {mtAteBerry = True}))))
+              setState c (\x -> x {esA = -1, esB = -1})
+        _ -> pure ()
+      keep
+    -- harvest.onResidual(pokemon) (1801, order 28, subOrder 2): `this.field.isWeather(['sunnyday', 'desolateland']) || this.randomChance(1, 2)` (the field's weather; sun
+    -- skips the draw), then `pokemon.hp && !pokemon.item && this.dex.items.get(pokemon.lastItem).isBerry` -> `pokemon.setItem(pokemon.lastItem); pokemon.lastItem = ''`
+    NHarvestResidual -> do
+      let sun = maybe False (`elem` fieldIds dx ["sunnyday", "desolateland"]) (effectiveWeather dx b0)
+      go <- if sun then pure True else randomChance 1 2
+      when (go && monHp m > 0 && monItem m == noItem && isBerryItem dx (monLastItem m)) $ do
+        void (setItem dx holder (monLastItem m))
+        modify' (modifyMon holder (modTurn (\tn -> tn {mtLastItem = noItem})))
+      keep
+    -- ripen (3843). onTryHeal(damage, target, source, effect): `if (!effect) return; ... if (effect.isBerry) return this.chainModify(2)`; onChangeBoost: a berry's boost
+    -- is doubled; onSourceModifyDamage (priority -1): `target.abilityState.berryWeaken` (the holder's, 'esA' 1) -> reset and chainModify(0.5); onEatItem: records whether
+    -- the berry eaten is one of the eighteen resist berries (Chilan included)
+    NRipenTryHeal -> case cEffect c of
+      Just (EffectKey EffItem i) | isBerryItem dx i -> chained (2, 1)
+      _ -> keep
+    NRipenChangeBoost -> case (cEffect c, relay) of
+      (Just (EffectKey EffItem i), RBoosts t) | isBerryItem dx i -> returning (Replace (RBoosts [(st, v * 2) | (st, v) <- t]))
+      _ -> keep
+    NRipenSourceModifyDamage -> case ownerState b0 (cOwner c) (cKey c) of
+      Just st | esA st == 1 -> setState c (\x -> x {esA = 0}) >> chained (1, 2)
+      _ -> keep
+    NRipenEatItem -> do
+      case relay of
+        RText t -> setState c (\st -> st {esA = if t `elem` ripenWeakenBerries then 1 else 0})
+        _ -> pure ()
+      keep
+    -- unnerve (5260) and As One's Unnerve half: onStart `if (this.effectState.unnerved) return; ... unnerved = true`, onEnd `unnerved = false`, onFoeTryEatItem
+    -- `return !this.effectState.unnerved` ('esA' 1 is true; absent is -1)
+    NUnnerveStart -> setState c (\st -> st {esA = 1}) >> keep
+    NUnnerveEnd -> setState c (\st -> st {esA = 0}) >> keep
+    NUnnerveFoeTryEatItem -> case ownerState b0 (cOwner c) (cKey c) of
+      Just st | esA st == 1 -> returning stop
+      _ -> keep
     -- slice 9c: the volatile moves' bodies, in 'runNative9c'
     _ -> runNative9c dx n c relay
   where
@@ -4469,7 +4719,10 @@ moveOwnHit dx user target mv
   | mvFlungItem mv >= 0 = do
       let ix = mvFlungItem mv
       ate <- relayTruthy <$> eatEvent dx (EffectKey EffItem ix) user target (Just user) mv
-      when ate (void (runEventEff dx moveCause EvEatItem target (Just user) (Just mv) (RText (itemId dx ix))))
+      when ate $ do
+        void (runEventEff dx moveCause EvEatItem target (Just user) (Just mv) (RText (itemId dx ix)))
+        -- slice 10c. moves.ts 5762: `if (item.id === 'leppaberry') foe.staleness = 'external'`
+        when (itemId dx ix == "leppaberry") (modify' (modifyMon target (modTurn (\tn -> tn {mtStaleness = StaleExternal}))))
       -- (slice 10 base: `if (item.onEat) foe.ateBerry = true`)
       when (itemHasOnEat dx ix) (modify' (modifyMon target (modTurn (\tn -> tn {mtAteBerry = True}))))
       pure (HitOk, mv)
@@ -4494,6 +4747,23 @@ moveOwnHitOwn dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
   -- of its HP (and a Shedinja) out of here.
   Just (BNative NSubstituteHit) -> do
     modify' (\b -> let t = monOf b target in applyDamage target (Just user) moveCause (max 1 (monMaxHp t `quot` 4)) b)
+    pure (HitOk, mv)
+  -- slice 10c. stuffcheeks.onHit(pokemon) (data/moves.ts 18274-18277): `if (!this.boost({ def: 2 })) return null; pokemon.eatItem(true)`. The boost is the event's
+  -- target's (the user), from the event's source (the user), the move the effect; a failed one returns null, which ends the move like false
+  -- (`combineResults` then `didSomething === null ? false : didSomething`, battle-actions.ts 1359; only the `-fail` line differs). `eatItem(true)`: no TryEatItem;
+  -- its `source` is the event's target (the user) and its `sourceEffect` the move.
+  Just (BNative NStuffCheeksHit) -> do
+    boosted <- boostMon dx (Just user) (Just mv) moveCause target [(BDef, 2)]
+    if not boosted
+      then pure (HitFail, mv)
+      else do
+        void (eatItem dx target True (Just user) moveCause)
+        pure (HitOk, mv)
+  -- slice 10c. incinerate.onHit(pokemon, source) (data/moves.ts 9540-9546): `if ((item.isBerry || item.isGem) && pokemon.takeItem(source))` (the berry is gone, no eat).
+  -- LATENT(10e): `item.isGem` (Normal Gem and the other gems are 10e's items; the export's `isGem` is not in the engine's condition yet).
+  Just (BNative NIncinerateHit) -> do
+    ix <- gets (\b -> monItem (monOf b target))
+    when (isBerryItem dx ix) (void (takeItem dx target (Just user)))
     pure (HitOk, mv)
   -- slice 9c. curse.onHit(target, source) (data/moves.ts 3295-3297), the Ghost path (the other path deleted it): `this.directDamage(source.maxhp / 2, source, source)`:
   -- floor, at least 1, with no Damage event (battle.ts 2225-2243). slice 9j: the effect is the running one (`effect ||= this.effect`, 2225-2228), the Curse move, as
@@ -4691,7 +4961,10 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
               -- `if (this.singleEvent('Eat', ...)) runEvent('EatItem', ...)`, then `if (item.onEat) source.ateBerry = true` (slice 10 base: a berry whose @onEat@ is
               -- the constant false, the Eat-less EV berries, is neither eaten for that event nor counted)
               ate <- relayTruthy <$> eatEvent dx (EffectKey EffItem ix) target user (Just user) mv
-              when ate (void (runEventEff dx moveCause EvEatItem user (Just user) (Just mv) (RText (itemId dx ix))))
+              when ate $ do
+                void (runEventEff dx moveCause EvEatItem user (Just user) (Just mv) (RText (itemId dx ix)))
+                -- slice 10c. moves.ts 1929 and 13459 (Bug Bite, Pluck): `if (item.id === 'leppaberry') target.staleness = 'external'`, the berry's former holder
+                when (itemId dx ix == "leppaberry") (modify' (modifyMon target (modTurn (\tn -> tn {mtStaleness = StaleExternal}))))
               when (itemHasOnEat dx ix) (modify' (modifyMon user (modTurn (\tn -> tn {mtAteBerry = True}))))
             _ -> pure ()
         pure HitOk
@@ -4743,7 +5016,10 @@ isBerryItem dx ix = ix /= noItem && maybe False cnIsBerry (effectOf dx (EffectKe
 -- | The type each resist berry halves (data/items.ts: the type of its @onSourceModifyDamage@).
 resistBerryType :: T.Text -> Maybe T.Text
 resistBerryType n = lookup n
-  [ ("shucaberry", "Ground"), ("colburberry", "Dark"), ("tangaberry", "Bug"), ("chopleberry", "Fighting"), ("roseliberry", "Fairy") ]
+  [ ("shucaberry", "Ground"), ("colburberry", "Dark"), ("tangaberry", "Bug"), ("chopleberry", "Fighting"), ("roseliberry", "Fairy")
+  -- slice 10c (the type of each berry's `move.type === T`)
+  , ("babiriberry", "Steel"), ("chartiberry", "Rock"), ("cobaberry", "Flying"), ("habanberry", "Dragon"), ("kasibberry", "Ghost"), ("kebiaberry", "Poison")
+  , ("occaberry", "Fire"), ("passhoberry", "Water"), ("payapaberry", "Psychic"), ("rindoberry", "Grass"), ("wacanberry", "Electric"), ("yacheberry", "Ice") ]
 
 -- | What Fling does with an item (@item.fling@, data/items.ts and sim/dex-items.ts 146-150), read from the export ('cnFling'): a berry is eaten by the target, an
 -- item with an @effect@ (Mental Herb) runs it as the move's @onHit@, an item with a @status@ adds it as a secondary of the move, any other only has its power.
@@ -4784,6 +5060,10 @@ flingPrepare dx user mv = do
   let ignoring = ignoringItemFling dx b (monOf b user)
   case [(k, bp) | not ignoring, okTake, ix /= noItem, Just (k, bp) <- [flingOf dx ix]] of
     ((kind, bp) : _) -> do
+      -- slice 10c. moves.ts 5750-5752: `if (item.isBerry) { if (source.hasAbility('cudchew')) this.singleEvent('EatItem', source.getAbility(), source.abilityState, source,
+      -- source, move, item)`: the thrower's Cud Chew remembers the berry it throws
+      when (kind == FlingBerry && hasAbility dx b user "cudchew") $
+        void (singleEventFx dx EvEatItem (EffectKey EffAbility (monAbility (monOf b user))) (OwnMon user) (Just user) (Just mv) moveCause (RText (itemId dx ix)))
       void (addVolatile dx user CFling)
       let rule = mvRule mv
           rule' = case kind of
@@ -4852,6 +5132,10 @@ moveTry dx user target mv = case moveSpec mv POwn EvTry >>= hsBody of
     _ -> False)
   -- poltergeist.onTry(source, target): `return !!target.item`
   Just (BNative NPoltergeistTry) -> gets (\b -> monItem (monOf b target) /= noItem)
+  -- slice 10c. belch.onTry(source) (data/moves.ts 1209-1211): `return source.ateBerry`; stuffcheeks.onTry(source) (18271-18273): `return source.getItem().isBerry`
+  -- (the item as it is held, whether or not it is ignored)
+  Just (BNative NBelchTry) -> gets (\b -> monAteBerry (monOf b user))
+  Just (BNative NStuffCheeksTry) -> gets (\b -> isBerryItem dx (monItem (monOf b user)))
   -- slice 9a. hyperspacefury.onTry(source) (data/moves.ts 9172-9186): `source.species.name === 'Hoopa-Unbound'` returns (the move goes on);
   -- every other user fails it with `-fail` (Hoopa, with `[forme]`) and null: a falsy result that is not NOT_FAIL, so no `moveThisTurnResult`
   -- null (the move result is false, as for Poltergeist)
@@ -5146,6 +5430,25 @@ moveFieldHit dx user mv = case moveSpec mv POwn EvHitField >>= hsBody of
       else do
         modify' (modifySide up (\s -> s {sConds = SV.filter (not . swapped) mine SV.++ inn})
                    . modifySide (other up) (\s -> s {sConds = SV.filter (not . swapped) theirs SV.++ out}))
+        pure HitOk
+  -- slice 10c. teatime.onHitField(target, source, move) (data/moves.ts 19042-19063): for each Pokemon in play (`getAllActive()`, the first side first), a
+  -- `runEvent('Invulnerability', pokemon, source, move) === false` is a miss; else `runEvent('TryHit', pokemon, source, move) && pokemon.getItem().isBerry`
+  -- (the item as held) makes it a target. No target: `-fail` and NOT_FAIL. Then each target `eatItem(true)`, in that order: the event's target is the
+  -- user (a move on `all` is aimed at its user), so that is the `source` of every eat, and the move its `sourceEffect`.
+  Just (BNative NTeatimeHitField) -> do
+    b <- get
+    targets <- fmap concat $ forM (getAllActive False b) $ \a -> do
+      inv <- runEvent dx EvInvulnerability a (Just user) (Just mv) RNone
+      if inv == RBool False
+        then pure []
+        else do
+          hit <- runEvent dx EvTryHit a (Just user) (Just mv) RNone
+          held <- gets (\bb -> monItem (monOf bb a))
+          pure [a | relayTruthy hit && isBerryItem dx held]
+    if null targets
+      then pure HitNotFail
+      else do
+        forM_ targets (\a -> eatItem dx a True (Just user) moveCause)
         pure HitOk
   _ -> pure HitOk
 
@@ -5596,12 +5899,21 @@ resolveFaints dx checkWinIfNoFaints checkWin' = do
 regressForme :: Dex -> Mon -> Mon
 regressForme dx m
   | spBaseSpecies sp == "Ogerpon", spBattleOnly sp /= "" =
-      m { monBaseSpecies = M.findWithDefault (monSpecies m) (spBattleOnly sp) (dxSpeciesIx dx)
-        , monBaseAbility = monSetAbility m
-        , monAbility = monSetAbility m }
-  | otherwise = m {monAbility = monBaseAbility m}
+      -- (slice 10c: the ability goes back through 'revertAbility', so the Embody Aspect state of the Tera forme does not outlive it as a Cud Chew memory)
+      revertAbility m { monBaseSpecies = M.findWithDefault (monSpecies m) (spBattleOnly sp) (dxSpeciesIx dx)
+        , monBaseAbility = monSetAbility m }
+  | otherwise = revertAbility m
   where
     sp = speciesData dx (monSpecies m)
+
+-- | slice 10c. @clearVolatile@'s `this.ability = this.baseAbility` (pokemon.ts 1544), for a switch-out and a faint. It keeps the ability state object, whose keys are those of the
+-- ability that Skill Swap or Worry Seed put there; the base ability reads none of them (Cud Chew's `berry`, Berserk's `checkedBerserk`, Gluttony's `gluttony` are different keys),
+-- but the engine's state has two numbers that every ability shares, so a reverted ability starts from a fresh state (its effect order stays). An ability that never changed keeps
+-- its own state (Cud Chew's berry outlives a switch-out).
+revertAbility :: Mon -> Mon
+revertAbility m
+  | monAbility m /= monBaseAbility m = m {monAbility = monBaseAbility m, monAbilityState = noEffectState {esOrder = esOrder (monAbilityState m)}}
+  | otherwise = m
 
 -- | @battle.checkWin@: end the battle if a side has no Pokemon left. Returns whether it ended.
 checkWin :: Monad m => Maybe Actor -> Eng m Bool

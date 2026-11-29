@@ -266,7 +266,9 @@ endTurn dx = do
         -- slice 9g. battle.ts 1709-1715, for each move slot after the DisableMove event: `this.singleEvent('DisableMove', activeMove, null, pokemon)` (no
         -- move of the engine has an onDisableMove) and `if (activeMove.flags['cantusetwice'] && pokemon.lastMove?.id === moveSlot.id)
         -- pokemon.disableMove(pokemon.lastMove.id)` (Gigaton Hammer): the slot of the move just used is disabled for the next turn.
-        modify' $ modifyMon a $ \m -> m {monMoves = SV.map (\ms -> if mrCantUseTwice (mvRule (moveData dx (msMove ms))) && monLastMove m == msMove ms then ms {msDisabled = True} else ms) (monMoves m)}
+        -- slice 10c. The same loop's `singleEvent('DisableMove', activeMove, null, pokemon)` is the move's own @onDisableMove@ ('moveOwnDisable'): Belch without a berry eaten and
+        -- Stuff Cheeks without a berry held disable their slot (`pokemon.disableMove(id)`: `moveSlot.disabled = true`)
+        modify' $ modifyMon a $ \m -> m {monMoves = SV.map (\ms -> if mrCantUseTwice (mvRule (moveData dx (msMove ms))) && monLastMove m == msMove ms || moveOwnDisable dx m (moveData dx (msMove ms)) then ms {msDisabled = True} else ms) (monMoves m)}
         -- battle.ts 1720-1727: from the newest entry back, an attacker that is still active has `thisTurn = false`, any other entry is dropped
         modify' $ \bb -> modifyMon a (modTurn (\tn -> tn {mtAttackedBy = SV.fromList [at {atThisTurn = False} | at <- SV.toList (mtAttackedBy tn), monActive (monOf bb (atSource at))]})) bb
         -- battle.ts 1742-1748: `pokemon.trapped = pokemon.maybeTrapped = false; this.runEvent('TrapPokemon', pokemon)`, then
@@ -616,7 +618,7 @@ switchIn dx how p target = do
         -- `volatileStaleness` (pokemon.ts 1565-1576): 'clearVolatileTurnState')
         -- (slice 10 base: and `setSpecies(baseSpecies)` (pokemon.ts 1581): 'revertForme' gives back the species, its types (Libero and Protean's setType is undone: slice 8e),
         -- `addedType`, the stats and the cached speed)
-        modify' (\b -> modifyMon o (clearVolatileTurnState . revertForme (bFormat b) dx (setSpreadOf b o) . \m -> m {monBoosts = noBoosts, monVolatiles = SV.empty, monLastMove = -1 {- slice 7c: clearVolatile, pokemon.ts 1563 -}, monLastMoveUsed = -1 {- slice 10 base: 1565 -}, monAbility = monBaseAbility m,
+        modify' (\b -> modifyMon o (clearVolatileTurnState . revertForme (bFormat b) dx (setSpreadOf b o) . revertAbility {- slice 10c -} . \m -> m {monBoosts = noBoosts, monVolatiles = SV.empty, monLastMove = -1 {- slice 7c: clearVolatile, pokemon.ts 1563 -}, monLastMoveUsed = -1 {- slice 10 base: 1565 -}, 
           monSwitchFlag = NoSwitch, monForceSwitchFlag = False}) b {bQueue = cancelAction o (bQueue b)})
       _ -> pure ()
     case old of

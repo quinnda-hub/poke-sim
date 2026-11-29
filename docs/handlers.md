@@ -3708,3 +3708,79 @@ accepted with an empty handler list, and no accepted item with an empty list has
 - its trapped-flag invariant: a holder of a usable Shed Shell (items.ts 5657-5665);
 - its PP invariant: the slot that the crowned formes' battle-start swap turns from Iron Head into Behemoth Blade or Bash (conditions.ts 886-940), only for that move pair;
 - its base-ability invariant: the Crowned formes of Zacian and Zamazenta, as Ogerpon's Tera formes are (`pokemon.baseAbility = pokemon.ability`, conditions.ts 886-940).
+
+### 10c findings
+
+Phase 10c accepts 56 entries: 41 berries, the abilities Gluttony, Ripen, Cheek Pouch, Cud Chew, Harvest, Unnerve, Anger Shell, Battery, Friend Guard and Healer, and the moves
+Pluck, Incinerate, Belch, Stuff Cheeks and Teatime. Every berry is eaten through `eatItem` (9h) or the Eat event of Bug Bite, Pluck and Fling. `data/gen9` and the rule
+vocabulary are unchanged; the new natives sit in one block in `Engine.Dispatch.runNative` (`-- slice 10c`).
+
+**Pinch berries and Gluttony.** `pinchBerryReady` is the one test of `hp <= maxhp / 4 || (hp <= maxhp / 2 && hasAbility('gluttony') && abilityState.gluttony)`. Lansat, Salac
+(`NPinchBerryUpdate`), Custap (`NCustapFractionalPriority`), Micle (its Residual), Starf, Ganlon, Liechi, Petaya, Apicot and the five healing berries read it. Gluttony's flag is its
+ability state's `esA` (1; -1 is "never written"). Its `onStart` and every Damage event set it. Neutralizing Gas's end resets it (abilities.ts 2960) after the restart. Sitrus and
+Oran are no pinch berries (half HP, no Gluttony). The Gluttony half is a cover in `updateTriggers`.
+
+**Healing berries and confusion.** Aguav, Figy, Iapapa, Mago and Wiki are one body keyed on the item. Their `onTryEatItem` asks TryHeal for a third. The heal is `max 1 (maxhp / 3)`. The
+confusion comes from the set's nature (`setSpreadOf`, base-a): `natMinus` is spd, atk, def, spe, spa for them. A holder already confused stays so. `addVolatile('confusion')` draws the
+duration, so a matching nature costs one draw. Oran heals 10. Starf Berry draws `sample(stats)` even for one candidate, over atk, def, spa, spd and spe below +6.
+
+**Ripen.** `onTryHeal` and `onChangeBoost` double what a berry does, read from the effect (`cEffect`) of the heal or the boost. `onSourceModifyDamage` (priority -1) halves again once, when the
+berry just eaten was one of the 18 resist berries (Chilan included): `onEatItem` records that in `esA`, and the halving resets it. Leppa reads Ripen by name (20 PP), Jaboca and Rowap too (a
+quarter). `onTryEatItem` (priority -1) only logs, and is a real handler for the sort.
+
+**Resist berries.** The twelve new ones are `resistBerries` and `resistBerryType` entries of `NResistBerry`. Chilan has its own body (`NChilanModifyDamage`: any Normal move, no
+`typeMod`).
+
+**Jaboca and Rowap.** `DamagingHit`'s target is an array in Showdown (battle-actions.ts 1182), so the eat has no `source`. The holder may be at 0 HP (`eatItem`, base-b). The damage is
+`max 1 (maxhp / 8)` (a quarter with Ripen), to the attacker, from the holder, unless the attacker has Magic Guard or is not in play.
+
+**Enigma and Maranga.** Enigma's `onHit` is the target's `Hit` event: a hit with `typeMod > 0` eats it and heals a quarter with the attacker as the heal's source. Maranga is Kee Berry's two
+natives with the category and the stat chosen by the item.
+
+**Micle.** `onResidual` eats it; `onEat` adds the `micleberry` volatile (duration 2). Its `onSourceAccuracy` is `nativeBody CMicleBerry PSource EvAccuracy`: a move that is no OHKO removes the
+volatile and, for a numeric accuracy, multiplies by 4915/4096. The item's own `handlers` list carries `condition.onSourceAccuracy`, which `Engine.Dex.effectFor` filters out for the item as it
+does for Metronome.
+
+**The six Eat-less berries.** `onEat: false` is a constant handler. The table says `[(POwn, EvEat, BConst (RBool False))]`, as Shell Armor's does, so the base's property that every handler
+the export lists has a body holds. Teatime and Stuff Cheeks eat them (`eatItem` ignores the result of Eat); Bug Bite, Pluck and Fling neither run EatItem nor set `ateBerry`.
+
+**Leppa.** The eat gives 10 PP (20 with Ripen) to the first slot at 0 PP, else the first below its maximum. Bug Bite, Pluck (moves.ts 1929, 13459) and Fling (5762) set the former holder's
+staleness `external` when a Leppa Berry was eaten. That is new to the state: the invariant on stale Pokemon now allows `external` in a battle that has a Leppa Berry in a set.
+`CLeppaBerry` is Mystery Berry's volatile (a Past item): it stays in `pendingCondIds`.
+
+**Unnerve.** `unnerveHandlers` (Effects.hs) is the ability's three handlers: `onStart` (switch-in priority 1) and `onEnd` set `esA`, and `onFoeTryEatItem` returns false while it is 1. `eatItem`
+asks TryEatItem unless forced, so Stuff Cheeks and Teatime ignore Unnerve. LATENT(10i): As One (Glastrier) and (Spectrier) are 10i's entries. Their Unnerve half is `unnerveHandlers`, which
+10i's table entries append `(PSource, EvAfterFaint, ...)` to. They are not accepted here.
+
+**Cud Chew.** `onEatItem` records the berry (`esA`, an item index) and a counter (`esB`), 2, or 1 when the queue is empty (`!this.queue.peek()`: a berry eaten during the residual action). Bug
+Bite and Pluck run EatItem with their move, which the handler tests. Fling's `onPrepareHit` runs the thrower's `EatItem` (moves.ts 5750), so `flingPrepare` does too. `onResidual` (order 28,
+subOrder 2) counts down and at 0 runs `singleEvent('Eat')`, `runEvent('EatItem')` and sets `ateBerry`.
+
+**Harvest.** `onResidual` (order 28, subOrder 2): the field's sun skips `randomChance(1, 2)`; then a Pokemon with no item and a berry as `lastItem` gets it back (`setItem`), and `lastItem` is cleared.
+Bug Bite and Pluck set no `lastItem` for the eater.
+
+**Anger Shell.** Berserk's three natives, with the boost chosen by the ability. Showdown's `smartTarget` clause is false in singles.
+
+**The doubles-only abilities.** Battery's `onAllyBasePower` is collected for the attacker and its allies (`alliesAndSelf`), so it runs in singles, and `attacker !== holder` fails. Friend Guard's
+`onAnyModifyDamage` and Healer's `onResidual` (order 5, subOrder 3: `adjacentAllies()` is empty, no draw) run too. They are `NLogOnly` bodies, in the speed sorts they join.
+
+**The moves.** Pluck is Bug Bite's body (`NBugBiteHit`). Incinerate takes a berry from its target (`takeItem`; LATENT(10e): a gem). Belch's `onTry` is `ateBerry`, and its
+`onDisableMove` and Stuff Cheeks' (a berry held) are the move's own: `endTurn` runs them in the same loop as `cantusetwice` (battle.ts 1709-1715, `moveOwnDisable`), so Belch is disabled at every
+request until a berry is eaten, the first included, and `onTry` never fails in practice. Stuff Cheeks' `onHit` raises Defense by 2 and then `eatItem(true)`; a failed boost ends the move like
+`false` (Showdown returns `null`: only the `-fail` line differs). Teatime's `onHitField` runs `Invulnerability` and `TryHit` on every Pokemon in play first, then each berry holder eats with the user as `source`.
+
+**Tests.** `updateTriggers`: a berry of the `onUpdate` list is eaten by `runEvent('Update')` exactly when its trigger holds and nothing refuses it (Unnerve, Heal Block, Berserk's and Anger Shell's flag).
+`eatEffects`: the berries of the phase eaten by `eatItem(true)` do what they do, with Ripen and Cheek Pouch, and draw what Starf Berry and the confusion berries draw. `eatingPlayouts`: random
+playouts over `genEatTeams` keep every invariant. The decision-point invariant now has the new berries' triggers (`updateTrigger`), with one exemption for each thing Showdown refuses a berry
+for. `slotAllowed` knows Belch's and Stuff Cheeks' own disabling. The stale-Pokemon invariant allows Leppa's external staleness (moves.ts 1929, 5762, 13459). The PP invariant allows a gain of 1 to 20 when
+the Pokemon, or its foe in play, held a Leppa Berry at the start of the step. `substituteCost` and `selfCostMoves` skip a user whose Update berry's trigger holds after the cost (the
+berry eats in the step). `recycleAndBugBite` leaves the other berries out (their eats draw).
+
+**The set.** `tools/oracle/gen-slice10c.js` records `slice10c`: 1200 traces (1034 scripted, 166 random over teams sprinkled with the entries), 106,218 turns, 222,952 draws. The scripted kinds
+are pinch, status, oran, leppa, resist, enigma, recoil (Jaboca and Rowap), maranga, evberry, unnerve, cudchew, cheekpouch, harvest, ripen, gluttony, angershell, belch, stuff, teatime and
+incinerate. The tally is read from Showdown's own events: every one of the 41 berries was eaten (13 times at the fewest, Charti Berry; 135 Jaboca); Gluttony ate above a quarter 46 times and
+had its flag reset by Neutralizing Gas's end 40 times; Ripen doubled a heal 22 times, a boost 20, Leppa's PP 7, a resist berry's weakening 33 and a Jaboca or Rowap Berry's damage 23; Micle's
+volatile was added 58 times and used 20; Cud Chew remembered 44 berries and ate 44 again (11 Bug Bite or Pluck eats were not recorded, 5 Fling throws were); Harvest brought back 146 (19 in sun);
+Unnerve refused 711 eats; Anger Shell boosted 86 times; Stuff Cheeks failed its boost 14 times; Teatime had no target 569 times and fed 259; Incinerate burned 143 berries; Pluck ate 157; Bug Bite
+or Pluck fed 61 and Fling 24 Eat-less berries. Two counters stay at 0 by construction: Belch's `onTry` never fails (its slot is disabled at every request until a berry is eaten), and Incinerate
+never meets a gem (the gems are 10e's). The doubles-only abilities ran at every move action they were in play for.

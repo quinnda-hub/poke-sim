@@ -727,8 +727,8 @@ pendingCondIds :: [CondId]
 pendingCondIds =
   -- slice 10 base: no phase
   [ CEmbargo, CSkyDrop, CTelekinesis
-  -- slice 10c
-  , CMicleBerry, CLeppaBerry
+  -- slice 10c (CMicleBerry has its body now; CLeppaBerry is Mystery Berry's, a Past item, and stays)
+  , CLeppaBerry
   -- slice 10e
   , CGem
   -- slice 10f
@@ -1769,6 +1769,81 @@ data NativeId
   -- ^ utilityumbrella @onUpdate@.
   | NUmbrellaEnd
   -- ^ utilityumbrella @onEnd@.
+  -- slice 10c (berries and eating)
+  | NStatusBerryUpdate
+  -- ^ cheriberry, aspearberry, rawstberry and pechaberry @onUpdate@: their status is there, eat (keyed on the item).
+  | NStatusBerryEat
+  -- ^ the same four @onEat@: `cureStatus()` under the same test.
+  | NPersimUpdate
+  -- ^ persimberry @onUpdate@: confused, eat.
+  | NPersimEat
+  -- ^ persimberry @onEat@: `removeVolatile('confusion')`.
+  | NPinchBoostEat
+  -- ^ ganlonberry, liechiberry, petayaberry, apicotberry @onEat@: one stage of Defense, Attack, Special Attack, Special Defense (keyed on the item).
+  | NStarfEat
+  -- ^ starfberry @onEat@: `this.sample(stats)` of the stats below +6, then +2.
+  | NHealBerryUpdate
+  -- ^ aguavberry, figyberry, iapapaberry, magoberry, wikiberry @onUpdate@: a quarter of the HP, or half with Gluttony.
+  | NHealBerryTryEatItem
+  -- ^ the same five @onTryEatItem@: `runEvent('TryHeal', ..., baseMaxhp / 3)` must pass.
+  | NHealBerryEat
+  -- ^ the same five @onEat@: heal a third, then confusion for the nature that dislikes the berry's flavour.
+  | NOranUpdate
+  | NOranTryEatItem
+  | NOranEat
+  -- ^ oranberry: @onUpdate@ at half the HP, @onTryEatItem@ asks TryHeal for 10, @onEat@ heals 10.
+  | NLeppaUpdate
+  -- ^ leppaberry @onUpdate@: a move slot at 0 PP.
+  | NLeppaEat
+  -- ^ leppaberry @onEat@: 10 PP (20 with Ripen) to the first empty slot, else the first below its maximum.
+  | NEnigmaHit
+  -- ^ enigmaberry @onHit@: a super effective move eats it and heals a quarter.
+  | NEnigmaTryEatItem
+  -- ^ enigmaberry @onTryEatItem@: TryHeal for a quarter.
+  | NJabocaDamagingHit
+  -- ^ jabocaberry (Physical) and rowapberry (Special) @onDamagingHit@: eat, then the attacker loses an eighth (a quarter with Ripen).
+  | NChilanModifyDamage
+  -- ^ chilanberry @onSourceModifyDamage@: any Normal move, not on a Substitute.
+  | NMicleResidual
+  -- ^ micleberry @onResidual@: a quarter of the HP (half with Gluttony) eats it.
+  | NMicleEat
+  -- ^ micleberry @onEat@: `pokemon.addVolatile('micleberry')`.
+  | NMicleAccuracy
+  -- ^ the @micleberry@ volatile's @onSourceAccuracy@: a move that is no OHKO removes it and gains 4915/4096 of a numeric accuracy.
+  | NGluttonyStart
+  -- ^ gluttony @onStart@: `abilityState.gluttony = true` ('esA' 1).
+  | NGluttonyDamage
+  -- ^ gluttony @onDamage@: the same.
+  | NCheekPouchEatItem
+  -- ^ cheekpouch @onEatItem@: `this.heal(baseMaxhp / 3)`.
+  | NCudChewEatItem
+  -- ^ cudchew @onEatItem@: remembers the berry ('esA') and a counter ('esB').
+  | NCudChewResidual
+  -- ^ cudchew @onResidual@ (order 28, subOrder 2): the counter reaching 0 eats the berry again.
+  | NHarvestResidual
+  -- ^ harvest @onResidual@ (order 28, subOrder 2).
+  | NRipenTryHeal
+  | NRipenChangeBoost
+  | NRipenSourceModifyDamage
+  | NRipenEatItem
+  -- ^ ripen: @onTryHeal@ and @onChangeBoost@ double a berry's, @onSourceModifyDamage@ halves once more after a resist berry, @onEatItem@ records that one.
+  | NUnnerveStart
+  -- ^ unnerve @onStart@ (and As One's): `effectState.unnerved = true` ('esA' 1).
+  | NUnnerveEnd
+  -- ^ unnerve @onEnd@: false.
+  | NUnnerveFoeTryEatItem
+  -- ^ unnerve @onFoeTryEatItem@: `!this.effectState.unnerved`.
+  | NBelchTry
+  | NBelchDisableMove
+  -- ^ belch @onTry@ and @onDisableMove@: `pokemon.ateBerry`.
+  | NStuffCheeksTry
+  | NStuffCheeksDisableMove
+  | NStuffCheeksHit
+  -- ^ stuffcheeks: @onTry@ and @onDisableMove@ need a berry; @onHit@ is Defense +2, then `eatItem(true)`.
+  | NTeatimeHitField
+  -- ^ teatime @onHitField@: every Pokemon in play that holds a berry eats it.
+  | NIncinerateHit
+  -- ^ incinerate @onHit@: a berry (or gem) of the target is destroyed.
   deriving (Eq, Show)
 
 -- | slice 10a. The parameters of the shared natives above.
@@ -1802,6 +1877,8 @@ nativeBody :: CondId -> Prefix -> EventId -> Maybe Body
 -- Armor's @onCriticalHit: false@. They come before the general clause, which would answer 'Nothing' for the pair.
 nativeBody CMustRecharge POwn EvLockMove = Just (BConst (RText "recharge"))
 nativeBody CPhantomForce POwn EvInvulnerability = Just (BConst (RBool False))
+-- slice 10c. The micleberry volatile (the item's @condition@ block, items.ts 4095-4107): @onSourceAccuracy@ is a source handler, so it has its own clause.
+nativeBody CMicleBerry PSource EvAccuracy = Just (BNative NMicleAccuracy)
 nativeBody c POwn e = BNative <$> case (c, e) of
   (CBrn, EvStart) -> Just NLogOnly
   (CBrn, EvResidual) -> Just NBrnResidual

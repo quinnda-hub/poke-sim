@@ -682,7 +682,7 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
     Object o | Just hs <- KM.lookup "handlers" o -> asArray hs >>= traverse asText
     _ -> Right []
   -- the @condition.on...@ handlers of these abilities belong to their volatile ('conditionFor'), not to the ability
-  let names1 = if ident `elem` ["protosynthesis", "quarkdrive", "unburden", "flashfire" {- slice 8b -}, "metronome" {- slice 9i: the item's condition block -}] && startAsSwitchIn
+  let names1 = if ident `elem` ["protosynthesis", "quarkdrive", "unburden", "flashfire" {- slice 8b -}, "metronome" {- slice 9i: the item's condition block -}, "micleberry" {- slice 10c: the same -}] && startAsSwitchIn
         then filter (not . ("condition." `T.isPrefixOf`)) names0
         else names0
       -- naturalcure.onCheckShow (abilities.ts 2813, run only by a plain switch action, battle.ts 2818) returns at once in singles

@@ -78,6 +78,7 @@ module Engine.Effects
   , itemBodies
   , fieldCondBodies
   , moveBodies
+  , unnerveHandlers -- slice 10c
   ) where
 
 import qualified Data.Text as T
@@ -405,6 +406,31 @@ abilityBodies ty wx name = case name of
   -- slice 10b. multitype (abilities.ts 2773-2779): no handler ("implemented in statuses.js"); its effect is the @arceus@ species condition's @onType@ (conditions.ts 856-870),
   -- which 'Engine.Damage.monTypesPreTera' runs as the Type event's species listener
   "multitype" -> Just []
+  -- slice 10c. gluttony (abilities.ts 1619): onStart and onDamage set `abilityState.gluttony`, which the pinch berries read
+  "gluttony" -> Just [(POwn, EvStart, BNative NGluttonyStart), (POwn, EvDamage, BNative NGluttonyDamage)]
+  -- ripen (3843): onTryHeal and onChangeBoost double a berry's, onSourceModifyDamage (priority -1) halves again after a resist berry, onTryEatItem
+  -- (priority -1) only logs, onEatItem records a resist berry
+  "ripen" ->
+    Just [ (POwn, EvTryHeal, BNative NRipenTryHeal), (POwn, EvChangeBoost, BNative NRipenChangeBoost)
+         , (PSource, EvModifyDamage, BNative NRipenSourceModifyDamage), (POwn, EvTryEatItem, BNative NLogOnly)
+         , (POwn, EvEatItem, BNative NRipenEatItem) ]
+  -- cheekpouch (492): onEatItem; cudchew (742): onEatItem and onResidual (order 28, subOrder 2); harvest (1801): onResidual (order 28, subOrder 2)
+  "cheekpouch" -> Just [(POwn, EvEatItem, BNative NCheekPouchEatItem)]
+  "cudchew" -> Just [(POwn, EvEatItem, BNative NCudChewEatItem), (POwn, EvResidual, BNative NCudChewResidual)]
+  "harvest" -> Just [(POwn, EvResidual, BNative NHarvestResidual)]
+  -- unnerve (5260): see 'unnerveHandlers'
+  "unnerve" -> Just unnerveHandlers
+  -- angershell (143): berserk's three handlers (the natives read the ability: 'Engine.Dispatch' NBerserkAfterMoveSecondary)
+  "angershell" ->
+    Just [ (POwn, EvDamage, BNative NBerserkDamage), (POwn, EvAfterMoveSecondary, BNative NBerserkAfterMoveSecondary)
+         , (POwn, EvTryEatItem, BNative NBerserkTryEatItem) ]
+  -- The doubles-only handlers still run in singles and enter the speed sort (battle.ts 795-801), so they are real bodies that do nothing there:
+  -- battery (342) `onAllyBasePower`: collected for the attacker's allies and itself (`alliesAndSelf`), and `attacker !== this.effectState.target`
+  -- fails for the holder; friendguard (1534) `onAnyModifyDamage`: `target !== holder && target.isAlly(holder)` needs a second ally;
+  -- healer (1818) `onResidual` (order 5, subOrder 3): `adjacentAllies()` is empty, so `randomChance(3, 10)` is never drawn
+  "battery" -> Just [(PAlly, EvBasePower, BNative NLogOnly)]
+  "friendguard" -> Just [(PAny, EvModifyDamage, BNative NLogOnly)]
+  "healer" -> Just [(POwn, EvResidual, BNative NLogOnly)]
   _ -> Nothing
   where
     speed ws = do
@@ -511,6 +537,36 @@ itemBodies ty fid name = case name of
   _ | name `elem` resistBerries -> Just [(PSource, EvModifyDamage, BNative NResistBerry), (POwn, EvEat, BNative NLogOnly)]
   -- custapberry: onFractionalPriority (priority -2), onEat empty; quickclaw: onFractionalPriority (priority -2)
   "custapberry" -> Just [(POwn, EvFractionalPriority, BNative NCustapFractionalPriority), (POwn, EvEat, BNative NLogOnly)]
+  -- slice 10c. The rest of the berries (data/items.ts). Each onEat runs from eatItem, Bug Bite, Pluck and Fling. The resist berries are in 'resistBerries'.
+  -- cheriberry (848), aspearberry (292), rawstberry (5092), pechaberry (4521): onUpdate when the status is there, onEat cures it
+  _ | name `elem` ["cheriberry", "aspearberry", "rawstberry", "pechaberry"] -> Just [(POwn, EvUpdate, BNative NStatusBerryUpdate), (POwn, EvEat, BNative NStatusBerryEat)]
+  -- persimberry (4542): onUpdate while confused, onEat removes the confusion
+  "persimberry" -> Just [(POwn, EvUpdate, BNative NPersimUpdate), (POwn, EvEat, BNative NPersimEat)]
+  -- ganlonberry (2398), liechiberry (3402), petayaberry (4561), apicotberry (262): the pinch update (Salac's) and one stage
+  _ | name `elem` ["ganlonberry", "liechiberry", "petayaberry", "apicotberry"] -> Just [(POwn, EvUpdate, BNative NPinchBerryUpdate), (POwn, EvEat, BNative NPinchBoostEat)]
+  -- starfberry (6013): the pinch update, onEat samples a stat
+  "starfberry" -> Just [(POwn, EvUpdate, BNative NPinchBerryUpdate), (POwn, EvEat, BNative NStarfEat)]
+  -- micleberry (4090): onResidual (not onUpdate), onEat adds the volatile whose bodies are 'Engine.Event.nativeBody' CMicleBerry's
+  "micleberry" -> Just [(POwn, EvResidual, BNative NMicleResidual), (POwn, EvEat, BNative NMicleEat)]
+  -- oranberry (4415): onUpdate at half HP, onTryEatItem asks TryHeal for 10, onEat heals 10
+  "oranberry" -> Just [(POwn, EvUpdate, BNative NOranUpdate), (POwn, EvTryEatItem, BNative NOranTryEatItem), (POwn, EvEat, BNative NOranEat)]
+  -- aguavberry (159), figyberry (2057), iapapaberry (2925), magoberry (3722), wikiberry (7752): a pinch update, TryHeal for a third, onEat heals a third and confuses
+  _ | name `elem` ["aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry"] ->
+    Just [(POwn, EvUpdate, BNative NHealBerryUpdate), (POwn, EvTryEatItem, BNative NHealBerryTryEatItem), (POwn, EvEat, BNative NHealBerryEat)]
+  -- leppaberry (3370): onUpdate with a slot at 0 PP, onEat restores PP
+  "leppaberry" -> Just [(POwn, EvUpdate, BNative NLeppaUpdate), (POwn, EvEat, BNative NLeppaEat)]
+  -- enigmaberry (1858): onHit, onTryEatItem, an empty onEat
+  "enigmaberry" -> Just [(POwn, EvHit, BNative NEnigmaHit), (POwn, EvTryEatItem, BNative NEnigmaTryEatItem), (POwn, EvEat, BNative NLogOnly)]
+  -- jabocaberry (3100), rowapberry (5408): onDamagingHit, an empty onEat
+  _ | name `elem` ["jabocaberry", "rowapberry"] -> Just [(POwn, EvDamagingHit, BNative NJabocaDamagingHit), (POwn, EvEat, BNative NLogOnly)]
+  -- marangaberry (3805): Kee Berry's body for a Special move
+  "marangaberry" -> Just [(POwn, EvAfterMoveSecondary, BNative NKeeAfterMoveSecondary), (POwn, EvEat, BNative NKeeEat)]
+  -- chilanberry (910): like a resist berry, for any Normal move
+  "chilanberry" -> Just [(PSource, EvModifyDamage, BNative NChilanModifyDamage), (POwn, EvEat, BNative NLogOnly)]
+  -- grepaberry, hondewberry, kelpsyberry, pomegberry, qualotberry, tamatoberry: `onEat: false` is the one key, a constant handler (as Shell Armor's
+  -- `onCriticalHit: false`, written out): no berry's own trigger eats them, so only the moves do (Bug Bite, Pluck, Fling, Stuff Cheeks, Teatime). `singleEvent('Eat')` returns the
+  -- constant false, so Bug Bite, Pluck and Fling run no EatItem and set no `ateBerry` ('Engine.Dispatch.itemHasOnEat'); `eatItem` ignores that result and goes on
+  _ | name `elem` ["grepaberry", "hondewberry", "kelpsyberry", "pomegberry", "qualotberry", "tamatoberry"] -> Just [(POwn, EvEat, BConst (RBool False))]
   "quickclaw" -> Just [(POwn, EvFractionalPriority, BNative NQuickClawFractionalPriority)]
   -- slice 9i (data/items.ts)
   -- airballoon: onStart logs (the switch-in; no state), onDamagingHit and onAfterSubDamage pop it; airborneness is Pokemon#isGrounded
@@ -629,7 +685,10 @@ plates10b =
 
 -- | slice 9h: the resist berries of the whitelist (data/items.ts), each with the type it halves ('Engine.Dispatch.resistBerryType').
 resistBerries :: [T.Text]
-resistBerries = ["shucaberry", "colburberry", "tangaberry", "chopleberry", "roseliberry"]
+resistBerries =
+  ["shucaberry", "colburberry", "tangaberry", "chopleberry", "roseliberry"]
+  -- slice 10c
+  ++ ["babiriberry", "chartiberry", "cobaberry", "habanberry", "kasibberry", "kebiaberry", "occaberry", "passhoberry", "payapaberry", "rindoberry", "wacanberry", "yacheberry"]
 
 -- | Items whose only handler is the plain type check above. Excluded: souldew and the orbs (a species check),
 -- the plates and masks (onTakeItem), punchingglove, pinkbow and polkadotbow (@basePower * 1.1@), muscleband
@@ -930,6 +989,13 @@ moveBodies name = case name of
   -- growth (7866): onModifyMove; sparklingaria (17361): onAfterMove
   "growth" -> Just [(POwn, EvModifyMove, BNative NGrowthModifyMove)]
   "sparklingaria" -> Just [(POwn, EvAfterMove, BNative NSparklingAriaAfterMove)]
+  -- slice 10c. pluck (13444): onHit, Bug Bite's body; incinerate (9529): onHit takes a berry or a gem; belch (1197): onDisableMove and onTry read
+  -- `ateBerry`; stuffcheeks (18259): onDisableMove and onTry need a berry, onHit; teatime (19042): onHitField
+  "pluck" -> Just [(POwn, EvHit, BNative NBugBiteHit)]
+  "incinerate" -> Just [(POwn, EvHit, BNative NIncinerateHit)]
+  "belch" -> Just [(POwn, EvTry, BNative NBelchTry), (POwn, EvDisableMove, BNative NBelchDisableMove)]
+  "stuffcheeks" -> Just [(POwn, EvTry, BNative NStuffCheeksTry), (POwn, EvDisableMove, BNative NStuffCheeksDisableMove), (POwn, EvHit, BNative NStuffCheeksHit)]
+  "teatime" -> Just [(POwn, EvHitField, BNative NTeatimeHitField)]
   _ -> Nothing
   where
     -- slice 9f: the handlers counter and mirrorcoat share
@@ -945,3 +1011,10 @@ choiceItem statEvent =
   [ (POwn, EvStart, BNative NChoiceItemStart)
   , (POwn, EvModifyMove, BNative NChoiceItemModifyMove)
   , (POwn, statEvent, BRule (RChainModify 3 2 [])) ]
+
+-- | slice 10c. Unnerve's handlers (abilities.ts 5260-5277: @onStart@ (switch-in priority 1), @onEnd@, @onFoeTryEatItem@). As One (Glastrier) and (Spectrier) (249, 273) run the
+-- same three; 10i's entries for them append @onSourceAfterFaint@ (Chilling Neigh and Grim Neigh) to this list. The state is the ability state's 'esA'.
+-- LATENT(10i): As One (Glastrier) and (Spectrier) are not accepted here; their table entries are @unnerveHandlers ++ [(PSource, EvAfterFaint, ...)]@, 10i's.
+unnerveHandlers :: [(Prefix, EventId, Body)]
+unnerveHandlers =
+  [ (POwn, EvStart, BNative NUnnerveStart), (POwn, EvEnd, BNative NUnnerveEnd), (PFoe, EvTryEatItem, BNative NUnnerveFoeTryEatItem) ]
