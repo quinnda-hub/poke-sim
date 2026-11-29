@@ -187,7 +187,7 @@ benchmark playouts
     type:             exitcode-stdio-1.0
     hs-source-dirs:   bench
     main-is:          Main.hs
-    ghc-options:      -O2
+    ghc-options:      -O2 -rtsopts "-with-rtsopts=-T"
     build-depends:
         base ^>=4.20.1.0,
         poke-sim,

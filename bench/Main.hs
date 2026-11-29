@@ -3,9 +3,14 @@
 -- interpreter, single-threaded. Teams are taken from trace files.
 --
 -- Environment: @POKESIM_TRACES@ (default @local/traces/slice0@), @POKESIM_DEX@ (default @data/gen9@),
--- @POKESIM_BENCH_SECONDS@ (default 5, CPU seconds per measurement).
+-- @POKESIM_BENCH_SECONDS@ (default 5, CPU seconds per measurement), @POKESIM_BENCH_BATTLES@ (when set, play exactly
+-- that many battles from the fixed seed instead of timing: deterministic, for @perf stat@), @POKESIM_BENCH_TEAMS@
+-- (default 20, how many trace team pairs are cycled through).
 --
--- The teams are those of the set's first 20 traces by name. A packed set (trace-pack) has them in @teams.json@, which is
+-- After the two result lines it prints bytes allocated per step and the GC share of CPU time, from GHC.Stats
+-- (the benchmark is built with -T), measured around the playout loop only.
+--
+-- The teams are those of the set's first K traces by name. A packed set (trace-pack) has them in @teams.json@, which is
 -- read when present; otherwise they are read from the trace files, v1 JSON or v2.
 module Main (main) where
 
@@ -17,6 +22,7 @@ import Data.IORef
 import Data.List (isSuffixOf, sort)
 import Data.Maybe (fromMaybe)
 import qualified Data.Vector as V
+import GHC.Stats (RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import System.CPUTime (getCPUTime)
 import System.Mem (performMajorGC)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
@@ -59,12 +65,14 @@ main = do
   dir <- fromMaybe "local/traces/slice0" <$> lookupEnv "POKESIM_TRACES"
   dexDir <- fromMaybe "data/gen9" <$> lookupEnv "POKESIM_DEX"
   secs <- maybe 5 read <$> lookupEnv "POKESIM_BENCH_SECONDS"
+  fixed <- fmap read <$> lookupEnv "POKESIM_BENCH_BATTLES" :: IO (Maybe Int)
+  nTeams <- maybe 20 read <$> lookupEnv "POKESIM_BENCH_TEAMS"
   exists <- doesDirectoryExist dir
   names <- if exists then listDirectory dir else pure []
   let packedTeams = dir </> "teams.json"
-      files = take 20 (sort [dir </> n | n <- names, isTraceFile n])
+      files = take nTeams (sort [dir </> n | n <- names, isTraceFile n])
   hasPacked <- doesFileExist packedTeams
-  sources <- if hasPacked then packedSources packedTeams else pure (map (\f -> (f, loadTeamsOf f)) files)
+  sources <- if hasPacked then packedSources nTeams packedTeams else pure (map (\f -> (f, loadTeamsOf f)) files)
   if null sources then die ("bench: no trace files in " ++ dir) else pure ()
   dex <- loadDex dexDir
   teams <- mapM (\(f, load) -> load >>= \ts -> teamsOf dex f ts) sources
@@ -74,11 +82,13 @@ main = do
   let matchups = V.fromList teams
       budget = round (secs * 1e12 :: Double) :: Integer
   genRef <- newIORef (mkSMGen 20240601)
+  statsOn <- getRTSStatsEnabled
+  stats0 <- if statsOn then Just <$> getRTSStats else pure Nothing
   start <- getCPUTime
   let loop :: Int -> Int -> IO (Int, Int)
       loop !i !steps = do
         now <- getCPUTime
-        if now - start >= budget
+        if maybe (now - start >= budget) (i >=) fixed
           then pure (i, steps)
           else do
             g <- readIORef genRef
@@ -88,19 +98,30 @@ main = do
             loop (i + 1) (steps + n)
   (battles, steps) <- loop 0 0
   end <- getCPUTime
+  stats1 <- if statsOn then Just <$> getRTSStats else pure Nothing
   let cpu = fromIntegral (end - start) / 1e12 :: Double
   printf "random playouts, 1 core, %d trace team pairs, -O2\n" (length sources)
   printf "battles: %d, decision steps: %d, cpu: %.2fs\n" battles steps cpu
   printf "battles/s: %.1f   decision-steps/s: %.0f\n" (fromIntegral battles / cpu) (fromIntegral steps / cpu)
+  case (stats0, stats1) of
+    (Just a, Just b) -> do
+      let bytes = fromIntegral (allocated_bytes b - allocated_bytes a) :: Double
+          gcNs = fromIntegral (gc_cpu_ns b - gc_cpu_ns a) :: Double
+          totNs = fromIntegral (cpu_ns b - cpu_ns a) :: Double
+      printf "allocated: %.1f kB/step   GC: %.1f%% of cpu (%d collections)\n"
+        (bytes / fromIntegral (max 1 steps) / 1e3) (if totNs > 0 then 100 * gcNs / totNs else 0)
+        (gcs b - gcs a)
+      printf "exact: battles %d, steps %d, allocated bytes %d\n" battles steps (allocated_bytes b - allocated_bytes a)
+    _ -> putStrLn "allocation: RTS statistics not enabled (run with +RTS -T)"
   where
     -- v1 traces (<name>.json, not the set's list files) and v2 traces
     isTraceFile n = (".json" `isSuffixOf` n && not ("-moves.json" `isSuffixOf` n)) || ".trace" `isSuffixOf` n
-    -- the first 20 entries of teams.json: an array of {"trace": name, "teams": teams}
-    packedSources f = do
+    -- the first k entries of teams.json: an array of {"trace": name, "teams": teams}
+    packedSources k f = do
       r <- eitherDecodeFileStrict' f
       case r of
         Left e -> die (f ++ ": " ++ e)
-        Right (Array es) -> pure [(f ++ " (" ++ show i ++ ")", pure (teamsEntry e)) | (i, e) <- take 20 (zip [0 :: Int ..] (V.toList es))]
+        Right (Array es) -> pure [(f ++ " (" ++ show i ++ ")", pure (teamsEntry e)) | (i, e) <- take k (zip [0 :: Int ..] (V.toList es))]
         Right _ -> die (f ++ ": not an array")
     teamsEntry (Object o) = maybe Null id (KM.lookup (K.fromString "teams") o)
     teamsEntry _ = Null
