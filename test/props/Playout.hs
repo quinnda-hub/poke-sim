@@ -106,6 +106,7 @@ import Engine.Damage (hasAbilityByName, hasItemByName, hasTypeNamed, ignoringAbi
 import Engine.Choice (hardLocked)
 import Engine.Dispatch (mirrorBoostsOf, mirrorPack)
 import Engine.Event (CondId (..), EventId (..), Prefix (..), condName)
+import Engine.Heard (eventHeard, eventHeardScan, fieldHeardMask, monHeardMask, sideCondsHeardMask, slotCondsHeardMask)
 import Engine.State
 import Engine.Team (spreadStats)
 
@@ -2512,7 +2513,26 @@ checkBattle dx b = do
   trapRules -- slice 10g
   tenIRules -- slice 10i
   transformRules -- slice 10x
+  heardMasks -- speed pass 2
   where
+    -- speed pass 2 (work package 2). The event masks stored on every Pokemon, side and the field ('Engine.State.monHeard', 'sCondsHeard', 'sSlotHeard', 'fHeard') are the unions of
+    -- the 'Engine.Dex.cnEvents' of the effects the state holds: each equals the mask recomputed from the state. And what they exist for: 'eventHeard' (which ORs them) agrees with
+    -- 'eventHeardScan' (which loads each effect) for every event, for each active Pokemon as the target, with no source, its own side's active Pokemon and the foe's as the source.
+    heardMasks = do
+      mapM_ (\(p, s) -> do
+        mapM_ (\(i, m) -> same (show p ++ " member " ++ show i ++ ": monHeard") (monHeard m) (monHeardMask dx m)) (zip [0 :: Int ..] (SV.toList (sMons s)))
+        same (show p ++ ": sCondsHeard") (sCondsHeard s) (sideCondsHeardMask dx s)
+        same (show p ++ ": sSlotHeard") (sSlotHeard s) (slotCondsHeardMask dx s)) [(P1, bP1 b), (P2, bP2 b)]
+      same "fHeard" (fHeard (bField b)) (fieldHeardMask dx (bField b))
+      mapM_ (\(t, src, ev) ->
+        let fast = eventHeard dx b ev t src
+            scan = eventHeardScan dx b ev t src
+         in if fast == scan then Right () else Left ("eventHeard " ++ show ev ++ " for " ++ show t ++ " (source " ++ show src ++ "): stored masks say " ++ show fast ++ ", the scan says " ++ show scan))
+        [ (Actor p (activeOrig (sideOf p b)), src, ev)
+        | p <- [P1, P2], sHasActive (sideOf p b)
+        , src <- [Nothing, Just (activeActor P1 b), Just (activeActor P2 b)]
+        , ev <- [minBound .. maxBound] ]
+    same what stored recomputed = if stored == recomputed then Right () else Left (what ++ ": stored " ++ show stored ++ ", recomputed " ++ show recomputed)
     -- slice 10g. The @trapped@ and @trapper@ volatiles are linked (pokemon.ts 2033-2040, 2070-2081): the 'esB' of each is the 'actorCode' of the Pokemon it is linked to,
     -- which holds the other volatile linked back, and the link goes with either Pokemon's switch-out or faint (@clearVolatile@). So at a decision point a linked volatile
     -- names a Pokemon in play whose own linked volatile names this one. A @trapper@ always has a link; a @trapped@ one has none only for No Retreat's own (`addVolatile('trapped')`).

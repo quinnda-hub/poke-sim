@@ -86,6 +86,7 @@ import Data.Bits (clearBit, setBit, testBit)
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
+import Engine.Dex (EvMask (..))
 import Engine.Event (EffectKey)
 import Engine.Format (Format)
 import Engine.Rule (BoostStat (..))
@@ -273,12 +274,15 @@ data Field = Field
   , fTerrain :: !Int
   , fTerrainState :: !EffectState
   , fPseudo :: !(SV.Vector CondEntry)
+  , fHeard :: {-# UNPACK #-} !EvMask
+  -- ^ Derived (speed pass, work package 2): the union of 'Engine.Dex.cnEvents' over the pseudo-weathers, the weather and the terrain. 'Engine.Heard.eventHeard' reads
+  -- it. Every write of 'fPseudo', 'fWeather' or 'fTerrain' refreshes it ('Engine.Heard.refreshFieldHeard'); a property checks it at every decision point.
   }
   deriving (Eq, Show)
 
 -- | An empty field.
 noField :: Field
-noField = Field noCond noEffectState noCond noEffectState SV.empty
+noField = Field noCond noEffectState noCond noEffectState SV.empty (EvMask 0 0)
 
 -- | @pokemon.item === ''@.
 noItem :: Int
@@ -386,6 +390,10 @@ data Mon = Mon
   -- ^ @pokemon.formeRegression@ (pokemon.ts 1478-1498, 1480): a permanent forme change with no source (the Tera formes of Ogerpon and Terapagos) or an Item source sets it, and
   -- Morpeko's Terastallization (battle-actions.ts 2018-2023); the faint path (battle.ts 2607-2623) puts @baseSpecies@ and @baseAbility@ back to the set's and clears it.
   -- (Not in the design's list of 10i's fields: the base left the flag to be read from the species, which cannot tell Terapagos-Stellar from Terapagos-Terastal.)
+  , monHeard :: {-# UNPACK #-} !EvMask
+  -- ^ Derived (speed pass, work package 2): the union of 'Engine.Dex.cnEvents' over the Pokemon's status condition, volatiles, ability and item (not the slot conditions, which
+  -- 'sSlotHeard' holds). 'Engine.Heard.eventHeard' reads it. Every write of 'monStatus', 'monVolatiles', 'monAbility' or 'monItem' refreshes it ('Engine.Heard.refreshMonHeard');
+  -- a property checks it at every decision point.
   , monTurn :: !MonTurn
   -- ^ The rarely-read per-turn fields below, in one record so that the updates of the hot fields copy fewer words. Read them through the accessors
   -- named as the Showdown fields ('monMoveThisTurnResult' ...), update them with 'modTurn'.
@@ -603,6 +611,11 @@ data Side = Side
   -- condition id is an index into 'Engine.Dex.dxFieldConds' (one id space with the side and field conditions; the 'Engine.Event.EffectKind' says which
   -- holder). A slot condition stays in its slot whoever stands in it: a switch-out does not clear it. Singles has one slot, so a vector of the
   -- slot's conditions is the whole of @slotConditions@.
+  , sCondsHeard :: {-# UNPACK #-} !EvMask
+  -- ^ Derived (speed pass, work package 2): the union of 'Engine.Dex.cnEvents' over 'sConds'. Refreshed by every write of 'sConds' ('Engine.Heard.refreshSideConds').
+  , sSlotHeard :: {-# UNPACK #-} !EvMask
+  -- ^ Derived: the union over 'sSlotConds'. Only the Pokemon in the slot reads them ('Engine.Heard.eventHeard' adds it for the Pokemon whose orig is 'activeOrig'). Refreshed by every
+  -- write of 'sSlotConds' ('Engine.Heard.refreshSlotConds').
   }
   deriving (Eq, Show)
 

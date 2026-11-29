@@ -58,6 +58,14 @@ flag llvm
     default:     False
     manual:      True
 
+-- Debug build of the stored event masks (speed pass, work package 2): with it, every call of Engine.Heard.eventHeard
+-- compares the answer read from the stored masks with the scan's and fails when they differ. Off by default; with it off
+-- the check is not compiled. Use a separate build directory: cabal test --flags=checkmemo --builddir=dist-checkmemo
+flag checkmemo
+    description: Assert at every event point that the stored event masks agree with the scan
+    default:     False
+    manual:      True
+
 common warnings
     -- -Wall, plus checks -Wall leaves out: -Wcompat (warnings for changes coming in later GHCs), partial record
     -- fields and their updates (the engine rules forbid partial functions on reachable paths), redundant
@@ -93,6 +101,7 @@ library
                       Engine.Dispatch,
                       Engine.Event,
                       Engine.Format,
+                      Engine.Heard,
                       Engine.Modifier,
                       Engine.Monad,
                       Engine.Queue,
@@ -126,6 +135,9 @@ library
     default-language: Haskell2010
 
     ghc-options: -O2
+
+    if flag(checkmemo)
+        cpp-options: -DCHECKMEMO
 
 -- The typed model of a recorded trace and its compact binary format (trace format v2). Test infrastructure: the
 -- parity test, the benchmark and tools/trace-pack use it; the engine does not.
