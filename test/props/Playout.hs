@@ -3454,9 +3454,11 @@ formeStep dx b b' = mconcat <$> mapM one [(p, i) | p <- [P1, P2], i <- [0 .. SV.
             regress = spBaseSpecies s0 == "Ogerpon" && spBattleOnly s0 /= "" && T.null (spBattleOnly s1) && monFainted m1
               && spId s1 == (if spBattleOnly s0 == "ogerpon" then "ogerpon" else spBattleOnly s0)
             -- slice 10i: the formes of the slice's abilities and moves, within one family (the state-level rules of 'checkBattle', @tenIRules@, say which are reachable)
+            -- slice 10z: a Zacian or Zamazenta holding its Rusted item becomes the Crowned forme as it comes in (conditions.ts 886-940, slice 10b)
+            crowned = spBaseSpecies s0 `elem` ["Zacian", "Zamazenta"] && spBaseSpecies s1 == spBaseSpecies s0 && "crowned" `T.isSuffixOf` spId s1 && not ("crowned" `T.isSuffixOf` spId s0)
             tenI = spBaseSpecies s0 == spBaseSpecies s1
               && spBaseSpecies s0 `elem` ["Minior", "Morpeko", "Cramorant", "Meloetta", "Eiscue", "Palafin", "Terapagos", "Shaymin"]
-        if changed && not (toTera || busted || regress || tenI || viaTransform) then Left (who ++ "a species change that is no Tera forme, Disguise break, regression or forme of slice 10i") else Right ()
+        if changed && not (toTera || busted || regress || tenI || viaTransform || crowned) then Left (who ++ "a species change that is no Tera forme, Disguise break, regression or forme of slice 10i") else Right ()
         if busted && abilityId dx (monAbility m1) /= abilityId dx (monAbility m0) then Left (who ++ "a Disguise break changed the ability") else Right ()
         if T.isPrefixOf "mimikyubusted" (spId s0) && T.isPrefixOf "mimikyu" (spId s1) && not (T.isPrefixOf "mimikyubusted" (spId s1))
           then Left (who ++ "a Busted Mimikyu is not Busted any more") else Right ()
