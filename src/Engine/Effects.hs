@@ -291,14 +291,14 @@ abilityBodies ty wx name = case name of
   "cutecharm" -> Just [(POwn, EvDamagingHit, BNative NCuteCharmDamagingHit)]
   "poisonpuppeteer" -> Just [(PAny, EvAfterSetStatus, BNative NPoisonPuppeteerAfterSetStatus)]
   -- slice 10a. The modifier abilities (data/abilities.ts; the priorities and the breakable flag come from the export).
-  -- LATENT(10z): Mold Breaker (and Teravolt, Turboblaze, Mycelium Might) against each new breakable ability here (Armor Tail, Battle Armor, Dazzling, Fluffy, Fur Coat, Grass Pelt,
+  -- Mold Breaker (and Teravolt, Turboblaze, Mycelium Might) against each new breakable ability here (the `breaker` kind of the 10z set meets each of them: its tally counts them) (Armor Tail, Battle Armor, Dazzling, Fluffy, Fur Coat, Grass Pelt,
   -- Heavy Metal, Hyper Cutter, Ice Scales, Illuminate, Light Metal, Marvel Scale, Punk Rock, Sand Veil, Simple, Snow Cloak, Storm Drain, Suction Cups, Tangled Feet, Telepathy,
   -- Thermal Exchange, Thick Fat, Vital Spirit, Volt Absorb, Water Veil, Well-Baked Body, White Smoke, Wonder Skin): the dispatcher's gate is the one every earlier slice used, and the
   -- set's Teravolt, Turboblaze and Mycelium Might scripts meet some of them; the combined set meets the rest.
-  -- LATENT(10d): Queenly Majesty is Armor Tail's body ('NPriorityBlockTryMove'); Lightning Rod and Motor Drive are Storm Drain's and Volt Absorb's family ('NAbsorbTryHit').
-  -- LATENT(10b): Utility Umbrella changes `effectiveWeather()` for Solar Power and Orichalcum Pulse (read per Pokemon through 'effectiveWeatherOf'); Float Stone is Light Metal's body.
-  -- LATENT(10c): Gluttony in Custap Berry's threshold (the pinch of the native is a quarter of the HP only).
-  -- LATENT(10j): Heal Pulse reads `hasAbility('megalauncher')` (moves.ts 8416); Gear Up and Magnetic Flux read Plus and Minus by name (moves.ts 6496, 10844).
+  -- (Queenly Majesty is Armor Tail's body ('NPriorityBlockTryMove'); Lightning Rod and Motor Drive are Storm Drain's and Volt Absorb's family ('NAbsorbTryHit').)
+  -- (Utility Umbrella changes `effectiveWeather()` for Solar Power and Orichalcum Pulse (read per Pokemon through 'effectiveWeatherOf'); Float Stone is Light Metal's body.)
+  -- (Gluttony in Custap Berry's threshold: 'NCustapFractionalPriority' reads it.)
+  -- (Heal Pulse reads `hasAbility('megalauncher')` (moves.ts 8416); Gear Up and Magnetic Flux read Plus and Minus by name (moves.ts 6496, 10844): all accepted.)
   -- no handler, no `sim/` test of the id (fleeing is wild-only): honeygather (1869), runaway (3951)
   "honeygather" -> Just []
   "runaway" -> Just []
@@ -532,14 +532,14 @@ abilityBodies ty wx name = case name of
     Just [ (POwn, EvStart, BNative NWindRiderStart), (POwn, EvTryHit, BNative NWindRiderTryHit)
          , (POwn, EvSideConditionStart, BNative NWindRiderSideStart) ]
   -- slice 10i (data/abilities.ts, one line per ability; every handler Showdown runs in singles has a body, even a no-op: it is collected and sorted with the others)
-  -- LATENT(10z): Mold Breaker against Sticky Hold, Flower Veil and Ice Face (breakable) and Tera Shell (`teraShellActive`); Neutralizing Gas against Truant, Slow Start,
-  -- Download and Shields Down (its restart runs their @Start@). LATENT(10e): Serene Grace, the ability of Shaymin-Sky and Meloetta. LATENT(10f): Dive's Gulp Missile trigger.
-  -- LATENT(10g): Yawn (Flower Veil, Shields Down), Air Lock and Cloud Nine (Ice Face's WeatherChange). LATENT(10x): Transform (`transformed` in Shields Down and Battle Bond).
+  -- Mold Breaker against Sticky Hold, Flower Veil and Ice Face (breakable) and Tera Shell (`teraShellActive`); Neutralizing Gas against Truant, Slow Start,
+  -- Download and Shields Down (its restart runs their @Start@): the `breaker` kind of the 10z set. Serene Grace (Shaymin-Sky, Meloetta), Dive's Gulp Missile trigger, Yawn (Flower
+  -- Veil, Shields Down), Air Lock and Cloud Nine (Ice Face's WeatherChange) and Transform (`transformed` in Shields Down and Battle Bond) are accepted: the `latent` and `transformed` kinds.
   -- chillingneigh (501), grimneigh (1717): moxie's body with Attack and Special Attack
   "chillingneigh" -> Just [(PSource, EvAfterFaint, BNative (NAfterFaintBoost BAtk Nothing))]
   "grimneigh" -> Just [(PSource, EvAfterFaint, BNative (NAfterFaintBoost BSpa Nothing))]
   -- asoneglastrier (249), asonespectrier (273): the Unnerve half (onStart at switch-in priority 1, onEnd, onFoeTryEatItem) and the neighing half, whose boost has the
-  -- neighing ability as its effect. LATENT(10c): 10c's Unnerve natives have these three bodies; the entries of the two As Ones can name them at integration.
+  -- neighing ability as its effect. (10c's Unnerve natives have these three bodies; the entries of the two As Ones name them.)
   "asoneglastrier" -> Just (asOne BAtk "chillingneigh")
   "asonespectrier" -> Just (asOne BSpa "grimneigh")
   -- anticipation (174), frisk (1546): onStart only logs. costar (698), curiousmedicine (772): onStart does nothing in singles (no ally)
@@ -1228,7 +1228,7 @@ moveBodies name = case name of
   -- @onTryMove@ (Phantom Force's body: the volatile of the move's own id is the charge); electroshot (4636) is Meteor Beam's with a rain skip.
   "bounce" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
   "dig" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
-  -- LATENT(10i): dive's onTryMove also changes a Cramorant with Gulp Missile to its Gulping or Gorging forme (`attacker.formeChange(forme, move)`, data/moves.ts 3764-3768)
+  -- (dive's onTryMove also changes a Cramorant with Gulp Missile to its Gulping or Gorging forme (`attacker.formeChange(forme, move)`, data/moves.ts 3764-3768): 'Engine.Dispatch.moveTryMove')
   "dive" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
   "fly" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
   "freezeshock" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
@@ -1308,7 +1308,7 @@ moveBodies name = case name of
   "hardpress" -> Just [(POwn, EvBasePowerCallback, BNative NHardPressPower)]
   "flail" -> Just [(POwn, EvBasePowerCallback, BNative NFlailPower)]
   "gyroball" -> Just [(POwn, EvBasePowerCallback, BNative NGyroBallPower)]
-  -- LATENT(10f): Heat Crash's `minimize` flag (it hits a Minimize user for double, battle-actions.ts modifyDamage) is read by whoever makes Minimize accepted
+  -- (Heat Crash's `minimize` flag (it hits a Minimize user for double, battle-actions.ts modifyDamage) is read by Minimize's own handler, accepted)
   "heatcrash" -> Just [(POwn, EvBasePowerCallback, BNative NHeavySlamPower), (POwn, EvTryHit, BNative NDynamaxTryHit)]
   "dragonenergy" -> Just [(POwn, EvBasePowerCallback, BNative NEruptionPower)]
   "infernalparade" -> Just [(POwn, EvBasePowerCallback, BNative NHexPower)]

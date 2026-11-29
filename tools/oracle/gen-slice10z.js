@@ -25,7 +25,9 @@
 //   sheerforce  Sheer Force with Electro Shot and Order Up
 //   transformed a Ditto that transformed into a foe with Mimic, Sketch, Shields Down, Battle Bond, Relic Song, a Hangry Morpeko Terastallizing or Multitype
 //   mimikyu     Disguise Mimikyu, Terastallized into a type weak to the move, holding the Shuca, Chople or Passho Berry
-//   wonderroom  Confusion's self-hit under Wonder Room
+//   wonderroom  Confusion's self-hit under Wonder Room, with Gravity up before it (two pseudo-weathers with a ModifyMove handler)
+//   latent      the notes left in src/ by the phases: a Cramorant with Gulp Missile using Dive, Serene Grace with Diamond Storm, Incinerate on a Normal Gem, Shell Side Arm under Wonder Room,
+//               Tri Attack and Dire Claw from an Infiltrator into Safeguard
 //
 // Usage: node gen-slice10z.js <outDir> <count> <poolFile> [firstSeed=1]
 // Output: <outDir>/slice10z-<seed>.json and slice10z-{moves,species,abilities,items}.json (copies of the pool). A tally of each trigger is printed to stderr; it is computed
@@ -165,7 +167,7 @@ function assign(scenario0, pool, seed) {
 	}
 	const kinds = [
 		['random', 10], ['splash', 2], ['round', 5], ['present', 5], ['block', 3], ['jawlock', 3], ['batonpass', 14], ['shedtail', 4], ['dancer', 7], ['metronome', 6],
-		['unobtainable', 3], ['charge', 6], ['zacian', 3], ['flux', 2], ['judgment', 3], ['breaker', 12], ['sheerforce', 2], ['transformed', 6], ['mimikyu', 3], ['wonderroom', 2],
+		['unobtainable', 3], ['charge', 6], ['zacian', 3], ['flux', 2], ['judgment', 3], ['breaker', 12], ['sheerforce', 2], ['transformed', 6], ['mimikyu', 3], ['wonderroom', 2], ['latent', 4],
 	];
 	let kind = 'random', acc = 0;
 	const roll = int(100);
@@ -546,6 +548,40 @@ kinds10z.mimikyu = (c) => {
 	void int;
 };
 
+
+kinds10z.latent = (c) => {
+	const n = nextOf('latent');
+	const v = n % 5;
+	const { H, O, duel, set, ab, item, exact, species, strike, strikeAt, idle, cycle, only, has, hc, full, scenario, int, benchO } = c;
+	duel(int(2) === 0, 100, 100);
+	if (v === 0) {
+		exact(H, 'cramorant'); ab(H, 'gulpmissile');
+		set(H, 'dive', has('surf') ? 'surf' : strike(), strike(), idle());
+		set(O, strikeAt(H), strikeAt(H), strikeAt(H), idle());
+		scenario.choices = [full(), hc('move 1', 'move 1'), hc('move 1', 'move 2'), hc('move 2', 'move 1'), hc('move 1', 'move 1'), hc('move 1', 'move 3'), ...cycle(5, [1, 2, 3], [1, 2, 3])];
+	} else if (v === 1) {
+		ab(H, 'serenegrace');
+		set(H, 'diamondstorm', strike(), idle(), strike());
+		set(O, strikeAt(H), strikeAt(H), idle(), strikeAt(H));
+		scenario.choices = [full(), ...Array.from({ length: 9 }, (_, k) => hc(`move ${k % 3 === 2 ? 2 : 1}`, `move ${1 + (k % 3)}`))];
+	} else if (v === 2) {
+		item(O, 'normalgem');
+		set(H, 'incinerate', strike(), has('trick') ? 'trick' : idle(), has('covet') ? 'covet' : strike());
+		set(O, strikeAt(H), strikeAt(H), idle(), strikeAt(H));
+		scenario.choices = [full(), hc('move 1', 'move 1'), hc('move 3', 'move 2'), hc('move 4', 'move 1'), ...cycle(6, [1, 2, 3, 4], [1, 2, 3, 4])];
+	} else if (v === 3) {
+		set(H, 'shellsidearm', has('wonderroom') ? 'wonderroom' : idle(), strike(), idle());
+		set(O, strikeAt(H), has('wonderroom') ? 'wonderroom' : idle(), strikeAt(H), idle());
+		scenario.choices = [full(), hc('move 1', 'move 1'), hc('move 2', 'move 1'), hc('move 1', 'move 2'), ...cycle(8, [1, 1, 2, 3], [1, 2, 3])];
+	} else {
+		ab(H, 'infiltrator');
+		set(H, 'triattack', has('direclaw') ? 'direclaw' : strike(), strike(), idle());
+		set(O, has('safeguard') ? 'safeguard' : idle(), strikeAt(H), strikeAt(H), idle());
+		scenario.choices = [full(), hc('move 1', 'move 1'), ...cycle(10, [1, 2, 1], [2, 3, 1])];
+	}
+	void species; void only; void benchO;
+};
+
 kinds10z.wonderroom = (c) => {
 	const { H, O, duel, set, strike, strikeAt, idle, cycle, full, hc, scenario, int, has } = c;
 	duel(int(2) === 0, 100, 100);
@@ -611,6 +647,7 @@ function moreTally() {
 		transformed: { mimicFailed: 0, sketchFailed: 0, shieldsDown: 0, battleBond: 0, relicSong: 0, morpekoTera: 0, multitype: 0 },
 		mimikyu: { shucaberry: 0, chopleberry: 0, passhoberry: 0 },
 		wonderroom: { confusionSelfHit: 0, gravityWonderRoomTied: 0, gravityWonderRoomOrdered: 0 },
+		latent: { diveGulp: 0, sereneDiamondStorm: 0, incinerateGem: 0, shellSideArmWonderRoom: 0, infiltratorSafeguard: 0 },
 	};
 }
 
@@ -756,6 +793,11 @@ function install() {
 			const m = dex.moves.get(id);
 			if (pokemon.volatiles.charge && m.type === 'Electric' && m.category !== 'Status') t.charge.chargeBoost++;
 			if (id === 'behemothblade' || id === 'behemothbash') t.zacian.behemoth++;
+			if (id === 'dive' && pokemon.ability === 'gulpmissile' && pokemon.species.name === 'Cramorant' && !pokemon.volatiles.dive) t.latent.diveGulp++;
+			if (id === 'diamondstorm' && pokemon.ability === 'serenegrace') t.latent.sereneDiamondStorm++;
+			if (id === 'incinerate' && pokemon.side.foe.active[0] && pokemon.side.foe.active[0].item === 'normalgem') t.latent.incinerateGem++;
+			if (id === 'shellsidearm' && this.battle.field.getPseudoWeather('wonderroom')) t.latent.shellSideArmWonderRoom++;
+			if ((id === 'triattack' || id === 'direclaw') && pokemon.ability === 'infiltrator' && pokemon.side.foe.getSideCondition('safeguard')) t.latent.infiltratorSafeguard++;
 			if (id === 'magneticflux' && !['plus', 'minus'].includes(pokemon.ability)) t.flux.noEffect++;
 			if (id === 'judgment' && PLATES.includes(pokemon.item)) t.judgment[pokemon.item]++;
 			if (pokemon.ability === 'sheerforce' && (id === 'electroshot' || id === 'orderup')) t.sheerforce[id]++;

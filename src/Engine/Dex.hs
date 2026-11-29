@@ -912,7 +912,7 @@ speciesOf itemOk tix v = do
         ident == "shedinja"
           || (num > 0 && not (truthyField "isNonstandard" v) && not (truthyField "battleOnly" v) && itemsOk
                -- (slice 10i: Shaymin-Sky is accepted. Its freeze (conditions.ts 92-94, @frz@ @onStart@) is a permanent forme change to Shaymin that recomputes the stats from
-               -- the set's spread: 'Engine.Dispatch.formeChange'. LATENT(10e): its own ability, Serene Grace, is 10e's.)
+               -- the set's spread: 'Engine.Dispatch.formeChange'. Its own ability, Serene Grace, is 10e's, accepted.)
                -- (slice 10b: the @arceus@ species condition's @onType@, conditions.ts 856-870, is 'Engine.Damage.monTypesPreTera'; Multitype is accepted.)
                )
   baseSp <- case v of

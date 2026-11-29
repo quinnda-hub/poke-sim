@@ -287,7 +287,7 @@ endTurn dx = do
         -- battle.ts 1742-1748: `pokemon.trapped = pokemon.maybeTrapped = false; this.runEvent('TrapPokemon', pokemon)`, then
         -- `if (!pokemon.knownType || this.dex.getImmunity('trapped', pokemon)) this.runEvent('MaybeTrapPokemon', pokemon)`. `maybeTrapped` is not in the
         -- state: it only reaches the request's `maybeTrapped`, which record.js's legal choices do not read. `knownType` is true for every Pokemon but an Illusion
-        -- holder's (LATENT(10x)), and the typechart has no `trapped` key, so `getImmunity('trapped', pokemon)` is true for every Pokemon (a Ghost's immunity
+        -- holder's (a Pokemon with an Illusion mask: 'mtIllusion'), and the typechart has no `trapped` key, so `getImmunity('trapped', pokemon)` is true for every Pokemon (a Ghost's immunity
         -- is `runTrappingImmunity`, inside `tryTrap`): the event always runs, and a handler that traps hidden calls `tryTrap` as 'TrapPokemon''s do.
         -- Slice 10 base: `MaybeTrapPokemon` is an event point (Shadow Tag, Arena Trap and Magnet Pull listen). The `FoeMaybeTrapPokemon` loop over the foes' possible
         -- abilities (1751-1773: `singleEvent('FoeMaybeTrapPokemon', ability, {}, pokemon, source)` for each of the foe species' other abilities) only writes
@@ -1218,7 +1218,7 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
          -- semi-invulnerable the accuracy is 30 (20 for Sheer Cold from a user that is not an Ice type, gen >= 7), plus the user's level over the target's; a target of a
          -- higher level, or immune to the move's type (Sheer Cold: Ice), is `-immune [ohko]` and the hit fails with no draw. A semi-invulnerable target (a Lock-On or No
          -- Guard hit reached it) keeps the move's accuracy. Then `runEvent('Accuracy')` as for any move (803).
-         -- LATENT(10i): Anticipation and Forewarn read `move.ohko` (abilities.ts 183, 1513); they are not accepted yet.
+         -- (Anticipation and Forewarn read `move.ohko` (abilities.ts 183, 1513): both are accepted and read the rule's 'mrOhko'.)
          let ohkoRule = mrOhko rule
              ohkoImmune = monLevel umNow < monLevel tm || (case ohkoRule of OhkoImmuneType t -> hasTypeNamed dx t tm; _ -> False)
              ohkoFails = ohkoRule /= NoOhko && not (isSemiInvulnerable tm) && ohkoImmune

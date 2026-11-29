@@ -345,7 +345,7 @@ data MoveRule = MoveRule
   -- slice 10j
   , mrSelfChance :: !(Maybe Int)
   -- ^ @move.self.chance@ (Diamond Storm: 50): `selfDrops` applies the self boosts when `secondaryRoll < chance` (battle-actions.ts 1387-1389); the roll is drawn either way.
-  -- LATENT(10e): Serene Grace doubles `move.self.chance` too (abilities.ts, @onModifyMove@), which 'MEMultiplySecondaryChance' does not reach.
+  -- (Serene Grace doubles `move.self.chance` too (abilities.ts, @onModifyMove@): 'MEMultiplySecondaryChance' reaches it, slice 10z.)
   , mrChloroblastRecoil :: !Bool
   -- ^ @move.chloroblastRecoil@: 'Engine.Turn.afterHits' costs the user `Math.round(maxhp / 2)` as the effect `recoil` (battle-actions.ts 1442, 1451: `mindBlownRecoil` alone
   -- makes the effect the move's), whatever the damage dealt.
@@ -917,7 +917,7 @@ data VolRow = VolRow
 -- volatiles of Chilly Reception, Phantom Force, Counter and Mirror Coat). 'moveRule' translates a key only through a row, 'Engine.Dex' needs the row's condition to be
 -- supported, and 'Engine.Event.moveVolatile' reads the condition. A phase that makes a move add a volatile adds its row; a move that has a volatile key with no row is rejected.
 -- A row whose condition is pending ('Engine.Event.pendingCondIds') cannot make its move accepted before its phase writes the bodies.
--- LATENT(10g): the binding moves with a supported condition (Sand Tomb, Thunder Cage, Wrap, Bind) are not rows: a row would accept them before a trace has them.
+-- (The binding moves with a supported condition (Sand Tomb, Thunder Cage, Wrap, Bind) have rows below.)
 volatileRows :: [VolRow]
 volatileRows = concat
   [ [own m | m <- ["protect", "spikyshield", "banefulbunker", "endure", "encore", "taunt", "substitute", "attract", "leechseed", "destinybond", "magnetrise", "smackdown"
@@ -939,7 +939,7 @@ volatileRows = concat
   , [VolRow (Just "detect") VolTop "protect" (Just EOwnVolatile) "protect", handler "allyswitch"]
   , [VolRow (Just "syrupbomb") VolSecondary "syrupbomb" (Just EOwnVolatile) "syrupbomb"]
   , [handler m | m <- ["beakblast", "bounce", "dig", "dive", "fly", "shadowforce", "focuspunch", "furycutter", "lockon", "perishsong", "rollout"]]
-  -- slice 10k: the binding moves with a condition the engine runs (LATENT(10g) above: Bind is 10j's)
+  -- slice 10k: the binding moves with a condition the engine runs (Bind is 10j's)
   , [VolRow (Just m) VolTop "partiallytrapped" (Just EOwnVolatile) "partiallytrapped" | m <- ["sandtomb", "thundercage", "wrap"]]
   -- slice 10z: Shed Tail's `volatileStatus: 'substitute'` (the move has no condition of its own: Substitute's is the volatile)
   , [VolRow (Just "shedtail") VolTop "substitute" (Just EOwnVolatile) "substitute"]

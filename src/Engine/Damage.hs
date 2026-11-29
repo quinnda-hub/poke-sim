@@ -214,7 +214,7 @@ typeIdNamed dx name = V.findIndex (== name) (dxTypeNames dx)
 -- 1. Gravity (the field's pseudo-weather), Ingrain, Smack Down: grounded;
 -- 2. Iron Ball (@item === 'ironball'@ with the item ignored while 'ignoringItem': 'hasItemNamed'): grounded;
 -- 3. the Flying type as @getTypes()@ gives it ('monTypes'; a Roosted Flying type has lost it), unless @negateImmunity@: not grounded;
---    LATENT(10x): the Burn Up clause (@hasType('???') && roost@, a Fire/Flying type that used both) needs the @???@ type base-a adds;
+--    except for the Burn Up clause (@hasType('???') && 'roost' in volatiles@, a Fire/Flying type that used both: the @???@ type is 'unknownType', slice 10z);
 -- 4. Levitate or Eelevate while the ability counts ('hasAbility' and 'suppressingAbility'): not grounded;
 -- 5. Magnet Rise, Telekinesis: not grounded;
 -- 6. else grounded unless the Pokemon holds an Air Balloon.
@@ -223,12 +223,13 @@ isGroundedWith negateImmunity dx b a
   | gravity = True
   | holds CIngrain || holds CSmackDown = True
   | hasItemNamed dx b "ironball" m = True
-  | not negateImmunity && hasTypeNamed dx "Flying" m = False
+  | not negateImmunity && hasTypeNamed dx "Flying" m && not (hasUnknown && holds CRoost) = False
   | (hasAbility dx b a "levitate" || hasAbility dx b a "eelevate") && not (suppressingAbility dx b a) = False
   | holds CMagnetRise || holds CTelekinesis = False
   | otherwise = not (hasItemNamed dx b "airballoon" m)
   where
     m = monOf b a
+    hasUnknown = let (t1, t2, t3) = monTypes dx m in unknownType `elem` [t1, t2, t3]
     gravity = dxGravity dx >= 0 && not (SV.null (fPseudo (bField b))) && SV.any (\(CondEntry i _) -> i == dxGravity dx) (fPseudo (bField b))
     holds c = not (SV.null (monVolatiles m)) && SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
 

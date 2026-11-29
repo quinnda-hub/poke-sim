@@ -738,7 +738,7 @@ lockVolatiles = [CLockedMove, CTwoTurnMove, CMustRecharge, CRollout, CUproar {- 
 -- ('Engine.Dex.cnSupported'), and the property that every 'CondId' is supported leaves these out. A phase removes its ids from its own block when it writes
 -- their bodies; a bare condition (no handlers at all) is supported at once and stays here only until its phase says so. The ids with no phase are
 -- state that a helper reads ('Engine.Damage.ignoringItem', 'isGrounded', 'isSemiInvulnerable') and that no legal Gen 9 source can add (Embargo, Sky Drop and
--- Telekinesis are Past moves): LATENT(10z), they stay.
+-- Telekinesis are Past moves, `isNonstandard: 'Past'`: no legal Gen 9 Pokemon has them, so no battle reaches these conditions), they stay.
 pendingCondIds :: [CondId]
 pendingCondIds =
   -- slice 10 base: no phase
@@ -910,7 +910,7 @@ data MoveEdit
   -- ^ @move.secondaries.push({chance, volatileStatus: 'flinch'})@ (King's Rock, Razor Fang: items.ts 3226-3240, Stench): the move gets one more secondary, after its own.
   | MEMultiplySecondaryChance !Int
   -- ^ @secondary.chance *= n@ for each secondary that has one (Serene Grace, n = 2: abilities.ts 4163-4177). A secondary with no chance (always applies) is left.
-  -- LATENT(10e): `move.self.chance` (a self effect's chance, Diamond Storm's) is not in the rule.
+  -- (`move.self.chance`, Diamond Storm's, is doubled too: 'mrSelfChance'.)
   | MEFixHits !Int
   -- ^ @move.multihit = n@ (Skill Link: `move.multihit = move.multihit[1]` for a ranged count, so 5): the hit count is fixed, with no @sample@ draw.
   | MEDeleteFlag !MoveFlag
