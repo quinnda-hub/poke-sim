@@ -272,18 +272,15 @@ endTurn dx = do
           , mtStatsRaisedThisTurn = mtStatsRaisedThisTurn tn && t == 1
           , mtStatsLoweredThisTurn = mtStatsLoweredThisTurn tn && t == 1
           , mtHurtThisTurn = if t == 1 then mtHurtThisTurn tn else -1
-          }) m {monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)}
-        -- (slice 10x: and no slot is hidden-disabled any more)
-        modify' (modifyMon a (modTurn (\tn -> tn {mtHidden = 0})))
+          , mtHidden = 0 -- (slice 10x: and no slot is hidden-disabled any more)
+          }) (if SV.any msDisabled (monMoves m) then m {monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)} else m)
         void (runEvent dx EvDisableMove a Nothing Nothing RNone)
         -- slice 9g. battle.ts 1709-1715, for each move slot after the DisableMove event: `this.singleEvent('DisableMove', activeMove, null, pokemon)` (no
         -- move of the engine has an onDisableMove) and `if (activeMove.flags['cantusetwice'] && pokemon.lastMove?.id === moveSlot.id)
         -- pokemon.disableMove(pokemon.lastMove.id)` (Gigaton Hammer): the slot of the move just used is disabled for the next turn.
         -- slice 10c. The same loop's `singleEvent('DisableMove', activeMove, null, pokemon)` is the move's own @onDisableMove@ ('moveOwnDisable'): Belch without a berry eaten and
         -- Stuff Cheeks without a berry held disable their slot (`pokemon.disableMove(id)`: `moveSlot.disabled = true`)
-        modify' $ modifyMon a $ \m -> disableSlots (\ms -> mrCantUseTwice (mvRule (moveData dx (msMove ms))) && monLastMove m == msMove ms || moveOwnDisable dx m (moveData dx (msMove ms))) m
         -- battle.ts 1720-1727: from the newest entry back, an attacker that is still active has `thisTurn = false`, any other entry is dropped
-        modify' $ \bb -> modifyMon a (modTurn (\tn -> tn {mtAttackedBy = SV.fromList [at {atThisTurn = False} | at <- SV.toList (mtAttackedBy tn), monActive (monOf bb (atSource at))]})) bb
         -- battle.ts 1742-1748: `pokemon.trapped = pokemon.maybeTrapped = false; this.runEvent('TrapPokemon', pokemon)`, then
         -- `if (!pokemon.knownType || this.dex.getImmunity('trapped', pokemon)) this.runEvent('MaybeTrapPokemon', pokemon)`. `maybeTrapped` is not in the
         -- state: it only reaches the request's `maybeTrapped`, which record.js's legal choices do not read. `knownType` is true for every Pokemon but an Illusion
@@ -292,7 +289,16 @@ endTurn dx = do
         -- Slice 10 base: `MaybeTrapPokemon` is an event point (Shadow Tag, Arena Trap and Magnet Pull listen). The `FoeMaybeTrapPokemon` loop over the foes' possible
         -- abilities (1751-1773: `singleEvent('FoeMaybeTrapPokemon', ability, {}, pokemon, source)` for each of the foe species' other abilities) only writes
         -- `pokemon.maybeTrapped` (abilities.ts 203, 2523, 4163), which is not in the state and not compared: it is left out.
-        modify' (modifyMon a (\m -> m {monTrapped = False}))
+        -- One update does the slots' disabling above, the attackedBy pass and `pokemon.trapped = false` (nothing runs between them, after the DisableMove event), and leaves
+        -- each of them alone when it would change nothing.
+        modify' $ \bb -> modifyMon a (\m0 ->
+          let cantUse ms = mrCantUseTwice (mvRule (moveData dx (msMove ms))) && monLastMove m0 == msMove ms || moveOwnDisable dx m0 (moveData dx (msMove ms))
+              m1 = if SV.any cantUse (monMoves m0) then disableSlots cantUse m0 else m0
+              tn = monTurn m1
+              attacked
+                | SV.null (mtAttackedBy tn) = tn
+                | otherwise = tn {mtAttackedBy = SV.mapMaybe (\at -> if monActive (monOf bb (atSource at)) then Just at {atThisTurn = False} else Nothing) (mtAttackedBy tn)}
+           in m1 {monTurn = attacked, monTrapped = False}) bb
         void (runEvent dx EvTrapPokemon a Nothing Nothing RNone)
         void (runEvent dx EvMaybeTrapPokemon a Nothing Nothing RNone)
         m <- gets (`monOf` a)
