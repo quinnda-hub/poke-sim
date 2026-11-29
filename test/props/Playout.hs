@@ -1817,7 +1817,10 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
       -- (and not once the battle has ended: a replacement that a hazard knocks out at the same SwitchIn event ends it, and `fieldEvent` then runs no later handler (battle.ts, `if (this.ended)
       -- return` after `resolveFaints`), so the other side's replacement, with a Metronome item and 1 HP, is in play without the Start that adds the volatile: slice 9j)
       let ended = case request b' of Finished _ -> True; _ -> False
-      if live m1 && not (has m1) && not lackedBefore && not (ignoringItem dx b m0 || ignoringItem dx b' m1) && not ended
+      -- (slice 10z: a Magic Room that one side puts up and the other side's use takes down again inside the step ignores the item in between (items.ts metronome `onTryMove`, `hasItem`
+      -- asks `ignoringItem`, pokemon.ts 2065): the holder's move that runs while the room is up removes the volatile, and neither end of the step shows the room)
+      let roundTrip = and [usesMove dx b b' q ((== "magicroom") . mvId) | q <- [P1, P2]]
+      if live m1 && not (has m1) && not lackedBefore && not (ignoringItem dx b m0 || ignoringItem dx b' m1) && not ended && not roundTrip
         then Left (show a ++ ": a Metronome holder in play lost or never got its volatile with its item not ignored") else Right ()
     -- slice 9e. Slot conditions across a step (side.slotConditions[0], collected through the Pokemon in the slot, battle.ts 1152-1168). A Healing Wish or
     -- Lunar Dance goes only where a Pokemon switches in (its onSwitchIn runs its onSwap), so the Pokemon in the slot is another one after the step, unless a
