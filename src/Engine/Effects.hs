@@ -593,6 +593,10 @@ abilityBodies ty wx name = case name of
   "terashell" -> Just []
   -- zerotohero (5628): onSwitchOut, and onSwitchIn (only the log of the hero message, a handler all the same)
   "zerotohero" -> Just [(POwn, EvSwitchIn, BNative NLogOnly), (POwn, EvSwitchOut, BNative NZeroToHeroSwitchOut)]
+  -- slice 10x. imposter (2116): onSwitchIn transforms into the foe in front (ESCAPE HATCH: transform). illusion (2056): onDamagingHit, onEnd and onFaint; its
+  -- onBeforeSwitchIn has no event point ('Engine.Turn.switchIn' runs it, ESCAPE HATCH: illusion's mask)
+  "imposter" -> Just [(POwn, EvSwitchIn, BNative NImposterSwitchIn)]
+  "illusion" -> Just [(POwn, EvDamagingHit, BNative NIllusionDamagingHit), (POwn, EvEnd, BNative NIllusionEnd), (POwn, EvFaint, BNative NIllusionFaint)]
   _ -> Nothing
   where
     -- slice 10g
@@ -996,6 +1000,8 @@ fieldCondBodies name = case name of
   "futuremove" ->
     Just [ (POwn, EvStart, BNative NFutureMoveStart), (POwn, EvRestart, BNative NSlotRestart), (POwn, EvResidual, BNative NFutureMoveResidual)
          , (POwn, EvEnd, BNative NFutureMoveEnd) ]
+  -- slice 10x. revivalblessing (data/moves.ts 15135-15138): `duration: 1` and no callback ("reviving implemented in side.ts"); the duration's Residual entry is added by 'effectFor'
+  "revivalblessing" -> Just []
   _ -> Nothing
   where
     terrain own =
@@ -1385,6 +1391,17 @@ moveBodies name = case name of
   "steelroller" -> Just [(POwn, EvTry, BNative NSteelRollerTry), (POwn, EvHit, BNative NSteelRollerHit), (POwn, EvAfterSubDamage, BNative NSteelRollerHit)]
   -- triattack (19852): the secondary's onHit
   "triattack" -> Just [(POwn, EvSecondaryHit, BNative NTriAttackSecondaryHit)]
+  -- slice 10x
+  -- revivalblessing (15115): onTryHit fails without a fainted member (the slot condition and the selfSwitch request are rules and the turn loop's)
+  "revivalblessing" -> Just [(POwn, EvTryHit, BNative NRevivalBlessingTryHit)]
+  -- transform (19835): onHit transforms the user into the target (ESCAPE HATCH: transform); instruct (9646): onHit queues the target's last move (ESCAPE HATCH: instruct)
+  "transform" -> Just [(POwn, EvHit, BNative NTransformHit)]
+  "instruct" -> Just [(POwn, EvHit, BNative NInstructHit)]
+  -- copycat (2852): onHit calls the battle's last move (ESCAPE HATCH: copycat)
+  "copycat" -> Just [(POwn, EvHit, BNative NCopycatHit)]
+  -- fusionbolt (6359), fusionflare (6378): onBasePower reads `battle.lastSuccessfulMoveThisTurn`
+  "fusionbolt" -> Just [(POwn, EvBasePower, BNative NFusionPower)]
+  "fusionflare" -> Just [(POwn, EvBasePower, BNative NFusionPower)]
   _ -> Nothing
   where
     -- slice 9f: the handlers counter and mirrorcoat share

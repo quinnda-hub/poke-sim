@@ -4346,3 +4346,97 @@ Parity: 1,200 of 1,200 traces, 108,392 decision points, 228,701 draws; the whole
 | Others | Spite deducted 590, failed 14; Tri Attack burn 18, paralysis 25, freeze 14; Wildbolt and Sandsear Storm in rain 261; Triple Kick's third hit 493 |
 
 Never succeeded: Rage Powder (it always fails in singles). Never triggered: Metal Burst on a Substitute.
+
+
+### 10x findings
+
+**Revive request (the lead's decision, as built).** Showdown's revive request is an ordinary `forceSwitch` request: the move sets `selfSwitch`, so `switchFlag = 'revivalblessing'`
+(battle-actions.ts 1371 lets it through when the side cannot switch) and battle.ts 2943-2951 keeps the request for it.
+- No new `RequestKind`, no new `Choice`. The request is `Awaiting SwitchRequest` and the choice is `Switch n` (side.ts 943-987). `Compare.hs` is unchanged.
+- `legalChoices` lists the fainted members of the side, in slot order, and no live one. One deviation from the decision: it recognises the request by a new `SwitchFlag`,
+  `SwitchRevive`, not by the slot condition. `legalChoices` is pure and has no `Dex`, so it cannot find the condition's id (the field-condition table is built in the order of
+  moves.json). The move sets the flag and the condition at the same place, and only the revive action clears them, so they go together; a property checks that.
+- `choiceActions` turns that `Switch n` into the new `KRevivalBlessing` action, order 6 (battle-queue.ts 179). Its body is battle.ts 2822-2838: `pokemonLeft + 1`, the member is
+  unfainted with no status and `hp = 1` then `sethp(maxhp / 2)` (the truncated half, at least 1), and the slot condition goes. The `instaswitch` of 2824-2829 is for a target at an
+  active position, which in singles is the user's own slot, so it never runs. `switchRequests` keeps the flag when the side cannot switch and skips `runPursuitActivation` for it.
+- Two requests at once cannot happen: the request is made at the tail of the Blessing's own action, and `checkFainted` waits for the last action of the turn (battle.ts 2942). The
+  foe's faint is flagged only after the revive.
+
+**Transform and Imposter** (`Engine.Dispatch.transformInto`, ESCAPE HATCH: transform). The body follows pokemon.ts 1291-1405 line by line (the comments say which). What it needed:
+- State, in `MonTurn`: `mtTransformed`, `mtBaseMoves` (Showdown's `baseMoveSlots` while transformed; empty otherwise), `mtNoTera` (`canTerastallize === false`, 1399) and `mtHidden`
+  (below). `clearVolatileTurnState` gives the slots back and clears the flags, so a switch-out and a faint do it with the rest of `clearVolatile`.
+- No weight field: `getWeight` reads the species, and a Transform copies the weight of the target's species.
+- `setSpecies(.., isTransform)` is `setSpeciesMon` with `baseStoredStats` kept. The cached `speed` stays what `setSpecies` computed (the user's spread on the target's base stats), as
+  Showdown does not refresh it after copying `storedStats` (1319-1322).
+- The copied types are the target's stored pair. `getTypes(true, true)` runs the `Type` event, and Roost's `typeWas` undoes its filter, so both give the stored types.
+  LATENT(10h): `monAddedType` is copied but `Engine.Damage.monTypes` does not read it yet.
+- The crit volatiles: only Focus Energy exists. LATENT(10j): Dragon Cheer and Laser Focus.
+- `ignoringAbility` has the `notransform` clause (pokemon.ts 883) and a transformed Neutralizing Gas holder suppresses nothing (pokemon.ts 892) and its End returns (abilities.ts 2935). The faint's
+  `formeRegression` skips a transformed Pokemon (battle.ts 2607).
+- A surprise: the handlers that Showdown writes with `baseSpecies` (Wellspring and Cornerstone Mask, Soul Dew, Light Ball, the plates, Booster Energy, Poison Puppeteer) read the
+  Pokemon's own species, which a Transform does not change. They read `monSpecies` before; they read `monBaseSpecies` now. An Ogerpon that transformed into a Sneasel still got its
+  mask's 1.2 in the set's first traces.
+- Imposter is the `SwitchIn` handler `NImposterSwitchIn`: `transformInto` the foe in front, if it is there.
+
+**Illusion** (ESCAPE HATCH: illusion's mask). The state is `mtIllusion`, the orig of the mask or -1. Showdown reads `pokemon.illusion` at these sites, checked against the source:
+- pokemon.ts 1294, `transformInto` refuses when either side has one (built);
+- battle-actions.ts 1991-1999, `terastallize`: the Ogerpon crash guard has an Illusion clause, and a holder whose mask is an Ogerpon or Terapagos ends it before the Tera (built);
+- abilities.ts 2922, Neutralizing Gas ends every Illusion in play (built);
+- battle.ts 2595-2614, the faint: only the `detailschange` log reads it; the faint clears it (built);
+- not state: battle-actions.ts 356 (Z-moves), 745 (a Prankster hint), battle.ts 1717-1731 and 1752 (`knownType` and `apparentType`, the request's `maybeTrapped` that the engine does not keep), pokemon.ts
+  553-570, 1083, 1462-1503 (details, Dynamax, `formeChange` logs).
+`onBeforeSwitchIn` has no event point and its only listener is Illusion (Chimera 1v1's is not in gen9ou), so `Engine.Turn.switchIn` runs it, unless the ability is ignored (then the old mask
+stays). The mask is the last member of the party in slot order, from the end down to slot 1, that has not fainted, and none when the holder is Terastallized and that member is an
+Ogerpon or Terapagos. `onDamagingHit`, `onEnd` and `onFaint` are real handlers. The End of a switch-out keeps the mask (`beingCalledBack`): `switchIn` puts it back after the event.
+
+**Imprison.** The condition's two foe handlers have bodies (`nativeBody CImprison PFoe`). `onFoeDisableMove` disables, on the foe whose event it is, every slot that shares a move with the
+imprisoner (Struggle aside), hidden. `onFoeBeforeMove` (priority 4) stops a foe's move that the imprisoner knows.
+- Hidden is `msDisabled` plus a bit in `mtHidden`, set by `disableSlotsHidden`, cleared by every visible disable (`disableSlots`, which Encore, Taunt, the Choice lock, Assault Vest, Heal Block, Throat
+  Chop and Gigaton Hammer now use: a visible disable overwrites a hidden one, `moveSlot.disabled !== true`) and at each `endTurn`. LATENT: a new handler that writes `msDisabled = True` must use
+  `disableSlots` too.
+- In singles a Pokemon is always `isLastActive` (pokemon.ts 1213-1220 compares the active slots), so the request shows a hidden slot as enabled (1046-1048) while `chooseMove`'s own
+  `getMoves()` counts it disabled. `legalChoices`: no slot enabled by the visible effects gives `move 1` (Struggle's request); some, but every one of them imprisoned, gives every `move N`
+  (and its Tera variant), each of which is Struggle (side.ts 719-728); else the usual list.
+- **For the lead: `record.js` lists no switch in that second case.** Its all-disabled branch ends in `return out` before the switches are added, though `chooseSwitch` accepts a switch (the
+  Pokemon is not trapped). The engine lists them (it means what Showdown accepts), so a trace that holds the state would fail parity. The set avoids it: `gen-slice10x.js` records a
+  battle again, its script cut before the step or with another policy seed after it, when a trace has such a state with a live bench. Recommendation: add the switches to that branch, in
+  `record.js` (one line); no recorded trace holds the state, so none changes.
+
+**Copycat, Instruct, Fusion Bolt and Fusion Flare.**
+- Copycat calls `bLastMove` through the same path as Sleep Talk (`HitCallMove`): no `failcopycat`, no Struggle (its dex entry holds none of the flags, so the id is the test).
+- Instruct is `HitInstruct` and `Engine.Turn` queues the action: `resolveAction` (which runs `FractionalPriority`, so Quick Claw draws) and `prioritizeAction` (order 3, at the head). The slot is
+  the target's first slot of the move. A move in no slot (a Transform's copy leaves one as the last move) is named by `-(3 + index)` in `acArg`: `runMovePrio` runs it up to the PP check and fails
+  it with no PP, as `deductPP` returning 0 does. The same encoding names a locked move that is in no slot (Copycat called Solar Beam; side.ts 683-698 names it by id): `choiceActions`
+  refused such a choice before and Showdown takes it. LATENT(10f): Instruct does not test `shelltrap`.
+- Fusion Bolt and Flare read `bLastSuccessfulMoveThisTurn` through one native, `NFusionPower`.
+
+**Interactions left as LATENT.** `LATENT(10h)`: `monAddedType` in `monTypes`; Mimic and Sketch will need the base slots too, and `mtBaseMoves` is that field: they should share it, and `disableSlots` for
+their own writers. `LATENT(10j)`: Dragon Cheer and Laser Focus on a Transform. `LATENT(10f)`: `shelltrap` for Instruct. `LATENT(10i)`: a commanding Tatsugiri in Neutralizing Gas's loop, and Zygarde, Minior,
+Darmanitan, Wishiwashi and Palafin read `transformed` (it is `monTransformed`).
+
+**Tests** (test/props, block `slice 10x`). The generator `genCallerTeams` and the playout `callerPlayouts` (fast: `stat`, long: all 2000 cases too) with the new `Seen` counters; `checkBattle` holds the
+revive flag and its slot condition together, the transformed state and the masks; `checkStep` holds a revive to Showdown's body and the PP of an instructed move. Two properties: `transformCopies` (the copy
+and the revert, and a refusal changing nothing) and `fusionDoubles`. The existing invariants that the entries broke are changed where Showdown differs, each with its citation: the PP drops of a transformed
+Pokemon, of a target of Instruct (two uses, 4 PP under Pressure) and of a Pokemon that Instruct made move twice; the slot-condition list; the species-change check (a Transform and its revert);
+`ignoringAbility`'s expectation for a transformed Pokemon; the offered moves under Imprison; and the Disguise and Knock Off properties' setup (they now build an untransformed Pokemon with its own base species).
+
+**The set** (`tools/oracle/gen-slice10x.js`, N = 1000: 999 traces, one seed skipped). Nine kinds of scripted opening (revive, transform, imposter, illusion, imprison, copycat, instruct, fusion) and plain random
+play with the entries on the sets. Its counters come from Showdown's own methods, which the hooks only observe: a recording with them off (`SLICE10X_NOHOOK=1`) is byte-identical, checked on 60 seeds.
+Tally over the set, none zero: Revival Blessing used 2220 times (740 revive requests, 31 with no bench, 455 refused for lack of a fainted member); Transform by the move 1049 and by Imposter 2085, refused 949
+(52 against a Substitute, 274 by an Illusion, 289 against a transformed Pokemon, 436 for the Tera rule), 695 into a Pokemon with stages, 30 with a copied Intimidate, 50 copies barred from Terastallizing, 131 Ditto into Ditto;
+Illusion masks made 2199, broken by a hit 676, by Terastallization 29, by Neutralizing Gas 47, no mask because of a Tera 82, a masked Pokemon fainting 65; Imprison used 1723 times, `cant` 73;
+Copycat used 1888, calling 1781 (17 with no last move, 90 refused by `failcopycat`); Instruct used 1950, queued 855 (870 with no last move, 139 refused by `failinstruct`, 96 for a charge or recharge move, 20 for no PP,
+33 against a transformed target, 49 with a Quick Claw holder); Fusion Bolt 1836 and Flare 1904, doubled 50 times, 104 through Copycat and 23 through Instruct. The scripted choice of an imprisoned move was refused by Showdown 1131 times
+(the recorder takes the next candidate).
+Two filters in the generator, both because the parity test replays only what the legal list holds: a battle with a state of the `record.js` quirk above is recorded again (120 times), and one whose script chose
+something outside the list is too (a `terastallize` for a locked move, which Showdown ignores and the list leaves out).
+
+**The slot-teams failure, settled.** It was the checker, not the engine. A hand-made Showdown trace (60 seeds: Healing Wish user faints, a full-HP member comes in and the wish keeps waiting, it uses Revival Blessing, the foe's Roar follows) matches the engine on
+all 60, and in 20 of them the Roar drags the revived member in and the waiting Healing Wish heals it to full. `getRandomSwitchable` samples every unfainted member, the revived one included (battle.ts 1584-1587). So the revive step's HP test now allows a target that is
+in play at the step's end, and the slot step's drag exemption (`forcing`) also holds when a Copycat user is in play and any member of the battle knows a forcing move (Copycat calls the battle's last move). `instaswitch` of battle.ts 2824-2830 is `target.position < active.length`:
+in singles that is position 0, the user's own slot, and the user is alive there, so the target (fainted) never is: not run, and it cannot be.
+Other checker cases found on the way, each narrowed with its Showdown line: a locked Pokemon under Instruct (the lock's last turn ends after its first use, conditions.ts 274-276, so the second use costs PP), a sleeper under Instruct, Knock Off's taker (`target.takeItem()` has no source),
+a Recycled Lum or Chesto Berry after a Rest, a benched Supreme Overlord holder after a Transform, and a Smack Down already on the Pokemon.
+
+**Still open: the long props suite did not pass five runs in a row.** Failures seen that are not settled: "Belly Drum and Clangorous Soul" (HP after the use 279, where the cost gives 161; once), "damage abilities" (Sniper's damage falls to a third with the ability; 2 in 80 runs of that property, and the moves are False Surrender and Torch Song, none of this phase),
+and the Metronome holder without its volatile once in 11 runs (its message now carries the battle's result, to tell a finished battle).

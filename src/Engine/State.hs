@@ -18,12 +18,21 @@ module Engine.State
   , SetSpread (..)
   , monHurtThisTurn
   , monTimesAttacked
+  -- slice 10x
+  , monTransformed
+  , monNoTera
+  , monBaseMoves
+  , monIllusion
+  , monHiddenDisabled
+  , disableSlots
+  , disableSlotsHidden
   , MonStatus (..)
   -- slice 9 base
   , MoveResult (..)
   , Attacker (..)
   , Staleness (..)
   , clearVolatileTurnState
+  , baseMoveSlotsOf -- slice 10x
   , MonTurn (..)
   , freshTurn
   , modTurn
@@ -73,7 +82,7 @@ module Engine.State
   , willMove
   ) where
 
-import Data.Bits (testBit)
+import Data.Bits (clearBit, setBit, testBit)
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
@@ -422,14 +431,30 @@ data MonTurn = MonTurn
   -- 'monMoves' is @moveSlots@. When no slot has been replaced the base is empty (the two are the same objects). When Mimic replaces slot i it saves the Pokemon's
   -- slots here (the replaced slot as it was) and sets bit i of 'mtMimicMask'; the other slots of 'monMoves' stay the live ones. 'clearVolatileTurnState' puts the
   -- saved slot back for every bit and empties both (@this.moveSlots = this.baseMoveSlots.slice()@). Sketch changes 'monMoves' only, plus the base when it is not empty.
+  -- slice 10x. A Transform saves here the slots as 'baseMoveSlots' has them ('baseMoveSlotsOf': the Mimic-replaced slots restored), 'mtMimicMask' is then 0 and 'mtTransformed'
+  -- makes 'clearVolatileTurnState' give all of them back (`this.moveSlots = this.baseMoveSlots.slice()`, pokemon.ts 1536, 1541); Mimic and Sketch fail on a transformed user.
   , mtBaseMoves :: !(SV.Vector MoveSlot)
   , mtMimicMask :: !Int
+  -- slice 10x. Transform's and Illusion's state, with the other rarely-read fields (the design's State table: "Transform's copied state, Illusion's disguise")
+  , mtTransformed :: !Bool
+  -- ^ @pokemon.transformed@ (pokemon.ts 138, 1312): set by @transformInto@, cleared by @clearVolatile@ (1543). 'Engine.Damage.ignoringAbilityMon', Neutralizing Gas and the
+  -- faint's @formeRegression@ read it.
+  , mtNoTera :: !Bool
+  -- ^ @pokemon.canTerastallize === false@ (pokemon.ts 1399): a Pokemon that transformed into Ogerpon or Terapagos while it could still Terastallize cannot, until @clearVolatile@
+  -- gives it its Tera type back (1546). A side that has Terastallized hides every member's choice anyway ('Engine.State.sTeraUsed'), as it nulls @canTerastallize@.
+  , mtHidden :: !Int
+  -- ^ The move slots whose @disabled@ is @'hidden'@ (Imprison's @disableMove(id, true)@, moves.ts 9512), as a bit set over the slot index: the slot is disabled ('msDisabled') and
+  -- its request line shows it enabled (pokemon.ts 1046-1048, in singles the Pokemon is always the last active one). A visible disable overwrites it (`moveSlot.disabled !== true`,
+  -- 'disableSlots'), and 'Engine.Turn.endTurn' enables every slot again. Only 'Engine.Choice.legalChoices' reads it.
+  , mtIllusion :: !Int
+  -- ^ @pokemon.illusion@ (pokemon.ts 137, 458): the orig of the party member the Pokemon looks like, -1 for @null@. Set by Illusion's @onBeforeSwitchIn@, cleared by its @End@ and
+  -- @Faint@. It is no part of the trace; Showdown reads it where 'Engine.Dispatch.transformInto', Neutralizing Gas, Terastallization and the faint test it.
   }
   deriving (Eq, Show)
 
 -- | A fresh 'MonTurn' as the constructor and @clearVolatile@ leave it (pokemon.ts 479-496, 1565-1576).
 freshTurn :: MonTurn
-freshTurn = MonTurn MoveUndefined MoveUndefined True SV.empty False False 0 False StaleNone StaleNone False noItem (-1) 0 False SV.empty 0
+freshTurn = MonTurn MoveUndefined MoveUndefined True SV.empty False False 0 False StaleNone StaleNone False noItem (-1) 0 False SV.empty 0 False False 0 (-1)
 
 -- | Update the per-turn record of a Pokemon.
 modTurn :: (MonTurn -> MonTurn) -> Mon -> Mon
@@ -454,6 +479,33 @@ monAttackedBy = mtAttackedBy . monTurn
 monLastItem :: Mon -> Int
 monLastItem = mtLastItem . monTurn
 
+-- slice 10x
+monTransformed, monNoTera :: Mon -> Bool
+monTransformed = mtTransformed . monTurn
+monNoTera = mtNoTera . monTurn
+
+monBaseMoves :: Mon -> SV.Vector MoveSlot
+monBaseMoves = mtBaseMoves . monTurn
+
+monIllusion :: Mon -> Int
+monIllusion = mtIllusion . monTurn
+
+monHiddenDisabled :: Mon -> Int
+monHiddenDisabled = mtHidden . monTurn
+
+-- | @pokemon.disableMove(id)@ (pokemon.ts 1647-1658) on every slot the predicate selects, as the handlers that disable moves call it: the slot is disabled, visibly (`disabled = true`,
+-- which also overwrites a hidden disable: `moveSlot.disabled !== true`), so its hidden mark goes.
+disableSlots :: (MoveSlot -> Bool) -> Mon -> Mon
+disableSlots f m = modTurn (\t -> t {mtHidden = SV.ifoldl' (\acc i ms -> if f ms then clearBit acc i else acc) (mtHidden t) (monMoves m)})
+  m {monMoves = SV.map (\ms -> if f ms then ms {msDisabled = True} else ms) (monMoves m)}
+
+-- | @pokemon.disableMove(id, true)@: hidden. A slot that is already disabled visibly stays so (`moveSlot.disabled !== true` fails); any other becomes hidden-disabled.
+disableSlotsHidden :: (MoveSlot -> Bool) -> Mon -> Mon
+disableSlotsHidden f m = modTurn (\t -> t {mtHidden = SV.ifoldl' (\acc i ms -> if f ms && not (visible t i ms) then setBit acc i else acc) (mtHidden t) (monMoves m)})
+  m {monMoves = SV.map (\ms -> if f ms then ms {msDisabled = True} else ms) (monMoves m)}
+  where
+    visible t i ms = msDisabled ms && not (testBit (mtHidden t) i)
+
 -- slice 10 base
 monHurtThisTurn, monTimesAttacked :: Mon -> Int
 monHurtThisTurn = mtHurtThisTurn . monTurn
@@ -477,25 +529,39 @@ lastAttackedBy m = monAttackedBy m SV.!? (SV.length (monAttackedBy m) - 1)
 -- @attackedBy@ emptied, @newlySwitched@ true and @volatileStaleness@ cleared (1565-1576). Used where the engine clears a Pokemon's volatile
 -- state: a switch-out and a faint.
 clearVolatileTurnState :: Mon -> Mon
-clearVolatileTurnState m0 = restoreMoveSlots (modTurn (\t -> t
+clearVolatileTurnState m0 = modTurn (\t -> t
   { mtMoveThisTurnResult = MoveUndefined
   , mtMoveLastTurnResult = MoveUndefined
   , mtAttackedBy = SV.empty
   , mtNewlySwitched = True
   , mtVolatileStaleness = False
   , mtHurtThisTurn = -1 -- slice 10 base: `this.hurtThisTurn = null` (pokemon.ts 1572)
-  }) m0)
+  -- slice 10x: `this.transformed = false` (1543), `if (this.canTerastallize === false) this.canTerastallize = this.teraType` (1546), and `this.moveSlots = this.baseMoveSlots.slice()` (1536, below)
+  , mtTransformed = False
+  , mtNoTera = False
+  , mtHidden = 0
+  }) (restoreMoveSlots m0)
 
--- | slice 10h. @this.moveSlots = this.baseMoveSlots.slice()@ (pokemon.ts 1541): a slot Mimic replaced goes back to the object it was, and the base is the live slots again.
-restoreMoveSlots :: Mon -> Mon
-restoreMoveSlots m
-  | SV.null base && mask == 0 = m
-  | otherwise = (modTurn (\tn -> tn {mtBaseMoves = SV.empty, mtMimicMask = 0}) m) {monMoves = moves'}
+-- | Showdown's @baseMoveSlots@ of a Pokemon as the slots it would give back (slice 10h and 10x): while transformed, the saved slots ('mtBaseMoves', all of them: `transformInto` left
+-- @baseMoveSlots@ alone and made new @moveSlots@); else the live slots, except the ones Mimic replaced (bit i of 'mtMimicMask'), which are the saved ones. In Showdown the two
+-- arrays share their slot objects, so a PP deduction shows in both; the saved vector's other slots are stale and are not read.
+baseMoveSlotsOf :: Mon -> SV.Vector MoveSlot
+baseMoveSlotsOf m
+  | mtTransformed t = base
+  | SV.null base && mask == 0 = monMoves m
+  | otherwise = SV.imap (\j s -> if testBit mask j then base SV.! j else s) (monMoves m)
   where
     t = monTurn m
     base = mtBaseMoves t
     mask = mtMimicMask t
-    moves' = SV.imap (\j s -> if testBit mask j then base SV.! j else s) (monMoves m)
+
+-- | @this.moveSlots = this.baseMoveSlots.slice()@ (pokemon.ts 1541, 1536): the slots go back to the base ones, and the base is the live slots again.
+restoreMoveSlots :: Mon -> Mon
+restoreMoveSlots m
+  | SV.null (mtBaseMoves t) && mtMimicMask t == 0 = m
+  | otherwise = (modTurn (\tn -> tn {mtBaseMoves = SV.empty, mtMimicMask = 0}) m) {monMoves = baseMoveSlotsOf m}
+  where
+    t = monTurn m
 
 -- | One side.
 data Side = Side
@@ -554,6 +620,11 @@ data SwitchFlag
     SwitchForced
   | -- | the move's id: a @selfSwitch@ move (U-turn, Flip Turn, Volt Switch, Teleport, Parting Shot, Chilly Reception).
     SwitchMove
+  -- slice 10x
+  | -- | @'revivalblessing'@ (battle-actions.ts 1371-1372: `move.id === 'revivalblessing'` is let through even without a switch target): the request that follows is the
+    -- revive request of side.ts 943-987, not a switch. Showdown's flag is the id, and the request reads the @revivalblessing@ slot condition; 'Engine.Choice.legalChoices'
+    -- has no 'Engine.Dex.Dex' to find that condition's id by name, so the flag says it (the move sets both at the same place and nothing else sets either).
+    SwitchRevive
   deriving (Eq, Show)
 
 -- | A Pokemon identified by owner and orig.
@@ -575,6 +646,9 @@ data ActionKind
   -- ^ slice 9f. @beforeTurnMove@ (order 5): a move's @beforeTurnCallback@, queued ahead of the move (battle-queue.ts 207-211; Counter, Mirror Coat).
   | KMove
   | KResidual
+  -- slice 10x
+  | KRevivalBlessing
+  -- ^ @revivalblessing@ (order 6, battle-queue.ts 179): the revive choice of a Revival Blessing request, the target (an orig) in 'acArg' (battle.ts 2822-2838).
   deriving (Eq, Show)
 
 -- | A queued action with Showdown's sort key (order, priority, speed; subOrder and effectOrder are 0). Priority is

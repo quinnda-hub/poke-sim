@@ -13,6 +13,7 @@ module Engine.Choice
   , hardLocked
   ) where
 
+import Data.Bits (testBit)
 import Data.List (sort)
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
@@ -116,7 +117,7 @@ legalChoices b p = case request b of
   Awaiting TeamPreview _ _ ->
     let n = SV.length (sMons s) in [Team (k : [i | i <- [1 .. n], i /= k]) | k <- [1 .. n]]
   Awaiting MoveRequest _ _ -> moves ++ [sw | not (trapped || monTrapped am), sw <- switches]
-  Awaiting SwitchRequest a1 a2 -> if asked a1 a2 then switches else []
+  Awaiting SwitchRequest a1 a2 -> if asked a1 a2 then (if reviving then revives else switches) else []
   where
     s = sideOf p b
     am = activeMon p b
@@ -130,11 +131,26 @@ legalChoices b p = case request b of
     -- carries it only without a locked move; battle-actions.ts 2004-2006: not once a member of the side has Terastallized).
     -- A Pokemon that must Struggle has no Tera choice: getMoveRequestData sets `lockedMove = 'struggle'` (pokemon.ts 1133-1139),
     -- which skips the `canTerastallize` line, so the recorded list is `move 1` alone.
-    withTera i = if sTeraUsed s then [Move i] else [Move i, MoveTera i]
+    -- (slice 10x: a Pokemon that transformed into Ogerpon or Terapagos has `canTerastallize === false`, pokemon.ts 1397-1399)
+    withTera i = if sTeraUsed s || monNoTera am then [Move i] else [Move i, MoveTera i]
+    -- slice 10x. The request's move list (pokemon.ts 1034-1059, `getMoves(lockedMove, restrictData)` with the last active Pokemon, which a singles Pokemon always is): a slot with no PP
+    -- or a visible disable is disabled; Imprison's hidden disable shows as enabled; no enabled slot makes the request Struggle's (`move 1`). The Pokemon's own `getMoves()` in
+    -- `chooseMove` (side.ts 689) counts the hidden ones disabled: with no enabled slot there, every `move N` of the request is Struggle (side.ts 719-728), which record.js lists.
+    requestShows i ms = msPP ms > 0 && (not (msDisabled ms) || testBit (monHiddenDisabled am) (i - 1))
     moves
       | trapped = [Move 1]
-      | mustStruggle b p = [Move 1]
+      | not (or [requestShows i ms | (i, ms) <- zip [1 ..] (SV.toList (monMoves am))]) = [Move 1]
+      | mustStruggle b p = concat [withTera i | i <- [1 .. SV.length (monMoves am)]]
       | otherwise = concat [withTera i | (i, ms) <- zip [1 ..] (SV.toList (monMoves (activeMon p b))), msPP ms > 0, not (msDisabled ms)]
+    -- slice 10x. side.ts 943-945, 976-987 (`chooseSwitch` while the slot holds the `revivalblessing` condition): the choice is a fainted member of the side, not a
+    -- live one, in slot order; the condition is the flag 'SwitchRevive' (State.hs)
+    reviving = monSwitchFlag am == SwitchRevive
+    revives =
+      [ Switch (i + 1)
+      | i <- [0 .. U.length (sSlots s) - 1]
+      , Just m <- [slotMon s i]
+      , monFainted m
+      ]
     switches =
       [ Switch (i + 1)
       | i <- [1 .. U.length (sSlots s) - 1]

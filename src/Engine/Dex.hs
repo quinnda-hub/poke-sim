@@ -735,6 +735,9 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
       -- (battle-actions.ts 480) in @useMoveInner@, which sets the target to the slot of the last Pokemon that damaged the user: in singles the foe, the default target of a
       -- `scripted` move already. No event point and no body, as Counter's.
       names7m = if ident == "ragepowder" then filter (/= "onFoeRedirectTarget") names7k else if ident == "metalburst" then filter (/= "onModifyTarget") names7k else names7k
+      -- slice 10x. illusion.onBeforeSwitchIn (data/abilities.ts 2057) is run by `runEvent('BeforeSwitchIn', pokemon)` (battle-actions.ts 187), whose only listener it is (the
+      -- Chimera rule's is not in gen9ou): no event point, 'Engine.Turn.switchIn' runs the body (ESCAPE HATCH: illusion's mask)
+      names8 = if ident == "illusion" && startAsSwitchIn then filter (/= "onBeforeSwitchIn") names7m else names7m
   -- slice 10 base. A handler whose value is no function, but a constant (Shell Armor's @onCriticalHit: false@, Ring Target's @onNegateImmunity: false@, Lagging Tail's
   -- and Stall's @onFractionalPriority: -0.1@, the Eat-less berries' @onEat: false@, mustrecharge's @onLockMove: 'recharge'@, a charge move's @onInvulnerability: false@) is not
   -- listed under @handlers@ by the export, yet Showdown collects it with the constant as its callback (battle.ts 'findPokemonEventHandlers', 'runEvent' 903-905). It is a
@@ -748,10 +751,10 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
           , let n = K.toText k
           , isConstant val
           , Just (_, e) <- [parseHandlerName n]
-          , n `notElem` names7m
+          , n `notElem` names8
           ]
         _ -> []
-      names = filter (/= "secondaries.0.onHit") (names7m ++ map fst constants)
+      names = filter (/= "secondaries.0.onHit") (names8 ++ map fst constants)
   boosts <- case v of
     Object o | startAsSwitchIn, Just (Object bo) <- KM.lookup "boosts" o ->
       traverse (\(k, x) -> (,) <$> boostStatOf (K.toText k) <*> asInt x) (KM.toList bo)
