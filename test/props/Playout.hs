@@ -2238,13 +2238,17 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     isSwitch c = case c of Just (Switch _) -> True; _ -> False
     -- slice 8d. Nothing supported creates an item: an item that a Pokemon holds after a step it held before the step, or a Pokemon of the
     -- other side did (Trick, Thief, Magician and Pickpocket move items between the sides; Knock Off and the consumed items only remove them).
+    swapperIn = or [mvId (dxMoves dx V.! msMove ms) `elem` ["trick", "switcheroo"] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
     itemsNeverCreated = mapM_ itemOk [(p, i) | p <- [P1, P2], i <- [0 .. SV.length (sMons (side' p)) - 1]]
     itemOk (p, i) = case (sMons (side0 p) SV.!? i, sMons (side' p) SV.!? i) of
       (Just m0, Just m1)
         -- (slice 9h: Recycle puts back the item the Pokemon last used, data/moves.ts 14831-14842: 'monLastItem' of the state before the step)
         | monItem m1 /= noItem && monItem m1 /= monItem m0 && monItem m1 /= monLastItem m0 && monItem m1 `notElem` [monItem x | x <- SV.toList (sMons (side0 (otherP p)))]
           -- (and Recycle on the other side first, then a Thief, Magician, Pickpocket or Trick takes the restored item in the same step)
-          && monItem m1 `notElem` [monLastItem x | x <- SV.toList (sMons (side0 (otherP p)))] ->
+          && monItem m1 `notElem` [monLastItem x | x <- SV.toList (sMons (side0 (otherP p)))]
+          -- (slice 10z: and an item of the Pokemon's own side that a Trick or Switcheroo sent to the foe in the step, the foe's use of it (a Red Card's, hit by the Pokemon that sent it) left as its
+          -- `lastItem`, and the Pickup of the Pokemon that came in then took back: moves.ts trick, items.ts redcard onAfterMoveSecondary, abilities.ts pickup onResidual)
+          && not (monItem m1 `elem` [monItem x | x <- SV.toList (sMons (side0 p))] && swapperIn) ->
             Left (show p ++ " member " ++ show i ++ " holds " ++ show (itemId dx (monItem m1)) ++ " after a step in which neither it nor the other side had it")
       _ -> Right ()
     -- slice 8f: Neutralizing Gas suppresses Regenerator and Natural Cure (their SwitchOut handlers are skipped for an ignored ability), so
