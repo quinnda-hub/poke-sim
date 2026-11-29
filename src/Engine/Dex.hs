@@ -226,10 +226,10 @@ data Condition = Condition
   , cnId :: !T.Text
   , cnItemBoosts :: ![(BoostStat, Int)]
   -- ^ An item's @boosts@ (the seeds): the stages @useItem@ raises (pokemon.ts 1857).
-  , cnEvents :: !EvMask
+  , cnEvents :: {-# UNPACK #-} !EvMask
   -- ^ The events 'cnHandlers' has an entry for, under any prefix, as a bit set over 'fromEnum' of the 'EventId'
   -- ('eventBits'). Derived from 'cnHandlers'; it lets 'condSpec' and the dispatcher answer "no handler" with one bit test.
-  , cnEventsBy :: !(U.Vector Word64)
+  , cnEventsBy :: {-# UNPACK #-} !(U.Vector Word64)
   -- ^ 'cnEvents' per prefix: the mask of prefix @p@ ('prefixMask') has bit @fromEnum e@ for every entry @(p, e, _)@ of 'cnHandlers'
   -- ('prefixBits'). It is stored flat, two words per prefix, so that a test reads two unboxed words: a boxed vector of 'EvMask' cost 3%
   -- of a replay's throughput. 'condSpec' and the collectors test it before scanning the list.
