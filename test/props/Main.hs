@@ -71,16 +71,26 @@ import Engine.Dispatch (moveStatusTryHit, singleEvent, Owner (..))
 import Engine.Damage (monTypesStored, unknownType)
 
 -- | The unit tests build states by writing the fields of a Pokemon, a side or the field directly (@modifyMon a (\\m -> m {monAbility = ..})@), which leaves the stored event
--- masks (speed pass, work package 2: 'Engine.Heard') as they were. These run an engine action from the state with every mask recomputed first. The engine's own writes
--- are not covered by them: 'checkBattle' checks every mask at every decision point of the playouts, and the checkmemo build compares every event point with the scan.
-runEng :: Dex -> EM.Eng m a -> Battle -> m (a, Battle)
-runEng dex act = EM.runEng act . refreshHeard dex
+-- masks (speed pass, work package 2: 'Engine.Heard') as they were. These run an engine action from the state with every mask recomputed first, and check the engine's
+-- own writes on the way out: the battle the action returns must hold every mask as recomputed ('fresh'), or the test fails. So every unit test is also a check that the
+-- engine refreshes what it writes; 'checkBattle' checks the same at every decision point of the playouts, and the checkmemo build compares every event point with the scan.
+runEng :: Functor m => Dex -> EM.Eng m a -> Battle -> m (a, Battle)
+runEng dex act = fmap (\(a, b) -> let b' = fresh dex b in b' `seq` (a, b')) . EM.runEng act . refreshHeard dex
 
 evalEng :: Monad m => Dex -> EM.Eng m a -> Battle -> m a
-evalEng dex act = EM.evalEng act . refreshHeard dex
+evalEng dex act = fmap fst . runEng dex act
 
 execEng :: Monad m => Dex -> EM.Eng m a -> Battle -> m Battle
-execEng dex act = EM.execEng act . refreshHeard dex
+execEng dex act = fmap snd . runEng dex act
+
+-- | The battle, if each of its stored event masks equals the mask recomputed from its effects; an error naming the difference otherwise.
+fresh :: Dex -> Battle -> Battle
+fresh dex b
+  | b' == b = b
+  | otherwise = error ("stale event masks after an engine action:\n  stored     " ++ show (masks b) ++ "\n  recomputed " ++ show (masks b'))
+  where
+    b' = refreshHeard dex b
+    masks x = (fHeard (bField x), [(sCondsHeard s, sSlotHeard s, map monHeard (SV.toList (sMons s))) | s <- [bP1 x, bP2 x]])
 
 main :: IO ()
 main = do
