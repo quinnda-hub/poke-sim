@@ -181,9 +181,9 @@ effectState m (EffectKey kind i) = case kind of
   EffStatus
     | fmap fromEnum (statusCond (monStatus m)) == Just i -> Just (monStatusState m)
     | otherwise -> Nothing
-  EffVolatile -> case [st | Volatile j st <- SV.toList (monVolatiles m), j == i] of
-    (st : _) -> Just st
-    [] -> Nothing
+  EffVolatile -> case SV.find (\(Volatile j _) -> j == i) (monVolatiles m) of
+    Just (Volatile _ st) -> Just st
+    Nothing -> Nothing
   EffAbility -> if monAbility m == i then Just (monAbilityState m) else Nothing
   EffItem -> if monItem m == i then Just (monItemState m) else Nothing
   _ -> Nothing
@@ -210,9 +210,9 @@ ownerState b owner key@(EffectKey kind i) = case owner of
     _ -> entryState (fPseudo f)
   where
     f = bField b
-    entryState es = case [st | CondEntry j st <- SV.toList es, j == i] of
-      (st : _) -> Just st
-      [] -> Nothing
+    entryState es = case SV.find (\(CondEntry j _) -> j == i) es of
+      Just (CondEntry _ st) -> Just st
+      Nothing -> Nothing
 
 -- | Replace the state of an effect in its owner.
 setOwnerState :: Owner -> EffectKey -> EffectState -> Battle -> Battle
