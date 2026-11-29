@@ -2173,7 +2173,10 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     -- (slice 8d: Magician and Pickpocket take an item too, but only a holder that was in play during the step: active at its start or at its
     -- end, which includes one that came in during it (a pivot's replacement or a drag). A Pokemon that came in and left again inside one step
     -- cannot be told from the two states, but a switch-in during a step ends it at the next request, and a drag leaves the dragged one in play.)
+    -- (slice 10z: Copycat calls the battle's last move (moves.ts 2861-2870), which may be a Trick or Switcheroo used by a Pokemon that has since fainted: the copier swaps items with the Red Card holder)
     stealing = any (any (`elem` removers) . knownMoves) inPlay
+      || (any (("copycat" `elem`) . knownMoves) inPlay
+          && any (\x -> any (`elem` removers) [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]) (concatMap (SV.toList . sMons) [bP1 b, bP2 b]))
       || or [ abilityIs "magician" m0 || abilityIs "pickpocket" m0 || abilityIs "magician" m1 || abilityIs "pickpocket" m1
             | p <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b')))
             -- (in play during the step: active at its start or end, or benched at both with its HP or item changed: it switched in, was hit or stole, and was gone or fainted by the end)
