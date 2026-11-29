@@ -5,6 +5,10 @@ its fixed-work mode, so two runs do exactly the same work and instruction and
 allocation counts are exact. Check `hostname` and pin to one core. Other jobs
 make steps/s noisy; instructions and bytes per step are not.
 
+State the back end with every number: native code generator (the default) or LLVM (`cabal build -f llvm --builddir dist-llvm`,
+see `CLAUDE.md`). LLVM cuts instructions per step by about 12% and leaves bytes per step unchanged, so figures from the two
+are not comparable. Compare a change against a base built the same way.
+
 ## The fixed-work run
 
 The frozen set is `local/traces/campaign` (20,000 random legal teams), with 100

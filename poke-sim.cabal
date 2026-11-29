@@ -51,6 +51,13 @@ extra-doc-files:    CHANGELOG.md
 -- Extra source files to be distributed with the package, such as examples, or a tutorial module.
 -- extra-source-files:
 
+-- Opt-in LLVM back end: cabal build -f llvm --builddir dist-llvm. Needs llc and opt on the path. Every component takes the
+-- flag through this stanza, so a build is all native or all LLVM. The default build stays the native code generator.
+flag llvm
+    description: Compile every component of the package with -fllvm
+    default:     False
+    manual:      True
+
 common warnings
     -- -Wall, plus checks -Wall leaves out: -Wcompat (warnings for changes coming in later GHCs), partial record
     -- fields and their updates (the engine rules forbid partial functions on reachable paths), redundant
@@ -65,6 +72,10 @@ common warnings
                  -Wredundant-constraints
                  -Wunused-packages
                  -funbox-small-strict-fields
+    if flag(llvm)
+        -- GHC 9.10 supports LLVM 13 up to 16 and warns on every module about anything else; the build was
+        -- checked with LLVM 22 (docs/speed-pass-brief.md section 6 item 9). Only this warning is silenced.
+        ghc-options: -fllvm -Wno-unsupported-llvm-version
 
 library
     -- Import common warning flags.

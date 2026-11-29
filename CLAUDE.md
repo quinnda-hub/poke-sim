@@ -30,6 +30,9 @@ correct, fast simulator first, and no bot work until it exists.
 
   The `blueberry` row was measured on GHC 9.4.8, before the move to 9.10.3; the laptop needs GHC 9.10.3 installed
   (`ghcup install ghc 9.10.3`) before it can build, and the row is to be measured again then.
+- LLVM build (opt-in, about 12% more steps/s, about 2.7x slower to build; needs `llc` and `opt` on the path; the default
+  build stays the native code generator): `cabal build -f llvm --builddir dist-llvm bench:playouts`, likewise `cabal test -f llvm
+  --builddir dist-llvm`. Use a builddir of its own so the default build is not invalidated.
 - Parity test only: `cabal test parity --test-show-details=direct`. It honours
   `POKESIM_TIER`.
 - Benchmark: `cabal bench` (teams from `POKESIM_TRACES`, default
