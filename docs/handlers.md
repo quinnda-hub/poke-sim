@@ -4510,7 +4510,11 @@ resolved, and the property suite made reliable. Part A (the suite) is in git his
 Substitute's HP after Baton Pass or Shed Tail is bounded by the side's maximum HP / 4; a Dancer holder's two-turn move aborted by the copied dance move's failed `BeforeMove` (battle-actions.ts 311-318,
 conditions.ts 320: it pays PP and charges again); a knocked-out Effect Spore holder still answers a contact hit (abilities.ts 1161); a Mental Herb holder that a returned Attract (Destiny Knot) attracts
 cures it and is used up; a foe that borrowed Magic Bounce (Entrainment bounced, Skill Swap, Role Play, Trace) and sent a heal back leaves its user externally stale; an Imposter foe copying Intimidate in
-the self-cost properties; the `copyVolatiles` property needs a bench of three (`teamsHaveBench`).
+the self-cost properties, and an Opportunist holder copying a foe's switch-in or Residual raise (Mirror Herb's list, with Moody and Speed Boost); the `copyVolatiles` property needs a bench of three
+(`teamsHaveBench`); a Copycat that calls a Trick or Switcheroo from a fainted Pokemon takes a Red Card holder's item; a Dancer holder's two-turn or locked move ended by the copied dance
+move's AfterMove (conditions.ts 270-274) and a foe's continuing Petal Dance (its lock costs no PP); a Sniper critical hit whose 16-bit truncation wraps at extreme stages
+(battle-actions.ts 1899, 1917); a Magic Room put up and taken down in one step under a Metronome item holder; a Pokemon with a move in two slots (no legal team) loses its Pressure PP from the
+first slot (pokemon.ts 711-719, 909-923) and keeps a second Iron Head beside Behemoth Blade (conditions.ts 897); a transformed Pokemon's lock from a move of its base slots.
 
 **The set** (N = 3000, no seed skipped). A tenth is random play with the entries sprinkled on the sets; the rest are scripted openings of 22 kinds: the 10 of the entries (`splash`, `round`,
 `present`, `block`, `jawlock`, `batonpass`, `shedtail`, `dancer`, `metronome`, `unobtainable`) and 12 of the interactions (`imprisondisable`, `chargeate`, `charge`, `zacian`, `flux`, `judgment`, `breaker`, `sheerforce`,
@@ -4527,4 +4531,5 @@ no half point); none came up in this set.
 **The LATENT notes of slice 10.** Every `LATENT(10x)` in `src/` is now either resolved (the phase it waited for is in the stack, and the combined set meets it) or kept with the reason:
 Sky Drop, Telekinesis, Embargo, Crafty Shield, Mat Block, Nightmare, Wake-Up Slap, Shell Trap and Laser Focus are Past moves (no legal Gen 9 Pokemon has them); Dragon Cheer's volatile and
 Commander's `commanding` need an ally; Room Service reads `pseudoWeather.id === 'trickroom'` only, so Echoed Voice's missing source changes nothing; the fractional Substitute HP is the owner's
-recorded exception. The untagged `LATENT:` notes of the earlier slices were not reviewed in 10z.
+recorded exception. Added in the final round, kept the same way: a Pokemon that wore a forme (Shields Down, Stance Change) and then transformed into its own base species keeps the forme's stats at the switch-out
+(`revertForme`; unreachable, no legal Pokemon has both). The untagged `LATENT:` notes of the earlier slices were not reviewed in 10z.
