@@ -141,7 +141,7 @@ import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
 import Engine.Chance
-import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeNamed, hitTypeMod, iceFaceGuards, ignoringAbility, ignoringItem, ignoringItemFling, isGrounded, isImmuneNeg, isSemiInvulnerable, isStellar, monTypes, monTypesStored, suppressingAbility, suppressingSecondaries, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod, unknownType)
+import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeNamed, hitTypeMod, iceFaceGuards, ignoringAbility, ignoringItem, ignoringItemFling, isGrounded, isImmuneNeg, isSemiInvulnerable, isStellar, monTypes, monTypesBase, monTypesStored, suppressingAbility, suppressingSecondaries, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod, unknownType)
 import Engine.Dex
 import Engine.Event
 import Engine.Format (Format (fmtTrunc), TruncRule (..))
@@ -4492,7 +4492,9 @@ runNative dx n c relay = do
     -- event's (the attacker) and its effect the berry. onTryEatItem: TryHeal for a quarter
     NEnigmaHit -> do
       case cMove c of
-        Just mv | hitTypeMod dx b0 holder mv > 0 -> do
+        -- (slice 10 codex: the typeMod recorded by that hit's damage ('mvHitTypeMod', battle-actions.ts 1854-1856), not a recomputation from the state after it: a
+        -- fixed-damage move returns from getDamage before modifyDamage and records 0, and a super-effective hit that broke Disguise or Ice Face recorded 0)
+        Just mv | mvHitTypeMod mv > 0 -> do
           ate <- eatItem dx holder False (Just holder) (Just (cKey c))
           when ate (void (battleHeal dx holder (cSource c) Nothing (Just (cKey c)) (max 1 (monMaxHp m `quot` 4))))
         _ -> pure ()
@@ -5382,8 +5384,10 @@ runNative10i dx n c relay = do
       | otherwise -> keep
     -- iceface.onDamage(damage, target, source, effect) (1978-1985, priority 1): `effect?.effectType === 'Move' && effect.category === 'Physical' && target.species.id ===
     -- 'eiscue'` -> `busted = true` ('esA' 1), and the damage is 0
+    -- (slice 10 codex: confusion's self-hit is the pseudo-move `{ id: 'confused', effectType: 'Move', type: '???' }` (conditions.ts 193), which has no `category`: the face does not
+    -- absorb it, though the engine's copy of it ('mvId' "confused", a Struggle's body) is physical)
     NIceFaceDamage -> case (cEffect c, cMove c) of
-      (Just (EffectKey EffMove _), Just mv) | mvPhysical mv, speciesIs m "eiscue" -> do
+      (Just (EffectKey EffMove _), Just mv) | mvPhysical mv, mvId mv /= "confused", speciesIs m "eiscue" -> do
         setState (\st -> st {esA = 1})
         returning (Replace (RInt 0))
       _ -> keep
@@ -5399,7 +5403,10 @@ runNative10i dx n c relay = do
       | otherwise -> keep
     -- iceface.onWeatherChange(pokemon, source, sourceEffect) (2010-2018): a sourceEffect with `suppressWeather` (Air Lock or Cloud Nine ending) returns; `!pokemon.hp`
     -- returns; then as onStart. (The source effect of 'eachEvent' is not carried: Air Lock and Cloud Nine end through `suppressingWeather`, whose change the engine reads from the field.)
+    -- (slice 10 codex: the source effect is now carried, 'eachEventFx': Air Lock's and Cloud Nine's Start and End pass `this.effect` (abilities.ts 98, 102, 551, 555), whose `suppressWeather`
+    -- (104, 557) is what the first line reads: the snow that returns when the suppression ends does not restore the forme)
     NIceFaceWeatherChange
+      | Just (EffectKey EffAbility ix) <- cEffect c, abilityId dx ix `elem` ["airlock", "cloudnine"] -> keep
       | monHp m > 0, iceWeather, speciesIs m "eiscuenoice" -> setState (\st -> st {esA = 0}) >> changeForme "eiscue" True >> keep
       | otherwise -> keep
     -- terashift.onSwitchIn(pokemon) (4966-4979, priority 2): `pokemon.baseSpecies.baseSpecies !== 'Terapagos'` returns; a Pokemon whose forme is not Terastal ->
@@ -7251,8 +7258,9 @@ formeChange dx a ns source permanent = do
 --
 -- 1. @setSpecies(species, effect, true)@ (1409-1445): the target's species, with its types, the stats of its base stats from the user's own set ('setSpeciesMon'), the cached
 --    speed from those (@speed@ is not refreshed by the copy below, only by the next @updateSpeed@), but not @baseStoredStats@ (`if (!isTransform)`);
--- 2. @transformed@, the target's weight (the species' own: the Pokemon's weight is read from its species), the target's stored types (@getTypes(true, true)@ is the stored types
---    through the @Type@ event, whose Roost filter @typeWas@ undoes: so the stored pair) and its @addedType@;
+-- 2. @transformed@, the target's weight (the species' own: the Pokemon's weight is read from its species), the target's types, `pokemon.volatiles['roost'] ? typeWas :
+--    getTypes(true, true)` (pokemon.ts 1315-1316; slice 10 codex): the stored types through the @Type@ event without Roost's filter, which @typeWas@ undoes, so the pair the
+--    Arceus condition leaves ('monTypesBase': a plate's type, not the forme's own) and its @addedType@;
 -- 3. the target's stats (all but HP), `timesAttacked`, and move slots with `min(5, pp)` for both PP and maximum, enabled and unused ('mtBaseMoves' keeps the user's slots as 'baseMoveSlotsOf' has them: a slot Mimic replaced is the original);
 -- 4. the target's boosts; the crit volatiles (@dragoncheer@, @focusenergy@, @gmaxchistrike@, @laserfocus@) removed from the user and each one the target has added again
 --    (Dragon Cheer's volatile is a doubles one, Laser Focus is Past; Gigantamax is not a Gen 9 mechanic);
@@ -7282,7 +7290,7 @@ transformInto dx self tgt _eff = do
         let x1 = setSpeciesMon fmt dx spread (monSpecies t) x
          in (modTurn (\tn -> tn {mtTransformed = True, mtBaseMoves = baseMoveSlotsOf x, mtMimicMask = 0, mtTimesAttacked = monTimesAttacked t, mtHidden = 0}) x1)
               { monBaseStoredStats = monBaseStoredStats x
-              , monType1 = monType1 t, monType2 = monType2 t, monAddedType = monAddedType t
+              , monType1 = fst (monTypesBase dx t), monType2 = snd (monTypesBase dx t), monAddedType = monAddedType t
               , monStats = monStats t, monMoves = slots, monBoosts = monBoosts t }
       -- gen >= 6: `removeVolatile` of the four crit volatiles, then `addVolatile` of each the target has
       modify' (modifyMon self (removeVolatile (fromEnum CFocusEnergy)))
@@ -7580,15 +7588,15 @@ runNative10g dx n c relay = do
       lastIsStruggle x = monLastMove x >= 0 && mvId (moveData dx (monLastMove x)) == "struggle"
   case n of
     -- airlock.onSwitchIn and onStart, cloudnine's (data/abilities.ts 90-100, 543-553): `pokemon.abilityState.ending = false`, then `this.eachEvent('WeatherChange', this.effect)`
-    -- (the effect argument is not read by any WeatherChange handler: Protosynthesis's reads the holder). onEnd: `ending = true` first. The state's 'esA' is `ending`
+    -- (slice 10 codex: the effect is passed, 'eachEventFx': Ice Face's handler reads its `suppressWeather`; no other WeatherChange handler reads it). onEnd: `ending = true` first. The state's 'esA' is `ending`
     -- (Neutralizing Gas's is the same key), which 'suppressingWeather' reads.
     NWeatherSuppressStart -> do
       modify' (modifyMon holder (\x -> x {monAbilityState = (monAbilityState x) {esA = 0}}))
-      eachEvent dx EvWeatherChange
+      eachEventFx dx (Just key) EvWeatherChange
       keep
     NWeatherSuppressEnd -> do
       modify' (modifyMon holder (\x -> x {monAbilityState = (monAbilityState x) {esA = 1}}))
-      eachEvent dx EvWeatherChange
+      eachEventFx dx (Just key) EvWeatherChange
       keep
     -- klutz.onStart(pokemon) (data/abilities.ts 2279-2281): `this.singleEvent('End', pokemon.getItem(), pokemon.itemState, pokemon)`. `singleEvent` itself refuses an ignored
     -- item (battle.ts 614: only Start, TakeItem and SetAbility are exempt), and Klutz makes its holder's item ignored unless the item has `ignoreKlutz`
