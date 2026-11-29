@@ -302,7 +302,7 @@ function assign(scenario0, pool, seed) {
 		else { weak(benchH(2), 5); weak(benchH(3), 5); weak(benchH(4), 5); weak(benchH(5), 5); weak(b1, 5); script = [full(), hc('move 1', 'move 1'), ...cycle(7, [1, 2, 3], [1, 2, 3])]; }
 		scenario.choices = script;
 	} else if (kind === 'dancer') {
-		const v = int(9);
+		const v = int(10);
 		duel(int(2) === 0, 100, 100);
 		species(H, pick(ORICORIO)); ab(H, 'dancer');
 		const dance = only(DANCE_MOVES);
@@ -318,6 +318,13 @@ function assign(scenario0, pool, seed) {
 		else if (v === 6) { species(O, pick(ORICORIO)); ab(O, 'dancer'); set(O, dm, dm2, strikeAt(H), idle()); script = [full(), ...cycle(8, [1, 2, 3, 4], [1, 2, 3, 4])]; }
 		else if (v === 7) { set(O, has('taunt') ? 'taunt' : idle(), dm, dm2, strikeAt(H)); script = [full(), hc('move 1', 'move 1'), hc('move 1', 'move 2'), hc('move 1', 'move 3'), ...cycle(6, [1, 2, 3, 4], [1, 2, 3, 4])]; }
 		else if (v === 8) { set(O, has('confuseray') ? 'confuseray' : idle(), dm, dm2, strikeAt(H)); script = [full(), hc('move 1', 'move 1'), hc('move 1', 'move 2'), hc('move 1', 'move 3'), ...cycle(6, [1, 2, 3, 4], [1, 2, 3, 4])]; }
+		else if (v === 9) {
+			// the dancer is recharging (Hyper Beam or Giga Impact) when the foe dances: its external run meets `mustrecharge` in BeforeMove (priority 11, which logs `cant`, removes
+			// the volatile and returns null) before its own recharge turn
+			set(H, has('hyperbeam') ? 'hyperbeam' : has('gigaimpact') ? 'gigaimpact' : strikeAt(O), strikeAt(O), dm2, idle());
+			set(O, dm, dm2, strikeAt(H), idle());
+			script = [full(), hc('move 1', 'move 1'), hc('move 1', 'move 2'), hc('move 2', 'move 1'), hc('move 1', 'move 2'), hc('move 1', 'move 1'), ...cycle(5, [1, 2, 3, 4], [1, 2, 3])];
+		}
 		else script = [full(), ...cycle(9, [1, 2, 3, 4], [1, 2, 3])];
 		scenario.choices = script;
 	} else if (kind === 'metronome') {

@@ -1773,7 +1773,10 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
               -- (a Magic Bounce holder's bounce of a foe's move is its own `useMove`, which rewrites its `moveThisTurnResult` after the recharge
               -- wrote null: battle-actions.ts 434-438, the base's Magic Bounce property)
               let bouncer = any (\m -> abilityId dx (monAbility m) == "magicbounce") [m0, m1]
-              if moveRequest && not bouncer && monMoveLastTurnResult m1 /= MoveNull then Left (who ++ "the recharge turn's result is not null") else Right ()
+                  -- (slice 10z: a Dancer holder that recharges runs a dance move of the foe's through `runMove` first (battle-actions.ts 374-401), a use that writes its own
+                  -- `moveThisTurnResult` (the mustrecharge `BeforeMove` stops it with null, `useMove` writes the rest) before the recharge action does)
+                  dancing = any (\m -> abilityId dx (monAbility m) == "dancer") [m0, m1] && usesMove dx b b' (other p) (moveHasFlag FlDance . mvRule)
+              if moveRequest && not bouncer && not dancing && monMoveLastTurnResult m1 /= MoveNull then Left (who ++ "the recharge turn's result is not null") else Right ()
             else Right ()
           -- (slice 10x: Instruct makes the locked Pokemon move twice in a turn, and a lock's last turn ends after its first use (lockedmove.onAfterMove, data/conditions.ts 274-276: `duration === 1`
           -- removes the volatile), so the second use is an ordinary one that costs PP)
