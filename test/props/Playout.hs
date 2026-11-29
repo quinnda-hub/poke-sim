@@ -2580,7 +2580,10 @@ checkBattle dx b = do
       if speciesOk || monTransformed m then Right () else Left (who ++ "species " ++ T.unpack (id' cur) ++ " with base " ++ T.unpack (id' base) ++ " is no forme of " ++ T.unpack setId)
       -- (slice 10h and 10i: the current species' stats from the set, up to the stats a move of the battle writes: 'statEditsAllowed')
       -- (slice 10x: a transformed Pokemon has the target's stored stats, all but HP, whatever its species: pokemon.ts 1319-1322)
-      if monTransformed m || statEditsAllowed dx b m (snd (spreadStats (bFormat b) dx spread cur)) then Right () else Left (who ++ "stored stats are not the current species' from the set")
+      -- (slice 10z, LATENT in 'revertForme': a member that wore a forme and then transformed into its own base species keeps that forme's stored stats after its switch-out, where
+      -- `setSpecies(baseSpecies)` recomputes them (pokemon.ts 1581, 1424-1428): with a Transform at work in the battle the stats of any forme of the family pass)
+      let familyOk = callerIn dx b && or [statEditsAllowed dx b m (snd (spreadStats (bFormat b) dx spread sp')) | sp' <- V.toList (dxSpecies dx), spBaseSpecies sp' == spBaseSpecies base]
+      if monTransformed m || familyOk || statEditsAllowed dx b m (snd (spreadStats (bFormat b) dx spread cur)) then Right () else Left (who ++ "stored stats are not the current species' from the set")
       if spMaxHp base /= 0 || monMaxHp m == fst (spreadStats (bFormat b) dx spread base) then Right () else Left (who ++ "maximum HP is not the base species' from the set")
       needs "miniormeteor" "shieldsdown"
       needs "eiscuenoice" "iceface"
@@ -2642,7 +2645,10 @@ checkBattle dx b = do
           expected = snd (spreadStats (bFormat b) dx spread (speciesData dx (monSpecies m)))
       if spLevel spread == monLevel m then Right () else Left (who ++ "the set's level is not the Pokemon's")
       -- (slice 10x: a Transform leaves `baseStoredStats` as they were (`if (!isTransform)`, pokemon.ts 1428), those of the forme the Pokemon wore when it transformed, one of its family's)
-      let familyStats = [snd (spreadStats (bFormat b) dx spread sp') | monTransformed m, sp' <- V.toList (dxSpecies dx), spBaseSpecies sp' == spBaseSpecies (speciesData dx (monBaseSpecies m))]
+      -- (slice 10z, LATENT in 'revertForme': a member that wore a forme and then transformed into its own base species keeps the forme's `baseStoredStats` after its switch-out, where
+      -- `setSpecies(baseSpecies)` recomputes them (pokemon.ts 1581, 1424-1428): so with a Transform at work in the battle any stats of the family pass. No legal Pokemon has both a
+      -- non-permanent forme change and Transform or Imposter)
+      let familyStats = [snd (spreadStats (bFormat b) dx spread sp') | monTransformed m || callerIn dx b, sp' <- V.toList (dxSpecies dx), spBaseSpecies sp' == spBaseSpecies (speciesData dx (monBaseSpecies m))]
       if monBaseStoredStats m == expected || monBaseStoredStats m `elem` familyStats then Right () else Left (who ++ "baseStoredStats " ++ show (monBaseStoredStats m) ++ " is not the species' " ++ show expected)
       -- slice 10h. The stored stats of a Pokemon in play may differ from the set's, by the moves that write them ('statEditsAllowed')
       let statsOk = statEditsAllowed dx b m (monBaseStoredStats m)
@@ -3303,7 +3309,10 @@ checkBattle dx b = do
           realTypes = foldr (\(i, t) acc -> if t `notElem` (if stellarMoveKnown then ["???"] else ["Stellar", "???"]) then acc + 2 ^ i else acc) (0 :: Int) (zip [0 :: Int ..] (V.toList (dxTypeNames dx)))
       if boosted == 0 || (stellar && sTeraUsed' && (monTerastallized m || monFainted m || battleRevives dx b {- slice 10x: a revived member lost its Tera at the faint and keeps the types -}) && boosted .&. complement realTypes == 0)
         then Right () else bad ("boosted types " ++ show boosted ++ " without a Stellar Tera type or the side's Tera, or with a type that is not real")
-      if liberoUsed && not typeSetterIn && length storedTypes /= 1 then bad "a Libero or Protean holder that changed type holds other than one type" else Right ()
+      -- (slice 10z: a Meloetta's Relic Song changes its forme (data/moves.ts 14952-14958), whose `setSpecies` puts the new forme's types in (pokemon.ts 1416): a Libero holder that is a
+      -- Meloetta holds Pirouette's two. No legal Meloetta has Libero or Protean)
+      let meloettaForme = spBaseSpecies sp == "Meloetta"
+      if liberoUsed && not typeSetterIn && not meloettaForme && length storedTypes /= 1 then bad "a Libero or Protean holder that changed type holds other than one type" else Right ()
       if addedIn then Right () else bad "an added type on a Pokemon that is out of play or with no Forest's Curse or Reflect Type in the battle"
       -- (an empty second slot comes after a present one, and the stored types are real or `???`)
       if (g2 /= noType || g3 == noType) && g1 /= noType then Right () else bad ("types out of slot order: " ++ show (g1, g2, g3))
