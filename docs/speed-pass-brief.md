@@ -504,6 +504,13 @@ Deliver:
      only GHC 9.14.2 and later accept. The one
      published figure is 4.5% on nofib in 2019. Last in line; report what
      would be needed.
+     Note, 2026-11-29: wrong. GHC 9.10.3 accepts LLVM 22 with a warning on
+     every module ("unsupported version of LLVM ... We will try though";
+     `-Wno-unsupported-llvm-version` silences it) and the build works. Measured
+     on the stack at `speed-1b` (work package 0c): -12.1% instructions per step
+     (155.5k to 136.7k on the frozen set), bytes per step unchanged, +12.5%
+     steps/s, build 2.7x slower. Available as `cabal build -f llvm`; see
+     `CLAUDE.md`.
    - The 99 MB of dex copied at each major collection: try `+RTS -F4` first.
      Then a compact region (`GHC.Compact`), which only works if the dex holds
      no functions, thunks, or pinned or mutable arrays; report if it does.
