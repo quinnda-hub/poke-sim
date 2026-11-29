@@ -342,6 +342,13 @@ data MoveRule = MoveRule
   , mrSpreadTarget :: !Bool
   -- ^ The move's own @target@ is @allAdjacent@ or @allAdjacentFoes@ (both fold into 'TargetFoe', which is the one foe in singles): Wide Guard's @onTryHit@ reads the string
   -- (data/moves.ts 20835). Data only, no rule kind: the translation of the target is unchanged.
+  -- slice 10j
+  , mrSelfChance :: !(Maybe Int)
+  -- ^ @move.self.chance@ (Diamond Storm: 50): `selfDrops` applies the self boosts when `secondaryRoll < chance` (battle-actions.ts 1387-1389); the roll is drawn either way.
+  -- LATENT(10e): Serene Grace doubles `move.self.chance` too (abilities.ts, @onModifyMove@), which 'MEMultiplySecondaryChance' does not reach.
+  , mrChloroblastRecoil :: !Bool
+  -- ^ @move.chloroblastRecoil@: 'Engine.Turn.afterHits' costs the user `Math.round(maxhp / 2)` as the effect `recoil` (battle-actions.ts 1442, 1451: `mindBlownRecoil` alone
+  -- makes the effect the move's), whatever the damage dealt.
   }
   deriving (Eq, Show)
 
@@ -417,6 +424,9 @@ plainRule = MoveRule
   , mrSheerForceBoost = False
   -- slice 10g
   , mrSpreadTarget = False
+  -- slice 10j
+  , mrSelfChance = Nothing
+  , mrChloroblastRecoil = False
   }
 
 -- | The part of the vocabulary the engine can run in the current phase (phases 1 to 3: HP effects, stat stages
@@ -432,9 +442,13 @@ plainRule = MoveRule
 executable :: MoveRule -> Bool
 executable r
   -- slice 10 base. The rule vocabulary of the phases is translated before the engine runs it; a rule that uses it is not executable until the phase that owns those moves
-  -- has traces, and deletes its clause here: a move with `ignoreAbility` (10k), a sleep status as its move's or a secondary's (10k), or no target in singles (10h).
-  -- (slice 10f deleted the `ohko` clause: the OHKO path is 10f's, Sheer Cold's included: it is in the 10f set.)
-  | mrIgnoreAbility r || mrTarget r == TargetNone || usesSleep = False
+  -- has traces, and deletes its clause here: a move with `ignoreAbility` (10k).
+  -- (slice 10f deleted the `ohko` clause: the OHKO path is 10f's, Sheer Cold's included: it is in the 10f set. Slice 10i: a sleep status as a secondary's is executable: Relic
+  -- Song's. Slice 10j: a sleep status as the move's own (Hypnosis, Dark Void) and no target in singles (Aromatic Mist, Coaching, Dragon Cheer, Helping Hand) are executable; the
+  -- other sleep moves (Spore, Sleep Powder, Sing) are 10k's and 'Engine.Dex' keeps them out.)
+  | mrIgnoreAbility r = False
+  -- slice 10j: a status move with no target in singles fails in 'useMoveInner' (battle-actions.ts 529-532) before any effect: nothing of its rule is read
+  | mrTarget r == TargetNone = not (mrDamaging r)
   -- slice 9e: a status move on the user whose only effect is a slot condition (Wish, Healing Wish, Lunar Dance); Healing Wish and Lunar Dance also faint
   -- their user (@selfdestruct: 'ifHit'@). Nothing else may come with it: the cases below read no slot condition.
   | Just _ <- mrSlotCondition r =
@@ -473,8 +487,14 @@ executable r
               ([], [EBoost _, EOwnHit], TargetSelf, Nothing, Nothing, Nothing, Nothing) -> True
               -- slice 7c: encore, taunt: the move's own volatile on the foe and nothing else
               ([], [EOwnVolatile], TargetFoe, Nothing, Nothing, Nothing, Nothing) -> True
-              -- a selfSwitch move on the user with nothing else (Teleport: its onTry is its only handler)
-              ([], [], TargetSelf, Nothing, Nothing, Nothing, Nothing) -> mrSelfSwitch r
+              -- slice 10j: confusion on the foe, alone (Confuse Ray), and after a stat change (Flatter): `runMoveEffects` applies the boosts, then `target.addVolatile('confusion')`
+              -- (battle-actions.ts 1252-1295), the move did something if either did
+              ([], [EConfuse], TargetFoe, Nothing, Nothing, Nothing, Nothing) -> True
+              ([], [EBoost _, EConfuse], TargetFoe, Nothing, Nothing, Nothing, Nothing) -> True
+              -- slice 10j: a move on the user's side with no effect of its own (Happy Hour: its onTryHit is never run for a side move, battle-actions.ts 1102-1103)
+              ([], [], TargetAllySide, Nothing, Nothing, Nothing, Nothing) -> True
+              -- a selfSwitch move on the user with nothing else (Teleport: its onTry is its only handler); slice 10j: or a move on the user with no effect (Celebrate: onTryHit only logs)
+              ([], [], TargetSelf, Nothing, Nothing, Nothing, Nothing) -> True
               -- a forceSwitch move on the foe with nothing else (Roar, Whirlwind): it did something only if the foe's side can switch
               ([], [], TargetFoe, Nothing, Nothing, Nothing, Nothing) -> mrForceSwitch r
               -- the move's own onHitField alone (Court Change, Haze)
@@ -489,8 +509,6 @@ executable r
               ([], [], TargetAll, Nothing, Nothing, Nothing, Just _) -> True
               _ -> False)
   where
-    -- slice 10i: only the move's own sleep status; a secondary's sleep (Relic Song's 10%, the one move with it that is legal) is executable: its trace is in 10i's set
-    usesSleep = EStatus Slp `elem` mrOnHit r
     boostOnly (EBoost _) = True
     boostOnly _ = False
     -- slice 9d: a damaging move's self effects are boosts, or the lock of Outrage or the recharge of Hyper Beam (alone)
@@ -548,6 +566,8 @@ ruleKeys =
   , "ohko", "ignoreAbility"
   -- slice 10f
   , "hasSheerForceBoost"
+  -- slice 10j
+  , "chloroblastRecoil"
   ]
 
 -- | Keys that are truthy on moves the engine accepts but cannot change the outcome, and why.
@@ -617,9 +637,16 @@ moveRule condOf ownRejected (Object o) = do
       -- @dex.conditions.get@ finds a condition that data/conditions.ts does not define)
       ownVolatile = any (\r -> vrMove r == Just moveId && vrCond r == moveId) volatileRows
       hasCondField = conditionField moveId o /= Nothing || ownVolatile
-  when (not (null conditionNames) && not hasCondField) $
+  -- slice 10j. The @condition@ blocks that singles never reaches (the volatile of Helping Hand and Dragon Cheer needs an ally to target: `adjacentAlly` has no target here,
+  -- battle-actions.ts 529-532; the side conditions of Fire Pledge and Grass Pledge are added only by a pledge combination, which needs an ally's pledge in the queue, and
+  -- Water Pledge's, moves.ts 5385-5447, 7584-7644) hold no handler that can run: their names are no rejection.
+  let unreachableCond = moveId `elem` ["helpinghand", "dragoncheer", "firepledge", "grasspledge"]
+  when (not (null conditionNames) && not hasCondField && not unreachableCond) $
     Left ("has handler code " <> showHandlers (Array (V.fromList (map String conditionNames))))
-  mapM_ (checkKey hasCondField) [(K.toText k, v) | (k, v) <- KM.toList o, truthy v]
+  -- slice 10j: a top-level @on<Event>Priority@, @Order@ or @SubOrder@ of one of the move's own handlers is that handler's metadata ('Engine.Dex.effectFor' reads it): False Swipe's
+  -- @onDamagePriority@. And a @condition@ block that singles never reaches ('unreachableCond') has nothing to translate.
+  let isHandlerMeta k = any (\h -> any (\suf -> h <> suf == k) ["Priority", "Order", "SubOrder"]) ownNames
+  mapM_ (checkKey (hasCondField || unreachableCond)) [(K.toText k, v) | (k, v) <- KM.toList o, truthy v, not (isHandlerMeta (K.toText k))]
   flags <- case KM.lookup "flags" o of
     Just (Object fl) -> Right [K.toText k | (k, v) <- KM.toList fl, truthy v]
     _ -> Right []
@@ -721,6 +748,8 @@ moveRule condOf ownRejected (Object o) = do
   -- Flatter, ...). 'Engine.Dex' checks the volatile's condition is supported before it accepts the move. Every other value is a rejection.
   ownVolatile7a <- case look "volatileStatus" of
     Nothing -> Right []
+    -- slice 10j: a move with no target applies nothing (Helping Hand's and Dragon Cheer's volatiles)
+    Just (String _) | target == TargetNone -> Right []
     Just (String v) | Just r <- volatileRowFor moveId VolTop v, Just e <- vrEffect r -> Right [e]
     Just v -> Left ("volatileStatus " <> showV v)
   -- slice 9g
@@ -743,6 +772,10 @@ moveRule condOf ownRejected (Object o) = do
     Nothing -> Right False
     Just (Bool True) -> Right True
     Just v -> Left ("willCrit " <> showV v)
+  -- slice 10j. `self.chance` (Diamond Storm): the chance of the self boosts ('selfEffects' lets the key through)
+  selfChance <- case look "self" of
+    Just (Object sx) | Just (Number n) <- KM.lookup "chance" sx, Just c <- toBoundedInteger n -> Right (Just c)
+    _ -> Right Nothing
   pure MoveRule
     { mrDamaging = damaging
     , mrHits = hits
@@ -813,6 +846,9 @@ moveRule condOf ownRejected (Object o) = do
     , mrSheerForceBoost = maybe False truthy (look "hasSheerForceBoost")
     -- slice 10g
     , mrSpreadTarget = case look "target" of Just (String t) -> t `elem` ["allAdjacentFoes", "allAdjacent"]; _ -> False
+    -- slice 10j
+    , mrSelfChance = selfChance
+    , mrChloroblastRecoil = maybe False truthy (look "chloroblastRecoil")
     }
   where
     -- a flag that is true or absent
@@ -874,6 +910,7 @@ volatileRows = concat
   [ [own m | m <- ["protect", "spikyshield", "banefulbunker", "endure", "encore", "taunt", "substitute", "attract", "leechseed", "destinybond", "magnetrise", "smackdown"
                   , "focusenergy", "stockpile", "curse"]]
   , [VolRow (Just m) VolTop "partiallytrapped" (Just EOwnVolatile) "partiallytrapped" | m <- ["infestation", "whirlpool", "firespin", "magmastorm"]]
+  , [VolRow (Just "bind") VolTop "partiallytrapped" (Just EOwnVolatile) "partiallytrapped"] -- slice 10j
   , [VolRow (Just "roost") VolSelf "roost" (Just ERoost) "roost"]
   , [VolRow Nothing VolSelf "lockedmove" (Just ELockedMove) "lockedmove", VolRow Nothing VolSelf "mustrecharge" (Just EMustRecharge) "mustrecharge"]
   , [VolRow Nothing VolSecondary "flinch" (Just EFlinch) "flinch", VolRow Nothing VolSecondary "confusion" (Just EConfuse) "confusion"]
@@ -986,7 +1023,7 @@ statusOf v = Left ("status " <> showV v)
 -- | @move.self@ / @secondary.self@: only stat boosts are translated.
 selfEffects :: T.Text -> T.Text -> KM.KeyMap Value -> Either Reason [Effect]
 selfEffects moveId what s = do
-  mapM_ (\(k, _) -> if k == "boosts" || (k == "volatileStatus" && what == "self") then Right () else Left ("not modelled: " <> what <> "." <> k))
+  mapM_ (\(k, _) -> if k == "boosts" || (k == "volatileStatus" && what == "self") || (k == "chance" && what == "self") {- slice 10j -} then Right () else Left ("not modelled: " <> what <> "." <> k))
     [(K.toText k, v) | (k, v) <- KM.toList s, truthy v]
   boosts <- case KM.lookup "boosts" s of
     Just v | truthy v -> (: []) . EBoost <$> boostTable v

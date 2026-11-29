@@ -2290,6 +2290,55 @@ data NativeId
   -- ^ aurawheel @onModifyType@: Dark for Morpeko-Hangry, else Electric.
   | NRelicSongAfterMoveSecondarySelf
   -- ^ relicsong @onAfterMoveSecondarySelf@: a Meloetta changes forme, not permanently.
+  -- slice 10j (one-off move bodies, data/moves.ts)
+  | NAssurancePower
+  -- ^ assurance @basePowerCallback@: doubled against a target with a non-zero @hurtThisTurn@.
+  | NCrushGripPower
+  -- ^ crushgrip @basePowerCallback@: the target's HP ratio, scaled by 120.
+  | NHardPressPower
+  -- ^ hardpress @basePowerCallback@: the same formula, scaled by 100.
+  | NFlailPower
+  -- ^ flail @basePowerCallback@: the user's HP ratio in 48ths, in bands.
+  | NGyroBallPower
+  -- ^ gyroball @basePowerCallback@: `25 * target.getStat('spe') / pokemon.getStat('spe') + 1`, at most 150.
+  | NSuperEffectivePower
+  -- ^ collisioncourse, electrodrift @onBasePower@: `chainModify([5461, 4096])` against a super effective hit.
+  | NLashOutPower
+  -- ^ lashout @onBasePower@: doubled when the user's stats were lowered this turn.
+  | NPledgeBasePower
+  -- ^ firepledge, grasspledge @basePowerCallback@: `move.basePower` (the combined 150 needs a queued ally's pledge: never in singles).
+  | NPledgeNoop
+  -- ^ firepledge, grasspledge @onPrepareHit@ and @onModifyMove@: the loop over the queue finds no ally's pledge and `move.sourceEffect` is never a pledge: nothing happens in singles.
+  | NAfterYouHit
+  -- ^ afteryou @onHit@: `if (this.activePerHalf === 1) return false`.
+  | NDarkVoidTry
+  -- ^ darkvoid @onTry@: only a Darkrai, or a move that Magic Bounce sent back.
+  | NComeuppanceTry
+  -- ^ comeuppance @onTry@: the user needs a hit it took this turn.
+  | NComeuppanceDamage
+  -- ^ comeuppance @damageCallback@: `lastDamagedBy.damage * 1.5 || 1`.
+  | NFinalGambitDamage
+  -- ^ finalgambit @damageCallback@: the user's HP, and the user faints.
+  | NFellStingerAfterMoveSecondarySelf
+  -- ^ fellstinger @onAfterMoveSecondarySelf@: Attack +3 when the target has fainted.
+  | NFilletAwayTry
+  -- ^ filletaway @onTry@: fails at half HP or less or a maximum of 1.
+  | NFilletAwayHit
+  -- ^ filletaway @onHit@: the user pays half its maximum HP (directDamage).
+  | NFloralHealingHit
+  -- ^ floralhealing @onHit@: heals 0.667 in Grassy Terrain, else half (rounded up).
+  | NHealPulseHit
+  -- ^ healpulse @onHit@: heals half (rounded up), three quarters for Mega Launcher.
+  | NJudgmentType
+  -- ^ judgment @onModifyType@: the type of the held Plate.
+  | NDreamEaterTryImmunity
+  -- ^ dreameater @onTryImmunity@: the target must sleep or have Comatose.
+  | NEerieSpellSecondaryHit
+  -- ^ eeriespell secondary @onHit@: the target's last move loses 3 PP.
+  | NDireClawSecondaryHit
+  -- ^ direclaw secondary @onHit@: `this.sample(['psn', 'par', 'slp'])`, then `trySetStatus`.
+  | NFalseSwipeDamage
+  -- ^ falseswipe @onDamage@ (priority -20): the damage never reaches the target's last HP.
   deriving (Eq, Show)
 
 -- | slice 10a. The parameters of the shared natives above.

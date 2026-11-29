@@ -724,6 +724,12 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
       names7b = if ident `elem` ["powertrick", "gastroacid"] && not startAsSwitchIn then filter (/= "onCopy") names7
                 else if ident `elem` ["receiver", "powerofalchemy"] && startAsSwitchIn then filter (/= "onAllyFaint") names7
                 else names7
+      -- slice 10j. comeuppance.onModifyTarget (data/moves.ts 2684) runs `runEvent('ModifyTarget', ...)` from `useMoveInner` (battle-actions.ts 480) and sets the target to
+      -- `getAtSlot(lastDamagedBy.slot)`: the slot is the attacker's, whose Pokemon in singles is the foe, which is the target already (a foe that switched out or fainted is
+      -- replaced in the same slot). helpinghand.onTryHit runs after `adjacentAlly` found a target, which singles never has (battle-actions.ts 529-532), and happyhour's is
+      -- never run for a move on `allySide` (`TryHitSide`, battle-actions.ts 1102-1103). No event point and no body.
+      names7j = if ident == "comeuppance" then filter (/= "onModifyTarget") names7b else names7b
+      names7k = if ident `elem` ["helpinghand", "happyhour"] then filter (/= "onTryHit") names7j else names7j
   -- slice 10 base. A handler whose value is no function, but a constant (Shell Armor's @onCriticalHit: false@, Ring Target's @onNegateImmunity: false@, Lagging Tail's
   -- and Stall's @onFractionalPriority: -0.1@, the Eat-less berries' @onEat: false@, mustrecharge's @onLockMove: 'recharge'@, a charge move's @onInvulnerability: false@) is not
   -- listed under @handlers@ by the export, yet Showdown collects it with the constant as its callback (battle.ts 'findPokemonEventHandlers', 'runEvent' 903-905). It is a
@@ -737,10 +743,10 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
           , let n = K.toText k
           , isConstant val
           , Just (_, e) <- [parseHandlerName n]
-          , n `notElem` names7b
+          , n `notElem` names7k
           ]
         _ -> []
-      names = filter (/= "secondaries.0.onHit") (names7b ++ map fst constants)
+      names = filter (/= "secondaries.0.onHit") (names7k ++ map fst constants)
   boosts <- case v of
     Object o | startAsSwitchIn, Just (Object bo) <- KM.lookup "boosts" o ->
       traverse (\(k, x) -> (,) <$> boostStatOf (K.toText k) <*> asInt x) (KM.toList bo)
@@ -929,7 +935,10 @@ moveOf tix condLookup conds v = do
                 , (cn : _) <- [cn | cn <- twoturn : [conds V.! fromEnum c | Just c <- [condByName ident]], not (cnSupported cn)] ->
                   Just ("condition twoturnmove or " <> ident <> " is not supported: " <> fromMaybe "" (cnReject cn))
         -- slice 9e: Future Sight's onTry adds the futuremove slot condition, so the move is supported when the condition is
-        Nothing | ident == "futuresight", Left why <- condLookup "futuremove" -> Just why
+        Nothing | ident `elem` ["futuresight", "doomdesire"], Left why <- condLookup "futuremove" -> Just why
+        -- slice 10j. The rules that 10j makes executable (a sleep status, a confusion with or without boosts) also fit the translation-only moves of 10k, which no trace of this
+        -- phase holds: they stay out until 10k's set records them (slice 10k deletes this clause)
+        Nothing | ident `elem` ["spore", "sleeppowder", "sing", "supersonic", "sweetkiss", "teeterdance", "swagger"] -> Just "slice 10k records it"
         -- slice 7a: a move that adds its own volatile (the protect family) also adds stall, so both conditions must be supported
         Nothing | EOwnVolatile `elem` mrOnHit rule, any ((== ident) . condName) [minBound .. maxBound :: CondId]
                 , cn <- conds V.! fromEnum CStall, not (cnSupported cn) ->
