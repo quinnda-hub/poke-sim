@@ -43,16 +43,17 @@ import Engine.Queue (resolveAction)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
 import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, isGrounded, isImmune, moveTypeMod, typeIsNamed)
-import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condName, parseHandlerName, lockVolatiles, priorityScale)
+import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), condByName, condName, parseHandlerName, pendingCondIds, lockVolatiles, priorityScale)
 import Engine.Format (trunc, truncBits)
-import Engine.Rule (BoostStat (..), DamageKind (..), MoveRule (..), RuleTarget (..), executable, moveRule)
+import Engine.Rule (BoostStat (..), DamageKind (..), Effect (..), MoveRule (..), Ohko (..), RuleTarget (..), Secondary (..), StatusId (..), VolRow (..), VolSite (..), executable, moveFlagName, moveHasFlag, moveRule, volatileRows)
 import Engine.State
 import Engine.Modifier (baseMod, chain, chainModify, finalModify, modify, modifyBy)
 import Engine.Stats (actionSpeed, boostedStat, finalSpeed, parSpe)
 import Engine.Turn (endlessBattleClause, getDamage, roundDiv, runMove, stagedAccuracy)
 import Playout
 -- slice 9a
-import Engine.Dispatch (eachEvent)
+import Engine.Dispatch (eachEvent, revertForme, setSpeciesMon, setSpreadOf, updateMaxHpMon)
+import Engine.Team (spreadStats)
 import Engine.Dex (speciesData)
 import qualified Data.Set as Set
 
@@ -71,6 +72,7 @@ main = do
   movesJson <- eitherDecodeFileStrict' (dexDir </> "moves.json") >>= either die pure
   conditionsJson <- eitherDecodeFileStrict' (dexDir </> "conditions.json") >>= either die pure
   abilitiesJson <- eitherDecodeFileStrict' (dexDir </> "abilities.json") >>= either die pure
+  itemsJson <- eitherDecodeFileStrict' (dexDir </> "items.json") >>= either die pure
   speciesJson <- eitherDecodeFileStrict' (dexDir </> "species.json") >>= either die pure -- slice 9a
   let n = if tier == ("fast" :: String) then 100 else 2000 :: Int
       -- the properties with `cover` thresholds on rare events decide them statistically, not at a fixed count: 'stat'.
@@ -133,6 +135,9 @@ main = do
             stat (disguiseDamage dex))
         , ("the species gate: a battle-only forme is not a team member, nor one whose required item is unsupported nor Shaymin-Sky, and every other forme is",
             withTests 1 (speciesGate dex speciesJson))
+        -- slice 10 base
+        , ("a non-permanent forme change is undone by clearVolatile: the species, types, stats and speed are the base species' again, and setSpecies's stats are the set's spread on the species",
+            withTests (fromIntegral n) (revertFormeUndoes dex))
         -- slice 9e
         , ("random playouts over teams heavy in Wish, Healing Wish, Lunar Dance and Future Sight, and in what meets them, keep the invariants, the slot conditions included",
             stat (slotPlayouts dex))
@@ -145,7 +150,14 @@ main = do
         , ("every move translates to Right or Left and supported moves are executable",
             withTests 1 (translation dex movesJson))
         , ("every condition the engine runs is supported: a body for each handler the export lists",
-            withTests 1 (conditionsSupported dex conditionsJson abilitiesJson movesJson))
+            withTests 1 (conditionsSupported dex conditionsJson abilitiesJson movesJson itemsJson))
+        -- slice 10 base
+        , ("slice 10 rules: a move's flags, singles target, ohko and ignoreAbility are the export's, and a rule that uses what no phase runs yet is never accepted",
+            withTests 1 (sliceTenRules dex movesJson))
+        , ("every constant handler (a non-function on<Event> key) of a supported ability or item is a handler of it, with a constant body",
+            withTests 1 (constantHandlers dex abilitiesJson itemsJson))
+        , ("every row of the volatile table names a condition and, for a move's key, the move has that volatileStatus at that site",
+            withTests 1 (volatileTable dex movesJson))
         , ("a field condition is supported exactly when it has bodies, one for each handler the export lists and no others",
             withTests 1 (fieldConditionsSupported dex))
         , ("an ability or item is supported exactly when it has bodies, one for each handler the export lists and no others",
@@ -399,7 +411,7 @@ callbackMoves dex = property $ do
         (_, Just (d, s), True) -> [Volatile (fromEnum condId) (EffectState 0 1 (2 * d) s False)]
         (_, Nothing, True) -> [Volatile (fromEnum condId) (EffectState 0 1 0 (-1) False)]
         _ -> []
-      bA = modifyMon user (\m -> (stripped m) {monMoves = SV.singleton (MoveSlot ix 5 5 False), monVolatiles = SV.fromList state0}) (modifyMon target stripped b0)
+      bA = modifyMon user (\m -> (stripped m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False), monVolatiles = SV.fromList state0}) (modifyMon target stripped b0)
       u = monHp (monOf bA user)
       t = monHp (monOf bA target)
       immune = isImmune dex bA target (mvType mv)
@@ -858,6 +870,102 @@ translation dex movesJson = withTests 1 $ property $ do
   where
     forceResult = either (length . T.unpack) (length . show)
 
+-- | slice 10 base. The rule vocabulary of the phases is translated from the export: the flags of 'MoveFlag' are the move's own (`flags[flag]`), a singles target is
+-- the one Showdown gives (`adjacentAlly` none, `adjacentAllyOrSelf` the user, `adjacentFoe` the foe), `ohko` and `ignoreAbility` are the export's and the move in
+-- use starts with the latter. And a rule that uses what no phase runs yet (an OHKO or ignore-ability move, a sleep status, no target) is not executable, so no move is
+-- accepted without a trace that has it.
+sliceTenRules :: Dex -> Value -> Property
+sliceTenRules dex movesJson = withTests 1 $ property $ do
+  entries <- case movesJson of
+    Object o -> pure (KM.toList o)
+    _ -> footnote "moves.json is not an object" >> failure
+  mapM_ (\(k, v) -> case (V.find ((== K.toText k) . mvId) (dxMoves dex), v) of
+    (Just m, Object o) | mvReject m == Nothing -> do
+      let r = mvRule m
+          flags = case KM.lookup "flags" o of
+            Just (Object fl) -> fl
+            _ -> KM.empty
+          truthyKey x = case x of
+            Just (Bool False) -> False
+            Just Null -> False
+            Nothing -> False
+            Just (Number n) -> n /= 0
+            Just (String t) -> not (T.null t)
+            Just _ -> True
+          name = T.unpack (K.toText k)
+      mapM_ (\f -> do
+        footnote (name ++ ": flag " ++ T.unpack (moveFlagName f))
+        moveHasFlag f r === truthyKey (KM.lookup (K.fromText (moveFlagName f)) flags)) [minBound .. maxBound]
+      footnote (name ++ ": target")
+      case KM.lookup "target" o of
+        Just (String "adjacentAlly") -> mrTarget r === TargetNone
+        Just (String "adjacentAllyOrSelf") -> mrTarget r === TargetSelf
+        Just (String "adjacentFoe") -> mrTarget r === TargetFoe
+        _ -> assert (mrTarget r /= TargetNone)
+      footnote (name ++ ": ohko and ignoreAbility")
+      (mrOhko r /= NoOhko) === truthyKey (KM.lookup "ohko" o)
+      mrIgnoreAbility r === truthyKey (KM.lookup "ignoreAbility" o)
+      mvIgnoreAbility m === mrIgnoreAbility r
+      footnote (name ++ ": a rule no phase runs is not accepted")
+      let gated = mrOhko r /= NoOhko || mrIgnoreAbility r || mrTarget r == TargetNone
+            || EStatus Slp `elem` mrOnHit r || any (elem (EStatus Slp) . secTarget) (mrSecondaries r)
+      assert (not (mvSupported m && gated))
+    _ -> success) entries
+
+-- | slice 10 base. A constant handler (@onCriticalHit: false@, @onNegateImmunity: false@, @onFractionalPriority: -0.1@, @onEat: false@, ...) is no function, so the
+-- export does not list it under @handlers@, but Showdown runs it ('Engine.Dex.effectFor'): it is a handler of the effect with the body 'BConst', and an entry whose table
+-- is @Just []@ cannot silently drop one. Checked for every supported ability and item.
+constantHandlers :: Dex -> Value -> Value -> Property
+constantHandlers dex abilitiesV itemsV = withTests 1 $ property $ do
+  let entries v = case v of
+        Object o -> KM.toList o
+        _ -> []
+      constantsOf e = case e of
+        Object o -> [ (K.toText k, pe) | (k, x) <- KM.toList o, isConstantValue x, Just pe <- [parseHandlerName (K.toText k)] ]
+        _ -> []
+      isConstantValue x = case x of
+        Bool _ -> True
+        Number _ -> True
+        String _ -> True
+        _ -> False
+      checkKind kind table es = mapM_ (\(k, e) -> case V.find ((== K.toText k) . cnId) table of
+        Just cn | cnSupported cn -> mapM_ (\(n, (p, ev)) -> do
+          footnote (kind ++ " " ++ T.unpack (K.toText k) ++ ": constant " ++ T.unpack n)
+          assert (not (null [() | (p', ev', spec) <- cnHandlers cn, p' == p, ev' == ev, isBody (hsBody spec)]))) (constantsOf e)
+        _ -> success) es
+      isBody b = case b of
+        Just _ -> True
+        Nothing -> False
+  checkKind "ability" (dxAbilities dex) (entries abilitiesV)
+  checkKind "item" (dxItems dex) (entries itemsV)
+  -- the property is not vacuous: Shell Armor, Lagging Tail's kin and the Eat-less berries exist in the export
+  assert (not (null (concat [constantsOf e | (_, e) <- entries abilitiesV ++ entries itemsV])))
+
+-- | slice 10 base. 'Engine.Rule.volatileRows' is the one table of the volatiles a move's keys add: each row names a condition, and a row for a move's key (@volatileStatus@,
+-- @self.volatileStatus@, a secondary's) is there because the move's export has that value at that site.
+volatileTable :: Dex -> Value -> Property
+volatileTable _ movesV = withTests 1 $ property $ do
+  mapM_ (\r -> do
+    footnote ("row " ++ show (vrMove r, vrSite r, vrStatus r) ++ " -> " ++ T.unpack (vrCond r))
+    assert (condByName (vrCond r) /= Nothing)
+    case (vrMove r, vrSite r, movesV) of
+      (Just m, site, Object o) | site /= VolHandler -> case KM.lookup (K.fromText m) o of
+        Just (Object mv) -> do
+          let top = KM.lookup "volatileStatus" mv
+              selfV = case KM.lookup "self" mv of
+                Just (Object sf) -> KM.lookup "volatileStatus" sf
+                _ -> Nothing
+              secs = case KM.lookup "secondaries" mv of
+                Just (Array xs) -> [x | Object sec <- V.toList xs, Just x <- [KM.lookup "volatileStatus" sec]]
+                _ -> []
+              want = String (vrStatus r)
+          assert (case site of
+            VolTop -> top == Just want
+            VolSelf -> selfV == Just want
+            _ -> want `elem` secs)
+        _ -> footnote "no such move" >> failure
+      _ -> success) volatileRows
+
 -- ---------------------------------------------------------------------------
 -- Arithmetic properties, each against a Rational reference written from the JavaScript expression
 
@@ -987,12 +1095,12 @@ propDamageModifiers = property $ do
 
 -- | Every condition the engine runs has a body for each handler the export lists for it (the support rule of
 -- docs/handlers.md section 2), and a duration only where Showdown has one.
-conditionsSupported :: Dex -> Value -> Value -> Value -> Property
-conditionsSupported dex conditionsV abilitiesV movesV = withTests 1 $ property $ do
+conditionsSupported :: Dex -> Value -> Value -> Value -> Value -> Property
+conditionsSupported dex conditionsV abilitiesV movesV itemsV = withTests 1 $ property $ do
   mapM_ (\c -> do
     let cn = dxConditions dex V.! fromEnum c
     footnote (T.unpack (condName c) ++ " has a handler without a body")
-    assert (cnSupported cn)) [minBound .. maxBound :: CondId]
+    assert (cnSupported cn)) [c | c <- [minBound .. maxBound :: CondId], c `notElem` pendingCondIds] -- slice 10 base
   -- the duration of each condition is the export's: `duration` of its entry in conditions.json, or of the `condition`
   -- block of its ability in abilities.json or of its move in moves.json (flinch and roost have 1; the statuses and the
   -- abilities' volatiles have none)
@@ -1018,8 +1126,13 @@ conditionsSupported dex conditionsV abilitiesV movesV = withTests 1 $ property $
         -- slice 9 base: the charge moves' volatiles of 9d have no data (duration 0)
         _ | c `elem` [CMeteorBeam, CSolarBeam, CSolarBlade] -> Null
           | Just mv <- lookup c slice9Moves -> lookupKey "condition" (lookupKey mv movesV)
+          -- slice 10 base: the bare ones have no data, an item's is its @condition@ block, a move's is its own
+          | c `elem` [CSkyAttack, CFreezeShock, CIceBurn, CElectroShot, CTruant, CLeppaBerry, CSparklingAria] -> Null
+          | c == CMicleBerry -> lookupKey "condition" (lookupKey "micleberry" itemsV)
+          | c `elem` slice10Moves -> lookupKey "condition" (lookupKey (condName c) movesV)
         _ -> lookupKey (condName c) conditionsV
       abilityCondition name = lookupKey "condition" (lookupKey name abilitiesV)
+      slice10Moves = [CAquaRing, CBeakBlast, CBounce, CBurningBulwark, CCharge, CDefenseCurl, CDig, CDisable, CDive, CEmbargo, CFly, CFocusPunch, CFollowMe, CFuryCutter, CGastroAcid, CGlaiveRush, CImprison, CIngrain, CLockOn, CMinimize, CNoRetreat, CPerishSong, CPowerTrick, CRagePowder, CRollout, CShadowForce, CSilkTrap, CSkyDrop, CSyrupBomb, CTarShot, CTelekinesis, CTorment, CUproar, CYawn]
       slice9Moves = [(c, condName c) | c <- [CAttract, CHealBlock, CLeechSeed, CSaltCure, CCurse, CDestinyBond, CThroatChop, CSmackDown, CMagnetRise, CFocusEnergy, CStockpile, CPhantomForce, CCounter, CMirrorCoat]]
       lookupKey k v = case v of
         Object o -> fromMaybe Null (KM.lookup (K.fromText k) o)
@@ -1539,7 +1652,7 @@ magicBounceHolds dex = property $ do
       -- and the nested use runs TryMove (battle-actions.ts 555-556), which rewrites a Metronome holder's volatile (its last move and count)
       -- and a stat raise that the bounced move gives its user (Spicy Extract's +2 Attack for the target) is copied by the holder's Mirror Herb
       -- (mirrorherb.onFoeAfterBoost, then its onAnyAfterMove)
-      , not (any (\i -> hasItemNamed dex i (monOf b0 holder)) ["throatspray", "metronome", "mirrorherb"]) -> do
+      , not (any (\i -> hasItemNamed dex b0 i (monOf b0 holder)) ["throatspray", "metronome", "mirrorherb"]) -> do
           let (((), b'), _) = runSample (mkSMGen seed) (runStateT (runMove (bFormat b0) dex user 0) b0)
               holderSide x = sConds (sideOf (other who) x)
               userSide x = sConds (sideOf who x)
@@ -1548,7 +1661,9 @@ magicBounceHolds dex = property $ do
               landed = monStatus m' /= monStatus m0 || monBoosts m' /= monBoosts m0 || monVolatiles m' /= monVolatiles m0 || userSide b' /= userSide b0
                 || not (monActive m') || monHp m' /= monHp m0
           -- (slice 9 base: the bounced move is the holder's own use, which writes its `moveThisTurnResult`, battle-actions.ts 434-438)
-          modTurn (\t -> t {mtMoveThisTurnResult = MoveUndefined}) (monOf b' holder) === modTurn (\t -> t {mtMoveThisTurnResult = MoveUndefined}) (monOf b0 holder)
+          -- (slice 10 base: and its `lastMoveUsed`, which `useMoveInner` sets, battle-actions.ts 455)
+          let bounced x = (modTurn (\t -> t {mtMoveThisTurnResult = MoveUndefined}) x) {monLastMoveUsed = -1}
+          bounced (monOf b' holder) === bounced (monOf b0 holder)
           holderSide b' === holderSide b0
           cover 20 "the bounced move changed the user or its side" landed
           -- (the move's PP is in the holder's Mon: a Pressure user must not take PP from the holder's slot of the bounced move)
@@ -1668,7 +1783,7 @@ punchMoves dex = property $ do
         ]))
       interleaved <- forAll (Gen.shuffle (relevant ++ noise))
       let clean m = m {monStatus = StatusNone, monVolatiles = SV.empty}
-          withQueue q = (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False)}) b0) {bQueue = SV.fromList q}
+          withQueue q = (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.fromList q}
           bA = withQueue interleaved
           bB = withQueue [a | a <- interleaved, acKind a == KMove, acActor a == Just target]
           tryOf bb = fst (runCounter (evalStateT (moveTry dex user target mv) bb))
@@ -1720,7 +1835,7 @@ damageAbilities dex = property $ do
       clean m = m {monAbility = ix "noability", monAbilityState = noEffectState, monItem = noItem, monItemState = noEffectState, monStatus = StatusNone, monStatusState = noEffectState, monVolatiles = SV.empty}
       base = modifyMon target (\m -> (clean m) {monBoosts = boostsT}) (modifyMon user (\m -> (clean m) {monBoosts = boostsU}) b0)
       -- the damage of a state, with the move in use set as the move loop does
-      dmg st = fst (fst (runTape draws (evalStateT (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1))})))
+      dmg st = fst (fst (runTape draws (evalStateT (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1) False)})))
       with a name = modifyMon a (\m -> m {monAbility = ix name})
       -- the target at full HP, and one below it (when it has an HP to lose)
       full = modifyMon target (\m -> m {monHp = monMaxHp m})
@@ -1940,7 +2055,7 @@ immunityAbilities dex = property $ do
           eligible = [(i, mv) | (i, mv) <- zip [0 ..] (V.toList (dxMoves dex)), blockedBy dex ability mv, mvId mv /= "curse" || hasTypeNamed dex "Ghost" (monOf b0 user), mvId mv /= "ivycudgel" || not ivyChanges]
       (ix, mv) <- forAll (Gen.element eligible)
       let clean m = (withAbility dex "noability" m) {monStatus = StatusNone}
-          b1 = modifyMon target (withAbility dex ability) (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False)}) b0) {bQueue = SV.empty}
+          b1 = modifyMon target (withAbility dex ability) (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.empty}
           (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b1) dex user 0) b1)
           t0 = monOf b1 target
           t1 = monOf b' target
@@ -1977,7 +2092,7 @@ shellArmor dex = property $ do
                      , mrDamage (mvRule mv) == Nothing, mvCritRatio mv >= 1 ]
       (ix, mv) <- forAll (Gen.element eligible)
       let clean m = (withAbility dex "noability" m) {monStatus = StatusNone}
-          prepared name = modifyMon target (\m -> (withAbility dex name m) {monHp = monMaxHp m}) (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False)}) b0) {bQueue = SV.empty}
+          prepared name = modifyMon target (\m -> (withAbility dex name m) {monHp = monMaxHp m}) (modifyMon user (\m -> (clean m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b0) {bQueue = SV.empty}
           run name = let b1 = prepared name
                          (((), b'), draws) = runTape [] (runStateT (runMove (bFormat b1) dex user 0) b1)
                       in (monMaxHp (monOf b1 target) - monHp (monOf b' target), draws, monHp (monOf b' target) > 0)
@@ -2257,7 +2372,11 @@ disguiseDamage dex = property $ do
       let target = activeActor who b0
           spIx = fromMaybe 0 (M.lookup spName (dxSpeciesIx dex))
           m0 = monOf b0 target
-          mk name = (withAbility dex name m0) {monSpecies = spIx, monHp = max 1 (monMaxHp m0 * hpFrac `quot` 100)}
+          -- (slice 10 base: the species is worn through 'setSpeciesMon' and 'updateMaxHpMon', so the stats and the maximum HP are its own, as a forme change's
+          -- `updateMaxHp` reads them from the set)
+          spread0 = setSpreadOf b0 target
+          mk name = let worn = updateMaxHpMon (bFormat b0) dex spread0 ((setSpeciesMon (bFormat b0) dex spread0 spIx (withAbility dex name m0)) {monBaseSpecies = spIx})
+                     in worn {monHp = max 1 (monMaxHp worn * hpFrac `quot` 100)}
           hp0 = monHp (mk "disguise")
       amount <- forAll (Gen.frequency [(3, Gen.int (Range.linear 1 (max 1 hp0))), (3, Gen.int (Range.linear hp0 (2 * hp0 + 1)))])
       let start name = modifyMon target (const (mk name)) b0
@@ -2277,7 +2396,7 @@ disguiseDamage dex = property $ do
           let (((), b2), _) = runCounter (runStateT (eachEvent dex EvUpdate) (modifyMon target (const mD) (start "disguise")))
               (((), b3), _) = runCounter (runStateT (eachEvent dex EvUpdate) b2)
               m2 = monOf b2 target
-              eighth = monMaxHp m0 `quot` 8
+              eighth = monMaxHp (mk "disguise") `quot` 8
               bustedId = if spName == "mimikyutotem" then "mimikyubustedtotem" else "mimikyubusted"
           spId (speciesData dex (monSpecies m2)) === bustedId
           monHp m2 === max 0 (hp0 - eighth)
@@ -2316,6 +2435,33 @@ speciesGate dex speciesJson = withTests 1 $ property $ do
   mapM_ (\k -> assert (k `Set.member` supported))
     ["ogerponwellspring", "ogerponcornerstone", "samurotthisui", "slowkinggalar", "landorustherian", "deoxysspeed", "weezinggalar", "tornadustherian", "hoopaunbound"
     , "ninetalesalola", "moltresgalar", "zapdosgalar", "goodrahisui", "rotomwash"]
+-- | slice 10 base. @setSpecies@ and @clearVolatile@ (pokemon.ts 1409-1445, 1581): a Pokemon made to wear any species by 'setSpeciesMon' without a permanent change
+-- (so its base species stays) has that species' types, the stats of the set's spread on it ('spreadStats') and its Spe as the cached speed, and 'revertForme' gives
+-- back everything that the change moved: the Pokemon is as 'revertForme' alone leaves it.
+revertFormeUndoes :: Dex -> Property
+revertFormeUndoes dex = property $ do
+  b <- someBattle dex
+  who <- forAll Gen.enumBounded
+  ix <- forAll (Gen.int (Range.linear 0 (SV.length (sMons (sideOf who b)) - 1)))
+  other' <- forAll (Gen.element (supportedSpecies dex))
+  let a = Actor who ix
+      m0 = monOf b a
+      fmt = bFormat b
+      spread = setSpreadOf b a
+      ns = M.findWithDefault 0 other' (dxSpeciesIx dex)
+      nsp = speciesData dex ns
+      m1 = setSpeciesMon fmt dex spread ns m0
+      m2 = revertForme fmt dex spread m1
+  monSpecies m1 === ns
+  (monType1 m1, monType2 m1) === (spType1 nsp, spType2 nsp)
+  monStats m1 === snd (spreadStats fmt dex spread nsp)
+  monSpeed m1 === stSpe (monStats m1)
+  monBaseSpecies m1 === monBaseSpecies m0
+  -- (the Pokemon as clearVolatile alone leaves it: a Libero or Protean type is undone by it too)
+  m2 === revertForme fmt dex spread m0
+  monSpeed m2 === stSpe (monStats m0)
+  cover 30 "another species" (ns /= monSpecies m0)
+
 -- | A battle a few steps in with both active Pokemon in play with HP, for the slot-condition properties, with what could touch the slot conditions'
 -- targets taken away: no field, no side conditions, and no ability, item, volatile or status on any Pokemon.
 slotBattle :: Dex -> PropertyT IO (Maybe (Battle, Player))

@@ -80,6 +80,9 @@ newBattle dx fmt t1 t2 = do
     , bSpeedOrder = U.empty
     , bField = noField
     , bEffectOrder = 0
+    -- slice 10 base: battle.ts 258, 260
+    , bLastMove = -1
+    , bLastSuccessfulMoveThisTurn = -1
     , bP1 = s1
     , bP2 = s2
     }
@@ -217,18 +220,23 @@ turnLoop dx = do
 
 -- | @battle.setActiveMove@ (battle.ts 375-379): the move in use and its user.
 setActiveMove :: Monad m => Dex -> Actor -> MoveData -> Eng m ()
-setActiveMove dx user mv = modify' (\b -> b {bActiveMove = Just (MoveInUse user (mvIgnoreAbility mv) (M.findWithDefault (-1) (mvId mv) (dxMoveIx dx)))})
+setActiveMove dx user mv = modify' (\b -> b {bActiveMove = Just (MoveInUse user (mvIgnoreAbility mv) (M.findWithDefault (-1) (mvId mv) (dxMoveIx dx)) (mvHasSheerForce mv))})
 
--- | @battle.clearActiveMove@ (battle.ts 381-389).
+-- | @battle.clearActiveMove()@ (battle.ts 381-389) without @failed@: the move in use becomes @battle.lastMove@ (slice 10 base).
 clearActiveMove :: Monad m => Eng m ()
-clearActiveMove = modify' (\b -> case bActiveMove b of Nothing -> b; Just _ -> b {bActiveMove = Nothing})
+clearActiveMove = modify' (\b -> case bActiveMove b of Nothing -> b; Just mu -> b {bActiveMove = Nothing, bLastMove = muMove mu})
+
+-- | @battle.clearActiveMove(true)@: the same, with @failed@, which leaves @battle.lastMove@ alone.
+clearActiveMoveFailed :: Monad m => Eng m ()
+clearActiveMoveFailed = modify' (\b -> case bActiveMove b of Nothing -> b; Just _ -> b {bActiveMove = Nothing})
 
 -- | @battle.endTurn@ (battle.ts 1640-1818): advance the turn counter, reset and recompute each active Pokemon's per-turn state, run the Endless
 -- Battle Clause and request moves.
 {-# INLINABLE endTurn #-}
 endTurn :: MonadChance m => Dex -> Eng m ()
 endTurn dx = do
-  modify' (\b -> b {bTurn = bTurn b + 1})
+  -- slice 10 base. battle.ts 1642: `this.lastSuccessfulMoveThisTurn = null`
+  modify' (\b -> b {bTurn = bTurn b + 1, bLastSuccessfulMoveThisTurn = -1})
   t <- gets bTurn
   -- for (const side of this.sides) { for (const pokemon of side.active) {...} } (battle.ts 1685-1787). Each side's entry is Showdown's
   -- `sideTrapped` (starts true, `&&` the trapped flag of each Pokemon that has not fainted) and `sideStaleness` (the Pokemon's `volatileStaleness ||
@@ -241,7 +249,7 @@ endTurn dx = do
         let a = activeActor p b
         -- battle.ts 1690-1700: `moveThisTurn = ''` (not in the state), `newlySwitched = false`, `moveLastTurnResult = moveThisTurnResult;
         -- moveThisTurnResult = undefined`, and, `if (this.turn !== 1)`, `usedItemThisTurn`, `statsRaisedThisTurn` and `statsLoweredThisTurn`
-        -- reset (and `hurtThisTurn = null`: LATENT, not in the state)
+        -- reset, and `hurtThisTurn = null` (slice 10 base)
         -- every move slot is enabled again, then runEvent('DisableMove', pokemon) lets handlers (Assault Vest) disable some. This is the only place
         -- DisableMove runs (battle.ts 1702-1708); the move's own onDisableMove (singleEvent, 1711) has no supported user. (One update does both:
         -- nothing runs between them.)
@@ -252,6 +260,7 @@ endTurn dx = do
           , mtUsedItemThisTurn = mtUsedItemThisTurn tn && t == 1
           , mtStatsRaisedThisTurn = mtStatsRaisedThisTurn tn && t == 1
           , mtStatsLoweredThisTurn = mtStatsLoweredThisTurn tn && t == 1
+          , mtHurtThisTurn = if t == 1 then mtHurtThisTurn tn else -1
           }) m {monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)}
         void (runEvent dx EvDisableMove a Nothing Nothing RNone)
         -- slice 9g. battle.ts 1709-1715, for each move slot after the DisableMove event: `this.singleEvent('DisableMove', activeMove, null, pokemon)` (no
@@ -260,13 +269,17 @@ endTurn dx = do
         modify' $ modifyMon a $ \m -> m {monMoves = SV.map (\ms -> if mrCantUseTwice (mvRule (moveData dx (msMove ms))) && monLastMove m == msMove ms then ms {msDisabled = True} else ms) (monMoves m)}
         -- battle.ts 1720-1727: from the newest entry back, an attacker that is still active has `thisTurn = false`, any other entry is dropped
         modify' $ \bb -> modifyMon a (modTurn (\tn -> tn {mtAttackedBy = SV.fromList [at {atThisTurn = False} | at <- SV.toList (mtAttackedBy tn), monActive (monOf bb (atSource at))]})) bb
-        -- battle.ts 1742-1744: `pokemon.trapped = pokemon.maybeTrapped = false; this.runEvent('TrapPokemon', pokemon)`. `maybeTrapped` is not in the
-        -- state: it only reaches the request's `maybeTrapped`, which record.js's legal choices do not read (Shadow Tag, Arena Trap and Magnet Pull
-        -- are off the whitelist). So `MaybeTrapPokemon` (1745-1748: Shadow Tag and the like, for a Pokemon whose type is not known) and the
-        -- `FoeMaybeTrapPokemon` loop over the foes' possible abilities (1751-1773: the same, for the foe's other abilities) are not run: nothing on
-        -- the whitelist listens to either, and no draw depends on them.
+        -- battle.ts 1742-1748: `pokemon.trapped = pokemon.maybeTrapped = false; this.runEvent('TrapPokemon', pokemon)`, then
+        -- `if (!pokemon.knownType || this.dex.getImmunity('trapped', pokemon)) this.runEvent('MaybeTrapPokemon', pokemon)`. `maybeTrapped` is not in the
+        -- state: it only reaches the request's `maybeTrapped`, which record.js's legal choices do not read. `knownType` is true for every Pokemon but an Illusion
+        -- holder's (LATENT(10x)), and the typechart has no `trapped` key, so `getImmunity('trapped', pokemon)` is true for every Pokemon (a Ghost's immunity
+        -- is `runTrappingImmunity`, inside `tryTrap`): the event always runs, and a handler that traps hidden calls `tryTrap` as 'TrapPokemon''s do.
+        -- Slice 10 base: `MaybeTrapPokemon` is an event point (Shadow Tag, Arena Trap and Magnet Pull listen). The `FoeMaybeTrapPokemon` loop over the foes' possible
+        -- abilities (1751-1773: `singleEvent('FoeMaybeTrapPokemon', ability, {}, pokemon, source)` for each of the foe species' other abilities) only writes
+        -- `pokemon.maybeTrapped` (abilities.ts 203, 2523, 4163), which is not in the state and not compared: it is left out.
         modify' (modifyMon a (\m -> m {monTrapped = False}))
         void (runEvent dx EvTrapPokemon a Nothing Nothing RNone)
+        void (runEvent dx EvMaybeTrapPokemon a Nothing Nothing RNone)
         m <- gets (`monOf` a)
         -- `if (pokemon.fainted) continue;`
         if monFainted m
@@ -276,6 +289,8 @@ endTurn dx = do
             modify' (modifyMon a (\x -> x {monActiveTurns = monActiveTurns x + 1}))
             -- `const staleness = pokemon.volatileStaleness || pokemon.staleness; if (staleness) sideStaleness = ...` (one Pokemon in singles)
             pure (monTrapped m, if monVolatileStaleness m then StaleExternal else monStaleness m)
+  -- slice 10 base. battle.ts 1786-1787, at the end of each side's pass: `side.faintedLastTurn = side.faintedThisTurn; side.faintedThisTurn = null`
+  forM_ [P1, P2] $ \p -> modify' (modifySide p (\s -> s {sFaintedLastTurn = sFaintedThisTurn s, sFaintedThisTurn = -1}))
   -- battle.ts 1790: `if (this.maybeTriggerEndlessBattleClause(trappedBySide, stalenessBySide)) return;`
   ended <- endlessBattleClause dx (map fst perSide) (map snd perSide)
   unless ended $ do
@@ -387,7 +402,7 @@ runAction dx ac = do
       eachEvent dx EvBeforeTurn -- eachEvent('BeforeTurn')
       afterAction dx ac
     KResidual -> do
-      clearActiveMove -- battle.ts 2854: `this.clearActiveMove(true)` before `updateSpeed`
+      clearActiveMoveFailed -- battle.ts 2854: `this.clearActiveMove(true)` before `updateSpeed`
       updateSpeedAll dx
       fieldEventWith dx (Just (futureHit fmt dx)) EvResidual Nothing -- fieldEvent('Residual') (slice 9e: with the hit of a future move that is due)
       afterAction dx ac
@@ -424,7 +439,7 @@ formeChangeTera dx a = do
       base = if T.null (spBattleOnly sp) then spId sp else spBattleOnly sp
       newId = base <> (if base == "ogerpon" then "tealtera" else "tera")
   -- (slice 9a: through 'formeChange', which does what this did: species, types, speed, then `setAbility(ability0, null, null, true)`)
-  forM_ (M.lookup newId (dxSpeciesIx dx)) $ \ns -> formeChange dx a ns Nothing
+  forM_ (M.lookup newId (dxSpeciesIx dx)) $ \ns -> formeChange dx a ns Nothing True
 
 -- | @case 'team'@: rebuild the side's Pokemon order one action at a time. No tail.
 teamAction :: Monad m => Action -> Eng m ()
@@ -439,6 +454,13 @@ startAction :: MonadChance m => Dex -> Eng m ()
 startAction dx = do
   forM_ [P1, P2] $ \p ->
     modify' (modifySide p (\s -> if sLeft s > 0 then s {sLeft = SV.length (sMons s)} else s))
+  -- slice 10 base. battle.ts 2732-2734, after `this.add('start')`: `for (const pokemon of this.getAllPokemon()) this.singleEvent('BattleStart',
+  -- this.dex.conditions.getByID(pokemon.species.id), pokemon.speciesState, pokemon)`: every Pokemon of both teams, p1's first, in `side.pokemon` order (the
+  -- order the `team` actions left, 'sSlots'). A species with no condition (everything but Zacian, Zamazenta, Arceus and Silvally) gives `{exists: false}`, which has
+  -- no @onBattleStart@. No listener yet: the crowned formes' (conditions.ts 886-940) is 10b's. The format's own @onBattleStart@ and the rules' (2736-2741) have none in gen9ou.
+  forM_ [P1, P2] $ \p -> do
+    s <- gets (sideOf p)
+    forM_ (U.toList (sSlots s)) $ \o -> battleStartSpecies dx (Actor p o)
   forM_ [P1, P2] $ \p -> do
     s <- gets (sideOf p)
     switchIn dx HowSwitch p (activeOrig s)
@@ -592,9 +614,10 @@ switchIn dx how p target = do
         -- chosen move; the actions it still has queued go, except a runSwitch); oldActive.clearVolatile() (resets the stat stages, the volatiles, both switch flags (`includeSwitchFlags`, pokemon.ts 1530, 1558-1561: a U-turn user dragged out by Red Card keeps none) and the cached speed; the status, and toxic's stage, stay)
         -- (slice 9 base: `clearVolatile` also puts both move results back to undefined, empties `attackedBy`, sets `newlySwitched` and clears
         -- `volatileStaleness` (pokemon.ts 1565-1576): 'clearVolatileTurnState')
-        modify' (\b -> modifyMon o (clearVolatileTurnState . \m -> m {monSpeed = stSpe (monStats m), monBoosts = noBoosts, monVolatiles = SV.empty, monLastMove = -1 {- slice 7c: clearVolatile, pokemon.ts 1563 -}, monAbility = monBaseAbility m,
-          -- slice 8e: `setSpecies(baseSpecies)` (pokemon.ts 1581) gives back the species' types (Libero and Protean's setType is undone)
-          monType1 = spType1 (speciesData dx (monSpecies m)), monType2 = spType2 (speciesData dx (monSpecies m)), monSwitchFlag = NoSwitch, monForceSwitchFlag = False}) b {bQueue = cancelAction o (bQueue b)})
+        -- (slice 10 base: and `setSpecies(baseSpecies)` (pokemon.ts 1581): 'revertForme' gives back the species, its types (Libero and Protean's setType is undone: slice 8e),
+        -- `addedType`, the stats and the cached speed)
+        modify' (\b -> modifyMon o (clearVolatileTurnState . revertForme (bFormat b) dx (setSpreadOf b o) . \m -> m {monBoosts = noBoosts, monVolatiles = SV.empty, monLastMove = -1 {- slice 7c: clearVolatile, pokemon.ts 1563 -}, monLastMoveUsed = -1 {- slice 10 base: 1565 -}, monAbility = monBaseAbility m,
+          monSwitchFlag = NoSwitch, monForceSwitchFlag = False}) b {bQueue = cancelAction o (bQueue b)})
       _ -> pure ()
     case old of
       Just o -> do
@@ -605,8 +628,8 @@ switchIn dx how p target = do
         -- the old active and the incoming Pokemon trade slots
         modify' (modifySide p (\s -> s {sSlots = swapSlot0 target (sSlots s)}))
       Nothing -> pure ()
-    -- (slice 7c: `pokemon.activeTurns = 0`, battle-actions.ts 157; slice 9 base: and `pokemon.activeMoveActions = 0`, 158)
-    modify' (modifyMon tgt (modTurn (\tn -> tn {mtActiveMoveActions = 0}) . \m -> m {monActive = True, monActiveTurns = 0}) . modifySide p (\s -> s {sHasActive = True}))
+    -- (slice 7c: `pokemon.activeTurns = 0`, battle-actions.ts 157; slice 9 base: and `pokemon.activeMoveActions = 0`, 158; slice 10 base: and each slot's `used = false`, 159-161)
+    modify' (modifyMon tgt (modTurn (\tn -> tn {mtActiveMoveActions = 0}) . \m -> m {monActive = True, monActiveTurns = 0, monMoves = SV.map (\ms -> ms {msUsed = False}) (monMoves m)}) . modifySide p (\s -> s {sHasActive = True}))
     -- pokemon.abilityState = initEffectState({ id: pokemon.ability, target: pokemon }); pokemon.itemState =
     -- initEffectState({ id: pokemon.item, target: pokemon }) (battle-actions.ts 185-186). The Pokemon is active, so a
     -- state with an id takes the next effectOrder: the ability always (`noability` is an id), the item when held
@@ -740,7 +763,7 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
       -- flinch, taunt, choicelock), null for the ones that return null (mustrecharge, Destiny Bond, Focus Punch: 'RNull', slice 9d)
       unless proceed $ do
         void (runEvent dx EvMoveAborted user (Just eventTarget) (Just mv) RNone)
-        clearActiveMove
+        clearActiveMoveFailed
         setMoveResult user (if beforeRelay == RNull then MoveNull else MoveFalse)
       -- battle-actions.ts 328-333: `move.beforeMoveCallback` (Focus Punch) has no supported move
       when proceed $ do
@@ -761,20 +784,26 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
         -- the move fails (`cant nopp`) and returns. deductPP returns 0 for a move with no slot or no PP left. (A chosen move always has PP
         -- at the request, but BeforeMove can no longer hide that: Encore's override can name a move whose PP ran out this turn.)
         -- the PP check fails: `cant nopp`, `clearActiveMove(true)` (341) and `moveThisTurnResult = false` (342)
-        unless (locked || struggling || hasPP) (clearActiveMove >> setMoveResult user MoveFalse)
+        -- slice 10 base. pokemon.ts 913: `deductPP` sets `ppData.used = true` before it tests the PP, so a slot with none left is marked too
+        unless locked $ forM_ mslot $ \i ->
+          modify' (modifyMon user (\m -> m {monMoves = SV.imap (\j x -> if j == i then x {msUsed = True} else x) (monMoves m)}))
+        unless (locked || struggling || hasPP) (clearActiveMoveFailed >> setMoveResult user MoveFalse)
         when (locked || struggling || hasPP) $ do
           unless locked $ forM_ mslot $ \i ->
             modify' (modifyMon user (\m -> m {monMoves = SV.imap (\j x -> if j == i then x {msPP = msPP x - 1} else x) (monMoves m)}))
           -- pokemon.moveUsed(move, targetLoc) (battle-actions.ts 354; pokemon.ts 920-935): `this.lastMove = move`
           modify' (modifyMon user (\m -> m {monLastMove = mix}))
-          useMove fmt dx (if locked then PPNone else PPOwn) user target mv
+          didSomething <- useMove fmt dx (if locked then PPNone else PPOwn) user target mv
+          -- slice 10 base. battle-actions.ts 366: `this.battle.lastSuccessfulMoveThisTurn = moveDidSomething ? this.battle.activeMove?.id ?? null : null`
+          activeNow <- gets bActiveMove
+          modify' (\bb -> bb {bLastSuccessfulMoveThisTurn = if didSomething then maybe (-1) muMove activeNow else -1})
           -- runMove (battle-actions.ts 363-369), after useMove: `if (this.battle.activeMove) move = this.battle.activeMove`, then `singleEvent('AfterMove', move, null,
           -- pokemon, target, move)` and `runEvent('AfterMove', pokemon, target, move)` (Eject Pack's onAnyAfterMove). Gen 9 restores no active move after a nested use
           -- (416 is for gen <= 4), so after Sleep Talk `move` is the move it called (and after a Magic Bounce the bounced one, the same move); a move that cleared
           -- the active move leaves the chosen one. A move stopped before useMove (BeforeMove, the PP check) returns earlier and reaches neither.
           active <- gets bActiveMove
           let lastMv = case active of
-                Just (MoveInUse _ _ ix) | ix >= 0, ix /= M.findWithDefault (-1) (mvId mv) (dxMoveIx dx) -> moveData dx ix
+                Just (MoveInUse _ _ ix _) | ix >= 0, ix /= M.findWithDefault (-1) (mvId mv) (dxMoveIx dx) -> moveData dx ix
                 _ -> mv
           void (singleMoveEvent dx EvAfterMove user (Just target) lastMv)
           -- (slice 9g: the move's own onAfterMove has a body to run: Sparkling Aria's volatile and burn cure)
@@ -788,7 +817,7 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
 -- hit loop. Spread targets and @randomNormal@ reach the one foe in singles ('TargetFoe'); a move on the
 -- user ('TargetSelf') skips immunity and accuracy (@hitStepAccuracy@: a self-targeted status move).
 {-# INLINABLE useMove #-}
-useMove :: MonadChance m => Format -> Dex -> PPSource -> Actor -> Actor -> MoveData -> Eng m ()
+useMove :: MonadChance m => Format -> Dex -> PPSource -> Actor -> Actor -> MoveData -> Eng m Bool
 useMove fmt dx fromPPless user target mv0 = do
   -- battle-actions.ts 434-438 (@useMove@): `pokemon.moveThisTurnResult = undefined; const oldMoveResult = pokemon.moveThisTurnResult; const moveResult =
   -- this.useMoveInner(...); if (oldMoveResult === pokemon.moveThisTurnResult) pokemon.moveThisTurnResult = moveResult`: a use that wrote null
@@ -797,6 +826,7 @@ useMove fmt dx fromPPless user target mv0 = do
   moveResult <- useMoveInner fmt dx fromPPless user target mv0
   now <- gets (monMoveThisTurnResult . (`monOf` user))
   when (now == MoveUndefined) (setMoveResult user (if moveResult then MoveTrue else MoveFalse))
+  pure moveResult
 
 -- | slice 9b. What a use of a move was called by (battle-actions.ts 540-551, `sourceEffect` and `callerMoveForPressure`): the player's choice or an effect with no
 -- @pp@ (a lock, Magic Bounce): no @DeductPP@ at all ('PPNone'); a move that has @pp@ (Sleep Talk): the Pressure PP of the called move comes off the caller's slot
@@ -812,6 +842,8 @@ setMoveResult a r = modify' (modifyMon a (modTurn (\tn -> tn {mtMoveThisTurnResu
 {-# INLINABLE useMoveInner #-}
 useMoveInner :: MonadChance m => Format -> Dex -> PPSource -> Actor -> Actor -> MoveData -> Eng m Bool
 useMoveInner fmt dx fromPPless user target mv0 = do
+  -- slice 10 base. battle-actions.ts 455: `pokemon.lastMoveUsed = move` (after the `instruct` / `custapberry` source reset, before anything reads the move)
+  modify' (modifyMon user (\m -> m {monLastMoveUsed = M.findWithDefault (-1) (mvId mv0) (dxMoveIx dx)}))
   -- useMoveInner (battle-actions.ts 494-497): singleEvent('ModifyType') and singleEvent('ModifyMove') on the move change
   -- the move in use (the copy made for this use: accuracy, type, power, ...), then runEvent('ModifyType') and
   -- runEvent('ModifyMove') run the other effects' handlers (a frozen user of a defrost move thaws:
@@ -838,7 +870,9 @@ useMoveInner fmt dx fromPPless user target mv0 = do
   -- slice 9c. battle-actions.ts 504-506: `move = this.battle.runEvent('ModifyMove', ...)`; `if (!move || pokemon.fainted) return false`: a handler that returns false
   -- (Heal Block's and Throat Chop's `onModifyMove`, for a move that `BeforeMove` did not see: a called one) ends the use before Pressure and the hit steps
   stillThere <- gets (\bb -> not (monFainted (monOf bb user)))
-  if modifyRelay == RBool False || not stillThere then pure False else useMovePressure fmt dx fromPPless user target mv
+  -- slice 10 base. battle-actions.ts 529-532: `if (!target) { this.battle.attrLastMove('[notarget]'); this.battle.add('-fail', pokemon); return false }`, after the move is
+  -- announced and before Pressure and the hit steps: a move on `adjacentAlly` has no target in singles ('TargetNone'). No MoveFail event (the use returns before it).
+  if modifyRelay == RBool False || not stillThere || mrTarget (mvRule mv) == TargetNone then pure False else useMovePressure fmt dx fromPPless user target mv
 
 -- | The rest of 'useMoveInner' once the move is settled (slice 9c: split off so that a falsy @ModifyMove@ result can end the use).
 {-# INLINABLE useMovePressure #-}
@@ -863,6 +897,7 @@ useMovePressure fmt dx fromPPless user target mv = do
             TargetAllyTeam -> [user] -- slice 9c: `alliesAndSelf()` (pokemon.ts 812-826)
             TargetFoeSide -> []
             TargetAll -> [user, target]
+            TargetNone -> [] -- slice 10 base: `useMoveInner` already ended the use
   -- `if (!sourceEffect || callerMoveForPressure)` (540-541): a use called with a source effect that has no `pp` (Magic Bounce's nested use,
   -- 'bounceMove': `sourceEffect` is the running effect, 451) runs no DeductPP at all
   -- (slice 9b: a use called by a move with `pp`, Sleep Talk's, does run it: `callerMoveForPressure` is that move, and the PP comes off its slot)
@@ -961,6 +996,8 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
   TargetAllySide -> afterSecondarySelf user user (sideMove dx user user mv)
   TargetAllyTeam -> afterSecondarySelf user user (sideMove dx user user mv) -- slice 9c: tryMoveHit (battle-actions.ts 573: `allyTeam` goes through it as `allySide` does)
   TargetAll -> afterSecondarySelf user user (sideMove dx user user mv)
+  -- slice 10 base: `adjacentAlly` has no target in singles: 'useMoveInner' ends the use before this point
+  TargetNone -> pure False
   TargetFoe -> do
     b <- get
     let tm = monOf b target
@@ -1000,10 +1037,12 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
      -- trySpreadMoveHit (battle-actions.ts 682): `if (!moveResult && !atLeastOneFailure) pokemon.moveThisTurnResult = null`. The steps mark a
      -- failure with `false`; the TryHit step (716) keeps NOT_FAIL (`''`) as it is, which Protect and its kin return, so a move they block fails
      -- with no failure and writes null. (Every other falsy TryHit result becomes false: `hitResults[i] || false`.)
-     if not tryHit then when (hitRelay == RText "" && not invulnerable) (setMoveResult user MoveNull) >> pure False else
+     if not tryHit then when (hitRelay == RText "" && not invulnerable) (setMoveResult user MoveNull) >> pure False else do
       -- hitStepTypeImmunity (before accuracy: an immune target consumes no draws); a move with
       -- ignoreImmunity (every status move but a few) skips it
-      if not (mrIgnoreImmunity rule) && isImmune dx b target (mvType mv) then pure False else
+      -- (slice 10 base: `move.ignoreImmunity` is `true` or an object by type, Scrappy's and Mind's Eye's edit 'mvIgnoreImmunityTypes'; pokemon.ts 2260-2264)
+      immune <- if mrIgnoreImmunity rule || mvType mv `elem` mvIgnoreImmunityTypes mv then pure False else isImmuneEv dx target (mvType mv)
+      if immune then pure False else
        -- hitStepTryImmunity (battle-actions.ts 735): `gen >= 6 && move.flags['powder'] && target !== pokemon &&
        -- !this.dex.getImmunity('powder', target)`: Grass types are immune to a powder move (no draw)
        if mrPowder rule && typeImmuneTo dx "powder" tm then pure False else do
@@ -1022,7 +1061,12 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
          -- LATENT: the event is not run for a move on the user (the hit steps of 'TargetSelf' are skipped) nor for an OHKO move (not accepted).
          accRelay <- runEvent dx EvModifyAccuracy target (Just user) (Just mv) (if mvAccuracy mv == neverMisses then RBool True else RInt (mvAccuracy mv))
          let acc0 = case accRelay of RInt a -> a; _ -> mvAccuracy mv
-         hits <- if mvAccuracy mv == neverMisses then pure True
+         -- slice 10 base. The accuracy after the stage step is `accuracy` of battle-actions.ts 779-791, the hidden `true` for a move that never misses (the stage
+         -- step is skipped for it). Then (797-803) `move.alwaysHit` (no move has it yet) and a Poison-type user's Toxic (gen >= 8) set `accuracy = true` with no event;
+         -- every other move runs `accuracy = runEvent('Accuracy', target, pokemon, move, accuracy)` (802): a handler that returns `true` (No Guard, Lock-On, Minimize's
+         -- target) skips the draw. `accuracy !== true && !randomChance(accuracy, 100)` is the miss.
+         -- LATENT(10f): `move.alwaysHit` and `move.ohko` (the OHKO branch, 760-774) are not modelled; no accepted move has either.
+         staged <- if mvAccuracy mv == neverMisses then pure Nothing
            else do
              -- slice 8b. `accuracy !== true` (battle-actions.ts 779-791): the user's @ModifyBoost@ event, then (`if (!move.ignoreEvasion)`) the
              -- target's, each read for its one stage (Unaware zeroes the foe's evasion and the foe's accuracy). They run for Toxic by a Poison type
@@ -1030,8 +1074,13 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
              accStage <- modifyBoost dx user BAccuracy (bsAccuracy (monBoosts um))
              evaStage <- if mrIgnoreEvasion rule || mvIgnoreEvasion mv then pure 0 else modifyBoost dx target BEvasion (bsEvasion (monBoosts tm))
              -- the target's evasion stage joins the accuracy stage (battle-actions.ts 785-788)
-             let staged = stagedAccuracy fmt acc0 ((monBoosts um) {bsAccuracy = accStage}) ((monBoosts tm) {bsEvasion = evaStage})
-             if isToxic && hasTypeNamed dx "Poison" umNow then pure True else randomChance staged 100
+             pure (Just (stagedAccuracy fmt acc0 ((monBoosts um) {bsAccuracy = accStage}) ((monBoosts tm) {bsEvasion = evaStage})))
+         hits <- if isToxic && hasTypeNamed dx "Poison" umNow then pure True
+           else do
+             accEv <- runEvent dx EvAccuracy target (Just user) (Just mv) (maybe (RBool True) RInt staged)
+             case accEv of
+               RInt a -> randomChance a 100
+               _ -> pure True
          if not hits then pure False else do
           -- slice 9a. hitStepBreakProtect (battle-actions.ts 822-845, step 5, after the accuracy step): `move.breaksProtect` (Hyperspace Fury; a
           -- move with the `protect` flag was already blocked by the protect volatile's TryHit, so this reaches only a move that bypasses it)
@@ -1052,7 +1101,9 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
               -- raises it too, but no supported handler acts on one.
               -- (slice 9e: not for the delayed hit of a future move, which is `trySpreadMoveHit` called from the condition: `useMoveInner` is not run, and
               -- `futuremove.onEnd` makes the Life Orb call itself, 'Engine.Dispatch.futureMoveEnd'; the flag also guards `!move.flags['futuremove']` of 604)
-              when (moveResult && not (mrFutureMove rule)) (void (runEvent dx EvAfterMoveSecondarySelf user (Just target) (Just mv) RNone))
+              -- (slice 10 base: `!this.battle.suppressingSecondaries()`, battle-actions.ts 604)
+              supSelf <- gets (suppressingSecondaries dx)
+              when (moveResult && not (mrFutureMove rule) && not supSelf) (void (runEvent dx EvAfterMoveSecondarySelf user (Just target) (Just mv) RNone))
               pure moveResult
             else afterSecondarySelf user target (statusMove dx user target mv)
   where
@@ -1062,7 +1113,8 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
     -- on a sound one (Metal Sound, Roar, Parting Shot, Howl). The move result is `moveResult`.
     afterSecondarySelf u t run = do
       r <- run
-      when r (void (runEvent dx EvAfterMoveSecondarySelf u (Just t) (Just mv) RNone))
+      supSelf <- gets (suppressingSecondaries dx)
+      when (r && not supSelf) (void (runEvent dx EvAfterMoveSecondarySelf u (Just t) (Just mv) RNone))
       pure r
     -- ID-SPECIAL: battle-actions.ts hitStepAccuracy ~797 (and hitStepInvulnerabilityEvent ~693): in gen >= 8 Toxic
     -- used by a Poison-type skips the accuracy check (`accuracy = true`), so it draws nothing
@@ -1095,7 +1147,7 @@ bounceMove :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
 bounceMove dx bouncer source mv = do
   fmt <- gets bFormat
   forM_ (M.lookup (mvId mv) (dxMoveIx dx)) $ \ix ->
-    useMove fmt dx PPNone bouncer source ((moveData dx ix) {mvPriority = mvPriority mv, mvHasBounced = True, mvPranksterBoosted = False})
+    void $ useMove fmt dx PPNone bouncer source ((moveData dx ix) {mvPriority = mvPriority mv, mvHasBounced = True, mvPranksterBoosted = False})
 
 -- | @tryMoveHit@ (battle-actions.ts 883-919) of a move on a side or the field (@foeSide@, @allySide@, @all@): no
 -- type immunity, accuracy or crit draw. The event points are @singleEvent('Try')@ (Aurora Veil's @onTry@: it needs snow),
@@ -1159,6 +1211,11 @@ moveHitSide dx user (Actor tp _) mv = do
   r6 <- if mrTarget rule == TargetAllyTeam && mrOnHit rule == [EOwnHit]
     then (\h -> case h of HitOk -> DBool True; HitNotFail -> DNotFail; HitFail -> DBool False; HitCallMove _ -> DBool True) . fst <$> moveOwnHit dx user user mv
     else pure DUndef
+  -- slice 10 base. `else if ((move.target === 'foeSide' || move.target === 'allySide') && !isSelf) { if (moveData.onHitSide) singleEvent('HitSide', moveData, {},
+  -- target.side, source, move) }` (battle-actions.ts 1332-1335), in the place of the field's: the move's own handler, its result joining the others
+  r7 <- if EOwnHitSide `elem` mrOnHit rule && (mrTarget rule == TargetFoeSide || mrTarget rule == TargetAllySide)
+    then (\h -> case h of HitOk -> DBool True; HitNotFail -> DNotFail; HitFail -> DBool False; HitCallMove _ -> DBool True) <$> moveSideHit dx user mv
+    else pure DUndef
   -- `if (moveData.selfSwitch) { if (canSwitch(source.side) ...) didSomething = true; else combineResults(didSomething, false) }`
   -- (1349-1353): with a switch target the move did something even if its weather was already up (Chilly Reception); then
   -- the flag step (1369-1372)
@@ -1167,7 +1224,7 @@ moveHitSide dx user (Actor tp _) mv = do
   -- `didSomething` is the effects' results combined (`combineResults`, 1619-1633), `undefined` meaning `true` (1357), and it is what the hit
   -- gives back: `damage[i] = this.combineResults(damage[i], didSomething)` with `damage[i]` undefined for a move with no damage (1209-1237, 1358).
   -- The order of the effects follows Showdown's (side condition, weather, terrain, pseudo-weather): a move has one of them.
-  let combined = foldl combineSide DUndef (concatMap maybeToList [r1, r3, r4, r2] ++ [r5, r6])
+  let combined = foldl combineSide DUndef (concatMap maybeToList [r1, r3, r4, r2] ++ [r5, r6, r7])
       done = if mvSelfSwitch mv then (if can then DBool True else combineSide combined (DBool False)) else combined
   pure (case done of
     DUndef -> HitOk
@@ -1258,7 +1315,7 @@ statusMoveHit dx user tgt mv0 = do
           bNow <- get
           let foe = activeActor (other (playerOfActor user)) bNow
           let called = (moveData dx ix) {mvPriority = mvPriority mv0, mvPranksterBoosted = mvPranksterBoosted mv0}
-          useMove (bFormat bNow) dx (PPOf (mvId mv0)) user foe called
+          void (useMove (bFormat bNow) dx (PPOf (mvId mv0)) user foe called)
         _ -> pure ()
       pure (r /= HitFail, m)
     -- slice 7a, runMoveEffects (battle-actions.ts 1294-1296, 1338): `target.addVolatile(moveData.volatileStatus, source, move)` (the move's own
@@ -1362,21 +1419,21 @@ hitLoop fmt dx user target mv = do
     -- slice 9j. battle-actions.ts 944: `if (targetHits === 10 && pokemon.hasItem('loadeddice')) targetHits -= this.battle.random(7)` (Population Bomb's
     -- `multihit: 10`), after the sample branch, one draw
     FixedHits n -> do
-      loaded <- gets (\b -> hasItemNamed dx "loadeddice" (monOf b user))
+      loaded <- gets (\b -> hasItemNamed dx b "loadeddice" (monOf b user))
       if n == 10 && loaded then (n -) <$> roll 0 7 else pure n
     TwoToFive -> do
       n <- (\i -> if i < 7 then 2 else if i < 14 then 3 else if i < 17 then 4 else 5) <$> roll 0 20
       -- slice 9i. battle-actions.ts 934-936: `if (targetHits < 4 && pokemon.hasItem('loadeddice')) targetHits = 5 - this.battle.random(2)`, a second
       -- draw after the sample, for a roll of 2 or 3 hits only.
-      loaded <- gets (\b -> hasItemNamed dx "loadeddice" (monOf b user))
+      loaded <- gets (\b -> hasItemNamed dx b "loadeddice" (monOf b user))
       if n < 4 && loaded then (5 -) <$> roll 0 2 else pure (n :: Int)
   -- LATENT, kept: the loop's `if (hit > 1 && pokemon.status === 'slp' && (!isSleepUsable || this.battle.gen === 4)) break;` (battle-actions.ts 954) is not here. It needs
   -- the user to fall asleep between two hits of its own multi-hit move, and nothing accepted does that: Spore, Sleep Powder and Hypnosis are banned by Sleep Moves Clause,
   -- Effect Spore is not on the whitelist, and Rest and Yawn are the user's own. A sleeper's multi-hit move is Sleep Talk's call, which is `isSleepUsable` and goes on.
-  (total, lastSub, firstFailed, lastDealt) <- hits targetHits (1 :: Int) 0 False 0 mv
+  (total, lastSub, firstFailed, lastDealt, hitCount) <- hits targetHits (1 :: Int) 0 False 0 mv
   -- slice 8c. `if (hit === 1) return damage.fill(false)` (battle-actions.ts 1037): a first hit whose damage event failed ends the move
   -- here, with no faint resolution, recoil or Update, and the move has failed (`moveResult` false)
-  if firstFailed then pure False else afterHits dx user target mv total lastSub lastDealt >> pure True
+  if firstFailed then pure False else afterHits dx user target mv total lastSub lastDealt hitCount >> pure True
   where
     -- the loop `for (hit = 1; hit <= targetHits; hit++)`; returns move.totalDamage
     -- the copy of the move threads through the hits: a Stellar boost spent on one hit stays on it ('mvStellarBoosted')
@@ -1384,18 +1441,18 @@ hitLoop fmt dx user target mv = do
     -- (slice 8c: and whether the loop ended at its first hit because that hit's damage event failed)
     -- (slice 9 base: and the last hit's damage, @moveDamage[i]@ of the last @spreadMoveHit@, which @gotAttacked@ records)
     hits n hit acc sub lastD m
-      | hit > n = pure (acc, sub, False, lastD)
+      | hit > n = pure (acc, sub, False, lastD, hit - 1)
       | otherwise = do
           b <- get
           -- `if (targets.every(target => !target?.hp)) break;`
           if monHp (monOf b target) <= 0
-            then pure (acc, sub, False, lastD)
+            then pure (acc, sub, False, lastD, hit - 1)
             else do
               -- slice 9f. `move.hit = hit` (battle-actions.ts 969), then the multiaccuracy roll of a hit after the first (977-994: Triple Axel,
               -- Population Bomb): a miss ends the loop, with the hits so far (at least one) counted
               let m1 = m {mvHit = hit}
               accurate <- if mrMultiAccuracy (mvRule m) && hit > 1 then multiAccuracy dx user target m1 else pure True
-              if not accurate then pure (acc, sub, False, lastD) else do
+              if not accurate then pure (acc, sub, False, lastD, hit - 1) else do
                (mdealt, m', onSub) <- hitMove fmt dx user target m1
                case mdealt of
                 -- slice 8c. spreadMoveHit's spreadDamage gave `false` (`damage event failed`): the target is dropped from the later steps (no
@@ -1408,13 +1465,13 @@ hitLoop fmt dx user target mv = do
                 -- result is no `false`, so the loop goes on and that hit's Update runs (battle-actions.ts 1019-1029; 1150 then drops the target from targetsCopy). The engine's Damage
                 -- event cannot tell the two apart ('stop' is `false`), and no supported handler returns `null` for a Move cause (Magic Guard and
                 -- Poison Heal return `false`, Sturdy and Endure a damage), so only `false` is modelled. `gotAttacked` is not in the state.
-                 Nothing -> pure (acc, True, hit == 1, lastD)
+                 Nothing -> pure (acc, True, hit == 1, lastD, hit - 1)
                  Just dealt -> do
                   hitEffects dx user target m' onSub dealt
                   eachEvent dx EvUpdate -- eachEvent('Update') after each hit
                   -- `if (!pokemon.hp && targets.length === 1) break;`
                   userDown <- gets (\bb -> monHp (monOf bb user) <= 0)
-                  if userDown then pure (acc + dealt, onSub, False, dealt) else hits n (hit + 1) (acc + dealt) onSub dealt m'
+                  if userDown then pure (acc + dealt, onSub, False, dealt, hit) else hits n (hit + 1) (acc + dealt) onSub dealt m'
 
 -- | slice 9f. The accuracy roll of a hit after the first of a @multiaccuracy@ move (battle-actions.ts @hitStepMoveHitLoop@ 977-994: Triple Axel, Population
 -- Bomb): the accuracy is scaled by the user's accuracy stage and then the target's evasion stage, each from the table @[1, 4/3, 5/3, 2, 7/3, 8/3, 3]@ by
@@ -1452,14 +1509,22 @@ multiAccuracy dx user target mv
           rel <- runEvent dx EvModifyAccuracy target (Just user) (Just mv) (RInt (floor afterEva))
           pure (case rel of RInt a -> fromIntegral a; _ -> afterEva)
         else pure afterEva
-      r <- roll 0 100
-      pure (fromIntegral r < final)
+      -- slice 10 base. hitStepMoveHitLoop 1000: `if (!move.alwaysHit) { accuracy = runEvent('Accuracy', target, pokemon, move, accuracy); if (accuracy !== true &&
+      -- !randomChance(accuracy, 100)) break }`, after ModifyAccuracy. The accuracy is a fraction when the stage factor does not divide it, which a relay value cannot
+      -- hold: the event gets its floor, and only a result of `true` (No Guard's, Lock-On's: they return `true` whatever the accuracy) changes the outcome, as every
+      -- Accuracy handler either returns `true` or hands the accuracy back. LATENT(10f): a handler that returns another number (none exists) would need a Double relay.
+      accEv <- runEvent dx EvAccuracy target (Just user) (Just mv) (RInt (floor final))
+      case accEv of
+        RBool True -> pure True
+        _ -> do
+          r <- roll 0 100
+          pure (fromIntegral r < final)
 
 -- | The part of 'hitLoop' after the hits (battle-actions.ts @hitStepMoveHitLoop@ 1018-1060): faint resolution, recoil, the closing @Update@
 -- and @AfterMoveSecondary@. @total@ is @move.totalDamage@, @lastSub@ whether the last hit went to a Substitute and @lastDealt@ the last hit's damage.
 {-# INLINABLE afterHits #-}
-afterHits :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Int -> Bool -> Int -> Eng m ()
-afterHits dx user target mv total lastSub lastDealt = do
+afterHits :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Int -> Bool -> Int -> Int -> Eng m ()
+afterHits dx user target mv total lastSub lastDealt hitCount = do
   let rule = mvRule mv
   b <- get
   let userDown = monHp (monOf b user) <= 0
@@ -1483,7 +1548,8 @@ afterHits dx user target mv total lastSub lastDealt = do
   -- && pokemon !== target) target.gotAttacked(move, moveDamage[i], pokemon) }` (pokemon.ts 941-950). `targetsCopy` holds the target unless the last hit
   -- went to a Substitute (null) or its damage event failed (false), and `moveDamage[i]` is the last hit's damage, a number here.
   unless lastSub $ modify' $ modifyMon target $ modTurn $ \m -> m
-    { mtAttackedBy = SV.snoc (mtAttackedBy m) Attacker
+    { mtTimesAttacked = mtTimesAttacked m + hitCount -- slice 10 base. battle-actions.ts 1057: `if (typeof moveDamage[i] === 'number') target.timesAttacked += move.smartTarget ? 1 : hit - 1` (smartTarget is false in singles)
+    , mtAttackedBy = SV.snoc (mtAttackedBy m) Attacker
         { atSource = user
         , atDamage = lastDealt
         , atNumeric = True
@@ -1501,7 +1567,9 @@ afterHits dx user target mv total lastSub lastDealt = do
   -- to a Substitute left a null there, so the array is empty and no handler (Eject Button, Red Card, frz) runs.
   -- slice 8d: the relay value is @move.totalDamage@ ('RInt'), which Berserk's @onAfterMoveSecondary@ reads from the move; Showdown's event has no
   -- relay value, and no other handler reads it.
-  unless lastSub (void (runEvent dx EvAfterMoveSecondary target (Just user) (Just mv) (RInt total)))
+  -- (slice 10 base: `if (!this.battle.suppressingSecondaries())` gates the whole of it, battle-actions.ts 1068)
+  supSec <- gets (suppressingSecondaries dx)
+  unless (lastSub || supSec) (void (runEvent dx EvAfterMoveSecondary target (Just user) (Just mv) (RInt total)))
 
 -- | The steps of @spreadMoveHit@ after the damage, run once per hit: @selfDrops@ (4), @secondaries@ (5), then
 -- the @DamagingHit@ event. They run even when the hit fainted the target (its faint is only queued), so the
@@ -1520,6 +1588,8 @@ hitEffects dx user target mv onSub dealt = do
     -- the user is the source and the move the effect
     ELockedMove -> void (addVolatileSrc dx user CLockedMove (Just user) (Just mv) moveCause)
     EMustRecharge -> void (addVolatileSrc dx user CMustRecharge (Just user) (Just mv) moveCause)
+    -- slice 10 base: the move's own volatile on the user (Glaive Rush, Uproar), the same step through 'moveVolatile'
+    EOwnSelfVolatile -> forM_ (moveVolatile (mvId mv)) (\c -> void (addVolatileSrc dx user c (Just user) (Just mv) moveCause))
     _ -> pure ()
   -- secondaries: for each, random(100); below the chance it hits the target (moveHit with isSecondary), then
   -- its `self` effects (selfDrops with isSecondary draws nothing)
@@ -1587,6 +1657,8 @@ applyEffect dx user mv a e = case e of
   ESecondaryHit -> moveSecondaryHit dx user a mv
   ELockedMove -> pure () -- run by 'hitEffects' (a self effect), never as a secondary
   EMustRecharge -> pure () -- run by 'hitEffects' (a self effect), never as a secondary
+  EOwnSelfVolatile -> pure () -- run by 'hitEffects' (a self effect), never as a secondary
+  EOwnHitSide -> pure () -- run by 'moveHitSide', never as a secondary
 
 -- | One @spreadMoveHit@ of a damaging move: crit roll, random factor, damage, drain. Returns the damage
 -- actually dealt (@move.totalDamage@ accumulates it).
@@ -1786,11 +1858,17 @@ getDamage fmt dx user target mv0 = do
   -- crit multiplier and the random factor. The event draws nothing.
   weathered <- fromRelay (base + 2) <$> runEvent dx EvWeatherModifyDamage user (Just target) (Just mv) (RInt (base + 2))
   r <- roll 0 16
+  -- slice 10 base. modifyDamage's STAB step (battle-actions.ts 1826-1847), after the random factor: not for the typeless move (`type !== '???'`), and on the
+  -- non-Stellar branch `stab = runEvent('ModifySTAB', pokemon, target, move, stab)`. The relay value is the multiplier scaled by 4096 ('stabModifier').
+  -- No listener yet ('Engine.Event.EvModifySTAB'): the event draws nothing without one.
+  stabMod <- if mvType mv == noType || stellarBoosts dx um mv
+    then pure 4096
+    else fromRelay (stabModifier dx um mv) <$> runEvent dx EvModifySTAB user (Just target) (Just mv) (RInt (stabModifier dx um mv))
   -- modifyDamage: ... runEvent('ModifyDamage', pokemon, target, move, baseDamage), then the minimum 1 and the 16-bit truncation
   -- (slice 8b: the burn's halving skips a Guts holder, `!pokemon.hasAbility('guts')`, battle-actions.ts 1874)
   -- (slice 9a: the hit's @typeMod@ is 'hitTypeMod': 0 against an intact Disguise)
   bNow <- get
-  let pre = modifyDamage fmt dx um (hitTypeMod dx bNow target mv) mv crit (hasAbility dx b user "guts") r weathered
+  let pre = modifyDamage fmt dx um (hitTypeMod dx bNow target mv) mv crit (hasAbility dx b user "guts") stabMod r weathered
   dmg <- finalDamage fmt . fromRelay pre <$> runEventCrit dx crit EvModifyDamage user (Just target) (Just mv) (RInt pre)
   -- modifyDamage's STAB step (1835-1841): a Stellar user's boost marks the move in use and pushes its type onto
   -- @stellarBoostedTypes@ (never cleared: pokemon.ts 504 is the constructor). The marker is set where the state is written, the

@@ -224,8 +224,29 @@ A trace recorded with Tera choices offered also has `tera: true`, after
   `[lo, hi, result]`. For step 0 these are the draws made while the battle was
   constructed.
 - **`state`**: the snapshot at the decision point, before `chosen` is applied.
-- **`legal`**: the legal choice strings for each side. An empty list means that
-  side is not being asked. At team preview it is `["team"]`.
+- **`legal`**: the choices Showdown accepts for each side (`Side.choose`), which
+  is not always what the request shows. An empty list means that side is not
+  being asked. At team preview it is `["team"]`. `record.js` reads it from the
+  request and from the battle's Pokemon, because the request hides things:
+  - **A hidden trap.** `tryTrap(true)` (Shadow Tag, Arena Trap, Magnet Pull)
+    shows only `maybeTrapped` (pokemon.ts 1149-1153), yet `chooseSwitch`
+    rejects the switch (side.ts 996). `legal` drops the switches when the
+    active Pokemon's `trapped` is truthy, `'hidden'` included.
+  - **A hidden disable.** Imprison's `disabled: 'hidden'` shows the move as
+    enabled to the last Pokemon (pokemon.ts 1046-1047), yet `chooseMove` rejects
+    it, because it reads `getMoves()` unrestricted (side.ts 740-755). `legal`
+    drops a move whose slot's `disabled` is truthy. When every slot is disabled
+    or out of PP, `getMoves()` is empty and every `move N` becomes Struggle
+    (side.ts 719-728): `legal` then lists every move of the request.
+  - **A revive request.** After Revival Blessing the request is a switch
+    request, but `chooseSwitch` accepts only a fainted Pokemon (side.ts 943-987):
+    `legal` lists the fainted party members as `switch N`.
+
+  The engine's `legalChoices` means the same: it reads the true state. No entry
+  accepted before slice 10 makes a hidden trap, a hidden disable or a revive, so
+  every earlier trace's lists are unchanged: re-recording 100 traces of slice 0,
+  slice 6 and slice 8g with their seeds gives the same JSON (compared with keys
+  sorted, since `trace-pack unpack` rebuilds the objects).
 - **`chosen`**: the choice each side made, or `null`.
 - **`finalDraws`, `final`**: the draws after the last choice, and the end state.
 - **`tera`**: present and true only when the policy was offered

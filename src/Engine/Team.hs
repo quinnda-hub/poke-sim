@@ -9,6 +9,8 @@ module Engine.Team
   , parseTeam
   , teamSets
   , buildSide
+  -- slice 10 base
+  , spreadStats
   ) where
 
 import Data.Aeson (Value (..))
@@ -135,6 +137,19 @@ parseSet dx (Object o) = do
       Just _ -> Left (K.toString k ++ " must be an object")
 parseSet _ _ = Left "set is not an object"
 
+-- | @battle.spreadModify(species.baseStats, set)@ (battle.ts 2362-2395) for a species and a set's spread: the HP stat and the other five, as
+-- @statModify@ computes them. 'Engine.Team.buildMon' (the constructor's @setSpecies@) and @Engine.Dispatch.setSpecies@ both use it.
+spreadStats :: Format -> Dex -> SetSpread -> SpeciesData -> (Int, Stats)
+spreadStats fmt dx sp s0 = (hpStat fmt (base 0) (iv 0) (ev 0) level, Stats (other' 1) (other' 2) (other' 3) (other' 4) (other' 5))
+  where
+    level = spLevel sp
+    base i = spBase s0 U.! i
+    iv i = spIvs sp U.! i
+    ev i = spEvs sp U.! i
+    nat = dxNatures dx V.! spNature sp
+    other' i = otherStat fmt (base i) (iv i) (ev i) level
+                 (if natPlus nat == i - 1 then 1 else if natMinus nat == i - 1 then -1 else 0)
+
 -- | An ability or item by id; it must be supported ('Engine.Dex.cnSupported').
 effectIx :: String -> M.Map T.Text Int -> V.Vector Condition -> T.Text -> Either String Int
 effectIx what ix table k = do
@@ -164,6 +179,10 @@ buildSide fmt dx (Team team) = do
     , sTotalFainted = 0
     -- slice 9 base
     , sSetItems = U.fromList (map ssItem team)
+    -- slice 10 base
+    , sSetSpreads = SV.fromList [SetSpread (ssLevel t) (ssNature t) (ssEvs t) (ssIvs t) | t <- team]
+    , sFaintedThisTurn = -1
+    , sFaintedLastTurn = -1
     -- slice 9e
     , sSlotConds = SV.empty
     }
@@ -180,19 +199,13 @@ buildMon fmt dx s = do
       FixedGenderless -> pure GenderNone
       GenderFree -> (\r -> if r == 0 then GenderM else GenderF) <$> roll 0 2
   let level = ssLevel s
-      base i = spBase sp U.! i
-      iv i = ssIvs s U.! i
-      ev i = ssEvs s U.! i
-      nat = dxNatures dx V.! ssNature s
-      other' i = otherStat fmt (base i) (iv i) (ev i) level
-                   (if natPlus nat == i - 1 then 1 else if natMinus nat == i - 1 then -1 else 0)
-      stats = Stats (other' 1) (other' 2) (other' 3) (other' 4) (other' 5)
+      (hpS, stats) = spreadStats fmt dx (SetSpread level (ssNature s) (ssEvs s) (ssIvs s)) sp
       -- pokemon.ts setSpecies: `if (this.species.maxHP) stats.hp = this.species.maxHP`
-      maxHp = if spMaxHp sp /= 0 then spMaxHp sp else hpStat fmt (base 0) (iv 0) (ev 0) level
+      maxHp = if spMaxHp sp /= 0 then spMaxHp sp else hpS
       slot m =
         let md = moveData dx m
             pp = if mvNoPPBoosts md || mvId md == "trumpcard" then mvPP md else mvPP md * 8 `quot` 5
-         in MoveSlot m pp pp False
+         in MoveSlot m pp pp False False
   pure Mon
     { monSpecies = ssSpecies s
     , monLevel = level
@@ -229,5 +242,10 @@ buildMon fmt dx s = do
     -- slice 9 base: pokemon.ts 479-496 (the constructor), then `this.clearVolatile()` (525) sets `newlySwitched`, `moveThisTurnResult` and
     -- `moveLastTurnResult` (1565-1573); `trapped` and `usedItemThisTurn` start false, `staleness` fields undefined
     , monTrapped = False
+    -- slice 10 base: pokemon.ts 469, 485, 1428 (setSpecies at construction: baseSpecies is the species, baseStoredStats its stats)
+    , monBaseSpecies = ssSpecies s
+    , monBaseStoredStats = stats
+    , monLastMoveUsed = -1
+    , monAddedType = -1
     , monTurn = freshTurn
     }

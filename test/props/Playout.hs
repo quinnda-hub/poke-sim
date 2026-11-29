@@ -63,11 +63,12 @@ import Engine
 import Engine.Chance (Sample)
 import Engine.Dex (Condition (..), Dex (..), MoveData (..), SpeciesData (..), abilityId, itemId, moveSpec, noType, speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
 import Engine.Rule (Effect (..), MoveRule (..), SelfDestruct (..))
-import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, isGrounded, monTypes)
+import Engine.Damage (hasAbility, hasTypeNamed, ignoringAbility, isGrounded, monTypes)
 import Engine.Choice (hardLocked)
 import Engine.Dispatch (mirrorBoostsOf, mirrorPack)
 import Engine.Event (CondId (..), EventId (..), Prefix (..))
 import Engine.State
+import Engine.Team (spreadStats)
 
 -- | Decision steps after which a playout counts as not having ended.
 stepCap :: Int
@@ -1564,7 +1565,22 @@ checkBattle dx b = do
   suppression
   slotConditions
   itemRules -- slice 9i
+  formeStats -- slice 10 base
   where
+    -- slice 10 base. The forme state of every member, in play or not (pokemon.ts 1409-1445, 1530-1582): @baseStoredStats@ is the stats of @baseSpecies@ computed from the
+    -- set's spread (@spreadModify@, which nothing but a forme change or a faint's formeRegression moves); a Pokemon whose species is its base species has them as its
+    -- stored stats, its cached speed is the stored Spe unless it is in play (@updateSpeed@ changes it there), and the types it has not been given are its species'.
+    -- The set's spread on the side matches the Pokemon's level.
+    formeStats = mapM_ formeOne [Actor p i | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1]]
+    formeOne a@(Actor p i) = do
+      let m = monOf b a
+          who = show p ++ " member " ++ show i ++ ": "
+          spread = sSetSpreads (sideOf p b) SV.! i
+          expected = snd (spreadStats (bFormat b) dx spread (speciesData dx (monBaseSpecies m)))
+      if spLevel spread == monLevel m then Right () else Left (who ++ "the set's level is not the Pokemon's")
+      if monBaseStoredStats m == expected then Right () else Left (who ++ "baseStoredStats " ++ show (monBaseStoredStats m) ++ " is not the base species' " ++ show expected)
+      if monSpecies m /= monBaseSpecies m || monStats m == monBaseStoredStats m then Right () else Left (who ++ "a base-species Pokemon's stored stats differ from baseStoredStats")
+      if monActive m || monSpeed m == stSpe (monStats m) then Right () else Left (who ++ "a benched Pokemon's cached speed is not its stored Spe")
     -- slice 9i. The held items' state at a decision point. An active Air Balloon holder is never grounded (pokemon.ts 2181; a popped balloon is
     -- gone from the item slot). A Mirror Herb's table (items.ts 4168) is empty or holds one to seven distinct stats, each with a positive total, and
     -- is kept as 'mirrorPack' packs it. An active Pokemon with HP that holds the Metronome item has its volatile: the item's onStart adds it at every
@@ -1577,12 +1593,12 @@ checkBattle dx b = do
           table = mirrorBoostsOf st
           stats = map fst table
       -- (a Smack Down volatile grounds first, pokemon.ts 2170-2171: a Pokemon it grounded may be given a balloon later)
-      if monActive m && hasItemNamed dx "airballoon" m && isGrounded dx b a && not (any (\(Volatile vi _) -> vi == fromEnum CSmackDown) (SV.toList (monVolatiles m))) then Left (who ++ "an Air Balloon holder is grounded") else Right ()
-      if hasItemNamed dx "mirrorherb" m && ((esB st < 0 && esA st /= -1) || (esB st >= 0 && (null table || any ((<= 0) . snd) table || length (nub stats) /= length stats || mirrorPack table st /= st)))
+      if monActive m && holdsRaw dx "airballoon" m && isGrounded dx b a && not (any (\(Volatile vi _) -> vi == fromEnum CSmackDown) (SV.toList (monVolatiles m))) then Left (who ++ "an Air Balloon holder is grounded") else Right ()
+      if holdsRaw dx "mirrorherb" m && ((esB st < 0 && esA st /= -1) || (esB st >= 0 && (null table || any ((<= 0) . snd) table || length (nub stats) /= length stats || mirrorPack table st /= st)))
         then Left (who ++ "a Mirror Herb's state is not a table of distinct positive boosts: " ++ show (esA st, esB st)) else Right ()
       -- (not once the battle has ended: a replacement that a hazard knocks out at the same SwitchIn event ends it, and `fieldEvent` then runs no later handler (battle.ts, `if (this.ended)
       -- return` after `resolveFaints`), so the other side's replacement, with a Metronome item and 1 HP, is in play without the Start that adds the volatile)
-      if monActive m && monHp m > 0 && hasItemNamed dx "metronome" m && null [() | Volatile j _ <- SV.toList (monVolatiles m), j == fromEnum CMetronome] && (case request b of Finished _ -> False; _ -> True)
+      if monActive m && monHp m > 0 && holdsRaw dx "metronome" m && null [() | Volatile j _ <- SV.toList (monVolatiles m), j == fromEnum CMetronome] && (case request b of Finished _ -> False; _ -> True)
         then Left (who ++ "a Metronome holder in play has no metronome volatile") else Right ()
     -- slice 9e. Slot conditions at a decision point. An id appears once in a slot (Showdown's @slotConditions[0]@ is keyed by id), in insertion order, so the
     -- @effectOrder@s are increasing and behind the battle's counter. Only the four of the slice exist, none with a duration. A Healing Wish or a Lunar Dance
@@ -1625,7 +1641,7 @@ checkBattle dx b = do
           let m = monOf b a
               who = show p ++ " member " ++ show i ++ " (" ++ T.unpack (abilityId dx (monAbility m)) ++ "): "
               ignored = ignoringAbility dx b a
-              immune = maybe False cnCantSuppress (dxAbilities dx V.!? monAbility m) || hasItemNamed dx "abilityshield" m || abilityId dx (monAbility m) == gasName
+              immune = maybe False cnCantSuppress (dxAbilities dx V.!? monAbility m) || holdsRaw dx "abilityshield" m || abilityId dx (monAbility m) == gasName
               expected = not (monActive m) || (any (/= a) gasHolders && not immune)
           if ignored == expected then Right () else Left (who ++ "ignoringAbility is " ++ show ignored ++ ", not " ++ show expected)
           if a `elem` gasHolders && esA (monAbilityState m) == 1 then Left (who ++ "an active Neutralizing Gas is ending at a decision point") else Right ()
@@ -2225,3 +2241,7 @@ formeStep dx b b' = mconcat <$> mapM one [(p, i) | p <- [P1, P2], i <- [0 .. SV.
           , fsHyperspace = length hyper
           }
       _ -> Right mempty
+
+-- | The Pokemon's item is the one with this id, whether or not it is ignored (the invariants read the state, not 'Engine.Damage.hasItemNamed''s gate).
+holdsRaw :: Dex -> T.Text -> Mon -> Bool
+holdsRaw dx name m = monItem m /= noItem && itemId dx (monItem m) == name

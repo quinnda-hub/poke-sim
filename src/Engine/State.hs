@@ -14,6 +14,10 @@ module Engine.State
   , boostOf
   , setBoostOf
   , MoveSlot (..)
+  -- slice 10 base
+  , SetSpread (..)
+  , monHurtThisTurn
+  , monTimesAttacked
   , MonStatus (..)
   -- slice 9 base
   , MoveResult (..)
@@ -153,6 +157,23 @@ data MoveSlot = MoveSlot
   -- ^ @moveSlot.disabled@ (true; never @'hidden'@). Set by @DisableMove@ handlers at @endTurn@. The slot object is
   -- shared with @baseMoveSlots@, so @clearVolatile@ does not reset it: a benched Pokemon keeps its flags until it
   -- is active at an @endTurn@.
+  , msUsed :: !Bool
+  -- ^ slice 10 base. @moveSlot.used@ (pokemon.ts 913): set by every @deductPP@ of the move (before the PP test, so a slot with no PP left sets it too), reset for
+  -- each slot of the Pokemon that switches in (battle-actions.ts 159-161). Like 'msDisabled' it lives on the slot object shared with @baseMoveSlots@, so
+  -- @clearVolatile@ keeps it. Nothing reads it yet.
+  }
+  deriving (Eq, Show)
+
+-- | slice 10 base. The set's spread of one team member (Showdown @pokemon.set@'s @level@, @nature@, @evs@ and @ivs@), strict and immutable: what
+-- @battle.spreadModify(species.baseStats, set)@ (battle.ts 2402-2419) and @statModify@ read when @setSpecies@ and @updateMaxHp@ recompute the stats.
+data SetSpread = SetSpread
+  { spLevel :: !Int
+  , spNature :: !Int
+  -- ^ An index into 'Engine.Dex.dxNatures'.
+  , spEvs :: !(U.Vector Int)
+  -- ^ hp, atk, def, spa, spd, spe.
+  , spIvs :: !(U.Vector Int)
+  -- ^ hp, atk, def, spa, spd, spe.
   }
   deriving (Eq, Show)
 
@@ -323,6 +344,20 @@ data Mon = Mon
   , monTrapped :: !Bool
   -- ^ @pokemon.trapped@ (pokemon.ts 1107-1109, battle.ts 1742-1744): reset and recomputed by @endTurn@'s @TrapPokemon@ event, and set by a hard
   -- lock when the move request is made. @legalChoices@ offers no switch while it is set.
+  -- slice 10 base
+  , monBaseSpecies :: !Int
+  -- ^ @pokemon.baseSpecies@ (pokemon.ts 1409-1528): the species 'monSpecies' goes back to at @clearVolatile@ (@setSpecies(baseSpecies)@, 1581). A permanent forme
+  -- change sets it, a non-permanent one does not; the faint path's @formeRegression@ sets it back to the set's species (battle.ts 2607-2608).
+  , monBaseStoredStats :: !Stats
+  -- ^ @pokemon.baseStoredStats@ (pokemon.ts 1428): the stats of 'monBaseSpecies' from the set, which 'monStats' (@storedStats@) takes again at @clearVolatile@.
+  -- A transform would not write it (1428: `if (!isTransform)`); nothing transforms yet.
+  , monLastMoveUsed :: !Int
+  -- ^ @pokemon.lastMoveUsed@ (pokemon.ts 193, battle-actions.ts 455): the 'Engine.Dex' index of the move last used, whether chosen or called, -1 for @null@. Set
+  -- at the start of every @useMoveInner@, cleared by @clearVolatile@. Distinct from 'monLastMove', which only @moveUsed@ writes. Nothing reads it yet.
+  , monAddedType :: !Int
+  -- ^ @pokemon.addedType@ (pokemon.ts 152): a type id, or -1 for @''@. Cleared by @setType@ (2146), @setSpecies@ (1416) and Terastallization (battle-actions.ts
+  -- 2007); set by @addType@ (2156). Nothing sets it yet, and 'Engine.Damage.monTypes' (a pair) does not read it: @getTypes@ appends it (2166), which the phase that sets it must add (the @???@ type is 'Engine.Dex.noType', as
+  -- for Struggle).
   , monTurn :: !MonTurn
   -- ^ The rarely-read per-turn fields below, in one record so that the updates of the hot fields copy fewer words. Read them through the accessors
   -- named as the Showdown fields ('monMoveThisTurnResult' ...), update them with 'modTurn'.
@@ -358,6 +393,13 @@ data MonTurn = MonTurn
   -- ^ @pokemon.lastItem@ (pokemon.ts 125, 448): the item index last used or eaten, 'noItem' for none. Set by @useItem@, @eatItem@ and Fling's @fling@
   -- volatile; cleared by Recycle's @onHit@. A switch-out does not clear it (@clearVolatile@ does not touch it; battle-actions.ts 148's move to the
   -- replacement is for @gen <= 4@), so 'clearVolatileTurnState' leaves it.
+  , mtHurtThisTurn :: !Int
+  -- ^ slice 10 base. @pokemon.hurtThisTurn@ (pokemon.ts 258): the HP after the last damage of @spreadDamage@ (battle.ts 2155), -1 for @null@. Reset at @endTurn@ except
+  -- at turn 1 (battle.ts 1699) and by @clearVolatile@ (pokemon.ts 1572). Nothing reads it yet. The direct damage paths (@directDamage@, @pokemon.damage@ called
+  -- by an effect) do not write it, as in Showdown.
+  , mtTimesAttacked :: !Int
+  -- ^ @pokemon.timesAttacked@ (pokemon.ts 261, 492): added by the hit loop after @gotAttacked@ (battle-actions.ts 1055-1058). Not per turn: nothing resets it
+  -- (@clearVolatile@ does not touch it). It lives here with the other rarely-read fields. Nothing reads it yet.
   , mtAteBerry :: !Bool
   -- ^ @pokemon.ateBerry@ (pokemon.ts 127, 450): set by @eatItem@, Bug Bite's and Fling's @onHit@. Nothing on the whitelist reads it (Belch is not on it).
   }
@@ -365,7 +407,7 @@ data MonTurn = MonTurn
 
 -- | A fresh 'MonTurn' as the constructor and @clearVolatile@ leave it (pokemon.ts 479-496, 1565-1576).
 freshTurn :: MonTurn
-freshTurn = MonTurn MoveUndefined MoveUndefined True SV.empty False False 0 False StaleNone StaleNone False noItem False
+freshTurn = MonTurn MoveUndefined MoveUndefined True SV.empty False False 0 False StaleNone StaleNone False noItem (-1) 0 False
 
 -- | Update the per-turn record of a Pokemon.
 modTurn :: (MonTurn -> MonTurn) -> Mon -> Mon
@@ -389,6 +431,11 @@ monAttackedBy = mtAttackedBy . monTurn
 -- slice 9h
 monLastItem :: Mon -> Int
 monLastItem = mtLastItem . monTurn
+
+-- slice 10 base
+monHurtThisTurn, monTimesAttacked :: Mon -> Int
+monHurtThisTurn = mtHurtThisTurn . monTurn
+monTimesAttacked = mtTimesAttacked . monTurn
 
 monAteBerry :: Mon -> Bool
 monAteBerry = mtAteBerry . monTurn
@@ -414,6 +461,7 @@ clearVolatileTurnState = modTurn (\t -> t
   , mtAttackedBy = SV.empty
   , mtNewlySwitched = True
   , mtVolatileStaleness = False
+  , mtHurtThisTurn = -1 -- slice 10 base: `this.hurtThisTurn = null` (pokemon.ts 1572)
   })
 
 -- | One side.
@@ -440,6 +488,13 @@ data Side = Side
   -- ^ @toID(pokemon.set.item)@ of each member, indexed by orig ('noItem' for none): the item the set started with, which never changes. The Endless
   -- Battle Clause's berry-cycling test reads it (battle.ts 1889).
   -- slice 9e
+  , sSetSpreads :: !(SV.Vector SetSpread)
+  -- ^ slice 10 base. The level, nature, EVs and IVs of each member, indexed by orig: @pokemon.set@'s, which never changes ('sSetItems' keeps the items).
+  , sFaintedThisTurn :: !Int
+  , sFaintedLastTurn :: !Int
+  -- ^ slice 10 base. @side.faintedThisTurn@ and @faintedLastTurn@ (side.ts 192-193): the orig of a member, -1 for @null@. 'Engine.Dispatch.resolveFaints' sets the
+  -- first for each faint (battle.ts 2625); @endTurn@ moves it to the second and clears it (1786-1787), in the loop over the sides. (The design lists
+  -- @faintedLastTurn@ among the @battle@ fields; Showdown has it on the side.) Nothing reads them yet.
   , sSlotConds :: !(SV.Vector CondEntry)
   -- ^ @side.slotConditions[0]@ (side.ts 466-512) in insertion order: Wish, Healing Wish, Lunar Dance and the @futuremove@ of Future Sight. The
   -- condition id is an index into 'Engine.Dex.dxFieldConds' (one id space with the side and field conditions; the 'Engine.Event.EffectKind' says which
@@ -523,6 +578,9 @@ data MoveInUse = MoveInUse
   , muMove :: !Int
   -- ^ slice 9j: the dex index of the move set as active, or -1 for a move the dex has under no id of its own (the @recharge@ placeholder). @runMove@'s tail reads
   -- it: `if (this.battle.activeMove) move = this.battle.activeMove` (battle-actions.ts 367), so after Sleep Talk the move there is the one it called.
+  , muHasSheerForce :: !Bool
+  -- ^ slice 10 base: @activeMove.hasSheerForce@, which Sheer Force's @onModifyMove@ sets (mirrors 'Engine.Dex.mvHasSheerForce', as 'muIgnoreAbility' mirrors
+  -- @ignoreAbility@): 'Engine.Damage.suppressingSecondaries' reads it.
   }
   deriving (Eq, Show)
 
@@ -554,6 +612,12 @@ data Battle = Battle
   -- ^ @battle.effectOrder@: the counter of @initEffectState@ (battle.ts 3381-3392). It increments where a state is
   -- created with an id and a target that is a side or an active Pokemon: side conditions, statuses, volatiles, and
   -- the ability and item states of a switch-in.
+  , bLastMove :: !Int
+  -- ^ slice 10 base. @battle.lastMove@ (battle.ts 258, 384): the move in use when 'Engine.Turn.clearActiveMove' last ran without @failed@ (a 'MoveInUse' index; -1 for
+  -- @null@, and for the @recharge@ placeholder, which the dex has under no id). Nothing reads it yet.
+  , bLastSuccessfulMoveThisTurn :: !Int
+  -- ^ @battle.lastSuccessfulMoveThisTurn@ (battle.ts 170, battle-actions.ts 366, battle.ts 1642): the move in use after the chosen move's @useMove@ when it did
+  -- something, else -1 (@null@); reset at the start of @endTurn@. Nothing reads it yet.
   , bP1 :: !Side
   , bP2 :: !Side
   }

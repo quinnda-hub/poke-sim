@@ -17,6 +17,7 @@ module Engine.Event
   , condName
   , condByName
   , moveVolatile -- slice 9c
+  , pendingCondIds -- slice 10 base
   , lockVolatiles
   , EffectKind (..)
   , ownPrefix
@@ -42,7 +43,7 @@ module Engine.Event
 
 import qualified Data.Text as T
 
-import Engine.Rule (BoostStat, Secondary)
+import Engine.Rule (BoostStat, Effect (..), MoveFlag, Secondary, VolRow (..), volatileRows)
 
 -- ---------------------------------------------------------------------------
 -- Events
@@ -288,6 +289,37 @@ data EventId
   -- ^ @runEvent('ModifyAccuracy', target, pokemon, move, accuracy)@ in @hitStepAccuracy@ (battle-actions.ts 779), before the stage step: the relay value is
   -- the move's accuracy ('RInt'), or the hidden @true@ ('RBool' True) for a move that never misses, which a handler leaves alone (`typeof accuracy ===
   -- 'number'`). Wide Lens's @onSourceModifyAccuracy@ (the user's item, priority -2).
+  -- slice 10 base. The event points below have no listener: each phase that needs one writes its body.
+  | EvAccuracy
+  -- ^ @runEvent('Accuracy', target, pokemon, move, accuracy)@ in @hitStepAccuracy@ (battle-actions.ts 802) and in @hitStepMoveHitLoop@'s multi-accuracy check (1000),
+  -- after the stage step and never for a move that always hits or for a Poison-type user's Toxic. The relay value is the accuracy ('RInt'), or the
+  -- hidden @true@ ('RBool' True) of a move that never misses: a handler that returns @true@ (No Guard, Lock-On, Minimize's target) skips the accuracy draw.
+  | EvModifyWeight
+  -- ^ @runEvent('ModifyWeight', pokemon, null, null, weighthg)@ in @getWeight@ (pokemon.ts 707): the relay value is the weight ('RInt'); @max(1, weight)@ follows.
+  -- ('Engine.Dispatch.getWeight')
+  | EvMaybeTrapPokemon
+  -- ^ @runEvent('MaybeTrapPokemon', pokemon)@ in @endTurn@ (battle.ts 1745-1747), after @TrapPokemon@ and only for a Pokemon that can be trapped (a Ghost cannot).
+  | EvModifySTAB
+  -- ^ @runEvent('ModifySTAB', pokemon, target, move, stab)@ in @modifyDamage@ (battle-actions.ts 1847), on the non-Stellar branch only: the relay value is
+  -- the STAB multiplier scaled by 4096 ('RInt'; Showdown's is a fraction, 1.5 = 6144).
+  | EvNegateImmunity
+  -- ^ @runEvent('NegateImmunity', pokemon, type)@ in @runImmunity@ (pokemon.ts 2271): the relay value is the hidden @true@ ('RNone'); a falsy result (a constant
+  -- @onNegateImmunity: false@: Ring Target, Iron Ball) means the immunity is negated. The event is run for a typed move only, as @runImmunity@ is.
+  | EvHitSide
+  -- ^ @singleEvent('HitSide', moveData, {}, target.side, source, move)@ in @runMoveEffects@ (battle-actions.ts 1333), for a move on a side (@foeSide@, @allySide@)
+  -- that has an @onHitSide@: the move's own handler, whose result is combined with the move's others (Quick Guard, Wide Guard, Crafty Shield, Mat Block, Magnetic Flux).
+  | EvSideConditionStart
+  -- ^ @runEvent('SideConditionStart', side, source, status)@ at the end of @side.addSideCondition@ (side.ts 443): the target is a Side, so its handlers are
+  -- collected by 'Engine.Dispatch.findSideEventHandlers' (battle.ts 1049-1116, @shouldBubbleDown@).
+  | EvFlinch
+  -- ^ @runEvent('Flinch', pokemon)@ in the @flinch@ volatile's @onBeforeMove@ (conditions.ts 204), after @-cant@ and before it returns false (Steadfast).
+  | EvAttract
+  -- ^ @runEvent('Attract', pokemon, source)@ in the @attract@ volatile's @onStart@ (data/moves.ts 723), after the gender check (Oblivious blocks it, Destiny Knot reflects it).
+  | EvPseudoWeatherChange
+  -- ^ @runEvent('PseudoWeatherChange', source, source, status)@ at the end of @field.addPseudoWeather@ (field.ts 214), once the pseudo-weather is in place (Room Service).
+  | EvBattleStart
+  -- ^ @singleEvent('BattleStart', species condition, pokemon.speciesState, pokemon)@ for every Pokemon of both teams at the @start@ action (battle.ts 2733): the
+  -- crowned formes' @onBattleStart@ (conditions.ts 886-940: Zacian, Zamazenta).
   deriving (Eq, Show, Enum, Bounded)
 
 -- | How @runEvent@ orders the handlers of an event (battle.ts 797-803).
@@ -438,6 +470,18 @@ eventName e = case e of
   EvFractionalPriority -> "FractionalPriority"
   -- slice 9i
   EvModifyAccuracy -> "ModifyAccuracy"
+  -- slice 10 base
+  EvAccuracy -> "Accuracy"
+  EvModifyWeight -> "ModifyWeight"
+  EvMaybeTrapPokemon -> "MaybeTrapPokemon"
+  EvModifySTAB -> "ModifySTAB"
+  EvNegateImmunity -> "NegateImmunity"
+  EvHitSide -> "HitSide"
+  EvSideConditionStart -> "SideConditionStart"
+  EvFlinch -> "Flinch"
+  EvAttract -> "Attract"
+  EvPseudoWeatherChange -> "PseudoWeatherChange"
+  EvBattleStart -> "BattleStart"
 
 -- | Which Pokemon a handler reacts to: the holder (@onX@), its allies (@onAllyX@), its foes (@onFoeX@), the
 -- source of the event (@onSourceX@) or anyone (@onAnyX@).
@@ -507,6 +551,52 @@ data CondId = CBrn | CPar | CPsn | CTox | CFrz | CFlinch | CProtosynthesis | CQu
   | CFling
   -- slice 9i
   | CMetronome
+  -- slice 10 base: the volatiles the lanes name, pre-added so that no two phases edit these lines (each phase writes the bodies of its own; the data comes from
+  -- conditions.json, a move's or an item's @condition@ block, or none: 'Engine.Dex.conditionFor')
+  | CTrapped
+  | CTrapper
+  | CGem
+  | CAquaRing
+  | CBeakBlast
+  | CBounce
+  | CBurningBulwark
+  | CCharge
+  | CDefenseCurl
+  | CDig
+  | CDisable
+  | CDive
+  | CEmbargo
+  | CFly
+  | CFocusPunch
+  | CFollowMe
+  | CFuryCutter
+  | CGastroAcid
+  | CGlaiveRush
+  | CImprison
+  | CIngrain
+  | CLockOn
+  | CMinimize
+  | CNoRetreat
+  | CPerishSong
+  | CPowerTrick
+  | CRagePowder
+  | CRollout
+  | CShadowForce
+  | CSilkTrap
+  | CSkyDrop
+  | CSyrupBomb
+  | CTarShot
+  | CTelekinesis
+  | CTorment
+  | CUproar
+  | CYawn
+  | CMicleBerry
+  | CSkyAttack
+  | CFreezeShock
+  | CIceBurn
+  | CElectroShot
+  | CTruant
+  | CLeppaBerry
   deriving (Eq, Show, Enum, Bounded)
 
 -- | The key of the condition in @conditions.json@ (data/conditions.ts).
@@ -569,6 +659,51 @@ condName c = case c of
   CFling -> "fling"
   -- slice 9i
   CMetronome -> "metronome"
+  -- slice 10 base
+  CTrapped -> "trapped"
+  CTrapper -> "trapper"
+  CGem -> "gem"
+  CAquaRing -> "aquaring"
+  CBeakBlast -> "beakblast"
+  CBounce -> "bounce"
+  CBurningBulwark -> "burningbulwark"
+  CCharge -> "charge"
+  CDefenseCurl -> "defensecurl"
+  CDig -> "dig"
+  CDisable -> "disable"
+  CDive -> "dive"
+  CEmbargo -> "embargo"
+  CFly -> "fly"
+  CFocusPunch -> "focuspunch"
+  CFollowMe -> "followme"
+  CFuryCutter -> "furycutter"
+  CGastroAcid -> "gastroacid"
+  CGlaiveRush -> "glaiverush"
+  CImprison -> "imprison"
+  CIngrain -> "ingrain"
+  CLockOn -> "lockon"
+  CMinimize -> "minimize"
+  CNoRetreat -> "noretreat"
+  CPerishSong -> "perishsong"
+  CPowerTrick -> "powertrick"
+  CRagePowder -> "ragepowder"
+  CRollout -> "rollout"
+  CShadowForce -> "shadowforce"
+  CSilkTrap -> "silktrap"
+  CSkyDrop -> "skydrop"
+  CSyrupBomb -> "syrupbomb"
+  CTarShot -> "tarshot"
+  CTelekinesis -> "telekinesis"
+  CTorment -> "torment"
+  CUproar -> "uproar"
+  CYawn -> "yawn"
+  CMicleBerry -> "micleberry"
+  CSkyAttack -> "skyattack"
+  CFreezeShock -> "freezeshock"
+  CIceBurn -> "iceburn"
+  CElectroShot -> "electroshot"
+  CTruant -> "truant"
+  CLeppaBerry -> "leppaberry"
 
 -- | The volatiles with a @LockMove@ handler (conditions.ts: @lockedmove@, @twoturnmove@, @mustrecharge@): the only effects that lock a Pokemon into a
 -- move. A property checks the dex for a @LockMove@ handler anywhere else. 'Engine.Choice.hardLocked' and 'Engine.Dispatch.getLockedMove' read it, so
@@ -576,22 +711,47 @@ condName c = case c of
 lockVolatiles :: [CondId]
 lockVolatiles = [CLockedMove, CTwoTurnMove, CMustRecharge]
 
+-- | The slice 10 conditions that have no body yet. 'Engine.Dex' builds each from the export as it does any other (the entry exists, or the move's or the
+-- item's @condition@ block does, or it is bare), but the condition is unsupported until every handler the export lists for it has a body
+-- ('Engine.Dex.cnSupported'), and the property that every 'CondId' is supported leaves these out. A phase removes its ids from its own block when it writes
+-- their bodies; a bare condition (no handlers at all) is supported at once and stays here only until its phase says so. The ids with no phase are
+-- state that a helper reads ('Engine.Damage.ignoringItem', 'isGrounded', 'isSemiInvulnerable') and that no legal Gen 9 source can add (Embargo, Sky Drop and
+-- Telekinesis are Past moves): LATENT(10z), they stay.
+pendingCondIds :: [CondId]
+pendingCondIds =
+  -- slice 10 base: no phase
+  [ CEmbargo, CSkyDrop, CTelekinesis
+  -- slice 10c
+  , CMicleBerry, CLeppaBerry
+  -- slice 10e
+  , CGem
+  -- slice 10f
+  , CAquaRing, CBeakBlast, CBounce, CBurningBulwark, CCharge, CDefenseCurl, CDig, CDisable, CDive, CFly, CFocusPunch, CFollowMe, CFuryCutter, CGlaiveRush
+  , CIngrain, CLockOn, CMinimize, CFreezeShock, CIceBurn, CElectroShot
+  -- slice 10g
+  , CTrapped, CTrapper, CNoRetreat, CPerishSong, CRollout, CSilkTrap, CSyrupBomb, CTarShot, CTorment, CUproar, CYawn
+  -- slice 10h
+  , CGastroAcid, CPowerTrick
+  -- slice 10i
+  , CTruant
+  -- slice 10k
+  , CRagePowder, CShadowForce, CSkyAttack
+  -- slice 10x
+  , CImprison
+  ]
+
 -- | The condition with a key of @conditions.json@ (or a move's own volatile).
 condByName :: T.Text -> Maybe CondId
 condByName n = case [c | c <- [minBound .. maxBound], condName c == n] of
   (c : _) -> Just c
   [] -> Nothing
 
--- | slice 9c. The volatile a move adds by its own @volatileStatus@ (@EOwnVolatile@): the condition named for the move, except for the moves
--- whose @volatileStatus@ has another name (the binding moves add @partiallytrapped@, Psychic Noise's secondary adds @healblock@).
+-- | slice 9c. The volatile a move adds by its own @volatileStatus@ (@EOwnVolatile@, @EOwnSelfVolatile@): the condition of its row of 'Engine.Rule.volatileRows' (slice 10
+-- base: the binding moves add @partiallytrapped@, Psychic Noise's secondary adds @healblock@), else the condition named for the move.
 moveVolatile :: T.Text -> Maybe CondId
-moveVolatile moveId = case moveId of
-  "infestation" -> Just CPartiallyTrapped
-  "whirlpool" -> Just CPartiallyTrapped
-  "firespin" -> Just CPartiallyTrapped
-  "magmastorm" -> Just CPartiallyTrapped
-  "psychicnoise" -> Just CHealBlock
-  _ -> condByName moveId
+moveVolatile moveId = case [vrCond r | r <- volatileRows, vrMove r == Just moveId, vrEffect r `elem` [Just EOwnVolatile, Just EOwnSelfVolatile]] of
+  (c : _) -> condByName c
+  [] -> condByName moveId
 
 -- | What kind of effect holds a handler. Showdown's other kinds (slot conditions, the move itself) join when their
 -- holders exist in the state. A move is one for @onEffect@ events.
@@ -729,6 +889,25 @@ data MoveEdit
   -- slice 9j
   | MENoMultiAccuracy
   -- ^ @delete move.multiaccuracy@ (Loaded Dice)
+  -- slice 10 base. The edits of the abilities and items of slice 10 (each at its Showdown site; no handler returns one yet):
+  | MEAddSecondary !Secondary
+  -- ^ @move.secondaries.push({chance, volatileStatus: 'flinch'})@ (King's Rock, Razor Fang: items.ts 3226-3240, Stench): the move gets one more secondary, after its own.
+  | MEMultiplySecondaryChance !Int
+  -- ^ @secondary.chance *= n@ for each secondary that has one (Serene Grace, n = 2: abilities.ts 4163-4177). A secondary with no chance (always applies) is left.
+  -- LATENT(10e): `move.self.chance` (a self effect's chance, Diamond Storm's) is not in the rule.
+  | MEFixHits !Int
+  -- ^ @move.multihit = n@ (Skill Link: `move.multihit = move.multihit[1]` for a ranged count, so 5): the hit count is fixed, with no @sample@ draw.
+  | MEDeleteFlag !MoveFlag
+  -- ^ @delete move.flags[flag]@ for one of the flags of 'Engine.Rule.MoveFlag' ('MENoContact' and 'MENoProtect' are the two the rule has as fields).
+  | MENoProtect
+  -- ^ @delete move.flags['protect']@ (Unseen Fist, on a contact move: abilities.ts 5280)
+  | MEIgnoreImmunityType !Int
+  -- ^ @move.ignoreImmunity[type] = true@ for a type id (Scrappy, Mind's Eye: Fighting and Normal), unless the move's @ignoreImmunity@ is already @true@: 'Engine.Dex.mvIgnoreImmunityTypes'.
+  | METypeChangerBoosted !Int
+  -- ^ @move.typeChangerBoosted = this.effect@ (Aerilate, Galvanize, Pixilate, Refrigerate: abilities.ts 57-79): the ability index; with 'MESetType' it is the change.
+  | MESheerForce
+  -- ^ Sheer Force's @onModifyMove@ (abilities.ts 4204-4213) for a move with secondaries and no @hasSheerForceBoost@: @delete move.secondaries; delete move.self@
+  -- (and `selfBoost` for Clangorous Soulblaze), then @move.hasSheerForce = true@.
   deriving (Eq, Show)
 
 -- | Showdown's truthiness of a relay value: @false@ and 0 are falsy.

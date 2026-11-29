@@ -67,8 +67,20 @@ function mulberry32(seed) {
 	};
 }
 
-/** Legal choice strings for one side, derived from Showdown's request object. */
-function legalChoices(request, opts) {
+/**
+ * Legal choice strings for one side: the choices Showdown's `Side.choose` accepts, which is not always what the
+ * request shows. The request hides a trap that `tryTrap(true)` made (Shadow Tag, Arena Trap, Magnet Pull: it
+ * shows `maybeTrapped`, pokemon.ts 1149-1153, yet `chooseSwitch` rejects the switch, side.ts 996) and a disable
+ * that was made hidden (Imprison: `disabled: 'hidden'` shows the move as enabled, pokemon.ts 1046-1047, yet
+ * `chooseMove` rejects it, side.ts 740-755, because it reads `getMoves()` unrestricted). So trapping and disabling
+ * are read from the Pokemon objects (`trapped` and a move slot's `disabled`, truthy when `'hidden'`), and the
+ * request gives the rest. During a Revival Blessing revive request the choices are the fainted party members
+ * (side.ts 943-945, 976-987), not the live ones.
+ * When every slot is disabled (hidden ones included) or out of PP, `getMoves()` is empty and `chooseMove` turns any
+ * `move N` of the request into Struggle (side.ts 719-728), however the request showed the slots.
+ */
+function legalChoices(side, opts) {
+	const request = side.activeRequest;
 	if (!request || request.wait) return [];
 	if (request.teamPreview) return ['team'];
 	const mons = request.side.pokemon;
@@ -79,17 +91,43 @@ function legalChoices(request, opts) {
 		switches.push(`switch ${i + 1}`);
 	}
 	if (request.forceSwitch) {
-		return request.forceSwitch[0] ? switches : [];
+		if (!request.forceSwitch[0]) return [];
+		const mon = side.active[0];
+		if (mon && side.slotConditions[mon.position]['revivalblessing']) {
+			// chooseSwitch with the slot condition: a fainted Pokemon only ("You have to pass to a fainted Pokémon")
+			const revives = [];
+			for (let i = 0; i < mons.length; i++) {
+				if (mons[i].condition.endsWith(' fnt')) revives.push(`switch ${i + 1}`);
+			}
+			return revives;
+		}
+		return switches;
 	}
 	const active = request.active[0];
+	const mon = side.active[0];
 	const out = [];
+	// an unlocked request lists every move slot with a `disabled` field; a lock, recharge and Struggle entry has none or is Struggle
+	const unlocked = active.moves.every(m => m.disabled !== undefined) && !(active.moves.length === 1 && active.moves[0].id === 'struggle');
+	if (unlocked && mon && mon.moveSlots.length === active.moves.length && mon.moveSlots.every(sl => sl.disabled || sl.pp <= 0)) {
+		active.moves.forEach((m, i) => {
+			out.push(`move ${i + 1}`);
+			if (opts.tera && active.canTerastallize) out.push(`move ${i + 1} terastallize`);
+		});
+		// chooseSwitch reads no move's disable, only the trap (side.ts 926-1000)
+		if (!active.trapped && !(mon && mon.trapped)) out.push(...switches);
+		return out;
+	}
 	active.moves.forEach((m, i) => {
 		if (m.disabled) return;
 		if (m.pp !== undefined && m.pp <= 0) return;
+		// an unlocked request lists every move slot, in order, with a `disabled` field; a locked one or Struggle
+		// does not, and chooseMove returns before the disabled check for a lock
+		const slot = mon && mon.moveSlots.length === active.moves.length ? mon.moveSlots[i] : undefined;
+		if (m.disabled !== undefined && slot && slot.id === m.id && slot.disabled) return;
 		out.push(`move ${i + 1}`);
 		if (opts.tera && active.canTerastallize) out.push(`move ${i + 1} terastallize`);
 	});
-	if (!active.trapped) out.push(...switches);
+	if (!active.trapped && !(mon && mon.trapped)) out.push(...switches);
 	return out;
 }
 
@@ -212,7 +250,7 @@ function record(scenario, hooks) {
 		const newDraws = draws.slice(drawCursor);
 		drawCursor = draws.length;
 		const state = snapshot(battle, origOf);
-		const legal = battle.sides.map(s => legalChoices(s.activeRequest, opts));
+		const legal = battle.sides.map(s => legalChoices(s, opts));
 		const script = scripted.shift();
 		const chosen = battle.sides.map((s, i) => {
 			if (legal[i].length === 0) return null;

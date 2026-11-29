@@ -11,6 +11,7 @@ module Engine.Dex
   , NatureData (..)
   , Condition (..)
   , FlingData (..)
+  , cnHasFlag
   , conditionOf
   , condSpec
   -- slice 9e
@@ -88,6 +89,9 @@ data SpeciesData = SpeciesData
   -- ^ @toID(species.abilities['0'])@: what a permanent forme change gives.
   , spBattleOnly :: !T.Text
   -- ^ @toID(species.battleOnly)@, or "" (a battle-only forme's base: Ogerpon-Teal-Tera's is "ogerpon").
+  -- slice 10 base
+  , spNfe :: !Bool
+  -- ^ @species.nfe@ (data/pokedex.ts, sim/dex-species.ts): the species can still evolve. Eviolite reads it (10b). The export added the field.
   }
   deriving (Show)
 
@@ -154,6 +158,19 @@ data MoveData = MoveData
   , mvHitTypeMod :: !Int
   -- ^ @target.getMoveHitData(move).typeMod@ of the hit in progress (battle-actions.ts 1854-1857): 'Engine.Turn.getDamage' stores it, so a later reader of the
   -- same hit (Weakness Policy at @DamagingHit@, after Disguise broke) sees the value the damage used. 0 in the dex. Set only on the copy in use.
+  -- slice 10 base: the move-in-use fields of the move edits ('Engine.Event.MoveEdit'), all default in the dex and set only on the copy in use
+  , mvIgnoreImmunityTypes :: ![Int]
+  -- ^ @move.ignoreImmunity[type] = true@ (Scrappy, Mind's Eye: Fighting and Normal): the type ids whose immunity this move ignores ('MEIgnoreImmunityType').
+  , mvTypeChangerBoosted :: !Int
+  -- ^ @move.typeChangerBoosted@ (Aerilate, Galvanize, Pixilate, Refrigerate): the ability index of the type changer that changed this move's type, or -1; its
+  -- @onBasePower@ reads whether it is its own (@move.typeChangerBoosted === this.effect@).
+  , mvRuinedAtk :: !Int
+  , mvRuinedDef :: !Int
+  , mvRuinedSpD :: !Int
+  -- ^ @move.ruinedAtk@, @ruinedDef@, @ruinedSpD@ (Tablets, Sword and Beads of Ruin) as 'mvRuinedSpA' is Vessel's: the slot of the Pokemon whose ability lowers this use, or -1.
+  , mvHasSheerForce :: !Bool
+  -- ^ @move.hasSheerForce@ (Sheer Force's @onModifyMove@, 'MESheerForce'): 'Engine.Damage.suppressingSecondaries' and the five moves that read it (Ceaseless Edge, Mortal Spin, Rapid Spin,
+  -- Sparkling Aria, Stone Axe).
   --
   -- A 'MoveData' is also the move in use (Showdown's @ActiveMove@, a copy made when the move is used): the handlers
   -- that Showdown lets change the move return a changed copy, and every later step of the use reads the copy. It is never
@@ -203,6 +220,14 @@ data Condition = Condition
   -- ^ An item's @fling@ object (data/items.ts), as @tools/oracle/export-dex.js@ writes it; 'Nothing' for an item that cannot be flung (`if (!item.fling) return false`).
   , cnIsBerry :: !Bool
   -- ^ @item.isBerry@.
+  -- slice 10 base
+  , cnIgnoreKlutz :: !Bool
+  -- ^ An item's @ignoreKlutz@ (Ability Shield, the Mega Stones' kin, the Power items, Iron Ball, Macho Brace, ...): Klutz does not suppress it (pokemon.ts 906).
+  , cnSuppressWeather :: !Bool
+  -- ^ An ability's @suppressWeather@ (Air Lock, Cloud Nine): its active, unfainted holder makes 'Engine.Dispatch.suppressingWeather' true (field.ts 106-115).
+  , cnFlags :: ![T.Text]
+  -- ^ The truthy keys of the effect's @flags@ (an ability's @notrace@, @failroleplay@, @noreceiver@, @noentrain@, @failskillswap@, @cantsuppress@, @breakable@, ...): the readers
+  -- (Trace, Role Play, Receiver, Entrainment) test one by name ('cnHasFlag'). Not a hot path.
   }
   deriving (Show)
 
@@ -266,6 +291,17 @@ data Dex = Dex
   , dxSpeciesIx :: !(M.Map T.Text Int)
   , dxMoveIx :: !(M.Map T.Text Int)
   , dxNatureIx :: !(M.Map T.Text Int)
+  -- slice 10 base: the ids the helpers compare against, so that a test is an integer comparison (-1 when the entry does not exist)
+  , dxKlutz :: !Int
+  -- ^ The ability index of Klutz ('Engine.Damage.ignoringItem').
+  , dxMagicRoom :: !Int
+  -- ^ The field-condition id of the @magicroom@ pseudo-weather ('Engine.Damage.ignoringItem').
+  , dxGravity :: !Int
+  -- ^ The field-condition id of the @gravity@ pseudo-weather ('Engine.Damage.isGrounded').
+  , dxUmbrella :: !Int
+  -- ^ The item index of Utility Umbrella ('Engine.Dispatch.effectiveWeatherOf').
+  , dxUmbrellaWeathers :: ![Int]
+  -- ^ The field-condition ids of the weathers Utility Umbrella blocks: @sunnyday@, @raindance@, @desolateland@, @primordialsea@ (pokemon.ts 2221-2225).
   }
 
 -- | Marker for a missing second type.
@@ -298,6 +334,10 @@ moveData dx i = dxMoves dx V.! i
 conditionOf :: Dex -> CondId -> Condition
 conditionOf dx c = dxConditions dx V.! fromEnum c
 {-# INLINE conditionOf #-}
+
+-- | Whether the effect's @flags@ has the key (slice 10 base): an ability's @notrace@ and the like.
+cnHasFlag :: Condition -> T.Text -> Bool
+cnHasFlag cn k = k `elem` cnFlags cn
 
 -- | The static data of an effect (a status or volatile, an ability or an item), if its id is valid.
 effectOf :: Dex -> EffectKey -> Maybe Condition
@@ -410,7 +450,7 @@ loadDex dir = do
         fieldIx = M.fromList (zip (map fst fieldL) [0 ..])
         condLookup = fieldLookup fieldIx fieldV
         fieldIdOf n = M.lookup n fieldIx
-    abilityL <- traverse (\(k, v) -> effectFor k 7 POwn True v (abilityBodies tyOf fieldIdOf k)) abilityEntries
+    abilityL <- traverse (\(k, v) -> effectFor k (abilitySubOrder k) POwn True v (abilityBodies tyOf fieldIdOf k)) abilityEntries
     itemEntries <- objectEntries itemsV
     itemL <- traverse (\(k, v) -> effectFor k 8 POwn True v (itemBodies tyOf fieldIdOf k)) itemEntries
     -- slice 9a: a forme's @requiredItem@ must be a supported item (the gate in 'speciesOf')
@@ -450,6 +490,11 @@ loadDex dir = do
       , dxSpeciesIx = M.fromList (zip (map spId speciesL) [0 ..])
       , dxMoveIx = M.fromList (zip (map mvId movesL) [0 ..])
       , dxNatureIx = M.fromList (zip (map fst natureEntries) [0 ..])
+      , dxKlutz = fromMaybe (-1) (lookup "klutz" (zip (map fst abilityEntries) [0 ..]))
+      , dxMagicRoom = fromMaybe (-1) (M.lookup "magicroom" fieldIx)
+      , dxGravity = fromMaybe (-1) (M.lookup "gravity" fieldIx)
+      , dxUmbrella = fromMaybe (-1) (lookup "utilityumbrella" (zip (map fst itemEntries) [0 ..]))
+      , dxUmbrellaWeathers = [i | n <- ["sunnyday", "raindance", "desolateland", "primordialsea"], Just i <- [M.lookup n fieldIx]]
       }
   where
     load f = do
@@ -508,13 +553,15 @@ conditionFor conditionsV abilitiesV movesV itemsV c
   -- slice 9 base: the volatile a charge move adds under its own id (`attacker.addVolatile(effect.id)`, conditions.ts twoturnmove onStart) has no
   -- data: `dex.conditions.get` makes `{name: id, exists: false}` (dex-conditions.ts 706), a condition with no callbacks
   -- slice 9g: Sparkling Aria's volatile is no condition either (the move has no `condition` block)
-  | c `elem` [CMeteorBeam, CSolarBeam, CSolarBlade, CSparklingAria] = effectFor (condName c) 0 POwn False (Object KM.empty) (Just [])
+  -- slice 10 base: the volatiles with no @condition@ block either: the two-turn moves' (`attacker.addVolatile(effect.id)`), Truant's and Leppa Berry's (`condition: {}`)
+  | c `elem` [CMeteorBeam, CSolarBeam, CSolarBlade, CSparklingAria, CSkyAttack, CFreezeShock, CIceBurn, CElectroShot, CTruant, CLeppaBerry] = effectFor (condName c) 0 POwn False (Object KM.empty) (Just [])
   | otherwise = do
   (v, typeOrder) <- case (abilityOf c, moveOf' c) of
     (Just ab, _) -> owned abilitiesV ab
     (_, Just mv) -> owned movesV mv
     -- slice 9i: the Metronome item's @condition@ block (data/items.ts)
     _ | c == CMetronome -> owned itemsV "metronome"
+    _ | c == CMicleBerry -> owned itemsV "micleberry" -- slice 10 base
     _ -> do
       v <- field (condName c) conditionsV
       effectType <- field "effectType" v >>= asText
@@ -544,36 +591,14 @@ conditionFor conditionsV abilitiesV movesV itemsV c
       CUnburden -> Just "unburden"
       CFlashFire -> Just "flashfire" -- slice 8b
       _ -> Nothing
+    -- slice 10 base: a condition that is no entry of conditions.json and no ability's or item's is the @condition@ block of the move of its name (data/moves.ts):
+    -- the volatiles of the protect family, Roost, Encore, Substitute, the slice 9 and 10 moves' (every one a key of 'Engine.Rule.volatileRows')
     moveOf' x = case x of
-      CRoost -> Just "roost"
-      CChillyReception -> Just "chillyreception"
-      -- slice 7a: the volatiles of the protect family are their moves' @condition@ blocks (stall is in conditions.json)
-      CProtect -> Just "protect"
-      CSpikyShield -> Just "spikyshield"
-      CBanefulBunker -> Just "banefulbunker"
-      CEndure -> Just "endure"
-      -- slice 7c
-      CEncore -> Just "encore"
-      CTaunt -> Just "taunt"
-      CSubstitute -> Just "substitute" -- slice 7b
-      -- slice 9 base: the @condition@ blocks of the moves whose volatiles later phases implement (data/moves.ts; confusion, partiallytrapped,
-      -- lockedmove, mustrecharge and twoturnmove are in conditions.json)
-      CAttract -> Just "attract"
-      CHealBlock -> Just "healblock"
-      CLeechSeed -> Just "leechseed"
-      CSaltCure -> Just "saltcure"
-      CCurse -> Just "curse"
-      CDestinyBond -> Just "destinybond"
-      CThroatChop -> Just "throatchop"
-      CSmackDown -> Just "smackdown"
-      CMagnetRise -> Just "magnetrise"
-      CFocusEnergy -> Just "focusenergy"
-      CStockpile -> Just "stockpile"
-      CPhantomForce -> Just "phantomforce"
-      CCounter -> Just "counter"
-      CMirrorCoat -> Just "mirrorcoat"
-      CFling -> Just "fling" -- slice 9h
-      _ -> Nothing
+      _ | x `elem` [CMetronome, CMicleBerry] || condName x `elem` conditionKeys -> Nothing -- (the items' blocks are read below)
+        | otherwise -> Just (condName x)
+    conditionKeys = case conditionsV of
+      Object o -> map K.toText (KM.keys o)
+      _ -> []
 
 -- | A move's field condition by key, if the engine runs it ('Engine.Rule.CondLookup').
 fieldLookup :: M.Map T.Text Int -> V.Vector Condition -> CondLookup
@@ -620,6 +645,11 @@ fieldConditions conditionsV moveEntries = do
     [(k, v) | (k, v) <- condEntries, k == "futuremove"]
   pure (weathers ++ fromMoves ++ slotFromConds)
 
+-- | slice 10 base. The default subOrder of an ability's handlers (battle.ts 993-997, @resolvePriority@): 7 (@effectTypeOrder@), except for the three abilities Showdown
+-- names: Poison Touch and Perish Body 6, Stall 9. An @on<Event>SubOrder@ of the export still wins ('effectFor').
+abilitySubOrder :: T.Text -> Int
+abilitySubOrder k = fromMaybe 7 (lookup k [("poisontouch", 6), ("perishbody", 6), ("stall", 9)])
+
 -- | An effect from its export entry and its hand-written bodies ('Nothing': the engine does not implement it).
 -- Its handlers are the exported handler names that the engine knows ('parseHandlerName') and has a body for;
 -- order, priority and subOrder come from the entry's @on<Prefix><Event>Order|Priority|SubOrder@ fields, and
@@ -647,27 +677,32 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
       -- ejectpack.onAnyAfterMega (items.ts 1739) runs `afterMega` events, which Gen 9 has none of (no Mega Evolution): no event point, no body
       -- slice 9i: mirrorherb.onAnyAfterMega (items.ts 4168) likewise
       names3 = if ident `elem` ["ejectpack", "mirrorherb"] && startAsSwitchIn then filter (/= "onAnyAfterMega") names2 else names2
-      -- slice 8c: Shell Armor's @onCriticalHit: false@ is not a function, so the export does not list it under @handlers@; Showdown still
-      -- collects it as a handler whose callback is the constant (battle.ts 'findPokemonEventHandlers', 'runEvent' 903-905). The ability
-      -- carries it as a key, and the engine runs it as a constant body ('BConst').
-      names4 = case v of
-        Object o | startAsSwitchIn, KM.member "onCriticalHit" o, "onCriticalHit" `notElem` names3 -> names3 ++ ["onCriticalHit"]
-        _ -> names3
+      names4 = names3
       -- (slice 8d dropped berserk.onTryEatItem while no berry existed; slice 9h restored it: eatItem runs the event)
       names5 = names4
-      -- slice 9d. mustrecharge's @onLockMove: 'recharge'@ and phantomforce's @condition.onInvulnerability: false@ are no functions, so the export does not list
-      -- them under @handlers@; Showdown still collects them as handlers whose callback is the constant (battle.ts 'findPokemonEventHandlers',
-      -- 'runEvent' 903-905), as it does Shell Armor's @onCriticalHit@. The effect carries them as keys, and the engine runs them as constant bodies.
-      names6 = case v of
-        Object o | not startAsSwitchIn, ident == "mustrecharge", KM.member "onLockMove" o, "onLockMove" `notElem` names5 -> names5 ++ ["onLockMove"]
-                 | not startAsSwitchIn, ident == "phantomforce", KM.member "onInvulnerability" o, "onInvulnerability" `notElem` names5 -> names5 ++ ["onInvulnerability"]
-        _ -> names5
+      names6 = names5
       -- slice 9b: the export lists a move's secondary @onHit@ twice, as @secondary.onHit@ and @secondaries.0.onHit@: one handler,
       -- 'EvSecondaryHit' ('parseHandlerName'). Another @secondaries.N.onHit@ stays a handler with no body, so such a move is rejected.
       -- slice 9f. counter and mirrorcoat @condition.onRedirectTarget@ (data/moves.ts 3000, 12004) runs from `priorityEvent('RedirectTarget')` in
       -- @getMoveTargets@ (pokemon.ts 850), only when `activePerHalf > 1`: never in singles. No event point and no body.
       names7 = if ident `elem` ["counter", "mirrorcoat"] then filter (/= "onRedirectTarget") names6 else names6
-      names = filter (/= "secondaries.0.onHit") names7
+  -- slice 10 base. A handler whose value is no function, but a constant (Shell Armor's @onCriticalHit: false@, Ring Target's @onNegateImmunity: false@, Lagging Tail's
+  -- and Stall's @onFractionalPriority: -0.1@, the Eat-less berries' @onEat: false@, mustrecharge's @onLockMove: 'recharge'@, a charge move's @onInvulnerability: false@) is not
+  -- listed under @handlers@ by the export, yet Showdown collects it with the constant as its callback (battle.ts 'findPokemonEventHandlers', 'runEvent' 903-905). It is a
+  -- handler of the effect here too: named, and given the body 'BConst' of its value unless the effect's table has one. So an entry whose table says @Just []@ can never
+  -- silently drop a constant: a property reads the export and the handlers. A key that is no handler (@onPlate@, @onMemory@, @onDrive@, and each key's @Priority@, @Order@
+  -- and @SubOrder@) is not one.
+  let constants = case v of
+        Object o ->
+          [ (n, constBody e val)
+          | (k, val) <- KM.toList o
+          , let n = K.toText k
+          , isConstant val
+          , Just (_, e) <- [parseHandlerName n]
+          , n `notElem` names7
+          ]
+        _ -> []
+      names = filter (/= "secondaries.0.onHit") (names7 ++ map fst constants)
   boosts <- case v of
     Object o | startAsSwitchIn, Just (Object bo) <- KM.lookup "boosts" o ->
       traverse (\(k, x) -> (,) <$> boostStatOf (K.toText k) <*> asInt x) (KM.toList bo)
@@ -676,7 +711,8 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
     Object o | Just d <- KM.lookup "duration" o -> asInt d
     _ -> Right 0
   let parsed = [(n, parseHandlerName n) | n <- names]
-      bodyOf p e = mbodies >>= \bs -> case [b | (p', e', b) <- bs, p' == p, e' == e] of
+      generated = [(p, e, b) | (n, b) <- constants, Just (p, e) <- [parseHandlerName n]]
+      bodyOf p e = fmap (++ generated) mbodies >>= \bs -> case [b | (p', e', b) <- bs, p' == p, e' == e] of
         (b : _) -> Just b
         [] -> Nothing
       missing = [n | (n, mpe) <- parsed, maybe True (\(p, e) -> bodyOf p e == Nothing) mpe]
@@ -724,7 +760,32 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
   let isBerry = case v of
         Object o -> maybe False truthy (KM.lookup "isBerry" o)
         _ -> False
-  pure (Condition duration handlers (reject == Nothing) reject breakable ident boosts (eventBits handlers) (prefixBits handlers) cantSuppress failSkillSwap fling isBerry)
+  let flagOf k = case v of
+        Object o -> maybe False truthy (KM.lookup k o)
+        _ -> False
+  pure (Condition duration handlers (reject == Nothing) reject breakable ident boosts (eventBits handlers) (prefixBits handlers) cantSuppress failSkillSwap fling isBerry
+    (flagOf "ignoreKlutz") (flagOf "suppressWeather")
+    (case v of
+       Object o | Just (Object fl) <- KM.lookup "flags" o -> [K.toText k | (k, x) <- KM.toList fl, truthy x]
+       _ -> []))
+
+-- | A constant handler value: not an object or an array (a nested block), and not null.
+isConstant :: Value -> Bool
+isConstant val = case val of
+  Bool _ -> True
+  Number _ -> True
+  String _ -> True
+  _ -> False
+
+-- | The body of a constant handler value (slice 10 base): the relay value the handler returns. @FractionalPriority@ is in fractions of a priority bracket
+-- ('priorityScale': -0.1 is -1).
+constBody :: EventId -> Value -> Body
+constBody e val = BConst $ case val of
+  Bool b -> RBool b
+  String t -> RText t
+  Number n | e == EvFractionalPriority -> RInt (round (realToFrac n * fromIntegral priorityScale :: Double))
+           | otherwise -> RInt (round n)
+  _ -> RNone
 
 speciesOf :: (T.Text -> Bool) -> M.Map T.Text Int -> Value -> Either String SpeciesData
 speciesOf itemOk tix v = do
@@ -775,7 +836,7 @@ speciesOf itemOk tix v = do
       battleOnly = case v of
         Object o | Just (String b) <- KM.lookup "battleOnly" o -> T.filter isAlphaNum (T.toLower b)
         _ -> ""
-  pure (SpeciesData ident t1 t2 (U.fromList base) gender maxHp supported weight paradox baseSp ability0 battleOnly)
+  pure (SpeciesData ident t1 t2 (U.fromList base) gender maxHp supported weight paradox baseSp ability0 battleOnly (truthyField "nfe" v))
 
 typeIx :: M.Map T.Text Int -> T.Text -> Either String Int
 typeIx tix t = maybe (Left ("unknown type " ++ T.unpack t)) Right (M.lookup t tix)
@@ -807,55 +868,45 @@ moveOf tix condLookup conds v = do
   let (rule, rejected0) = case moveRule condLookup (cnReject effect) v of
         Left why -> (plainRule, Just why)
         Right r -> (r, Nothing)
-      -- a move that adds the roost volatile is supported when the volatile is (every handler the export lists for it has a body)
-      roost = conds V.! fromEnum CRoost
+      -- slice 10 base. A move that adds a volatile through a key ('Engine.Rule.volatileRows': Roost's, Outrage's lock, Hyper Beam's recharge, a secondary's confusion,
+      -- Salt Cure's, Psychic Noise's, the binding moves', the protect family's, ...) or whose own handler adds the volatile of its @condition@ block (Chilly Reception, the
+      -- charge moves, Counter, Mirror Coat, Fling, ...) is supported when that condition is (every handler the export lists for it has a body). One check replaces the
+      -- hand checks of slices 7a to 9h; the messages are the same.
+      usedEffects = mrOnHit rule ++ mrSelf rule ++ concatMap secTarget (mrSecondaries rule)
+      neededConds =
+        [ vrCond r
+        | r <- volatileRows
+        , maybe True (== ident) (vrMove r)
+        , case vrEffect r of
+            Nothing -> vrMove r == Just ident
+            Just e -> e `elem` usedEffects
+        ]
+      unsupportedNeeded = [(k, cn) | k <- neededConds, Just c <- [condByName k], let cn = conds V.! fromEnum c, not (cnSupported cn)]
       -- slice 9d: a move that locks its user (Outrage), makes it recharge (Hyper Beam) or charges (the two-turn moves) is supported when the
       -- conditions it adds are
-      lockedmove = conds V.! fromEnum CLockedMove
-      mustrecharge = conds V.! fromEnum CMustRecharge
       twoturn = conds V.! fromEnum CTwoTurnMove
-      -- Chilly Reception's priorityChargeCallback adds its own volatile: the same
-      chilly = conds V.! fromEnum CChillyReception
-      confusion = conds V.! fromEnum CConfusion -- slice 9b
       rejected = case rejected0 of
-        Nothing | ERoost `elem` mrSelf rule, not (cnSupported roost) -> Just ("condition roost is not supported: " <> fromMaybe "" (cnReject roost))
-        Nothing | ident == "chillyreception", not (cnSupported chilly) -> Just ("condition chillyreception is not supported: " <> fromMaybe "" (cnReject chilly))
-        -- slice 9b: a move whose secondary confuses is supported when the confusion volatile is
-        Nothing | any (EConfuse `elem`) (map secTarget (mrSecondaries rule)), not (cnSupported confusion) ->
-                  Just ("condition confusion is not supported: " <> fromMaybe "" (cnReject confusion))
-        -- slice 9d
-        Nothing | ELockedMove `elem` mrSelf rule, not (cnSupported lockedmove) -> Just ("condition lockedmove is not supported: " <> fromMaybe "" (cnReject lockedmove))
-        Nothing | EMustRecharge `elem` mrSelf rule, not (cnSupported mustrecharge) -> Just ("condition mustrecharge is not supported: " <> fromMaybe "" (cnReject mustrecharge))
+        Nothing | ((k, cn) : _) <- unsupportedNeeded -> Just ("condition " <> k <> " is not supported: " <> fromMaybe "" (cnReject cn))
         Nothing | ident `elem` ["meteorbeam", "solarbeam", "solarblade", "phantomforce"]
                 , (cn : _) <- [cn | cn <- twoturn : [conds V.! fromEnum c | Just c <- [condByName ident]], not (cnSupported cn)] ->
                   Just ("condition twoturnmove or " <> ident <> " is not supported: " <> fromMaybe "" (cnReject cn))
         -- slice 9e: Future Sight's onTry adds the futuremove slot condition, so the move is supported when the condition is
         Nothing | ident == "futuresight", Left why <- condLookup "futuremove" -> Just why
-        -- slice 9f: counter and mirrorcoat add their own volatile in the beforeTurnMove action
-        Nothing | ident == "counter", not (cnSupported (conds V.! fromEnum CCounter)) -> Just ("condition counter is not supported: " <> fromMaybe "" (cnReject (conds V.! fromEnum CCounter)))
-        Nothing | ident == "mirrorcoat", not (cnSupported (conds V.! fromEnum CMirrorCoat)) -> Just ("condition mirrorcoat is not supported: " <> fromMaybe "" (cnReject (conds V.! fromEnum CMirrorCoat)))
-        -- slice 9j: Axe Kick (9g's onMoveFail body and 9b's confusion secondary together) is accepted; the combined set holds it
-        -- slice 9h: Fling adds its volatile in onPrepareHit
-        Nothing | ident == "fling", not (cnSupported (conds V.! fromEnum CFling)) -> Just ("condition fling is not supported: " <> fromMaybe "" (cnReject (conds V.! fromEnum CFling)))
         -- slice 7a: a move that adds its own volatile (the protect family) also adds stall, so both conditions must be supported
-        Nothing | EOwnVolatile `elem` mrOnHit rule, (c : _) <- [c | c <- [minBound .. maxBound], condName c == ident]
-                , (cn : _) <- [cn | cn <- [conds V.! fromEnum c, conds V.! fromEnum CStall], not (cnSupported cn)] ->
-                  Just ("condition " <> ident <> " or stall is not supported: " <> fromMaybe "" (cnReject cn))
-        -- slice 9c: a move that adds a volatile of another name than its own (the binding moves, Psychic Noise), or as a secondary (Psychic Noise, Salt
-        -- Cure, Throat Chop), is supported when the volatile is
-        Nothing | Just c <- moveVolatile ident
-                , EOwnVolatile `elem` mrOnHit rule || any (elem EOwnVolatile . secTarget) (mrSecondaries rule)
-                , cn <- conds V.! fromEnum c, not (cnSupported cn) ->
-                  Just ("condition " <> condName c <> " is not supported: " <> fromMaybe "" (cnReject cn))
+        Nothing | EOwnVolatile `elem` mrOnHit rule, any ((== ident) . condName) [minBound .. maxBound :: CondId]
+                , cn <- conds V.! fromEnum CStall, not (cnSupported cn) ->
+                  Just ("condition stall is not supported: " <> fromMaybe "" (cnReject cn))
         _ -> rejected0
       supported = isNothing rejected && executable rule
-  pure (MoveData ident ty (cat == "Physical") (cat == "Status") bp acc prio crit pp noBoost (truthyField "struggleRecoil" v) rule rejected supported effect (mrSelfSwitch rule) False False False False False False (-1)
+  pure (MoveData ident ty (cat == "Physical") (cat == "Status") bp acc prio crit pp noBoost (truthyField "struggleRecoil" v) rule rejected supported effect (mrSelfSwitch rule) False (mrIgnoreAbility rule) False False False False (-1)
     -- slice 9f
     1 []
     -- slice 9h
     (-1)
     -- slice 9j
-    0)
+    0
+    -- slice 10 base
+    [] (-1) (-1) (-1) (-1) False)
 
 natureOf :: Value -> Either String NatureData
 natureOf v = do
