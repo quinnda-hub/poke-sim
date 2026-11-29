@@ -3041,7 +3041,7 @@ healPath dex = property $ do
   hp <- forAll (Gen.int (Range.linear 0 (monMaxHp m0)))
   amount <- forAll (Gen.int (Range.linear 0 (2 * monMaxHp m0)))
   -- (no TryHeal listener: a played battle may hold a Heal Block, whose onTryHeal fails every heal, moves.ts 8279)
-  let b = modifyMon a (\x -> (if monFainted x then x else x {monHp = hp}) {monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CHealBlock) (monVolatiles x)}) b00
+  let b = refreshHeard dex $ modifyMon a (\x -> (if monFainted x then x else x {monHp = hp}) {monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CHealBlock) (monVolatiles x)}) b00
       m = monOf b a
       can = monHp m > 0 && monActive m && monHp m < monMaxHp m && amount > 0
       expected = if can then modifyMon a (\x -> x {monHp = min (monMaxHp x) (monHp x + amount)}) b else b
@@ -4348,8 +4348,8 @@ slotBattle :: Dex -> PropertyT IO (Maybe (Battle, Player))
 slotBattle dex = fmap (\(b0, who) -> (cleaned b0, who)) <$> reachedBattle dex
   where
     cleaned b0 =
-      let strip m = (withAbility dex "noability" m) {monStatus = if monFainted m then monStatus m else StatusNone, monStatusState = noEffectState}
-          side s = s {sConds = SV.empty, sSlotConds = SV.empty, sMons = SV.map strip (sMons s)}
+      let strip m = refreshMonHeard dex (withAbility dex "noability" m) {monStatus = if monFainted m then monStatus m else StatusNone, monStatusState = noEffectState}
+          side s = s {sConds = SV.empty, sSlotConds = SV.empty, sCondsHeard = EvMask 0 0, sSlotHeard = EvMask 0 0, sMons = SV.map strip (sMons s)}
        in b0 {bField = noField, bP1 = side (bP1 b0), bP2 = side (bP2 b0)}
 
 -- | The slot condition with this id, as the state holds it for a side: the key of its state.
@@ -4510,13 +4510,13 @@ healingWishSwap dex = property $ do
 
 -- | A Pokemon with no status, volatile, ability or item, and no types when asked: the clean target of the slice 10d properties.
 clean10d :: Dex -> Mon -> Mon
-clean10d dex m = (withAbility dex "noability" m) {monStatus = StatusNone, monStatusState = noEffectState, monTerastallized = False}
+clean10d dex m = refreshMonHeard dex (withAbility dex "noability" m) {monStatus = StatusNone, monStatusState = noEffectState, monTerastallized = False}
 
 -- | A battle with no weather, terrain, pseudo-weather, side condition or slot condition: nothing else has a Residual handler that could tie with the one under test (a tie
 -- draws `random(s, e)` in the sort, battle.ts 795-801).
 quietField10d :: Battle -> Battle
 quietField10d b = modifySide P1 clear (modifySide P2 clear b {bField = noField})
-  where clear sd = sd {sConds = SV.empty, sSlotConds = SV.empty}
+  where clear sd = sd {sConds = SV.empty, sSlotConds = SV.empty, sCondsHeard = EvMask 0 0, sSlotHeard = EvMask 0 0}
 
 -- | Earth Eater (a Ground move), Lightning Rod and Motor Drive (an Electric move) stop a move at @TryHit@ (data/abilities.ts 1133, 2344, 2736), before
 -- the accuracy roll and every effect: the target is unchanged except for the HP Earth Eater heals, the Special Attack Lightning Rod raises and the
@@ -4673,7 +4673,7 @@ moveStoppers10d dex = property $ do
         (ix, mv) <- forAll (Gen.element eligible)
         let prepared m = (clean10d dex m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}
             b1 = modifyMon holderIs (withAbility dex ability) (modifyMon target (clean10d dex) (modifyMon user prepared b0)) {bQueue = SV.empty}
-            b2 = if holderIs == user then modifyMon user (\m -> (withAbility dex ability m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b1 else b1
+            b2 = refreshHeard dex (if holderIs == user then modifyMon user (\m -> (withAbility dex ability m) {monMoves = SV.singleton (MoveSlot ix 5 5 False False)}) b1 else b1)
             (((), b'), draws) = runTape [] (runEng dex (runMove (bFormat b2) dex user 0) b2)
         footnote (T.unpack (mvId mv) ++ " against " ++ T.unpack ability ++ ", draws " ++ show draws)
         draws === []
