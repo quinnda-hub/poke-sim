@@ -123,6 +123,9 @@ volatileKeys dex name vs = case name of
   -- slice 9d: lockedmove keeps `trueDuration` (not recorded) in 'esA' and the move in 'esB'; twoturnmove keeps the move in 'esA'
   "lockedmove" -> [("move", SText (mvId (moveData dex (esB vs))))]
   "twoturnmove" -> [("move", SText (mvId (moveData dex (esA vs))))]
+  -- slice 10f: allyswitch's `counter` (the engine's 'esA'); disable's `move`, the id of the move it remembers ('esA', a dex index)
+  "allyswitch" -> [("counter", SInt (esA vs))]
+  "disable" -> [("move", SText (mvId (moveData dex (esA vs))))]
   _ -> []
   where
     moveKey = SText (if esA vs < 0 then "struggle" else mvId (moveData dex (esA vs)))

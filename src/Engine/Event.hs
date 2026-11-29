@@ -326,6 +326,9 @@ data EventId
   | EvBattleStart
   -- ^ @singleEvent('BattleStart', species condition, pokemon.speciesState, pokemon)@ for every Pokemon of both teams at the @start@ action (battle.ts 2733): the
   -- crowned formes' @onBattleStart@ (conditions.ts 886-940: Zacian, Zamazenta).
+  -- slice 10f
+  | EvBeforeMoveCallback
+  -- ^ A move's @beforeMoveCallback@ (Focus Punch's, battle-actions.ts 328-334): a move callback that @runMove@ calls directly after @BeforeMove@, as it calls @basePowerCallback@.
   deriving (Eq, Show, Enum, Bounded)
 
 -- | How @runEvent@ orders the handlers of an event (battle.ts 797-803).
@@ -488,6 +491,7 @@ eventName e = case e of
   EvAttract -> "Attract"
   EvPseudoWeatherChange -> "PseudoWeatherChange"
   EvBattleStart -> "BattleStart"
+  EvBeforeMoveCallback -> "BeforeMoveCallback"
 
 -- | Which Pokemon a handler reacts to: the holder (@onX@), its allies (@onAllyX@), its foes (@onFoeX@), the
 -- source of the event (@onSourceX@) or anyone (@onAnyX@).
@@ -519,6 +523,7 @@ parseHandlerName "damageCallback" = Just (POwn, EvDamageCallback)
 parseHandlerName "priorityChargeCallback" = Just (POwn, EvPriorityChargeCallback)
 parseHandlerName "secondary.onHit" = Just (POwn, EvSecondaryHit) -- slice 9b
 parseHandlerName "beforeTurnCallback" = Just (POwn, EvBeforeTurnCallback) -- slice 9f
+parseHandlerName "beforeMoveCallback" = Just (POwn, EvBeforeMoveCallback) -- slice 10f
 parseHandlerName n = case T.stripPrefix "on" n of
   Nothing -> Nothing
   Just rest -> case [(p, e) | p <- [minBound .. maxBound], e <- [minBound .. maxBound], prefixName p <> eventName e == rest] of
@@ -603,6 +608,8 @@ data CondId = CBrn | CPar | CPsn | CTox | CFrz | CFlinch | CProtosynthesis | CQu
   | CElectroShot
   | CTruant
   | CLeppaBerry
+  -- slice 10f: Ally Switch's volatile, which the base's list left out
+  | CAllySwitch
   deriving (Eq, Show, Enum, Bounded)
 
 -- | The key of the condition in @conditions.json@ (data/conditions.ts).
@@ -710,6 +717,7 @@ condName c = case c of
   CElectroShot -> "electroshot"
   CTruant -> "truant"
   CLeppaBerry -> "leppaberry"
+  CAllySwitch -> "allyswitch" -- slice 10f
 
 -- | The volatiles with a @LockMove@ handler (conditions.ts: @lockedmove@, @twoturnmove@, @mustrecharge@): the only effects that lock a Pokemon into a
 -- move. A property checks the dex for a @LockMove@ handler anywhere else. 'Engine.Choice.hardLocked' and 'Engine.Dispatch.getLockedMove' read it, so
@@ -729,9 +737,7 @@ pendingCondIds =
   [ CEmbargo, CSkyDrop, CTelekinesis
   -- slice 10c (CMicleBerry has its body now; CLeppaBerry is Mystery Berry's, a Past item, and stays)
   , CLeppaBerry
-  -- slice 10f
-  , CAquaRing, CBeakBlast, CBounce, CBurningBulwark, CCharge, CDefenseCurl, CDig, CDisable, CDive, CFly, CFocusPunch, CFollowMe, CFuryCutter, CGlaiveRush
-  , CIngrain, CLockOn, CMinimize, CFreezeShock, CIceBurn, CElectroShot
+  -- slice 10f: written (the volatiles of 'nativeBody')
   -- slice 10g
   , CTrapped, CTrapper, CNoRetreat, CPerishSong, CRollout, CSilkTrap, CSyrupBomb, CTarShot, CTorment, CUproar, CYawn
   -- slice 10h
@@ -1958,6 +1964,82 @@ data NativeId
   -- ^ whiteherb @onStart@, @onAnySwitchIn@ (priority -2), @onAnyAfterMove@ and @onResidual@ (order 29).
   | NWhiteHerbUse
   -- ^ whiteherb @onUse@.
+  -- slice 10f
+  | NElectroShotTryMove
+  -- ^ electroshot @onTryMove@ (data/moves.ts 4636-4665): Meteor Beam's, and rain or primordial sea skips the charge turn.
+  | NSemiInvulnerable
+  -- ^ the @onInvulnerability@ of fly, bounce, dig and dive (data/moves.ts 1737, 3606, 3772, 5922): `false` for every move but the ones the table names.
+  | NSemiSourceDamage
+  -- ^ the doubling of the moves the charge volatile lets through: @onSourceModifyDamage@ of fly, dig and dive, @onSourceBasePower@ of bounce.
+  | NSemiImmunity
+  -- ^ dig and dive @onImmunity@: sandstorm and hail do not hurt the holder.
+  | NGravityDuration
+  | NGravityStart
+  | NGravityModifyAccuracy
+  | NGravityDisableMove
+  | NGravityBeforeMove
+  | NGravityModifyMove
+  -- ^ gravity's @durationCallback@, @onFieldStart@, @onModifyAccuracy@, @onDisableMove@, @onBeforeMove@ and @onModifyMove@ (data/moves.ts 7770-7850).
+  | NGravAppleBasePower
+  -- ^ gravapple @onBasePower@ (7745-7751): 1.5 under Gravity.
+  | NEchoedVoiceTryMove
+  | NEchoedVoiceStart
+  | NEchoedVoiceRestart
+  | NEchoedVoicePower
+  -- ^ echoedvoice @onTryMove@, the pseudo-weather's @onFieldStart@ and @onFieldRestart@, and the move's @basePowerCallback@ (4409-4446).
+  | NFocusPunchPriorityCharge
+  | NFocusPunchBeforeMove
+  | NFocusPunchHit
+  | NFocusPunchTryAddVolatile
+  -- ^ focuspunch @priorityChargeCallback@, @beforeMoveCallback@, and the volatile's @onHit@ and @onTryAddVolatile@ (data/moves.ts 5963-6000).
+  | NBeakBlastPriorityCharge
+  | NBeakBlastHit
+  | NBeakBlastAfterMove
+  -- ^ beakblast @priorityChargeCallback@, the volatile's @onHit@ and the move's @onAfterMove@ (1119-1149).
+  | NChargeBasePower
+  | NChargeAfterMove
+  -- ^ charge's volatile: @onBasePower@ (priority 9) doubles an Electric move; @onAfterMove@ and @onMoveAborted@ remove it after an Electric move that is not Charge (2267-2320).
+  | NAquaRingResidual
+  -- ^ aquaring and ingrain @onResidual@ (orders 6 and 7): `this.heal(pokemon.baseMaxhp / 16)`.
+  | NIngrainTrap
+  | NIngrainDragOut
+  -- ^ ingrain's @onTrapPokemon@ and @onDragOut@ (9614-9645).
+  | NAllySwitchPrepareHit
+  | NAllySwitchHit
+  | NAllySwitchRestart
+  -- ^ allyswitch @onPrepareHit@, @onHit@ and the volatile's @onRestart@ (302-358).
+  | NRestartNull
+  -- ^ a volatile's `onRestart: () => null` (Defense Curl, Minimize).
+  | NMinimizeSourceModifyDamage
+  | NMinimizeAccuracy
+  -- ^ minimize's volatile: @onSourceModifyDamage@ doubles a `minimize` flag move; @onAccuracy@ makes it always hit.
+  | NBurningBulwarkTryHit
+  -- ^ burningbulwark's volatile @onTryHit@ (data/moves.ts 202-250): Protect's, burning a contact attacker.
+  | NDisableTryHit
+  | NDisableStart
+  | NDisableBeforeMove
+  | NDisableDisableMove
+  -- ^ disable @onTryHit@ and its volatile's @onStart@, @onBeforeMove@ (priority 7) and @onDisableMove@ (3651-3729).
+  | NLockOnTryHit
+  | NLockOnHit
+  | NLockOnInvulnerability
+  | NLockOnAccuracy
+  -- ^ lockon @onTryHit@, @onHit@ and the volatile's @onSourceInvulnerability@ (priority 1) and @onSourceAccuracy@ (10401-10440).
+  | NGlaiveRushAccuracy
+  | NGlaiveRushSourceModifyDamage
+  | NGlaiveRushBeforeMove
+  -- ^ glaiverush's volatile (6653-6684): @onAccuracy@ true, @onSourceModifyDamage@ doubled, @onBeforeMove@ (priority 100) removes it.
+  | NFollowMeTry
+  -- ^ followme @onTry@: `this.activePerHalf > 1`, never in singles.
+  | NFuryCutterStart
+  | NFuryCutterRestart
+  | NFuryCutterPower
+  -- ^ furycutter's volatile @onStart@ and @onRestart@, and the move's @basePowerCallback@ (6311-6343).
+  | NAllySwitchStart
+  -- ^ allyswitch's volatile @onStart@: `this.effectState.counter = 3`.
+  | NNoGuardInvulnerability
+  | NNoGuardAccuracy
+  -- ^ noguard @onAnyInvulnerability@ (priority 1) and @onAnyAccuracy@ (abilities.ts 2971-2983).
   deriving (Eq, Show)
 
 -- | slice 10a. The parameters of the shared natives above.
@@ -1993,6 +2075,17 @@ nativeBody CMustRecharge POwn EvLockMove = Just (BConst (RText "recharge"))
 nativeBody CPhantomForce POwn EvInvulnerability = Just (BConst (RBool False))
 -- slice 10c. The micleberry volatile (the item's @condition@ block, items.ts 4095-4107): @onSourceAccuracy@ is a source handler, so it has its own clause.
 nativeBody CMicleBerry PSource EvAccuracy = Just (BNative NMicleAccuracy)
+-- slice 10f. The Source-prefixed handlers of the volatiles of 10f's moves (data/moves.ts @condition@ blocks): the event's source is the volatile's holder (the one hit), so
+-- they run for the hit the holder takes. 'NSemiSourceDamage' and 'NMinimizeSourceModifyDamage' double the damage of the moves the volatile names (the hit's damage
+-- event, 'EvModifyDamage'; Bounce's reads the base power instead, 'EvBasePower').
+nativeBody CFly PSource EvModifyDamage = Just (BNative NSemiSourceDamage)
+nativeBody CDig PSource EvModifyDamage = Just (BNative NSemiSourceDamage)
+nativeBody CDive PSource EvModifyDamage = Just (BNative NSemiSourceDamage)
+nativeBody CBounce PSource EvBasePower = Just (BNative NSemiSourceDamage)
+nativeBody CMinimize PSource EvModifyDamage = Just (BNative NMinimizeSourceModifyDamage)
+nativeBody CGlaiveRush PSource EvModifyDamage = Just (BNative NGlaiveRushSourceModifyDamage)
+nativeBody CLockOn PSource EvInvulnerability = Just (BNative NLockOnInvulnerability)
+nativeBody CLockOn PSource EvAccuracy = Just (BNative NLockOnAccuracy)
 nativeBody c POwn e = BNative <$> case (c, e) of
   (CBrn, EvStart) -> Just NLogOnly
   (CBrn, EvResidual) -> Just NBrnResidual
@@ -2094,6 +2187,49 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CMetronome, EvStart) -> Just NMetronomeStart
   (CMetronome, EvTryMove) -> Just NMetronomeTryMove
   (CMetronome, EvModifyDamage) -> Just NMetronomeModifyDamage
+  -- slice 10f. The volatiles of the two-turn moves, of the volatile moves and of Charge (data/moves.ts @condition@ blocks); a handler that only logs is 'NLogOnly'.
+  -- The semi-invulnerable turn of fly, bounce, dig and dive (the volatile's duration is 2; freezeshock, iceburn and electroshot have none).
+  (CFly, EvInvulnerability) -> Just NSemiInvulnerable
+  (CBounce, EvInvulnerability) -> Just NSemiInvulnerable
+  (CDig, EvInvulnerability) -> Just NSemiInvulnerable
+  (CDive, EvInvulnerability) -> Just NSemiInvulnerable
+  (CDig, EvImmunity) -> Just NSemiImmunity
+  (CDive, EvImmunity) -> Just NSemiImmunity
+  (CCharge, EvStart) -> Just NLogOnly
+  (CCharge, EvRestart) -> Just NLogOnly
+  (CCharge, EvBasePower) -> Just NChargeBasePower
+  (CCharge, EvMoveAborted) -> Just NChargeAfterMove
+  (CCharge, EvAfterMove) -> Just NChargeAfterMove
+  (CCharge, EvEnd) -> Just NLogOnly
+  (CDefenseCurl, EvRestart) -> Just NRestartNull
+  (CMinimize, EvRestart) -> Just NRestartNull
+  (CMinimize, EvAccuracy) -> Just NMinimizeAccuracy
+  (CAquaRing, EvStart) -> Just NLogOnly
+  (CAquaRing, EvResidual) -> Just NAquaRingResidual
+  (CIngrain, EvStart) -> Just NLogOnly
+  (CIngrain, EvResidual) -> Just NAquaRingResidual
+  (CIngrain, EvTrapPokemon) -> Just NIngrainTrap
+  (CIngrain, EvDragOut) -> Just NIngrainDragOut
+  (CAllySwitch, EvStart) -> Just NAllySwitchStart
+  (CAllySwitch, EvRestart) -> Just NAllySwitchRestart
+  (CBeakBlast, EvStart) -> Just NLogOnly
+  (CBeakBlast, EvHit) -> Just NBeakBlastHit
+  (CBurningBulwark, EvStart) -> Just NLogOnly
+  (CBurningBulwark, EvTryHit) -> Just NBurningBulwarkTryHit
+  (CBurningBulwark, EvHit) -> Just NInertZMaxHit
+  (CDisable, EvStart) -> Just NDisableStart
+  (CDisable, EvBeforeMove) -> Just NDisableBeforeMove
+  (CDisable, EvDisableMove) -> Just NDisableDisableMove
+  (CDisable, EvEnd) -> Just NLogOnly
+  (CFocusPunch, EvStart) -> Just NLogOnly
+  (CFocusPunch, EvHit) -> Just NFocusPunchHit
+  (CFocusPunch, EvTryAddVolatile) -> Just NFocusPunchTryAddVolatile
+  (CFollowMe, EvStart) -> Just NLogOnly
+  (CFuryCutter, EvStart) -> Just NFuryCutterStart
+  (CFuryCutter, EvRestart) -> Just NFuryCutterRestart
+  (CGlaiveRush, EvStart) -> Just NLogOnly
+  (CGlaiveRush, EvAccuracy) -> Just NGlaiveRushAccuracy
+  (CGlaiveRush, EvBeforeMove) -> Just NGlaiveRushBeforeMove
   (_, EvModifyAtk) | paradox c -> Just NParadoxAtk
   (_, EvModifyDef) | paradox c -> Just NParadoxDef
   (_, EvModifySpA) | paradox c -> Just NParadoxSpA

@@ -767,8 +767,11 @@ runMovePrio fmt dx user@(Actor p _) slot qprio = do
         void (runEvent dx EvMoveAborted user (Just eventTarget) (Just mv) RNone)
         clearActiveMoveFailed
         setMoveResult user (if beforeRelay == RNull then MoveNull else MoveFalse)
-      -- battle-actions.ts 328-333: `move.beforeMoveCallback` (Focus Punch) has no supported move
-      when proceed $ do
+      -- battle-actions.ts 328-333: `if (move.beforeMoveCallback) { if (move.beforeMoveCallback.call(this.battle, pokemon, target, move)) { clearActiveMove(true);
+      -- pokemon.moveThisTurnResult = false; return } }`, after BeforeMove and before the PP is paid (slice 10f: Focus Punch's, which has lost its focus). No MoveAborted event.
+      cbStop <- if proceed then moveBeforeMoveCallback dx user mv else pure False
+      when cbStop (clearActiveMoveFailed >> setMoveResult user MoveFalse)
+      when (proceed && not cbStop) $ do
         -- battle-actions.ts 336-352: `if (!externalMove) { const lockedMove = pokemon.getLockedMove(); if (!lockedMove) { if (!pokemon.deductPP(...) &&
         -- move.id !== 'struggle') {`cant nopp`; moveThisTurnResult = false; return} } else sourceEffect = lockedmove; pokemon.moveUsed(...) }`.
         -- A locked move deducts no PP, and its `useMove` has a source effect with no `pp`, so no Pressure PP either ('useMove''s @fromPPless@).
@@ -1058,17 +1061,30 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
          -- hitStepAccuracy
          -- (the user as it is now: Libero and Protean's PrepareHit may have changed its types, which Toxic's check reads)
          umNow <- gets (`monOf` user)
+         -- slice 10f. `if (move.ohko)` (battle-actions.ts 762-777, "bypasses accuracy modifiers"): no ModifyAccuracy and no stage step. Against a target that is not
+         -- semi-invulnerable the accuracy is 30 (20 for Sheer Cold from a user that is not an Ice type, gen >= 7), plus the user's level over the target's; a target of a
+         -- higher level, or immune to the move's type (Sheer Cold: Ice), is `-immune [ohko]` and the hit fails with no draw. A semi-invulnerable target (a Lock-On or No
+         -- Guard hit reached it) keeps the move's accuracy. Then `runEvent('Accuracy')` as for any move (803).
+         -- LATENT(10i): Anticipation and Forewarn read `move.ohko` (abilities.ts 183, 1513); they are not accepted yet.
+         let ohkoRule = mrOhko rule
+             ohkoImmune = monLevel umNow < monLevel tm || (case ohkoRule of OhkoImmuneType t -> hasTypeNamed dx t tm; _ -> False)
+             ohkoFails = ohkoRule /= NoOhko && not (isSemiInvulnerable tm) && ohkoImmune
+             ohkoAcc
+               | isSemiInvulnerable tm = mvAccuracy mv
+               | otherwise = (case ohkoRule of OhkoImmuneType "Ice" | not (hasTypeNamed dx "Ice" umNow) -> 20; _ -> 30) + (monLevel umNow - monLevel tm)
          -- slice 9i. hitStepAccuracy (battle-actions.ts 779): `accuracy = runEvent('ModifyAccuracy', target, pokemon, move, accuracy)`, before the stage
          -- step: Wide Lens's onSourceModifyAccuracy. A move that never misses carries the hidden `true`, which a handler leaves alone.
-         -- LATENT: the event is not run for a move on the user (the hit steps of 'TargetSelf' are skipped) nor for an OHKO move (not accepted).
-         accRelay <- runEvent dx EvModifyAccuracy target (Just user) (Just mv) (if mvAccuracy mv == neverMisses then RBool True else RInt (mvAccuracy mv))
+         -- LATENT: the event is not run for a move on the user (the hit steps of 'TargetSelf' are skipped).
+         accRelay <- if ohkoRule /= NoOhko then pure (RInt ohkoAcc)
+           else runEvent dx EvModifyAccuracy target (Just user) (Just mv) (if mvAccuracy mv == neverMisses then RBool True else RInt (mvAccuracy mv))
          let acc0 = case accRelay of RInt a -> a; _ -> mvAccuracy mv
          -- slice 10 base. The accuracy after the stage step is `accuracy` of battle-actions.ts 779-791, the hidden `true` for a move that never misses (the stage
          -- step is skipped for it). Then (797-803) `move.alwaysHit` (no move has it yet) and a Poison-type user's Toxic (gen >= 8) set `accuracy = true` with no event;
          -- every other move runs `accuracy = runEvent('Accuracy', target, pokemon, move, accuracy)` (802): a handler that returns `true` (No Guard, Lock-On, Minimize's
          -- target) skips the draw. `accuracy !== true && !randomChance(accuracy, 100)` is the miss.
-         -- LATENT(10f): `move.alwaysHit` and `move.ohko` (the OHKO branch, 760-774) are not modelled; no accepted move has either.
-         staged <- if mvAccuracy mv == neverMisses then pure Nothing
+         -- LATENT: `move.alwaysHit` is not modelled; no accepted move has it.
+         staged <- if ohkoRule /= NoOhko then pure (Just acc0)
+           else if mvAccuracy mv == neverMisses then pure Nothing
            else do
              -- slice 8b. `accuracy !== true` (battle-actions.ts 779-791): the user's @ModifyBoost@ event, then (`if (!move.ignoreEvasion)`) the
              -- target's, each read for its one stage (Unaware zeroes the foe's evasion and the foe's accuracy). They run for Toxic by a Poison type
@@ -1077,7 +1093,8 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
              evaStage <- if mrIgnoreEvasion rule || mvIgnoreEvasion mv then pure 0 else modifyBoost dx target BEvasion (bsEvasion (monBoosts tm))
              -- the target's evasion stage joins the accuracy stage (battle-actions.ts 785-788)
              pure (Just (stagedAccuracy fmt acc0 ((monBoosts um) {bsAccuracy = accStage}) ((monBoosts tm) {bsEvasion = evaStage})))
-         hits <- if isToxic && hasTypeNamed dx "Poison" umNow then pure True
+         hits <- if ohkoFails then pure False
+           else if isToxic && hasTypeNamed dx "Poison" umNow then pure True
            else do
              accEv <- runEvent dx EvAccuracy target (Just user) (Just mv) (maybe (RBool True) RInt staged)
              case accEv of
@@ -1137,7 +1154,8 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
 -- (`broke`) `delete target.volatiles['stall']` (gen >= 6). The side conditions craftyshield, matblock, quickguard and wideguard are not supported.
 breakProtect :: Monad m => Actor -> Eng m ()
 breakProtect target = modify' (modifyMon target (\m ->
-  let ids = map fromEnum [CBanefulBunker, CProtect, CSpikyShield]
+  -- (slice 10f: Burning Bulwark; King's Shield, Obstruct and Silk Trap are other phases')
+  let ids = map fromEnum [CBanefulBunker, CBurningBulwark, CProtect, CSpikyShield]
       broke = any (\(Volatile j _) -> j `elem` ids) (monVolatiles m)
    in if broke then removeVolatile (fromEnum CStall) (foldr removeVolatile m ids) else m))
 
@@ -1312,6 +1330,12 @@ statusMoveHit dx user tgt mv0 = do
               pure (True, mv0)
             else pure (False, mv0)
     [EBoost bs] -> (\r -> (r, mv0)) <$> boostMon dx (Just user) (Just mv0) moveCause tgt bs
+    -- slice 10f. runMoveEffects (battle-actions.ts 1256-1298): `boosts` first, then `volatileStatus` (Charge, Defense Curl, Minimize: on the user), each folded into didSomething by
+    -- combineResults, where a success is enough: a capped boost with a volatile that cannot be added again (Defense Curl's and Minimize's `onRestart: () => null`) is the failure
+    [EBoost bs, EOwnVolatile] -> do
+      raised <- boostMon dx (Just user) (Just mv0) moveCause tgt bs
+      added <- maybe (pure False) (\c -> addVolatileSrc dx tgt c (Just user) (Just mv0) moveCause) (moveVolatile (mvId mv0))
+      pure (raised || added, mv0)
     -- the move's own onHit (singleEvent('Hit'), battle-actions.ts 1338): its result decides whether the hit did
     -- something. A heal that fails with NOT_FAIL still counts as a hit (see 'HitResult'), a false return fails the move
     -- (the move in use comes back: Parting Shot's body deletes its selfSwitch)
@@ -1527,7 +1551,7 @@ multiAccuracy dx user target mv
       -- slice 10 base. hitStepMoveHitLoop 1000: `if (!move.alwaysHit) { accuracy = runEvent('Accuracy', target, pokemon, move, accuracy); if (accuracy !== true &&
       -- !randomChance(accuracy, 100)) break }`, after ModifyAccuracy. The accuracy is a fraction when the stage factor does not divide it, which a relay value cannot
       -- hold: the event gets its floor, and only a result of `true` (No Guard's, Lock-On's: they return `true` whatever the accuracy) changes the outcome, as every
-      -- Accuracy handler either returns `true` or hands the accuracy back. LATENT(10f): a handler that returns another number (none exists) would need a Double relay.
+      -- Accuracy handler either returns `true` or hands the accuracy back. (Gravity's `onModifyAccuracy` runs on the whole number above; no accepted `Accuracy` handler returns another number: slice 10f's four return `true` or the accuracy back.)
       accEv <- runEvent dx EvAccuracy target (Just user) (Just mv) (RInt (floor final))
       case accEv of
         RBool True -> pure True
@@ -1710,8 +1734,11 @@ hitDamage fmt dx user target mv = do
   callback <- damageCallback mv user target
   -- `if (move.damage === 'level') return source.level; else if (move.damage) return move.damage` (1666-1670), right after the
   -- damageCallback line and before the crit roll too: the same early return, so no draw (Seismic Toss, Night Shade)
+  -- slice 10f. getDamage (battle-actions.ts 1664): `if (move.ohko) return target.maxhp` (gen 9), after the immunity test and before the damage callback and the crit roll:
+  -- no draw
   let um = monOf b user
       fixed = case (callback, mrDamage (mvRule mv)) of
+        _ | mrOhko (mvRule mv) /= NoOhko -> Just (monMaxHp (monOf b target))
         (Just d, _) -> Just d
         (_, Just DamageLevel) -> Just (monLevel um)
         (_, Just (DamageFixed n)) -> Just n

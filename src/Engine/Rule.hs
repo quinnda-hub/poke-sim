@@ -332,8 +332,10 @@ data MoveRule = MoveRule
   , mrFlags :: !Word32
   -- ^ The 'MoveFlag's of the move, as a bit set.
   , mrOhko :: !Ohko
-  -- ^ @move.ohko@. LATENT(10f): the hit steps do not read it; 'executable' refuses a move that has it.
+  -- ^ @move.ohko@. Read by the hit steps ('Engine.Turn.useMoveHit', 'hitDamage') and Sturdy's @onTryHit@ (slice 10f); 'executable' still refuses Sheer Cold's (10h's).
   , mrIgnoreAbility :: !Bool
+  , mrSheerForceBoost :: !Bool
+  -- ^ slice 10f: @hasSheerForceBoost@ (Electro Shot, Order Up, ...): read by Sheer Force only (abilities.ts 4205, 4216; LATENT(10e): not accepted yet), so it changes nothing here.
   -- ^ @move.ignoreAbility@ of the dex (Moongeist Beam, Sunsteel Strike, Photon Geyser): the move in use starts with it ('Engine.Dex.mvIgnoreAbility'), as an
   -- ActiveMove copies it from the dex move. 'executable' refuses a move that has it until the phase that owns those moves has traces.
   }
@@ -408,6 +410,7 @@ plainRule = MoveRule
   , mrFlags = 0
   , mrOhko = NoOhko
   , mrIgnoreAbility = False
+  , mrSheerForceBoost = False
   }
 
 -- | The part of the vocabulary the engine can run in the current phase (phases 1 to 3: HP effects, stat stages
@@ -423,8 +426,9 @@ plainRule = MoveRule
 executable :: MoveRule -> Bool
 executable r
   -- slice 10 base. The rule vocabulary of the phases is translated before the engine runs it; a rule that uses it is not executable until the phase that owns those moves
-  -- has traces, and deletes its clause here: a move with `ohko` (10f), `ignoreAbility` (10k), a sleep status as its move's or a secondary's (10k), or no target in singles (10h).
-  | mrOhko r /= NoOhko || mrIgnoreAbility r || mrTarget r == TargetNone || usesSleep = False
+  -- has traces, and deletes its clause here: a move with `ignoreAbility` (10k), a sleep status as its move's or a secondary's (10k), or no target in singles (10h).
+  -- (slice 10f deleted the `ohko` clause: the OHKO path is 10f's, Sheer Cold's included: it is in the 10f set.)
+  | mrIgnoreAbility r || mrTarget r == TargetNone || usesSleep = False
   -- slice 9e: a status move on the user whose only effect is a slot condition (Wish, Healing Wish, Lunar Dance); Healing Wish and Lunar Dance also faint
   -- their user (@selfdestruct: 'ifHit'@). Nothing else may come with it: the cases below read no slot condition.
   | Just _ <- mrSlotCondition r =
@@ -449,6 +453,8 @@ executable r
               ([], [EStatus _], TargetFoe, Nothing, Nothing, Nothing, Nothing) -> True
               -- slice 7a: the move's own volatile, then its onHit, on the user (Protect, Spiky Shield, Baneful Bunker, Endure)
               ([], [EOwnVolatile, EOwnHit], TargetSelf, Nothing, Nothing, Nothing, Nothing) -> True
+              -- slice 10f: stat boosts and then the move's own volatile, on the user (Charge, Defense Curl, Minimize: `boosts` then `volatileStatus`, runMoveEffects 1256-1298)
+              ([], [EBoost _, EOwnVolatile], TargetSelf, Nothing, Nothing, Nothing, Nothing) -> True
               -- slice 9c: the move's own volatile alone, on the user (Focus Energy, Magnet Rise, Stockpile, Destiny Bond); the move's own volatile
               -- then its onHit, on the foe (Curse: Showdown's target is changed for a user that is not a Ghost); the move's own onHit alone, on the
               -- user's team (Heal Bell: `allyTeam`)
@@ -477,7 +483,7 @@ executable r
     boostOnly (EBoost _) = True
     boostOnly _ = False
     -- slice 9d: a damaging move's self effects are boosts, or the lock of Outrage or the recharge of Hyper Beam (alone)
-    selfOk e = boostOnly e || e == ELockedMove || e == EMustRecharge
+    selfOk e = boostOnly e || e == ELockedMove || e == EMustRecharge || e == EOwnSelfVolatile -- slice 10f: Glaive Rush's volatile
     targetEffect e = case e of
       EBoost _ -> True
       EStatus _ -> True
@@ -529,6 +535,8 @@ ruleKeys =
   , "willCrit", "hasCrashDamage", "mindBlownRecoil", "selfdestruct"
   -- slice 10 base
   , "ohko", "ignoreAbility"
+  -- slice 10f
+  , "hasSheerForceBoost"
   ]
 
 -- | Keys that are truthy on moves the engine accepts but cannot change the outcome, and why.
@@ -539,6 +547,7 @@ inertKeys =
   , ("stallingMove", "declared in dex-moves.ts and read by nothing in sim/: the stall logic is the move's own onPrepareHit")
   -- slice 9g
   -- Loaded Dice raises the count of a 2-5 move and of Population Bomb (battle-actions.ts 938-944, 'Engine.Turn.hitLoop') and deletes `multiaccuracy`; Dragon Darts' fixed 2 is neither.
+  -- slice 10f
   , ("smartTarget", "Dragon Darts: in singles getSmartTargets finds no ally and sets it to false (pokemon.ts 777-780), and the false value (a boolean) changes only log lines")
   ]
 
@@ -790,6 +799,7 @@ moveRule condOf ownRejected (Object o) = do
     , mrFlags = foldr (\f acc -> if moveFlagName f `elem` flags then acc .|. bit (fromEnum f) else acc) 0 [minBound .. maxBound]
     , mrOhko = ohko
     , mrIgnoreAbility = ignoreAbility
+    , mrSheerForceBoost = maybe False truthy (look "hasSheerForceBoost")
     }
   where
     -- a flag that is true or absent
@@ -862,6 +872,8 @@ volatileRows = concat
   , [own m | m <- ["aquaring", "burningbulwark", "charge", "defensecurl", "disable", "followme", "gastroacid", "imprison", "ingrain", "minimize", "noretreat", "powertrick"
                   , "ragepowder", "silktrap", "tarshot", "torment", "yawn"]]
   , [VolRow (Just m) VolSelf m (Just EOwnSelfVolatile) m | m <- ["glaiverush", "uproar"]]
+  -- slice 10f: Detect's `volatileStatus: 'protect'` (the move has no condition of its own: Protect's is the volatile), and Ally Switch, whose handler adds its volatile
+  , [VolRow (Just "detect") VolTop "protect" (Just EOwnVolatile) "protect", handler "allyswitch"]
   , [VolRow (Just "syrupbomb") VolSecondary "syrupbomb" (Just EOwnVolatile) "syrupbomb"]
   , [handler m | m <- ["beakblast", "bounce", "dig", "dive", "fly", "shadowforce", "focuspunch", "furycutter", "lockon", "perishsong", "rollout"]]
   ]
