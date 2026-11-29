@@ -68,7 +68,7 @@ actionSpeedOf dx ac = do
       -- (slice 8e: Prankster's handler sets `move.pranksterBoosted` on the action's move whenever it runs, and nothing clears it: the flag is
       -- sticky. The handler runs exactly when the holder has the ability (not ignoring it) and the move is a Status move)
       -- (slice 9h: `action.priority = priority + action.fractionalPriority`, battle.ts 2701)
-      Just mv -> (\pr -> ac {acPriority = pr * priorityScale + acFractional ac, acPranksterBoosted = acPranksterBoosted ac || (mvStatus mv && hasAbility dx b a "prankster")})
+      Just mv -> (\pr -> ac {acPriority = pr * priorityScale + acFractional ac, acPranksterBoosted = acPranksterBoosted ac || (mvStatus mv && hasAbility dx b a (dxAbPrankster dx))})
         <$> movePriorityEvent dx a (Just (activeActor (other p) b)) mv
       Nothing -> pure ac {acPriority = acFractional ac}
     _ -> pure ac

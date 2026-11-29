@@ -40,6 +40,10 @@ module Engine.Dex
   , typeCount
   , noType
   , neverMisses
+  , knownId
+  , knownIds
+  , isMove
+  , typeIsId
   , toId
   ) where
 
@@ -187,6 +191,10 @@ data MoveData = MoveData
   -- use: the other source effects (a lock, Magic Bounce, Dancer) are read by nothing that sets this field.
   , mvExternal :: !Bool
   -- ^ @move.isExternal@ (battle-actions.ts 300): the move was run by Dancer (`externalMove`). 'Engine.State.muExternal' mirrors it. False in the dex.
+  -- speed pass 1c
+  , mvIx :: !Int
+  -- ^ The move's index in 'dxMoves' (what @M.lookup (mvId mv) (dxMoveIx dx)@ gives), set by 'loadDex'; -1 for a move that is not in the dex. A copy that changes 'mvId' to the id of
+  -- a move the dex lacks (the @recharge@ placeholder, the typeless @confused@ move) sets it to -1.
   --
   -- A 'MoveData' is also the move in use (Showdown's @ActiveMove@, a copy made when the move is used): the handlers
   -- that Showdown lets change the move return a changed copy, and every later step of the use reads the copy. It is never
@@ -332,6 +340,194 @@ data Dex = Dex
   , dxMetronome :: !(U.Vector Int)
   -- ^ The move indices Metronome can call, in the order it samples them (data/moves.ts 11804-11811): every move with the @metronome@ flag whose @isNonstandard@ is empty or
   -- @'Unobtainable'@, by number (`moves.sort((a, b) => a.num - b.num)`; no two share a number). Metronome is accepted only when every one of them is.
+  -- speed pass 1c: well-known ids, resolved once here so that engine code compares integers, not names (each must be in the dex, or 'loadDex' fails; -1 stays the marker of no entry for 'knownId', 'isMove', 'typeIsId').
+  -- Named @dx@ + kind (Ab ability, It item, Mv move, Fc field condition, Sp species, Ty type) + the id with its first letter capitalised.
+  , dxAbAngershell :: !Int
+  , dxAbComatose :: !Int
+  , dxAbCorrosion :: !Int
+  , dxAbCudchew :: !Int
+  , dxAbDancer :: !Int
+  , dxAbDisguise :: !Int
+  , dxAbEarlybird :: !Int
+  , dxAbEelevate :: !Int
+  , dxAbFlashfire :: !Int
+  , dxAbGalvanize :: !Int
+  , dxAbGluttony :: !Int
+  , dxAbGoodasgold :: !Int
+  , dxAbGulpmissile :: !Int
+  , dxAbGuts :: !Int
+  , dxAbIceface :: !Int
+  , dxAbIllusion :: !Int
+  , dxAbInfiltrator :: !Int
+  , dxAbInsomnia :: !Int
+  , dxAbLevitate :: !Int
+  , dxAbLingeringaroma :: !Int
+  , dxAbMagicguard :: !Int
+  , dxAbMegalauncher :: !Int
+  , dxAbMinus :: !Int
+  , dxAbMirrorarmor :: !Int
+  , dxAbMyceliummight :: !Int
+  , dxAbNeutralizinggas :: !Int
+  , dxAbNoability :: !Int
+  , dxAbNormalize :: !Int
+  , dxAbPlus :: !Int
+  , dxAbPrankster :: !Int
+  , dxAbQuickfeet :: !Int
+  , dxAbRipen :: !Int
+  , dxAbShadowtag :: !Int
+  , dxAbSheerforce :: !Int
+  , dxAbShielddust :: !Int
+  , dxAbSimple :: !Int
+  , dxAbSoundproof :: !Int
+  , dxAbStickyhold :: !Int
+  , dxAbTerashell :: !Int
+  , dxAbVesselofruin :: !Int
+  , dxAbVitalspirit :: !Int
+  , dxItAbilityshield :: !Int
+  , dxItAirballoon :: !Int
+  , dxItBindingband :: !Int
+  , dxItBlunderpolicy :: !Int
+  , dxItBoosterenergy :: !Int
+  , dxItCovertcloak :: !Int
+  , dxItGripclaw :: !Int
+  , dxItHeavydutyboots :: !Int
+  , dxItIronball :: !Int
+  , dxItLeppaberry :: !Int
+  , dxItLifeorb :: !Int
+  , dxItLightclay :: !Int
+  , dxItLoadeddice :: !Int
+  , dxItMetronome :: !Int
+  , dxItMirrorherb :: !Int
+  , dxItNormalgem :: !Int
+  , dxItProtectivepads :: !Int
+  , dxItRingtarget :: !Int
+  , dxItStickybarb :: !Int
+  , dxItTerrainextender :: !Int
+  , dxItUtilityumbrella :: !Int
+  , dxMvAcupressure :: !Int
+  , dxMvAxekick :: !Int
+  , dxMvBurnup :: !Int
+  , dxMvCharge :: !Int
+  , dxMvDive :: !Int
+  , dxMvDoomdesire :: !Int
+  , dxMvFacade :: !Int
+  , dxMvFling :: !Int
+  , dxMvFusionbolt :: !Int
+  , dxMvHydrosteam :: !Int
+  , dxMvIronhead :: !Int
+  , dxMvMefirst :: !Int
+  , dxMvMirrorcoat :: !Int
+  , dxMvPresent :: !Int
+  , dxMvRevivalblessing :: !Int
+  , dxMvRound :: !Int
+  , dxMvSilktrap :: !Int
+  , dxMvStrengthsap :: !Int
+  , dxMvStruggle :: !Int
+  , dxMvSurf :: !Int
+  , dxMvTerablast :: !Int
+  , dxMvToxic :: !Int
+  , dxFcDesolateland :: !Int
+  , dxFcEchoedvoice :: !Int
+  , dxFcElectricterrain :: !Int
+  , dxFcFuturemove :: !Int
+  , dxFcGrassyterrain :: !Int
+  , dxFcGravity :: !Int
+  , dxFcHail :: !Int
+  , dxFcMistyterrain :: !Int
+  , dxFcPrimordialsea :: !Int
+  , dxFcPsychicterrain :: !Int
+  , dxFcRaindance :: !Int
+  , dxFcRevivalblessing :: !Int
+  , dxFcSandstorm :: !Int
+  , dxFcSnowscape :: !Int
+  , dxFcSunnyday :: !Int
+  , dxFcTailwind :: !Int
+  , dxFcToxicspikes :: !Int
+  , dxFcTrickroom :: !Int
+  , dxFcWonderroom :: !Int
+  , dxSpCramorant :: !Int
+  , dxSpCramorantgorging :: !Int
+  , dxSpCramorantgulping :: !Int
+  , dxSpEiscue :: !Int
+  , dxSpEiscuenoice :: !Int
+  , dxSpGreninjabond :: !Int
+  , dxSpHoopaunbound :: !Int
+  , dxSpMeloettapirouette :: !Int
+  , dxSpMimikyutotem :: !Int
+  , dxSpMiniormeteor :: !Int
+  , dxSpMorpeko :: !Int
+  , dxSpMorpekohangry :: !Int
+  , dxSpOgerpontealtera :: !Int
+  , dxSpPalafinhero :: !Int
+  , dxSpShayminsky :: !Int
+  , dxSpTerapagosstellar :: !Int
+  , dxSpTerapagosterastal :: !Int
+  , dxTyBug :: !Int
+  , dxTyDark :: !Int
+  , dxTyFairy :: !Int
+  , dxTyDragon :: !Int
+  , dxTyElectric :: !Int
+  , dxTyFire :: !Int
+  , dxTyFlying :: !Int
+  , dxTyGhost :: !Int
+  , dxTyGrass :: !Int
+  , dxTyGround :: !Int
+  , dxTyIce :: !Int
+  , dxTyNormal :: !Int
+  , dxTyPoison :: !Int
+  , dxTyPsychic :: !Int
+  , dxTyRock :: !Int
+  , dxTySteel :: !Int
+  , dxTyStellar :: !Int
+  , dxTyWater :: !Int
+  , dxItHeatrock :: !Int
+  , dxItDamprock :: !Int
+  , dxItSmoothrock :: !Int
+  , dxAbTabletsofruin :: !Int
+  , dxAbSwordofruin :: !Int
+  , dxAbBeadsofruin :: !Int
+  , dxAbProtosynthesis :: !Int
+  , dxAbQuarkdrive :: !Int
+  , dxItIcyrock :: !Int
+  , dxMvFusionflare :: !Int
+  , dxMvFuturesight :: !Int
+  , dxFcQuickguard :: !Int
+  , dxFcWideguard :: !Int
+  , dxMvDestinybond :: !Int
+  , dxMvPsychicnoise :: !Int
+  , dxAbAftermath :: !Int
+  , dxAbIntimidate :: !Int
+  , dxAbOpportunist :: !Int
+  , dxItChoiceband :: !Int
+  , dxItChoicescarf :: !Int
+  , dxItChoicespecs :: !Int
+  , dxMvAttract :: !Int
+  , dxMvBugbite :: !Int
+  , dxMvBulldoze :: !Int
+  , dxMvCaptivate :: !Int
+  , dxMvCounter :: !Int
+  , dxMvEarthquake :: !Int
+  , dxMvExplosion :: !Int
+  , dxMvFlowershield :: !Int
+  , dxMvJudgment :: !Int
+  , dxMvKnockoff :: !Int
+  , dxMvLastresort :: !Int
+  , dxMvMagnitude :: !Int
+  , dxMvMetalburst :: !Int
+  , dxMvMindblown :: !Int
+  , dxMvMistyexplosion :: !Int
+  , dxMvMultiattack :: !Int
+  , dxMvNaturalgift :: !Int
+  , dxMvPartingshot :: !Int
+  , dxMvPerishsong :: !Int
+  , dxMvPluck :: !Int
+  , dxMvRevelationdance :: !Int
+  , dxMvRototiller :: !Int
+  , dxMvSelfdestruct :: !Int
+  , dxMvTaunt :: !Int
+  , dxMvTechnoblast :: !Int
+  , dxMvTerrainpulse :: !Int
+  , dxMvWeatherball :: !Int
   }
 
 -- | Marker for a missing second type.
@@ -341,6 +537,25 @@ noType = -1
 -- | 'mvAccuracy' value for moves that never miss (accuracy @true@).
 neverMisses :: Int
 neverMisses = -1
+
+-- | An id resolved at load ('dxAbPrankster' and the like) as a 'Maybe': 'Nothing' for -1, the entry the dex lacks.
+knownId :: Int -> Maybe Int
+knownId i = if i >= 0 then Just i else Nothing
+{-# INLINE knownId #-}
+
+-- | The ids among the given ones that the dex has.
+knownIds :: [Int] -> [Int]
+knownIds = filter (>= 0)
+
+-- | Whether the move in use is the dex move with this index ('dxMvStruggle' and the like). False for an id of -1, and for a copy that is no dex move ('mvIx' is -1).
+isMove :: MoveData -> Int -> Bool
+isMove mv i = i >= 0 && mvIx mv == i
+{-# INLINE isMove #-}
+
+-- | Whether a type id is this type ('dxTyFire' and the like; 'noType' and an id the dex lacks are none).
+typeIsId :: Int -> Int -> Bool
+typeIsId t ty = t >= 0 && t == ty
+{-# INLINE typeIsId #-}
 
 -- | Showdown's @toID@: lowercase alphanumerics only.
 toId :: T.Text -> T.Text
@@ -500,6 +715,7 @@ loadDex dir = do
           _ -> False
     struggle <- (\m -> m {mvType = noType, mvSupported = False, mvRule = (mvRule m) {mrContact = struggleContact, mrProtect = struggleProtect}})
       <$> moveOf tix condLookup (V.fromList conds) struggleV
+    let struggleIx = M.findWithDefault (-1) "struggle" (M.fromList (zip (map mvId movesL) [0 ..]))
     natureEntries <- objectEntries naturesV
     natureL <- traverse (natureOf . snd) natureEntries
     -- slice 10z. Metronome's `moves.all().filter(move => (!move.isNonstandard || move.isNonstandard === 'Unobtainable') && move.flags['metronome'])`, sorted by number
@@ -514,14 +730,21 @@ loadDex dir = do
         metronomeList = map snd (sortOn fst [(numOf v, ix) | (ix, (_, v)) <- zip [0 :: Int ..] moveEntries, metronomeOf v])
         movesAll = V.fromList movesL
         uncallable = [mvId (movesAll V.! ix) | ix <- metronomeList, not (mvSupported (movesAll V.! ix))]
-        movesFinal = [ if mvId m == "metronome" && not (null uncallable)
-                         then m {mvSupported = False, mvReject = Just ("a move it can call is not accepted: " <> T.intercalate "," (take 3 uncallable))}
-                         else m
-                     | m <- movesL ]
+        movesFinal = [ (if mvId m == "metronome" && not (null uncallable)
+                          then m {mvSupported = False, mvReject = Just ("a move it can call is not accepted: " <> T.intercalate "," (take 3 uncallable))}
+                          else m) {mvIx = ix}
+                     | (ix, m) <- zip [0 ..] movesL ]
+        moveIxMap = M.fromList (zip (map mvId movesL) [0 ..]) :: M.Map T.Text Int
+        abilityIxM = M.fromList (zip (map fst abilityEntries) [0 ..]) :: M.Map T.Text Int
+        itemIxM = M.fromList (zip (map fst itemEntries) [0 ..]) :: M.Map T.Text Int
+        speciesIxM = M.fromList (zip (map spId speciesL) [0 ..]) :: M.Map T.Text Int
+        -- every well-known id names an entry of the gen9 dex: a misspelt name stops the load here (the fields are strict) rather than
+        -- reading as -1 and silently turning a mechanic off
+        idIn m n = M.findWithDefault (error ("loadDex: a well-known id is not in the dex: " ++ T.unpack n)) n m
     pure Dex
       { dxSpecies = V.fromList speciesL
       , dxMoves = V.fromList movesFinal
-      , dxStruggle = struggle
+      , dxStruggle = struggle {mvIx = struggleIx}
       , dxNatures = V.fromList natureL
       , dxTypeNames = tnames
       , dxTypeChart = chart
@@ -550,6 +773,193 @@ loadDex dir = do
                                  | (_, v) <- itemEntries]
       -- slice 10z
       , dxMetronome = U.fromList metronomeList
+      , dxMvWeatherball = idIn moveIxMap "weatherball"
+      , dxMvTerrainpulse = idIn moveIxMap "terrainpulse"
+      , dxMvTechnoblast = idIn moveIxMap "technoblast"
+      , dxMvTaunt = idIn moveIxMap "taunt"
+      , dxMvSelfdestruct = idIn moveIxMap "selfdestruct"
+      , dxMvRototiller = idIn moveIxMap "rototiller"
+      , dxMvRevelationdance = idIn moveIxMap "revelationdance"
+      , dxMvPluck = idIn moveIxMap "pluck"
+      , dxMvPerishsong = idIn moveIxMap "perishsong"
+      , dxMvPartingshot = idIn moveIxMap "partingshot"
+      , dxMvNaturalgift = idIn moveIxMap "naturalgift"
+      , dxMvMultiattack = idIn moveIxMap "multiattack"
+      , dxMvMistyexplosion = idIn moveIxMap "mistyexplosion"
+      , dxMvMindblown = idIn moveIxMap "mindblown"
+      , dxMvMetalburst = idIn moveIxMap "metalburst"
+      , dxMvMagnitude = idIn moveIxMap "magnitude"
+      , dxMvLastresort = idIn moveIxMap "lastresort"
+      , dxMvKnockoff = idIn moveIxMap "knockoff"
+      , dxMvJudgment = idIn moveIxMap "judgment"
+      , dxMvFlowershield = idIn moveIxMap "flowershield"
+      , dxMvExplosion = idIn moveIxMap "explosion"
+      , dxMvEarthquake = idIn moveIxMap "earthquake"
+      , dxMvCounter = idIn moveIxMap "counter"
+      , dxMvCaptivate = idIn moveIxMap "captivate"
+      , dxMvBulldoze = idIn moveIxMap "bulldoze"
+      , dxMvBugbite = idIn moveIxMap "bugbite"
+      , dxMvAttract = idIn moveIxMap "attract"
+      , dxItChoicespecs = idIn itemIxM "choicespecs"
+      , dxItChoicescarf = idIn itemIxM "choicescarf"
+      , dxItChoiceband = idIn itemIxM "choiceband"
+      , dxAbOpportunist = idIn abilityIxM "opportunist"
+      , dxAbIntimidate = idIn abilityIxM "intimidate"
+      , dxAbAftermath = idIn abilityIxM "aftermath"
+      , dxMvPsychicnoise = idIn moveIxMap "psychicnoise"
+      , dxMvDestinybond = idIn moveIxMap "destinybond"
+      , dxFcWideguard = idIn fieldIx "wideguard"
+      , dxFcQuickguard = idIn fieldIx "quickguard"
+      , dxMvFuturesight = idIn moveIxMap "futuresight"
+      , dxMvFusionflare = idIn moveIxMap "fusionflare"
+      , dxItIcyrock = idIn itemIxM "icyrock"
+      , dxAbQuarkdrive = idIn abilityIxM "quarkdrive"
+      , dxAbProtosynthesis = idIn abilityIxM "protosynthesis"
+      , dxAbBeadsofruin = idIn abilityIxM "beadsofruin"
+      , dxAbSwordofruin = idIn abilityIxM "swordofruin"
+      , dxAbTabletsofruin = idIn abilityIxM "tabletsofruin"
+      , dxItSmoothrock = idIn itemIxM "smoothrock"
+      , dxItDamprock = idIn itemIxM "damprock"
+      , dxItHeatrock = idIn itemIxM "heatrock"
+      -- speed pass 1c
+      , dxAbAngershell = idIn (abilityIxM) "angershell"
+      , dxAbComatose = idIn (abilityIxM) "comatose"
+      , dxAbCorrosion = idIn (abilityIxM) "corrosion"
+      , dxAbCudchew = idIn (abilityIxM) "cudchew"
+      , dxAbDancer = idIn (abilityIxM) "dancer"
+      , dxAbDisguise = idIn (abilityIxM) "disguise"
+      , dxAbEarlybird = idIn (abilityIxM) "earlybird"
+      , dxAbEelevate = idIn (abilityIxM) "eelevate"
+      , dxAbFlashfire = idIn (abilityIxM) "flashfire"
+      , dxAbGalvanize = idIn (abilityIxM) "galvanize"
+      , dxAbGluttony = idIn (abilityIxM) "gluttony"
+      , dxAbGoodasgold = idIn (abilityIxM) "goodasgold"
+      , dxAbGulpmissile = idIn (abilityIxM) "gulpmissile"
+      , dxAbGuts = idIn (abilityIxM) "guts"
+      , dxAbIceface = idIn (abilityIxM) "iceface"
+      , dxAbIllusion = idIn (abilityIxM) "illusion"
+      , dxAbInfiltrator = idIn (abilityIxM) "infiltrator"
+      , dxAbInsomnia = idIn (abilityIxM) "insomnia"
+      , dxAbLevitate = idIn (abilityIxM) "levitate"
+      , dxAbLingeringaroma = idIn (abilityIxM) "lingeringaroma"
+      , dxAbMagicguard = idIn (abilityIxM) "magicguard"
+      , dxAbMegalauncher = idIn (abilityIxM) "megalauncher"
+      , dxAbMinus = idIn (abilityIxM) "minus"
+      , dxAbMirrorarmor = idIn (abilityIxM) "mirrorarmor"
+      , dxAbMyceliummight = idIn (abilityIxM) "myceliummight"
+      , dxAbNeutralizinggas = idIn (abilityIxM) "neutralizinggas"
+      , dxAbNoability = idIn (abilityIxM) "noability"
+      , dxAbNormalize = idIn (abilityIxM) "normalize"
+      , dxAbPlus = idIn (abilityIxM) "plus"
+      , dxAbPrankster = idIn (abilityIxM) "prankster"
+      , dxAbQuickfeet = idIn (abilityIxM) "quickfeet"
+      , dxAbRipen = idIn (abilityIxM) "ripen"
+      , dxAbShadowtag = idIn (abilityIxM) "shadowtag"
+      , dxAbSheerforce = idIn (abilityIxM) "sheerforce"
+      , dxAbShielddust = idIn (abilityIxM) "shielddust"
+      , dxAbSimple = idIn (abilityIxM) "simple"
+      , dxAbSoundproof = idIn (abilityIxM) "soundproof"
+      , dxAbStickyhold = idIn (abilityIxM) "stickyhold"
+      , dxAbTerashell = idIn (abilityIxM) "terashell"
+      , dxAbVesselofruin = idIn (abilityIxM) "vesselofruin"
+      , dxAbVitalspirit = idIn (abilityIxM) "vitalspirit"
+      , dxItAbilityshield = idIn (itemIxM) "abilityshield"
+      , dxItAirballoon = idIn (itemIxM) "airballoon"
+      , dxItBindingband = idIn (itemIxM) "bindingband"
+      , dxItBlunderpolicy = idIn (itemIxM) "blunderpolicy"
+      , dxItBoosterenergy = idIn (itemIxM) "boosterenergy"
+      , dxItCovertcloak = idIn (itemIxM) "covertcloak"
+      , dxItGripclaw = idIn (itemIxM) "gripclaw"
+      , dxItHeavydutyboots = idIn (itemIxM) "heavydutyboots"
+      , dxItIronball = idIn (itemIxM) "ironball"
+      , dxItLeppaberry = idIn (itemIxM) "leppaberry"
+      , dxItLifeorb = idIn (itemIxM) "lifeorb"
+      , dxItLightclay = idIn (itemIxM) "lightclay"
+      , dxItLoadeddice = idIn (itemIxM) "loadeddice"
+      , dxItMetronome = idIn (itemIxM) "metronome"
+      , dxItMirrorherb = idIn (itemIxM) "mirrorherb"
+      , dxItNormalgem = idIn (itemIxM) "normalgem"
+      , dxItProtectivepads = idIn (itemIxM) "protectivepads"
+      , dxItRingtarget = idIn (itemIxM) "ringtarget"
+      , dxItStickybarb = idIn (itemIxM) "stickybarb"
+      , dxItTerrainextender = idIn (itemIxM) "terrainextender"
+      , dxItUtilityumbrella = idIn (itemIxM) "utilityumbrella"
+      , dxMvAcupressure = idIn (moveIxMap) "acupressure"
+      , dxMvAxekick = idIn (moveIxMap) "axekick"
+      , dxMvBurnup = idIn (moveIxMap) "burnup"
+      , dxMvCharge = idIn (moveIxMap) "charge"
+      , dxMvDive = idIn (moveIxMap) "dive"
+      , dxMvDoomdesire = idIn (moveIxMap) "doomdesire"
+      , dxMvFacade = idIn (moveIxMap) "facade"
+      , dxMvFling = idIn (moveIxMap) "fling"
+      , dxMvFusionbolt = idIn (moveIxMap) "fusionbolt"
+      , dxMvHydrosteam = idIn (moveIxMap) "hydrosteam"
+      , dxMvIronhead = idIn (moveIxMap) "ironhead"
+      , dxMvMefirst = idIn (moveIxMap) "mefirst"
+      , dxMvMirrorcoat = idIn (moveIxMap) "mirrorcoat"
+      , dxMvPresent = idIn (moveIxMap) "present"
+      , dxMvRevivalblessing = idIn (moveIxMap) "revivalblessing"
+      , dxMvRound = idIn (moveIxMap) "round"
+      , dxMvSilktrap = idIn (moveIxMap) "silktrap"
+      , dxMvStrengthsap = idIn (moveIxMap) "strengthsap"
+      , dxMvStruggle = idIn (moveIxMap) "struggle"
+      , dxMvSurf = idIn (moveIxMap) "surf"
+      , dxMvTerablast = idIn (moveIxMap) "terablast"
+      , dxMvToxic = idIn (moveIxMap) "toxic"
+      , dxFcDesolateland = idIn (fieldIx) "desolateland"
+      , dxFcEchoedvoice = idIn (fieldIx) "echoedvoice"
+      , dxFcElectricterrain = idIn (fieldIx) "electricterrain"
+      , dxFcFuturemove = idIn (fieldIx) "futuremove"
+      , dxFcGrassyterrain = idIn (fieldIx) "grassyterrain"
+      , dxFcGravity = idIn (fieldIx) "gravity"
+      , dxFcHail = idIn (fieldIx) "hail"
+      , dxFcMistyterrain = idIn (fieldIx) "mistyterrain"
+      , dxFcPrimordialsea = idIn (fieldIx) "primordialsea"
+      , dxFcPsychicterrain = idIn (fieldIx) "psychicterrain"
+      , dxFcRaindance = idIn (fieldIx) "raindance"
+      , dxFcRevivalblessing = idIn (fieldIx) "revivalblessing"
+      , dxFcSandstorm = idIn (fieldIx) "sandstorm"
+      , dxFcSnowscape = idIn (fieldIx) "snowscape"
+      , dxFcSunnyday = idIn (fieldIx) "sunnyday"
+      , dxFcTailwind = idIn (fieldIx) "tailwind"
+      , dxFcToxicspikes = idIn (fieldIx) "toxicspikes"
+      , dxFcTrickroom = idIn (fieldIx) "trickroom"
+      , dxFcWonderroom = idIn (fieldIx) "wonderroom"
+      , dxSpCramorant = idIn (speciesIxM) "cramorant"
+      , dxSpCramorantgorging = idIn (speciesIxM) "cramorantgorging"
+      , dxSpCramorantgulping = idIn (speciesIxM) "cramorantgulping"
+      , dxSpEiscue = idIn (speciesIxM) "eiscue"
+      , dxSpEiscuenoice = idIn (speciesIxM) "eiscuenoice"
+      , dxSpGreninjabond = idIn (speciesIxM) "greninjabond"
+      , dxSpHoopaunbound = idIn (speciesIxM) "hoopaunbound"
+      , dxSpMeloettapirouette = idIn (speciesIxM) "meloettapirouette"
+      , dxSpMimikyutotem = idIn (speciesIxM) "mimikyutotem"
+      , dxSpMiniormeteor = idIn (speciesIxM) "miniormeteor"
+      , dxSpMorpeko = idIn (speciesIxM) "morpeko"
+      , dxSpMorpekohangry = idIn (speciesIxM) "morpekohangry"
+      , dxSpOgerpontealtera = idIn (speciesIxM) "ogerpontealtera"
+      , dxSpPalafinhero = idIn (speciesIxM) "palafinhero"
+      , dxSpShayminsky = idIn (speciesIxM) "shayminsky"
+      , dxSpTerapagosstellar = idIn (speciesIxM) "terapagosstellar"
+      , dxSpTerapagosterastal = idIn (speciesIxM) "terapagosterastal"
+      , dxTyBug = idIn (tix) "Bug"
+      , dxTyFairy = idIn (tix) "Fairy"
+      , dxTyDark = idIn (tix) "Dark"
+      , dxTyDragon = idIn (tix) "Dragon"
+      , dxTyElectric = idIn (tix) "Electric"
+      , dxTyFire = idIn (tix) "Fire"
+      , dxTyFlying = idIn (tix) "Flying"
+      , dxTyGhost = idIn (tix) "Ghost"
+      , dxTyGrass = idIn (tix) "Grass"
+      , dxTyGround = idIn (tix) "Ground"
+      , dxTyIce = idIn (tix) "Ice"
+      , dxTyNormal = idIn (tix) "Normal"
+      , dxTyPoison = idIn (tix) "Poison"
+      , dxTyPsychic = idIn (tix) "Psychic"
+      , dxTyRock = idIn (tix) "Rock"
+      , dxTySteel = idIn (tix) "Steel"
+      , dxTyStellar = idIn (tix) "Stellar"
+      , dxTyWater = idIn (tix) "Water"
       }
   where
     load f = do
@@ -1003,7 +1413,9 @@ moveOf tix condLookup conds v = do
     -- slice 10i
     False
     -- slice 10z
-    (-1) False)
+    (-1) False
+    -- speed pass 1c (set by loadDex)
+    (-1))
 
 natureOf :: Value -> Either String NatureData
 natureOf v = do

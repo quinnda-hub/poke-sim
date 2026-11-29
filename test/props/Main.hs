@@ -42,7 +42,7 @@ import Engine.Dispatch (HitResult (..), getActionSpeed, damageCallback, runEvent
 import Engine.Queue (resolveAction)
 import Engine.Choice (hardLocked)
 import Engine.Effects (abilityBodies, fieldCondBodies, itemBodies, moveBodies)
-import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, ignoringItem, isGrounded, isImmune, monTypes, moveTypeMod, typeIsNamed)
+import Engine.Damage (hasAbilityByName, hasItemByName, hasTypeNamed, ignoringAbility, ignoringItem, isGrounded, isImmune, monTypes, moveTypeMod, typeIsNamed)
 import Engine.Event (CondId (..), EffectKey (..), EffectKind (..), EventId (..), HandlerSpec (..), Prefix (..), Relay (..), condByName, condName, parseHandlerName, pendingCondIds, lockVolatiles, priorityScale)
 import Engine.Format (trunc, truncBits)
 import Engine.Rule (BoostStat (..), DamageKind (..), Effect (..), Hits (..), MoveRule (..), Ohko (..), MoveFlag (..), RuleTarget (..), SelfDestruct (..), Secondary (..), StatusId (..), VolRow (..), VolSite (..), executable, moveFlagName, moveHasFlag, moveRule, volatileRows)
@@ -689,7 +689,7 @@ groundedHolds dex = property $ do
       b1 = (if smack then with CSmackDown else id) ((if rise then with CMagnetRise else id) b0)
       -- pokemon.ts 2170-2182 asks Smack Down (`'smackdown' in this.volatiles`: also one the playout already put on the Pokemon, which made this property flaky) and then Iron Ball
       -- (slice 10b: `item === 'ironball'` while the item counts) before Magnet Rise's `return false`: both ground a Pokemon whatever else lifts it
-      grounded0 = any (\(Volatile i _) -> i == fromEnum CSmackDown) (monVolatiles (monOf b0 a)) || hasItemNamed dex b0 "ironball" (monOf b0 a)
+      grounded0 = any (\(Volatile i _) -> i == fromEnum CSmackDown) (monVolatiles (monOf b0 a)) || hasItemByName dex b0 "ironball" (monOf b0 a)
       -- (pokemon.ts 2170-2173: Gravity and Ingrain ground a Pokemon before Smack Down, Magnet Rise or the types are asked (slice 10f): a played battle can hold either)
       fieldGrounds = (dxGravity dex >= 0 && any (\(CondEntry gi _) -> gi == dxGravity dex) (SV.toList (fPseudo (bField b0))))
         || any (\(Volatile i _) -> i == fromEnum CIngrain) (SV.toList (monVolatiles (monOf b0 a)))
@@ -761,7 +761,7 @@ skillSwapHolds dex = property $ do
           fails i = maybe False cnFailSkillSwap (dxAbilities dex V.!? i)
           -- (slice 10b: Ability Shield's onSetAbility returns null (items.ts 2-20), and skillSwap runs `SetAbility` on the target and then on the source (battle.ts 1337-1349), so a
           -- holder on either side that has the item (`hasItem`: not ignored) fails the swap)
-          shielded x = hasItemNamed dex b1 "abilityshield" (monOf b1 x)
+          shielded x = hasItemByName dex b1 "abilityshield" (monOf b1 x)
           expectOk = not (monFainted (monOf b1 source) || monFainted (monOf b1 target) || fails ab1 || fails ab2 || shielded source || shielded target)
           run bb = fst (runCounter (runStateT (skillSwap dex source target) bb))
           (ok, b2) = run b1
@@ -1099,7 +1099,7 @@ abilityMovesHold dex = property $ do
                   runCounter' act bb = fst (runCounter (runStateT act bb))
               added === True
               ignoringAbility dex bG target === True
-              hasAbility dex bG target (idOf abT) === False
+              hasAbilityByName dex bG target (idOf abT) === False
               monAbility (monOf bG target) === abT
         "trace" -> do
           -- the holder is the user; its ability state's seek flag is set by the Start event, which runs Update at once
@@ -1220,16 +1220,16 @@ selfCostMoves dex = property $ do
           let cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
           b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
           let m' = monOf b' (activeActor p b')
-              contrary = hasAbility dex b a "contrary"
+              contrary = hasAbilityByName dex b a "contrary"
               atk0 = boostOf BAtk (monBoosts m)
               -- (slice 10a: Simple doubles every change, data/abilities.ts 4285-4297: Clangorous Soul's +1 is +2; Belly Drum's +12 is capped at +6 either way)
-              simple = hasAbility dex b a "simple"
+              simple = hasAbilityByName dex b a "simple"
               stepStage s = if contrary then max (-6) (s - 1) else if simple then min 6 (s + 2) else min 6 (s + 1)
               stats = [BAtk, BDef, BSpa, BSpd, BSpe]
               stages x = [boostOf st (monBoosts x) | st <- stats]
               -- (slice 10e: a White Herb holder that the cost leaves with a negative stage, a Contrary holder's, resets it at the move's AfterMove: items.ts 7682-7740,
               -- onAnyAfterMove)
-              herb = hasItemNamed dex b "whiteherb" m
+              herb = hasItemByName dex b "whiteherb" m
               hpHalf = monMaxHp m `quot` 2
               hpSoul = max 1 (monMaxHp m * 33 `quot` 100)
               (works, cost, expected)
@@ -1546,9 +1546,9 @@ filletAwayCost dex = property $ do
           cs = if p == P1 then (Just c, Just sw) else (Just sw, Just c)
       b' <- evalEither (either (Left . show) Right (fst (runSample (mkSMGen seed) (step dex b cs))))
       let m' = monOf b' (activeActor p b')
-          contrary = hasAbility dex b a "contrary"
+          contrary = hasAbilityByName dex b a "contrary"
           -- (slice 10a, stacking: Simple doubles every change, abilities.ts 4285-4297, as in 'selfCostMoves')
-          simple = hasAbility dex b a "simple"
+          simple = hasAbilityByName dex b a "simple"
           move s v = let v' = if simple then 2 * v else v in if contrary then max (-6) (s - v') else min 6 (s + v')
           before = [boostOf st (monBoosts m) | st <- [BAtk, BSpa, BSpe]]
           after = [boostOf st (monBoosts m') | st <- [BAtk, BSpa, BSpe]]
@@ -2704,7 +2704,7 @@ itemMoves dex = property $ do
       -- (slice 10i: a Sticky Hold holder with HP and no Sticky Barb refuses `takeItem` from another Pokemon, and Knock Off's: abilities.ts 4623-4636 stickyhold.onTakeItem, `source !== pokemon
       -- || this.activeMove.id === 'knockoff'`. It is the holder's ability, which `takeItem` asks as the event's target, so it does not answer the swapped `singleEvent`s of Trick, whose
       -- handler is the item's own)
-      stickyHolds bb x = hasAbility dex bb x "stickyhold" && monHp (monOf bb x) > 0 && itemOf bb x /= noItem && itemId dex (itemOf bb x) /= "stickybarb"
+      stickyHolds bb x = hasAbilityByName dex bb x "stickyhold" && monHp (monOf bb x) > 0 && itemOf bb x /= noItem && itemId dex (itemOf bb x) /= "stickybarb"
       refusesTake bb owner evTarget evSource = (isPlate bb owner && (baseSp bb evTarget == "Arceus" || baseSp bb evSource == "Arceus")) || (isMask bb owner && baseSp bb evTarget == "Ogerpon")
         || maybe False (\sp -> baseSp bb evTarget == sp || baseSp bb evSource == sp) (boundTo bb owner)
         || (evTarget == owner && evSource /= owner && stickyHolds bb owner)
@@ -2809,16 +2809,16 @@ magicBounceHolds dex = property $ do
   case (request b0, slot0) of
     (Awaiting MoveRequest _ _, Just ms)
       | monActive (monOf b0 user) && monActive (monOf b0 holder) && monHp (monOf b0 user) > 0 && monHp (monOf b0 holder) > 0
-      , hasAbility dex b0 holder "magicbounce", msMove ms /= -1
+      , hasAbilityByName dex b0 holder "magicbounce", msMove ms /= -1
       -- slice 9i: the bounced use is the holder's own, which runs AfterMoveSecondarySelf (battle-actions.ts 609-613) and so fires a Throat Spray the holder
       -- carries for a sound move (+1 Special Attack, the item gone): a correct change of the holder, as the abilities banned in 'genBounceTeams' are
       -- and the nested use runs TryMove (battle-actions.ts 555-556), which rewrites a Metronome holder's volatile (its last move and count)
       -- and a stat raise that the bounced move gives its user (Spicy Extract's +2 Attack for the target) is copied by the holder's Mirror Herb
       -- (mirrorherb.onFoeAfterBoost, then its onAnyAfterMove)
-      , not (any (\i -> hasItemNamed dex b0 i (monOf b0 holder)) ["throatspray", "metronome", "mirrorherb"])
+      , not (any (\i -> hasItemByName dex b0 i (monOf b0 holder)) ["throatspray", "metronome", "mirrorherb"])
       -- (slice 10z: a bounced Attract that the user's Destiny Knot sends back (items.ts 1402-1410) attracts the holder, whose Mental Herb then cures it and is used up: items.ts mentalherb
       -- `onUpdate`; the 'knot' case below compares the holder without the volatile, and the item's use is a change of its own)
-      , not (mvId (dxMoves dex V.! msMove ms) == "attract" && hasItemNamed dex b0 "mentalherb" (monOf b0 holder) && hasItemNamed dex b0 "destinyknot" (monOf b0 user)) -> do
+      , not (mvId (dxMoves dex V.! msMove ms) == "attract" && hasItemByName dex b0 "mentalherb" (monOf b0 holder) && hasItemByName dex b0 "destinyknot" (monOf b0 user)) -> do
           let (((), b'), _) = runSample (mkSMGen seed) (runStateT (runMove (bFormat b0) dex user 0) b0)
               holderSide x = sConds (sideOf (other who) x)
               userSide x = sConds (sideOf who x)
@@ -2833,10 +2833,10 @@ magicBounceHolds dex = property $ do
               -- (battle-actions.ts 814-816). That case, a policy that is gone after the step, is held to the item and the stage alone)
               hBefore = monOf b0 holder
               hAfter = monOf b' holder
-              policyUsed = hasItemNamed dex b0 "blunderpolicy" hBefore && monItem hAfter == noItem
+              policyUsed = hasItemByName dex b0 "blunderpolicy" hBefore && monItem hAfter == noItem
               -- (slice 10e: a bounced Attract makes the user fall for the holder, and the user's Destiny Knot (items.ts 1402-1410) attracts the holder back: the holder
               -- then carries the one volatile `attract`, and nothing else differs)
-              knot = hasItemNamed dex b0 "destinyknot" (monOf b0 user) && mvId (dxMoves dex V.! msMove ms) == "attract"
+              knot = hasItemByName dex b0 "destinyknot" (monOf b0 user) && mvId (dxMoves dex V.! msMove ms) == "attract"
               withoutAttract x = x {monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CAttract) (monVolatiles x)}
           if policyUsed
             then assert (bsSpe (monBoosts hAfter) /= bsSpe (monBoosts hBefore) || abs (bsSpe (monBoosts hBefore)) == 6)
@@ -2845,7 +2845,7 @@ magicBounceHolds dex = property $ do
           holderSide b' === holderSide b0
           cover 20 "the bounced move changed the user or its side" landed
           -- (the move's PP is in the holder's Mon: a Pressure user must not take PP from the holder's slot of the bounced move)
-          cover 3 "a Pressure user met a Magic Bounce holder that knows the bounced move" (hasAbility dex b0 user "pressure" && any ((== msMove ms) . msMove) (SV.toList (monMoves (monOf b0 holder))))
+          cover 3 "a Pressure user met a Magic Bounce holder that knows the bounced move" (hasAbilityByName dex b0 user "pressure" && any ((== msMove ms) . msMove) (SV.toList (monMoves (monOf b0 holder))))
     _ -> success
 
 -- | A battle taken at random up to a decision point after some steps (slice 9 base).
@@ -3260,7 +3260,7 @@ reachedBattle dex = do
 abilityIx :: Dex -> T.Text -> Int
 abilityIx dex name = fromMaybe (-1) (M.lookup name (dxAbilityIx dex))
 
--- | A Pokemon given an ability (as 'hasAbility' reads it), with no volatile or item that has a Damage or TryHit handler.
+-- | A Pokemon given an ability (as 'hasAbilityByName' reads it), with no volatile or item that has a Damage or TryHit handler.
 withAbility :: Dex -> T.Text -> Mon -> Mon
 withAbility dex name m = m {monAbility = abilityIx dex name, monBaseAbility = abilityIx dex name, monVolatiles = SV.empty, monItem = noItem}
 
@@ -3669,7 +3669,7 @@ eatPath dex = property $ do
       m = monOf b a
       ok0 = awaiting b0 && monActive m && not (monFainted m) && monHp m > 0
       -- (slice 10i: a foe with As One refuses every berry, `onFoeTryEatItem`: abilities.ts 249-272)
-      refused = not force && ((berry == "sitrusberry" && ab == "berserk" && berserkFlag == 0 && hasAbility dex b a "berserk") || unnervedBy dex b who)
+      refused = not force && ((berry == "sitrusberry" && ab == "berserk" && berserkFlag == 0 && hasAbilityByName dex b a "berserk") || unnervedBy dex b who)
       ((ate, b'), draws) = runCounter (runStateT (eatItem dex a force (Just a) Nothing) b)
       m' = monOf b' a
       restorative = berry == "sitrusberry"
@@ -3705,7 +3705,7 @@ eatPath dex = property $ do
        if berry == "keeberry" && stages then bsDef (monBoosts m') === 1 else success
        if berry == "salacberry" && stages then bsSpe (monBoosts m') === 1 else success
        if berry == "lansatberry" then assert (any (\(Volatile i _) -> i == fromEnum CFocusEnergy) (SV.toList (monVolatiles m'))) else success
-      if ab == "unburden" && hasAbility dex b a "unburden"
+      if ab == "unburden" && hasAbilityByName dex b a "unburden"
         then assert (any (\(Volatile i _) -> i == fromEnum CUnburden) (SV.toList (monVolatiles m')))
         else success
     cover 10 "a berry was eaten" ate
@@ -3755,7 +3755,7 @@ recycleAndBugBite dex = property $ do
         tm = monOf b target
         berries = [ixOf i | i <- filter (/= "quickclaw") (berryItems dex)]
         -- (slice 10i: Sticky Hold refuses the taking, `onTakeItem` with a source other than the holder: abilities.ts 4623-4636)
-        takes = monItem tm `elem` berries && not (hasAbility dex b target "stickyhold")
+        takes = monItem tm `elem` berries && not (hasAbilityByName dex b target "stickyhold")
     dB === 0
     if takes
       then do
@@ -4532,7 +4532,7 @@ absorbs10d dex = property $ do
         then assert (monHp t1 >= monHp t0 && monBoosts t1 == monBoosts t0)
         else assert (monHp t1 == monHp t0 && boostOf stat (monBoosts t1) >= boostOf stat (monBoosts t0) && boostOf stat (monBoosts t1) <= boostOf stat (monBoosts t0) + 1)
 
--- | @setStatus@ (pokemon.ts 1708-1771): `!(source?.hasAbility('corrosion') && ['tox', 'psn'].includes(status.id))` skips the immunity step (the type table
+-- | @setStatus@ (pokemon.ts 1708-1771): `!(source?.hasAbilityByName('corrosion') && ['tox', 'psn'].includes(status.id))` skips the immunity step (the type table
 -- and the Immunity event) and nothing else. So where a poisoner with no ability succeeds, one with Corrosion succeeds with the same result; where the target
 -- has a type the table protects (Poison, Steel) the first fails; and for any other target the two agree.
 corrosionHolds :: Dex -> Property

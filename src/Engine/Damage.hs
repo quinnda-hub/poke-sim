@@ -17,6 +17,7 @@ module Engine.Damage
   , isStellar
   , stellarBoosts
   , hasTypeNamed
+  , hasTypeId
   , hasItemNamed
   , typeIdNamed
   , isGrounded
@@ -27,6 +28,8 @@ module Engine.Damage
   , ignoringAbilityMon
   , suppressingAbility
   , hasAbility
+  , hasAbilityByName
+  , hasItemByName
   , suppressingSecondaries -- slice 10 base
   , isSemiInvulnerable
   , typeIsNamed
@@ -101,7 +104,7 @@ slotEffect dx t atkType = if t < 0 || atkType < 0 then 0 else typeEffect dx t at
 
 -- | @pokemon.terastallized === 'Stellar'@.
 isStellar :: Dex -> Mon -> Bool
-isStellar dx m = monTerastallized m && typeIsNamed dx (monTeraType m) "Stellar"
+isStellar dx m = monTerastallized m && typeIsId (monTeraType m) (dxTyStellar dx)
 
 -- | Whether this hit's STAB step (battle-actions.ts 1835-1840) takes the Stellar branch for the attacker: it is Stellar, the move
 -- has a type (@type !== '???'@, 1822) and the type is not yet in @stellarBoostedTypes@, or the move already carries
@@ -144,7 +147,7 @@ monTypesBase dx m = base
     base
       | monActive m, not (monTransformed m), monAbility m == dxMultitype dx, spBaseSpecies (speciesData dx (monBaseSpecies m)) == "Arceus" =
           let plate = if monItem m == noItem then noType else dxPlateType dx V.! monItem m
-           in (if plate /= noType then plate else fromMaybe noType (typeIdNamed dx "Normal"), noType)
+           in (if plate /= noType then plate else fromMaybe noType (knownId (dxTyNormal dx)), noType)
       | otherwise = (monType1 m, monType2 m)
 
 -- (slice 10 codex: the volatiles' listeners, applied by 'monTypesStored')
@@ -155,8 +158,8 @@ monTypesApply dx ts (Volatile i _) = case condSpec (conditionOf dx (toEnum i :: 
   _ -> ts
   where
     withoutFlying (t1, t2) =
-      case [t | t <- [t1, t2], t /= noType, not (typeIsNamed dx t "Flying")] of
-        [] -> (fromMaybe noType (typeIdNamed dx "Normal"), noType)
+      case [t | t <- [t1, t2], t /= noType, not (typeIsId t (dxTyFlying dx))] of
+        [] -> (fromMaybe noType (knownId (dxTyNormal dx)), noType)
         [a] -> (a, noType)
         (a : b' : _) -> (a, b')
 
@@ -168,7 +171,7 @@ monTypesApply dx ts (Volatile i _) = case condSpec (conditionOf dx (toEnum i :: 
 isImmuneNeg :: Bool -> Dex -> Battle -> Actor -> Int -> Bool
 isImmuneNeg negateImmunity dx b a atkType
   | atkType == noType = False
-  | typeIsNamed dx atkType "Ground" = not (isGroundedWith negateImmunity dx b a)
+  | typeIsId atkType (dxTyGround dx) = not (isGroundedWith negateImmunity dx b a)
   | negateImmunity = False
   | otherwise = slotEffect dx t1 atkType == 3 || slotEffect dx t2 atkType == 3 || slotEffect dx t3 atkType == 3
   where
@@ -179,7 +182,7 @@ isImmuneNeg negateImmunity dx b a atkType
 -- are Past moves), so the verdict is the holder's item, which the item gate of @runEvent@ reads through 'hasItemNamed'. The event itself is
 -- 'Engine.Dispatch.isImmuneEv'.
 isImmune :: Dex -> Battle -> Actor -> Int -> Bool
-isImmune dx b a = isImmuneNeg (hasItemNamed dx b "ringtarget" (monOf b a)) dx b a
+isImmune dx b a = isImmuneNeg (hasItemNamed dx b (dxItRingtarget dx) (monOf b a)) dx b a
 
 -- | Whether a Pokemon has the type with this name (@pokemon.hasType@, which reads @getTypes()@: 'monTypes').
 hasTypeNamed :: Dex -> T.Text -> Mon -> Bool
@@ -189,8 +192,9 @@ hasTypeNamed dx name m = typeIsNamed dx t1 name || typeIsNamed dx t2 name || typ
 
 -- | Whether a Pokemon holds the item with this id (@pokemon.hasItem@, pokemon.ts 1917-1925): its item is that one and it is not 'ignoringItem'. Every test of a
 -- Pokemon's item outside the dispatcher's handler collection goes through here; the name is tested first, so the gate costs nothing for any other item.
-hasItemNamed :: Dex -> Battle -> T.Text -> Mon -> Bool
-hasItemNamed dx b name m = monItem m /= noItem && itemId dx (monItem m) == name && not (ignoringItem dx b m)
+-- Speed pass 1c: the item is given as its index ('dxItLifeorb' and the like, resolved at load; -1 when the dex lacks it, which no Pokemon holds).
+hasItemNamed :: Dex -> Battle -> Int -> Mon -> Bool
+hasItemNamed dx b item m = item >= 0 && monItem m == item && not (ignoringItem dx b m)
 
 -- | @pokemon.ignoringItem()@ (pokemon.ts 900-907), clause by clause in its order (slice 10 base):
 --
@@ -234,11 +238,11 @@ isGroundedWith :: Bool -> Dex -> Battle -> Actor -> Bool
 isGroundedWith negateImmunity dx b a
   | gravity = True
   | holds CIngrain || holds CSmackDown = True
-  | hasItemNamed dx b "ironball" m = True
-  | not negateImmunity && hasTypeNamed dx "Flying" m && not (hasUnknown && holds CRoost) = False
-  | (hasAbility dx b a "levitate" || hasAbility dx b a "eelevate") && not (suppressingAbility dx b a) = False
+  | hasItemNamed dx b (dxItIronball dx) m = True
+  | not negateImmunity && hasTypeId dx (dxTyFlying dx) m && not (hasUnknown && holds CRoost) = False
+  | (hasAbility dx b a (dxAbLevitate dx) || hasAbility dx b a (dxAbEelevate dx)) && not (suppressingAbility dx b a) = False
   | holds CMagnetRise || holds CTelekinesis = False
-  | otherwise = not (hasItemNamed dx b "airballoon" m)
+  | otherwise = not (hasItemNamed dx b (dxItAirballoon dx) m)
   where
     m = monOf b a
     hasUnknown = let (t1, t2, t3) = monTypes dx m in unknownType `elem` [t1, t2, t3]
@@ -272,11 +276,11 @@ ignoringAbilityMon dx b m
   | monTransformed m && maybe False (`cnHasFlag` "notransform") (dxAbilities dx V.!? monAbility m) = True
   | cantSuppress = False
   | gastro m = True -- pokemon.ts 886: `if (this.volatiles['gastroacid']) return true`
-  | otherwise = any gas [Actor p (activeOrig s) | p <- [P1, P2], let s = sideOf p b, sHasActive s] && not (isGas m) && not (hasItemNamed dx b "abilityshield" m)
+  | otherwise = any gas [Actor p (activeOrig s) | p <- [P1, P2], let s = sideOf p b, sHasActive s] && not (isGas m) && not (hasItemNamed dx b (dxItAbilityshield dx) m)
   where
     gastro x = not (SV.null (monVolatiles x)) && SV.any (\(Volatile i _) -> i == fromEnum CGastroAcid) (monVolatiles x)
     cantSuppress = maybe False cnCantSuppress (dxAbilities dx V.!? monAbility m)
-    isGas x = abilityId dx (monAbility x) == "neutralizinggas"
+    isGas x = (monAbility x) == dxAbNeutralizinggas dx
     -- (slice 10x: pokemon.ts 892, `!pokemon.transformed`: a transformed gas holder suppresses nothing)
     gas o = let x = monOf b o in isGas x && not (monFainted x) && not (gastro x) && esA (monAbilityState x) /= 1 && not (monTransformed x)
 
@@ -292,7 +296,7 @@ ignoringAbilityMon dx b m
 -- @onModifyMove@ sets ('Engine.Event.MEIgnoreAbility', applied by 'Engine.Turn.useMove').
 suppressingAbility :: Dex -> Battle -> Actor -> Bool
 suppressingAbility dx b a = case bActiveMove b of
-  Just (MoveInUse user ignore _ _ _ _) -> ignore && monActive (monOf b user) && user /= a && not (hasItemNamed dx b "abilityshield" (monOf b a))
+  Just (MoveInUse user ignore _ _ _ _) -> ignore && monActive (monOf b user) && user /= a && not (hasItemNamed dx b (dxItAbilityshield dx) (monOf b a))
   Nothing -> False
 
 -- | @battle.suppressingSecondaries()@ (battle.ts 371-373): `this.activeMove?.hasSheerForce && this.activePokemon?.hasAbility('sheerforce')`, the move in use has had its
@@ -300,14 +304,25 @@ suppressingAbility dx b a = case bActiveMove b of
 -- Read at battle-actions.ts 604 (@AfterMoveSecondarySelf@) and 1068 (@AfterMoveSecondary@) and by Berserk and Anger Shell's @onDamage@. Slice 10 base: nothing sets @hasSheerForce@ yet.
 suppressingSecondaries :: Dex -> Battle -> Bool
 suppressingSecondaries dx b = case bActiveMove b of
-  Just (MoveInUse user _ _ sf _ _) -> sf && hasAbility dx b user "sheerforce"
+  Just (MoveInUse user _ _ sf _ _) -> sf && hasAbility dx b user (dxAbSheerforce dx)
   Nothing -> False
 
 -- | @pokemon.hasAbility(ability)@ (pokemon.ts): false while 'ignoringAbility', otherwise the ability's id is @ability@. Every test of a
 -- Pokemon's ability outside the dispatcher's handler collection goes through here.
 -- Showdown's version takes a list and compares @this.ability@ only; 'monAbility' is that.
-hasAbility :: Dex -> Battle -> Actor -> T.Text -> Bool
-hasAbility dx b a name = not (ignoringAbility dx b a) && abilityId dx (monAbility (monOf b a)) == name
+-- Speed pass 1c: the ability is given as its index ('dxAbPrankster' and the like, resolved at load; -1 when the dex lacks it, which no Pokemon has). The id is tested before
+-- 'ignoringAbility', which has no side effect, so the answer is the same and the other abilities cost one comparison.
+hasAbility :: Dex -> Battle -> Actor -> Int -> Bool
+hasAbility dx b a ability = ability >= 0 && monAbility (monOf b a) == ability && not (ignoringAbility dx b a)
+
+-- | 'hasAbility' by the ability's id (@toID@ name), through the dex's name table: for the properties, which name abilities in their own terms. The engine resolves its names at load
+-- ('dxAbPrankster' and the like) and does not call this.
+hasAbilityByName :: Dex -> Battle -> Actor -> T.Text -> Bool
+hasAbilityByName dx b a name = hasAbility dx b a (M.findWithDefault (-1) name (dxAbilityIx dx))
+
+-- | 'hasItemNamed' by the item's id (@toID@ name), through the dex's name table (see 'hasAbilityByName').
+hasItemByName :: Dex -> Battle -> T.Text -> Mon -> Bool
+hasItemByName dx b name = hasItemNamed dx b (M.findWithDefault (-1) name (dxItemIx dx))
 
 -- | @pokemon.isSemiInvulnerable()@ (pokemon.ts 2184-2187): the @fly@, @bounce@, @dive@, @dig@, @phantomforce@, @shadowforce@ and @skydrop@ volatiles (slice 10 base:
 -- the whole list). @isSkyDropped()@'s second clause (a foe's @skydrop@ volatile whose @source@ is this Pokemon) is LATENT, unreachable in singles: Sky Drop is a Past move, so no battle
@@ -317,6 +332,12 @@ isSemiInvulnerable m = not (SV.null (monVolatiles m)) && SV.any (\(Volatile i _)
   where
     semi i = i == fromEnum CPhantomForce || i == fromEnum CFly || i == fromEnum CBounce || i == fromEnum CDive || i == fromEnum CDig
       || i == fromEnum CShadowForce || i == fromEnum CSkyDrop
+
+-- | Whether a Pokemon has the type ('dxTyFlying' and the like; @pokemon.hasType@, which reads @getTypes()@: 'monTypes').
+hasTypeId :: Dex -> Int -> Mon -> Bool
+hasTypeId dx ty m = ty >= 0 && (t1 == ty || t2 == ty || t3 == ty)
+  where
+    (t1, t2, t3) = monTypes dx m
 
 -- | Whether a type id ('noType' included) is the type with this name.
 typeIsNamed :: Dex -> Int -> T.Text -> Bool
@@ -350,7 +371,7 @@ typeMod dx atkType m
   | atkType == noType = 0 -- dex.getEffectiveness: an unknown source type is neutral
   -- slice 10h. pokemon.ts 2232-2233: `if (this.terastallized && move.type === 'Stellar') totalTypeMod = 1` (Tera Blast and Tera Starstorm of a Stellar Pokemon: a flat
   -- super-effective hit on a Terastallized target, whatever its type)
-  | monTerastallized m && typeIsNamed dx atkType "Stellar" = 1
+  | monTerastallized m && typeIsId atkType (dxTyStellar dx) = 1
   | otherwise = max (-6) (min 6 (one t1 + one t2 + one t3))
   where
     (t1, t2, t3) = monTypes dx m
@@ -377,7 +398,7 @@ moveTypeMod dx mv m = case moveSpec mv POwn EvEffectiveness of
   Just spec
     | mvType mv == noType -> 0
     -- slice 10h: the Stellar clause of 'typeMod' (pokemon.ts 2232-2233), before the per-type events
-    | monTerastallized m && typeIsNamed dx (mvType mv) "Stellar" -> 1
+    | monTerastallized m && typeIsId (mvType mv) (dxTyStellar dx) -> 1
     | otherwise -> max (-6) (min 6 (one t1 + one t2 + one t3))
     where
       -- an empty slot is no type: no @Effectiveness@ event runs for it
@@ -393,16 +414,16 @@ moveTypeMod dx mv m = case moveSpec mv POwn EvEffectiveness of
   where
     -- slice 10g. tarshot.condition.onEffectiveness(typeMod, target, type, move) (data/moves.ts 18964-18969), priority -2 (after the move's own): `move.type !== 'Fire'` returns, and so
     -- does a type that is not `target.getTypes()[0]`; else `typeMod + 1`. The target's volatile is the listener ('Engine.Damage.hitTypeMod' reads this one function).
-    tarShot = not (SV.null (monVolatiles m)) && SV.any (\(Volatile i _) -> i == fromEnum CTarShot) (monVolatiles m) && typeIsNamed dx (mvType mv) "Fire"
+    tarShot = not (SV.null (monVolatiles m)) && SV.any (\(Volatile i _) -> i == fromEnum CTarShot) (monVolatiles m) && typeIsId (mvType mv) (dxTyFire dx)
     (t1, t2, t3) = monTypes dx m
     one0 t = case slotEffect dx t (mvType mv) of
       1 -> 1
       2 -> -1
       _ -> 0 :: Int
-    flying = typeIdNamed dx "Flying"
+    flying = knownId (dxTyFlying dx)
     -- freezedry.onEffectiveness(typeMod, target, type): `if (type === 'Water') return 1`
     effectiveness n t base = case n of
-      NFreezeDryEffectiveness | typeIsNamed dx t "Water" -> 1
+      NFreezeDryEffectiveness | typeIsId t (dxTyWater dx) -> 1
       -- flyingpress.onEffectiveness(typeMod, target, type, move): `typeMod + this.dex.getEffectiveness('Flying', type)`
       NFlyingPressEffectiveness -> base + maybe 0 (\f -> case slotEffect dx t f of 1 -> 1; 2 -> -1; _ -> 0) flying
       _ -> base
@@ -427,9 +448,9 @@ hitTypeMod dx b target mv
     -- (The Terastallized Stellar branch is not reached by a Ground move. Disguise's 0 above is the same result.)
     ironBallLevels =
       dxIronBall dx >= 0 && monItem m == dxIronBall dx && not (mvStatus mv)
-        && hasItemNamed dx b "ironball" m
+        && hasItemNamed dx b (dxItIronball dx) m
         && not (hasV CIngrain || hasV CSmackDown || gravity)
-        && mvType mv /= noType && typeIsNamed dx (mvType mv) "Ground" && hasTypeNamed dx "Flying" m
+        && mvType mv /= noType && typeIsId (mvType mv) (dxTyGround dx) && hasTypeId dx (dxTyFlying dx) m
     hasV c = not (SV.null (monVolatiles m)) && SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
     gravity = dxGravity dx >= 0 && not (SV.null (fPseudo (bField b))) && SV.any (\(CondEntry i _) -> i == dxGravity dx) (fPseudo (bField b))
 
@@ -440,9 +461,9 @@ hitTypeMod dx b target mv
 iceFaceGuards :: Dex -> Battle -> Actor -> MoveData -> Bool
 iceFaceGuards dx b target mv =
   mvPhysical mv && not (mvStatus mv)
-    && abilityId dx (monAbility m) == "iceface"
-    && spId (speciesData dx (monSpecies m)) == "eiscue"
-    && hasAbility dx b target "iceface" && not (suppressingAbility dx b target)
+    && (monAbility m) == dxAbIceface dx
+    && monSpecies m == dxSpEiscue dx
+    && hasAbility dx b target (dxAbIceface dx) && not (suppressingAbility dx b target)
     && not hitSub && (mrIgnoreImmunity (mvRule mv) || mvType mv `elem` mvIgnoreImmunityTypes mv || not (isImmune dx b target (mvType mv)))
   where
     m = monOf b target
@@ -452,8 +473,8 @@ iceFaceGuards dx b target mv =
 -- this.hasAbility('Tera Shell') && !this.battle.suppressingAbility(this)`.
 teraShellActive :: Dex -> Battle -> Actor -> Bool
 teraShellActive dx b target =
-  spId (speciesData dx (monSpecies (monOf b target))) == "terapagosterastal"
-    && hasAbility dx b target "terashell" && not (suppressingAbility dx b target)
+  monSpecies (monOf b target) == dxSpTerapagosterastal dx
+    && hasAbility dx b target (dxAbTerashell dx) && not (suppressingAbility dx b target)
 
 -- | slice 10i. The hit's type effectiveness after Tera Shell: `if (this.abilityState.resisted) return -1` (2245-2246). The ability state's @resisted@ is 'esA' 1,
 -- written (and reset by `move.hit === 1`) by 'Engine.Turn.getDamage' where @runEffectiveness@ is called, before any reader of the hit's @typeMod@ runs.
@@ -470,9 +491,9 @@ teraShellMod dx b target t
 disguiseGuards :: Dex -> Battle -> Actor -> MoveData -> Bool
 disguiseGuards dx b target mv =
   -- (the cheap tests first: this runs for every damaging hit)
-  abilityId dx (monAbility m) == "disguise"
+  (monAbility m) == dxAbDisguise dx
     && spId (speciesData dx (monSpecies m)) `elem` ["mimikyu", "mimikyutotem"]
-    && hasAbility dx b target "disguise" && not (suppressingAbility dx b target)
+    && hasAbility dx b target (dxAbDisguise dx) && not (suppressingAbility dx b target)
     -- (slice 10e: `source.ignoreImmunity[type]` of Scrappy's and Mind's Eye's edit counts as the move's own, pokemon.ts 2262)
     && not hitSub && (mrIgnoreImmunity (mvRule mv) || mvType mv `elem` mvIgnoreImmunityTypes mv || not (isImmune dx b target (mvType mv)))
   where
@@ -538,7 +559,7 @@ modifyDamage f dx attacker typeModOfHit mv crit guts stabMod roll16 base1 =
       -- !pokemon.hasAbility('guts'))` and (gen >= 6) the move is not Facade:
       -- `modify(baseDamage, 0.5)` (a modify() of its own, not a chainModify), after the type
       -- step and before the final ModifyDamage event
-      base6 = if monStatus attacker == StatusBrn && mvPhysical mv && not guts && mvId mv /= "facade" then modify f base5 2048 else base5
+      base6 = if monStatus attacker == StatusBrn && mvPhysical mv && not guts && not (isMove mv (dxMvFacade dx)) then modify f base5 2048 else base5
    in base6
 
 -- | The base-power floor of a Terastallized user (battle-actions.ts 1717-1726): a move of the user's Tera type (`hasType` reads
@@ -555,7 +576,7 @@ teraFloor dx user mv power
   where
     -- slice 9b: `dexMove.priority` (battle-actions.ts 1717), the dex's, not the move in use's: a move that another move calls (Sleep Talk) carries that
     -- move's priority (useMoveInner 474), and a Prankster-boosted Sleep Talk has 1 but the move it calls keeps its own floor
-    dexPriority = maybe (mvPriority mv) (mvPriority . moveData dx) (M.lookup (mvId mv) (dxMoveIx dx))
+    dexPriority = maybe (mvPriority mv) (mvPriority . moveData dx) (knownId (mvIx mv))
     ofType
       | isStellar dx user = mvType mv == noType || mvType mv == unknownType || not (testBit (monStellarBoosted user) (mvType mv))
       | otherwise = mvType mv /= noType && (let (u1, u2, u3) = monTypes dx user in mvType mv `elem` [u1, u2, u3])

@@ -102,7 +102,7 @@ import Engine
 import Engine.Chance (Sample)
 import Engine.Dex (Condition (..), Dex (..), MoveData (..), SpeciesData (..), abilityId, cnHasFlag, itemId, moveSpec, noType, speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
 import Engine.Rule (Effect (..), MoveFlag (..), MoveRule (..), Ohko (..), Secondary (..), SelfDestruct (..), moveHasFlag, StatusId (..))
-import Engine.Damage (hasAbility, hasItemNamed, hasTypeNamed, ignoringAbility, ignoringItem, isGrounded, monTypes)
+import Engine.Damage (hasAbilityByName, hasItemByName, hasTypeNamed, ignoringAbility, ignoringItem, isGrounded, monTypes)
 import Engine.Choice (hardLocked)
 import Engine.Dispatch (mirrorBoostsOf, mirrorPack)
 import Engine.Event (CondId (..), EventId (..), Prefix (..), condName)
@@ -591,7 +591,7 @@ berryTriggersAfter dx m cost =
          (any (\(Volatile i _) -> i == fromEnum CConfusion) (SV.toList (monVolatiles m)))
 
 -- | slice 10c: the berries whose trigger is an @onUpdate@ (items.ts) and the condition that makes it hold, for the decision-point invariant of 'checkBattle'. Gluttony's half
--- ('gluttonyHalf') is for the pinch berries, which read `pokemon.hp <= pokemon.maxhp / 4 || (hp <= maxhp / 2 && hasAbility('gluttony') && abilityState.gluttony)`.
+-- ('gluttonyHalf') is for the pinch berries, which read `pokemon.hp <= pokemon.maxhp / 4 || (hp <= maxhp / 2 && hasAbilityByName('gluttony') && abilityState.gluttony)`.
 updateTrigger :: T.Text -> Mon -> Bool -> Bool -> Bool
 updateTrigger berry m gluttonyHalf confused = case berry of
   "sitrusberry" -> monHp m * 2 <= monMaxHp m
@@ -1926,13 +1926,13 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
                   reflect = case monMoves um SV.!? (j - 1) of
                     Just ms -> let mv = dxMoves dx V.! msMove ms in mvStatus mv && mrReflectable (mvRule mv)
                     Nothing -> False
-               in reflect && abilityId dx (monAbility um) /= "moldbreaker" && hasAbility dx b (activeActor (otherP p) b) "magicbounce"
+               in reflect && abilityId dx (monAbility um) /= "moldbreaker" && hasAbilityByName dx b (activeActor (otherP p) b) "magicbounce"
             _ -> False
           breaker p = case chose p of
             Just (Move _) | unfaintedPair b ->
               let foeA = activeActor (otherP p) b
                   breakable = maybe False cnBreakable (dxAbilities dx V.!? monAbility (monOf b foeA))
-               in abilityId dx (monAbility (activeMon p b)) == "moldbreaker" && hasAbility dx b (activeActor p b) "moldbreaker" && breakable && hasAbility dx b foeA (abilityId dx (monAbility (monOf b foeA)))
+               in abilityId dx (monAbility (activeMon p b)) == "moldbreaker" && hasAbilityByName dx b (activeActor p b) "moldbreaker" && breakable && hasAbilityByName dx b foeA (abilityId dx (monAbility (monOf b foeA)))
             _ -> False
        in mempty
             { seenGasOn = fromEnum (not (null (gasHolders b')) && unfaintedPair b')
@@ -3212,12 +3212,12 @@ checkBattle dx b = do
       -- (moves.ts 8279), so the eat is refused each Update.
       let healBlocked = any (\(Volatile i _) -> i == fromEnum CHealBlock) (SV.toList (monVolatiles m))
       -- slice 10c. The other Update berries (data/items.ts), and a Pokemon that Unnerve or Anger Shell keeps from eating. Unnerve (abilities.ts 5260-5277): `onFoeTryEatItem`
-      -- returns `!this.effectState.unnerved`, and `eatItem` asks TryEatItem unless forced, so a foe in play with Unnerve (its `hasAbility`) refuses every eat of the Update.
+      -- returns `!this.effectState.unnerved`, and `eatItem` asks TryEatItem unless forced, so a foe in play with Unnerve (its `hasAbilityByName`) refuses every eat of the Update.
       -- Anger Shell (abilities.ts 143-170) refuses the healing berries as Berserk does. The healing berries (Sitrus, Oran, Aguav, Figy, Iapapa, Mago, Wiki) all ask TryHeal
       -- (Heal Block). Gluttony's half needs the ability (not ignored) and its flag. A confused Pokemon: the confusion volatile.
       let holderActor = Actor p <$> SV.findIndex (== m) (sMons (sideOf p b))
-          holderHas name = maybe False (\a -> hasAbility dx b a name) holderActor
-          foeUnnerves = (sHasActive (sideOf (other p) b) && hasAbility dx b (activeActor (other p) b) "unnerve") || unnervedBy dx b p -- (slice 10i: As One's Unnerve half, abilities.ts 249-272)
+          holderHas name = maybe False (\a -> hasAbilityByName dx b a name) holderActor
+          foeUnnerves = (sHasActive (sideOf (other p) b) && hasAbilityByName dx b (activeActor (other p) b) "unnerve") || unnervedBy dx b p -- (slice 10i: As One's Unnerve half, abilities.ts 249-272)
           gluttonous = holderHas "gluttony" && esA (monAbilityState m) == 1
           confusedNow = hasVolatile' CConfusion
           healing = itemId dx (monItem m) `elem` ["sitrusberry", "oranberry", "aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry"]
@@ -3238,7 +3238,7 @@ checkBattle dx b = do
         then bad ("Cud Chew's memory is (" ++ show (esA (monAbilityState m)) ++ ", " ++ show (esB (monAbilityState m)) ++ ")") else Right ()
       -- slice 10e. Room Service (items.ts 5334-5346) is used by its holder's switch-in, by the Start of an item it is given, and by every change of the pseudo-weathers, while
       -- Trick Room is up; White Herb (items.ts 7682-7740) at its holder's switch-in, after every move and at the Residual, whenever a stage is negative. So an active holder with HP of
-      -- either at a move request is not at its trigger (a holder whose item is ignored is, 'hasItemNamed': no Klutz, Embargo or Magic Room is accepted yet).
+      -- either at a move request is not at its trigger (a holder whose item is ignored is, 'hasItemByName': no Klutz, Embargo or Magic Room is accepted yet).
       let trickRoomOn = case M.lookup "trickroom" (dxFieldIx dx) of
             Just ci -> any (\(CondEntry j _) -> j == ci) (fPseudo (bField b))
             Nothing -> False
@@ -3247,8 +3247,8 @@ checkBattle dx b = do
       -- roomservice `onStart` tests `ignoringItem()`, `onAnyPseudoWeatherChange` runs only on a change of the pseudo-weathers) the check does not apply)
       let itemIgnorable = or [abilityId dx (f x) == "klutz" | x <- concatMap (SV.toList . sMons) [bP1 b, bP2 b], f <- [monAbility, monSetAbility, monBaseAbility]]
             || or [mvId (dxMoves dx V.! msMove ms) == "magicroom" | x <- concatMap (SV.toList . sMons) [bP1 b, bP2 b], ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)] || callerIn dx b
-      if inPlayReq && hasItemNamed dx b "roomservice" m && trickRoomOn && not itemIgnorable then bad "holds Room Service with Trick Room up at a decision point" else Right ()
-      if inPlayReq && hasItemNamed dx b "whiteherb" m && any (< 0) [bsAtk (monBoosts m), bsDef (monBoosts m), bsSpa (monBoosts m), bsSpd (monBoosts m), bsSpe (monBoosts m), bsAccuracy (monBoosts m), bsEvasion (monBoosts m)]
+      if inPlayReq && hasItemByName dx b "roomservice" m && trickRoomOn && not itemIgnorable then bad "holds Room Service with Trick Room up at a decision point" else Right ()
+      if inPlayReq && hasItemByName dx b "whiteherb" m && any (< 0) [bsAtk (monBoosts m), bsDef (monBoosts m), bsSpa (monBoosts m), bsSpd (monBoosts m), bsSpe (monBoosts m), bsAccuracy (monBoosts m), bsEvasion (monBoosts m)]
         then bad "holds White Herb with a negative stage at a decision point" else Right ()
       if monStatus m == StatusTox && (stage < 0 || stage > 15) then bad ("badly poisoned with stage " ++ show stage) else Right ()
       -- (slice 10x: a revived member has `status = ''` and keeps the statusState its faint left, battle.ts 2828-2829: it may hold a toxic stage, in play again too)
@@ -3569,7 +3569,7 @@ unnervedBy dx b p =
     foeSide = sideOf (case p of P1 -> P2; P2 -> P1) b
     fm = monOf b (activeActor (case p of P1 -> P2; P2 -> P1) b)
 
--- | The Pokemon's item is the one with this id, whether or not it is ignored (the invariants read the state, not 'Engine.Damage.hasItemNamed''s gate).
+-- | The Pokemon's item is the one with this id, whether or not it is ignored (the invariants read the state, not 'Engine.Damage.hasItemByName''s gate).
 holdsRaw :: Dex -> T.Text -> Mon -> Bool
 holdsRaw dx name m = monItem m /= noItem && itemId dx (monItem m) == name
 
@@ -3932,7 +3932,7 @@ trapState dx b = TrapSeen (M.fromListWith (+) (
         has c = any (\(Volatile i _) -> i == fromEnum c) vols
         moveRequest = case request b of Awaiting MoveRequest _ _ -> True; _ -> False
         foeA = activeActor (other p) b
-        foeTraps = sHasActive (sideOf (other p) b) && any (hasAbility dx b foeA) ["shadowtag", "arenatrap", "magnetpull"] ]
+        foeTraps = sHasActive (sideOf (other p) b) && any (hasAbilityByName dx b foeA) ["shadowtag", "arenatrap", "magnetpull"] ]
   ++ [ (label, 1) | p <- [P1, P2], CondEntry i _ <- SV.toList (sConds (sideOf p b)), Just n <- [fmap cnId (dxFieldConds dx V.!? i)], Just label <- [lookup n sideLabels] ]
   ++ [ (label, 1) | CondEntry i _ <- SV.toList (fPseudo (bField b)), Just n <- [fmap cnId (dxFieldConds dx V.!? i)], Just label <- [lookup n roomLabels] ]
   ++ [ ("a weather suppressed by Air Lock or Cloud Nine", 1) | fWeather (bField b) /= noCond, suppressedNow ]))
@@ -3940,7 +3940,7 @@ trapState dx b = TrapSeen (M.fromListWith (+) (
     sideLabels = [("mist", "Mist up"), ("safeguard", "Safeguard up")]
     roomLabels = [("magicroom", "Magic Room up"), ("wonderroom", "Wonder Room up")]
     -- Field#suppressingWeather: a Pokemon in play with HP, ability Air Lock or Cloud Nine that counts (`ignoringAbility`)
-    suppressedNow = or [ hasAbility dx b a "airlock" || hasAbility dx b a "cloudnine" | p <- [P1, P2], sHasActive (sideOf p b), let a = activeActor p b, not (monFainted (monOf b a)) ]
+    suppressedNow = or [ hasAbilityByName dx b a "airlock" || hasAbilityByName dx b a "cloudnine" | p <- [P1, P2], sHasActive (sideOf p b), let a = activeActor p b, not (monFainted (monOf b a)) ]
 
 -- | The countdowns of the phase across one step (docs/handlers.md, 10g findings), from Showdown's rules: a @perishsong@ volatile has a duration of 4 and counts down at each
 -- Residual (battle.ts 548-568), ending at 0 with its @onEnd@ (`target.faint()`, data/moves.ts 13271); a @yawn@ volatile (duration 2) ends the same way
@@ -3989,8 +3989,8 @@ trapStep dx b b' = (<> faintSeen) <$> (if fullTurn then mconcat <$> mapM one [(p
 foeTrapsByAbility :: Dex -> Battle -> Player -> Bool
 foeTrapsByAbility dx b p =
   sHasActive (sideOf (other p) b) && not (monFainted (monOf b foeA)) && not (monFainted (monOf b va))
-    && ((hasAbility dx b foeA "shadowtag" && not (hasAbility dx b va "shadowtag")) || (hasAbility dx b foeA "arenatrap" && isGrounded dx b va)
-        || (hasAbility dx b foeA "magnetpull" && hasTypeNamed dx "Steel" (monOf b va)))
+    && ((hasAbilityByName dx b foeA "shadowtag" && not (hasAbilityByName dx b va "shadowtag")) || (hasAbilityByName dx b foeA "arenatrap" && isGrounded dx b va)
+        || (hasAbilityByName dx b foeA "magnetpull" && hasTypeNamed dx "Steel" (monOf b va)))
   where
     va = activeActor p b
     foeA = activeActor (other p) b
