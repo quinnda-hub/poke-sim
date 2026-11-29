@@ -1916,7 +1916,11 @@ metronomeList dex movesJson = withTests 1 $ property $ do
 -- Pokemon changes, except the stored Attack and Defense that a copied Power Trick swaps.
 copyVolatiles :: Dex -> Value -> Value -> Value -> Value -> Property
 copyVolatiles dex conditionsV movesV abilitiesV itemsV = property $ do
-  b <- someBattle dex
+  -- (a team of one has no bench to switch to: the teams are drawn with a member to spare, so that the case is not discarded)
+  (t1, t2) <- forAll (Gen.filter teamsHaveBench (genTeams dex))
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  steps <- forAll (Gen.int (Range.linear 1 12))
+  b <- evalEither (fst (runSample (mkSMGen seed) (startBattle dex t1 t2 >>= advanceWhile dex steps (const True))))
   shed <- forAll Gen.bool
   let benchOf q = [Actor q o | o <- U.toList (sSlots (sideOf q b)), Actor q o /= activeActor q b, not (monFainted (monOf b (Actor q o)))]
       players = [q | q <- [P1, P2], not (null (benchOf q))]

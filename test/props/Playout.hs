@@ -3,6 +3,7 @@
 -- interpreter, and invariant checks over a battle state. Nothing here knows an expected battle outcome.
 module Playout
   ( genTeams
+  , teamsHaveBench -- slice 10z
   , genPivotTeams
   , genStatTeams
   , genGuardTeams -- slice 8c
@@ -88,7 +89,7 @@ import Data.Aeson (Value (..), object, (.=))
 import qualified Data.Aeson.Key as K
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
-import Data.List (nub, sort)
+import Data.List (nub, sort, tails)
 import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Vector as V
 import qualified Data.Vector.Strict as SV
@@ -114,6 +115,13 @@ stepCap = 5000
 
 -- | A pair of random legal teams (1 to 6 Pokemon each) built through 'parseTeam', the path the trace teams
 -- and the benchmark use.
+-- | slice 10z. Whether both teams have two members besides the lead (a bench that a few steps of play do not empty). 'Team' is opaque outside "Engine.Team", so the members are counted in its
+-- 'Show' output, one @SetSpec@ each.
+teamsHaveBench :: (Team, Team) -> Bool
+teamsHaveBench (t1, t2) = size t1 >= 3 && size t2 >= 3
+  where
+    size t = length [() | 'S' : 'e' : 't' : 'S' : 'p' : 'e' : 'c' : _ <- tails (show t)]
+
 genTeams :: Dex -> Gen (Team, Team)
 genTeams dx = genTeamsWith dx False False
 
@@ -1974,7 +1982,10 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
           -- `random(2, 6)` counter (conditions.ts confusion onStart; battle-actions.ts 1294): Trick brings the berry in and Confuse Ray lands after it. So the bound is
           -- for a step where no Pokemon of either side used a move that adds confusion (a move's `volatileStatus`, or a secondary's), a Magic Bounce holder's
           -- reflection included)
-          (k0 : _, k1 : _) | k1 < k0 - (if instructAgainst p then 2 else 1) {- slice 10x: Instruct makes its target move twice -}, not confusedAgain -> Left (who ++ "the confusion counter went down by more than one")
+          -- (slice 10z: a Dancer holder moves a second time when the foe uses a dance move that did something (battle-actions.ts 374-401: `runMove` with `externalMove`, which runs
+          -- `BeforeMove`, so the confusion counter ticks again), and Metronome's called dance move counts as one: 'usedBy')
+          (k0 : _, k1 : _) | k1 < k0 - (1 + fromEnum (instructAgainst p) + fromEnum (abilityId dx (monAbility m0) == "dancer" && usedBy (otherP p) (moveHasFlag FlDance . mvRule)))
+                           {- slice 10x: Instruct makes its target move twice -}, not confusedAgain -> Left (who ++ "the confusion counter went down by more than one")
           _ -> Right ()
       _ -> Right ()
     seen9b = mempty
