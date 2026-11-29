@@ -23,6 +23,7 @@ module Engine.Dex
   , eventBits
   , prefixBits
   , hasEntry
+  , hasEntryIx
   , dexCondLookup
   , moveSpec
   , effectOf
@@ -662,6 +663,11 @@ maskBy v p = EvMask (U.unsafeIndex v (2 * p)) (U.unsafeIndex v (2 * p + 1))
 hasEntry :: Condition -> Prefix -> EventId -> Bool
 hasEntry cn p e = evMaskHas (maskBy (cnEventsBy cn) (fromEnum p)) (evBit (fromEnum e))
 {-# INLINE hasEntry #-}
+
+-- | 'hasEntry' with the prefix as its 'fromEnum' and the event as its 'evBit': a caller testing many conditions for one prefix and event works those out once.
+hasEntryIx :: Condition -> Int -> EvMask -> Bool
+hasEntryIx cn pix q = evMaskHas (maskBy (cnEventsBy cn) pix) q
+{-# INLINE hasEntryIx #-}
 
 -- | Showdown's effectiveness code of an attacking type against a defending type.
 typeEffect :: Dex -> Int -> Int -> Int
