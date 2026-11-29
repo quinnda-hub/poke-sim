@@ -4451,6 +4451,9 @@ resolved, and the property suite made reliable. Part A (the suite) is in git his
   takes the move whose id was the Pokemon's `switchFlag` (`resolveAction` reads the flag before it clears it); a move action that `prioritizeAction` moved (Round's `onTry`) takes the
   active move. `runMove` hands it to `useMove`; the use pays Pressure as a called move does (`callerMoveForPressure`, battle-actions.ts 540-541: the source effect has `pp`).
 - `SwitchMove !Int` (was `SwitchMove`): the flag is the move's id, as Showdown's string.
+- `Mon.monLastMoveUsedType :: !Int` (battle-actions.ts 455, 494; moves.ts conversion2): the type of the ActiveMove that `monLastMoveUsed` names, after ModifyType and ModifyMove. Written in
+  `useMoveInner`: the move's own type with `monLastMoveUsed` at the start, the changed one once the events have run (`setActiveMove`); cleared with `monLastMoveUsed` (switch-out, faint),
+  `noType` at the start; a called move's use writes it again, as it writes `monLastMoveUsed`. Read by Conversion 2 only.
 - `MoveInUse.muType` (battle-actions.ts 367; moves.ts 2304): the active move's type after ModifyType, read by the AfterMove events (below; added in the final round, not part of the
   first three approvals).
 - `MoveInUse.muExternal` (battle-actions.ts 300, 376; moves.ts 3676): the move was run by Dancer. Only Disable's `onStart` reads it (Cursed Body: `!activeMove.isExternal`).
@@ -4499,6 +4502,16 @@ resolved, and the property suite made reliable. Part A (the suite) is in git his
 - The AfterMove events see the active move with the type its ModifyType events left (`move = this.battle.activeMove`, battle-actions.ts 367): a Galvanize user's Normal move, or the one
   Metronome called, is Electric there, and Charge's `onAfterMove` (moves.ts 2304) ends the volatile. `MoveInUse.muType` carries it (a fourth transient field, with `muExternal`: lead-only
   layout change, reported). Kind `chargeate` (68 `endedByChangedType`; the engine before the fix fails it: traces 10, 19, 37 and 38 of an 80-trace dev set were the first).
+- Magician returns when `source.volatiles['gem']` is up (abilities.ts magician): a Normal Gem's item is used up by the Normal move but its volatile stays to the turn's end, so no
+  item is taken. The engine tested only the empty item slot. Kind `magiciangem`.
+- `twoturnmove.onStart` draws `sample(attacker.foes(true))` (one `random(1)`) when a move called by Metronome or Copycat charges against a fainted defender (conditions.ts 299-308):
+  the faster foe's Explosion, then Metronome calling Solar Beam, Fly or Dig. `mvSourceEffect` now carries the caller of a called move to the handler. Kind `calledcharge`.
+- Conversion 2 reads `target.lastMoveUsed.type` (moves.ts conversion2): `lastMoveUsed` is the ActiveMove that ModifyType then mutates (battle-actions.ts 455, 494), so a Pixilate,
+  Galvanize, Liquid Voice, Normalize or Weather Ball use counts with its changed type. `Mon.monLastMoveUsedType` mirrors it. Kind `conversion2type`.
+- A called move takes `move.ignoreAbility` from its source effect (battle-actions.ts 486-489), not its own: Sleep Talk's or Copycat's call of Moongeist Beam, Sunsteel Strike or Photon Geyser
+  into Multiscale or Shadow Shield loses the flag (the caller's is false), and a Mycelium Might user's Sleep Talk (a Status move: its ModifyMove sets the flag) calling Earth Power into
+  Levitate gains it. The engine kept the dex flag. The called use now starts with its caller's flag; a locked move's (a condition) and Dancer's (an ability) and a bounced move's (Magic Bounce) source
+  effects have none, so those start with the flag cleared; a direct move has no source effect (`battle.effect` is empty at the top level) and keeps its own. Kind `calledignore`.
 - Dive on a Cramorant with Gulp Missile changes its forme on the charge turn (moves.ts 3764-3768); Serene Grace doubles `move.self.chance` (Diamond Storm); Incinerate burns a Normal Gem
   (`item.isGem`); Shell Side Arm under Wonder Room reads the stored stat of its own side but the stage of the opposite one (pokemon.ts 622-631, `getStat` with `unmodified`); Acupressure
   (`adjacentAllyOrSelf`, no literal `self`) runs `ModifyAccuracy` and `Accuracy` on its user, whose tied No Guard handlers draw. Kind `latent` for each.
@@ -4516,8 +4529,8 @@ move's AfterMove (conditions.ts 270-274) and a foe's continuing Petal Dance (its
 (battle-actions.ts 1899, 1917); a Magic Room put up and taken down in one step under a Metronome item holder; a Pokemon with a move in two slots (no legal team) loses its Pressure PP from the
 first slot (pokemon.ts 711-719, 909-923) and keeps a second Iron Head beside Behemoth Blade (conditions.ts 897); a transformed Pokemon's lock from a move of its base slots.
 
-**The set** (N = 3000, no seed skipped). A tenth is random play with the entries sprinkled on the sets; the rest are scripted openings of 22 kinds: the 10 of the entries (`splash`, `round`,
-`present`, `block`, `jawlock`, `batonpass`, `shedtail`, `dancer`, `metronome`, `unobtainable`) and 12 of the interactions (`imprisondisable`, `chargeate`, `charge`, `zacian`, `flux`, `judgment`, `breaker`, `sheerforce`,
+**The set** (N = 3000, no seed skipped). A tenth is random play with the entries sprinkled on the sets; the rest are scripted openings of 26 kinds: the 10 of the entries (`splash`, `round`,
+`present`, `block`, `jawlock`, `batonpass`, `shedtail`, `dancer`, `metronome`, `unobtainable`) and 16 of the interactions (`imprisondisable`, `chargeate`, `magiciangem`, `calledcharge`, `conversion2type`, `calledignore`, `charge`, `zacian`, `flux`, `judgment`, `breaker`, `sheerforce`,
 `transformed`, `mimikyu`, `wonderroom`, `latent`). Its counters come from Showdown's own methods (the hooks only observe) and none is zero. The generator checks them against the brief's list:
 Baton Pass carries 15 volatiles that slice 7 to 10 add (aquaring, ingrain, magnetrise, focusenergy, substitute, leechseed, confusion, powertrick, gastroacid, charge, noretreat, curse, healblock,
 perishsong, tarshot; Heal Block through Psychic Noise, since the move is Past) and boosts, and drops the 8 `noCopy` ones it should (stockpile, defensecurl, minimize, attract, torment, syrupbomb, saltcure, lockon); Cursed Body disables 105 times,
@@ -4528,8 +4541,12 @@ Battle Bond, Relic Song, a Hangry Morpeko's Tera and Multitype; Disguise Mimikyu
 A Metal Burst or Comeuppance hit into a Substitute that would leave fractional HP is recorded again with another policy seed (the owner's recorded exception: the trace format and the engine hold
 no half point); none came up in this set.
 
-**The LATENT notes of slice 10.** Every `LATENT(10x)` in `src/` is now either resolved (the phase it waited for is in the stack, and the combined set meets it) or kept with the reason:
-Sky Drop, Telekinesis, Embargo, Crafty Shield, Mat Block, Nightmare, Wake-Up Slap, Shell Trap and Laser Focus are Past moves (no legal Gen 9 Pokemon has them); Dragon Cheer's volatile and
-Commander's `commanding` need an ally; Room Service reads `pseudoWeather.id === 'trickroom'` only, so Echoed Voice's missing source changes nothing; the fractional Substitute HP is the owner's
-recorded exception. Added in the final round, kept the same way: a Pokemon that wore a forme (Shields Down, Stance Change) and then transformed into its own base species keeps the forme's stats at the switch-out
-(`revertForme`; unreachable, no legal Pokemon has both). The untagged `LATENT:` notes of the earlier slices were not reviewed in 10z.
+**The LATENT notes of `src/`.** All 85 notes that did not already say "unreachable" were reviewed in 10z, each against Showdown's source and the dex (the table is not kept; the rule is below).
+- *Reachable and different* (3, fixed above): Magician with a Normal Gem, a charge move called with a fainted defender, Conversion 2 after a type-changed move. The review of the first 10z commit added a fourth,
+  the `ignoreAbility` of a called move. One more is the owner's recorded
+  exception, the fractional Substitute HP of Metal Burst and Comeuppance (`LATENT, the owner's recorded exception`).
+- *Unreachable in singles* (kept as `LATENT, unreachable in singles: <citation>`): Past, Future, CAP and Gmax things (Sky Drop, Nightmare, Snatch, Mega Sol, Persistent, Heal Block as a move,
+  Pollen Puff's heal, Lucky Chant, G-Max Steelsurge, the primal orbs), doubles-only handlers (Commander's `commanding` and `commanded`, forceSTAB, Storm Drain's redirect, Sap Sipper's ally clause,
+  the redirect tie-break), `alwaysHit` and Low Kick against Dynamax (no Gen 9 OU move or Dynamax), a status move with contact, and the forme-then-Transform `revertForme` case.
+- *Reachable and identical in effect, or implemented since the note was written* (the rest): the comments now say what the code does and carry no LATENT tag.
+`grep -rn LATENT src/` lists what is left.

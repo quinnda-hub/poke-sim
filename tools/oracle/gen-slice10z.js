@@ -17,6 +17,10 @@
 //   metronome   Metronome on both leads for many turns (every move it can call, the nested call's source effect, the Metronome item)
 //   imprisondisable  a move of the foe's that Imprison covers (a hidden disable) and Disable disables, whichever handler runs first
 //   chargeate    Charge, then a Normal move that Galvanize (or another -ate ability) makes Electric: it ends the Charge, as does the one Metronome calls
+//   magiciangem  Magician with a Normal Gem: the gem volatile keeps it from taking the foe's item
+//   calledcharge  a charge move called by Metronome after the foe's Explosion fainted it (twoturnmove samples the foes)
+//   calledignore  Sleep Talk or Copycat calling a move with its own `ignoreAbility`, and a Mycelium Might user's Sleep Talk calling one without it
+//   conversion2type  Conversion 2 after a move that changed its own type (Pixilate, Liquid Voice, Weather Ball, Normalize)
 //   unobtainable  Cut, Hold Back, Burn Up (a Fire user and not) and Corrosive Gas (a target with an item and without)
 // and the interactions of the phases that the stacked engine has not met yet:
 //   charge      Cursed Body, Electromorphosis and Wind Power with Disable and Charge: a hit that triggers each (Disable on the attacker, Charge on the holder)
@@ -169,7 +173,7 @@ function assign(scenario0, pool, seed) {
 	}
 	const kinds = [
 		['random', 10], ['splash', 2], ['round', 5], ['present', 5], ['block', 3], ['jawlock', 3], ['batonpass', 14], ['shedtail', 4], ['dancer', 7], ['metronome', 6],
-		['unobtainable', 3], ['imprisondisable', 5], ['chargeate', 4], ['charge', 6], ['zacian', 3], ['flux', 2], ['judgment', 3], ['breaker', 12], ['sheerforce', 2], ['transformed', 6], ['mimikyu', 3], ['wonderroom', 2], ['latent', 4],
+		['unobtainable', 3], ['imprisondisable', 5], ['chargeate', 4], ['magiciangem', 4], ['calledignore', 6], ['calledcharge', 6], ['conversion2type', 5], ['charge', 6], ['zacian', 3], ['flux', 2], ['judgment', 3], ['breaker', 12], ['sheerforce', 2], ['transformed', 6], ['mimikyu', 3], ['wonderroom', 2], ['latent', 4],
 	];
 	let kind = 'random', acc = 0;
 	const roll = int(100);
@@ -364,6 +368,58 @@ function assign(scenario0, pool, seed) {
 		set(H, 'charge', has('scratch') ? 'scratch' : 'tackle', 'metronome', v === 1 && has('thunderbolt') ? 'thunderbolt' : idle());
 		set(O, idle(), idle(), strikeAt(H), idle());
 		scenario.choices = [full(), ...Array.from({ length: 10 }, (_, k) => hc(`move ${[1, 2, 1, 3, 3, 1, 2, 3, 4, 3][k]}`, `move ${1 + (k % 4)}`))];
+	} else if (kind === 'magiciangem') {
+		// Magician returns when `source.volatiles['gem']` is up (abilities.ts magician): a Normal Gem is used up by the Normal move, its volatile stays until the turn's end,
+		// so the item of the foe is not taken (the engine took it: the 10z review)
+		duel(int(2) === 0, 100, 100);
+		exact(H, pick(['delphox', 'klefki', 'hoopa']));
+		ab(H, 'magician'); item(H, 'normalgem');
+		const normals = pool.moves.filter(id => mv(id).type === 'Normal' && mv(id).category !== 'Status' && mv(id).basePower > 0 && mv(id).basePower <= 80 && !mv(id).selfdestruct && !mv(id).flags.charge);
+		set(H, pick(normals), pick(normals), idle(), idle());
+		set(O, idle(), idle(), idle(), idle());
+		item(O, pick(['leftovers', 'sitrusberry', 'lifeorb', 'choicescarf', 'focussash']));
+		scenario.choices = [full(), ...Array.from({ length: 6 }, (_, k) => hc(`move ${1 + (k % 2)}`, `move ${1 + (k % 4)}`))];
+	} else if (kind === 'calledcharge') {
+		// a charge move called by Metronome after the foe fainted in the turn (the faster foe's Explosion): twoturnmove.onStart samples `attacker.foes(true)` (conditions.ts 299-308).
+		// The user is a Ghost (Explosion cannot hit it) and the foe has a team of Explosion users, one more chance each turn
+		duel(false, 100, 100);
+		species(H, pick(real.filter(id => dex.species.get(id).types.includes('Ghost'))));
+		set(H, 'metronome', idle(), idle(), idle());
+		for (let i = 0; i < 6; i++) { const m = i === 0 ? O : benchO(i); exact(m, 'electrode'); steady(m, 100, 252); set(m, 'explosion', idle(), idle(), idle()); }
+		scenario.choices = [full(), ...[0, 1, 2, 3, 4].flatMap(r => [hc('move 1', 'move 1'), hc(null, `switch ${r + 2}`)]), hc('move 1', 'move 1')];
+	} else if (kind === 'conversion2type') {
+		// Conversion 2 reads `target.lastMoveUsed.type`, the type the move ended with (battle-actions.ts 455, 494): Pixilate, Galvanize, Liquid Voice, Weather Ball in sun
+		const v = int(4);
+		duel(int(2) === 0, 100, 100);
+		if (v === 0) { ab(H, pick(['pixilate', 'galvanize', 'refrigerate', 'aerilate'])); set(H, has('hypervoice') ? 'hypervoice' : 'tackle', idle(), idle(), idle()); }
+		if (v === 1) { ab(H, 'liquidvoice'); set(H, has('hypervoice') ? 'hypervoice' : 'tackle', idle(), idle(), idle()); }
+		if (v === 2) { ab(H, 'drought'); set(H, 'weatherball', idle(), idle(), idle()); }
+		if (v === 3) { ab(H, 'normalize'); set(H, pick(mild), idle(), idle(), idle()); }
+		set(O, 'conversion2', idle(), idle(), idle());
+		scenario.choices = [full(), ...Array.from({ length: 8 }, (_, k) => hc('move 1', `move ${k % 2 === 0 ? 2 : 1}`))];
+	} else if (kind === 'calledignore') {
+		// a called move takes `move.ignoreAbility` from its caller (battle-actions.ts 486-489), not its own: Sleep Talk or Copycat calling Moongeist Beam, Sunsteel Strike or Photon
+		// Geyser into Multiscale or Shadow Shield (the called move loses its own flag), and a Mycelium Might user's Sleep Talk (a Status move: its ModifyMove sets the flag) calling
+		// Earth Power into Levitate (the called move gets the flag)
+		const v = int(3);
+		duel(int(2) === 0, 100, 100);
+		const ignorers = ['moongeistbeam', 'sunsteelstrike', 'photongeyser'].filter(has);
+		if (v === 0) {
+			// Copycat copies the foe's Moongeist Beam (turn 1) into a full-HP Multiscale or Shadow Shield holder
+			set(H, 'copycat', idle(), idle(), idle());
+			set(O, pick(ignorers), idle(), idle(), idle());
+			ab(O, pick(['multiscale', 'shadowshield']));
+			scenario.choices = [full(), hc('move 2', 'move 1'), hc('move 1', 'move 2'), ...Array.from({ length: 6 }, (_, k) => hc(`move ${1 + (k % 2)}`, `move ${2 + (k % 3)}`))];
+		} else {
+			// the foe puts the user to sleep (Spore), then Sleep Talk calls one of the other moves
+			const callee = v === 1 ? ignorers.slice() : ['earthpower'].filter(has);
+			while (callee.length < 3) { const z = idle(); if (!callee.includes(z) && z !== 'sleeptalk' && z !== 'spore') callee.push(z); }
+			set(H, 'sleeptalk', ...callee.slice(0, 3));
+			if (v === 2) { species(H, 'toedscruel'); ab(H, 'myceliummight'); } else ab(O, pick(['multiscale', 'shadowshield']));
+			set(O, has('spore') ? 'spore' : 'sleeppowder', idle(), idle(), idle());
+			if (v === 2) ab(O, 'levitate');
+			scenario.choices = [full(), hc('move 4', 'move 1'), ...Array.from({ length: 8 }, (_, k) => hc('move 1', `move ${2 + (k % 3)}`))];
+		}
 	} else if (kind === 'unobtainable') {
 		const v = int(5);
 		duel(int(2) === 0, 100, 100);
@@ -681,6 +737,10 @@ function newTally() {
 		metronome: { calls: 0, distinct: 0, calledPriority: 0 },
 		imprisondisable: { hiddenOverwritten: 0 },
 		chargeate: { endedByChangedType: 0 },
+		magiciangem: { itemKept: 0 },
+		calledignore: { flagCleared: 0, flagInherited: 0 },
+		calledcharge: { fainted: 0 },
+		conversion2type: { changedType: 0 },
 		unobtainable: { cut: 0, holdback: 0, burnup: 0, burnupFailed: 0, corrosivegas: 0, corrosivegasNoItem: 0, revelationDanceUnknownType: 0 },
 		...moreTally(),
 	};
@@ -724,6 +784,16 @@ function install() {
 		if (t) {
 			const am = this.battle.activeMove;
 			if (id === 'splash') t.splash.used++;
+			// the Magician's skipped steal: a gem volatile on the user, a damaging move and a foe that holds an item (abilities.ts magician)
+			if (pokemon.ability === 'magician' && pokemon.volatiles.gem && am && am.category !== 'Status' && pre.item) t.magiciangem.itemKept++;
+			// a move called by Sleep Talk or Copycat: `ignoreAbility` is the caller's (battle-actions.ts 489), not the move's own
+			if (am && (am.sourceEffect === 'sleeptalk' || am.sourceEffect === 'copycat') && am.id === id) {
+				const own = !!dex.moves.get(id).ignoreAbility;
+				if (own && !am.ignoreAbility) t.calledignore.flagCleared++;
+				if (!own && am.ignoreAbility) t.calledignore.flagInherited++;
+			}
+			// Conversion 2 after a move that changed its own type
+			if (id === 'conversion2') { const f = pokemon.side.foe.active[0]; if (f && f.lastMoveUsed && f.lastMoveUsed.type !== dex.moves.get(f.lastMoveUsed.id).type) t.conversion2type.changedType++; }
 			if (id === 'round') t.round.used++;
 			if (id === 'present') {
 				t.present.used++;
@@ -899,6 +969,12 @@ function install() {
 		const am = this.battle.activeMove;
 		if (t && String(status && status.id || status).toLowerCase() === 'charge' && this.volatiles.charge && am && am.type === 'Electric' && am.id !== 'charge' && dex.moves.get(am.id).type !== 'Electric') t.chargeate.endedByChangedType++;
 		return removeVolatile.call(this, status);
+	};
+	const sampleOf = Battle.prototype.sample;
+	Battle.prototype.sample = function (items) {
+		const t = c();
+		if (t && this.effect && this.effect.id === 'twoturnmove') t.calledcharge.fainted++;
+		return sampleOf.call(this, items);
 	};
 	const disableMove = Pokemon.prototype.disableMove;
 	Pokemon.prototype.disableMove = function (moveid, isHidden, sourceEffect) {

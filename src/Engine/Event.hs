@@ -1296,9 +1296,9 @@ data NativeId
   | NPoisonHealDamage
   -- ^ poisonheal @onDamage@ (priority 1): psn and tox damage heals the holder an eighth instead.
   | NSweetVeilSetStatus
-  -- ^ sweetveil @onAllySetStatus@: sleep is blocked (LATENT(sleep): no sleep status).
+  -- ^ sweetveil @onAllySetStatus@: sleep is blocked.
   | NSweetVeilTryAddVolatile
-  -- ^ sweetveil @onAllyTryAddVolatile@: yawn is blocked (LATENT(sleep): Yawn is not accepted).
+  -- ^ sweetveil @onAllyTryAddVolatile@: yawn is blocked.
   -- slice 9j
   | NInsomniaUpdate
   -- ^ insomnia @onUpdate@: a sleeping holder is cured (a Worry Seed on a sleeper, a Skill Swap that hands it the ability).
@@ -1316,7 +1316,7 @@ data NativeId
   | NToxicChainDamagingHit
   -- ^ toxicchain @onSourceDamagingHit@: any damaging hit poisons the target badly on a 3 in 10 draw, but not through Shield Dust or Covert Cloak.
   | NBadDreamsResidual
-  -- ^ baddreams @onResidual@ (order 28, subOrder 2): a sleeping foe takes @baseMaxhp / 8@. LATENT(sleep).
+  -- ^ baddreams @onResidual@ (order 28, subOrder 2): a sleeping foe takes @baseMaxhp / 8@.
   | NSynchronizeAfterSetStatus
   -- ^ synchronize @onAfterSetStatus@: the status is passed back to its source.
   | NMagicianAfterMoveSecondarySelf
@@ -2499,7 +2499,7 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CQuarkDrive, EvStart) -> Just NParadoxStart
   (CQuarkDrive, EvEnd) -> Just NLogOnly
   (CUnburden, EvModifySpe) -> Just NUnburdenSpe
-  -- roost: onStart logs (LATENT: it returns false for a Terastallized Pokemon; Tera is not modelled), onType removes Flying
+  -- roost: onStart logs (it returns false for a Terastallized Pokemon: 'Engine.Dispatch.NRoostStart'), onType removes Flying
   (CRoost, EvStart) -> Just NRoostStart
   (CRoost, EvType) -> Just NRoostType
   -- chillyreception (data/moves.ts 2413-2420): onBeforeMove only logs `-prepare`
@@ -2761,6 +2761,6 @@ compareLeftToRight a b =
 -- | @battle.compareRedirectOrder@ (battle.ts 420): priority descending, speed descending, then (both holders being
 -- Pokemon) the order of their ability states, which is not modelled: its only other user is @RedirectTarget@, and a
 -- @WeatherModifyDamage@ list holds one handler.
--- LATENT: the ability-state tie-break of @compareRedirectOrder@.
+-- LATENT, unreachable in singles: the ability-state tie-break of @compareRedirectOrder@ matters only with several redirecting abilities in play (doubles, pokemon.ts 850).
 compareRedirect :: SortKey -> SortKey -> Ordering
 compareRedirect a b = compare (skPriority b) (skPriority a) <> compare (skSpeed b) (skSpeed a)

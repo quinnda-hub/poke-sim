@@ -182,8 +182,9 @@ data MoveData = MoveData
   -- slice 10z
   , mvSourceEffect :: !Int
   -- ^ @move.sourceEffect@ (battle-actions.ts 486-487) when the use was made by a queued action that has a source effect ('Engine.State.acSource'): the dex index of Round
-  -- that @prioritizeAction@ gave a Round action, which Round's @basePowerCallback@ reads (`move.sourceEffect === 'round'`). -1 in the dex and for every other use: the
-  -- other source effects (a lock, Sleep Talk, Copycat, Metronome, Magic Bounce, Dancer) are read by nothing that sets this field.
+  -- that @prioritizeAction@ gave a Round action, which Round's @basePowerCallback@ reads (`move.sourceEffect === 'round'`); and, from the final 10z round, the caller of a
+  -- move that Sleep Talk, Copycat or Metronome called (the dex index of the caller), which twoturnmove's @onStart@ reads (conditions.ts 299). -1 in the dex and for every other
+  -- use: the other source effects (a lock, Magic Bounce, Dancer) are read by nothing that sets this field.
   , mvExternal :: !Bool
   -- ^ @move.isExternal@ (battle-actions.ts 300): the move was run by Dancer (`externalMove`). 'Engine.State.muExternal' mirrors it. False in the dex.
   --
@@ -675,10 +676,10 @@ dexCondLookup dx = fieldLookup (dxFieldIx dx) (dxFieldConds dx)
 fieldConditions :: Value -> [(T.Text, Value)] -> Either String [(T.Text, Condition)]
 fieldConditions conditionsV moveEntries = do
   condEntries <- objectEntries conditionsV
-  -- LATENT (pseudo-weather entries below): Showdown's runEvent sets `effectState.target = effectHolder` on each callback
+  -- (pseudo-weather entries below): Showdown's runEvent sets `effectState.target = effectHolder` on each callback
   -- it runs (battle.ts 908-909), so after a pseudo-weather's first runEvent callback its subOrder fallback is 5, not 2
   -- (resolvePriority 995-998), and fieldEvent's in-place check (548-561) starts to apply to that field state.
-  -- The in-place half is implemented ('Engine.State.esHasTarget') but UNVERIFIED: no trace can observe it (see the LATENT
+  -- The in-place half is implemented ('Engine.State.esHasTarget') but no trace can observe it (see the note
   -- in 'Engine.Dispatch.fieldEvent'). The subOrder half is modelled since slice 10z ('Engine.Dispatch.fieldHandlersOnto': a handler with the fallback subOrder
   -- of a pseudo-weather that has run a callback sorts at 5): Gravity and Wonder Room both have an @onModifyMove@ with no subOrder of its own, and a trace of the
   -- 10z set has them tied (both run before) and not tied (Wonder Room new). A weather's subOrder is 5 and a terrain's 0 whatever their target.

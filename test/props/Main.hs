@@ -837,13 +837,15 @@ typeMovesHold dex = property $ do
       tera <- forAll Gen.bool
       withAdded <- forAll Gen.bool
       lastUsed <- forAll (Gen.int (Range.linear (-1) (V.length (dxMoves dex) - 1)))
+      -- (slice 10z: the type the last move ended with, which `lastMoveUsed.type` holds: any type, `???` and none included, whatever the move's own)
+      lastType <- forAll (Gen.int (Range.linear (-2) (V.length (dxTypeNames dex) - 1)))
       let mv = dexMoveNamed dex name
           ty n = fromMaybe (-1) (V.elemIndex n (dxTypeNames dex))
           grass = ty "Grass"
           subject = if name `elem` ["soak", "magicpowder", "forestscurse"] then target else user
           other' = if subject == target then user else target
           prep x = x {monTerastallized = tera && not (monFainted x), monAddedType = if withAdded && monAddedType x == noType then grass else monAddedType x}
-          b0 = modifyMon target (\x -> x {monLastMoveUsed = lastUsed}) (modifyMon subject prep b00)
+          b0 = modifyMon target (\x -> x {monLastMoveUsed = lastUsed, monLastMoveUsedType = if lastUsed < 0 || mvId (moveData dex lastUsed) == "struggle" then noType else lastType}) (modifyMon subject prep b00)
           before = monOf b0 subject
           (t1, t2, t3) = monTypes dex before
           sp = speciesData dex (monSpecies before)
@@ -856,7 +858,7 @@ typeMovesHold dex = property $ do
           unchanged = b1 === b0
           lm = if lastUsed < 0 then Nothing else Just (dexMoveNamed' lastUsed)
           dexMoveNamed' i = moveData dex i
-          attackType = case lm of Just m | mvId m /= "struggle" -> mvType m; _ -> -1
+          attackType = case lm of Just m | mvId m /= "struggle" -> lastType; _ -> -1
           possible = [i | attackType >= 0, i <- [0 .. V.length (dxTypeNames dex) - 1], i `notElem` [t1, t2, t3], let c = typeEffect dex i attackType, c == 2 || c == 3]
       case name of
         _ | name == "soak" || name == "magicpowder" -> do
@@ -2824,7 +2826,7 @@ magicBounceHolds dex = property $ do
                 || not (monActive m') || monHp m' /= monHp m0
           -- (slice 9 base: the bounced move is the holder's own use, which writes its `moveThisTurnResult`, battle-actions.ts 434-438)
           -- (slice 10 base: and its `lastMoveUsed`, which `useMoveInner` sets, battle-actions.ts 455)
-          let bounced x = (modTurn (\t -> t {mtMoveThisTurnResult = MoveUndefined}) x) {monLastMoveUsed = -1}
+          let bounced x = (modTurn (\t -> t {mtMoveThisTurnResult = MoveUndefined}) x) {monLastMoveUsed = -1, monLastMoveUsedType = noType}
               -- (slice 10e: the bounced use is the holder's own, whose accuracy step can miss, and a Blunder Policy holder then uses the item for +2 Speed
               -- (battle-actions.ts 814-816). That case, a policy that is gone after the step, is held to the item and the stage alone)
               hBefore = monOf b0 holder

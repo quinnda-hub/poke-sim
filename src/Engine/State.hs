@@ -366,7 +366,11 @@ data Mon = Mon
   -- A transform would not write it (1428: `if (!isTransform)`); nothing transforms yet.
   , monLastMoveUsed :: !Int
   -- ^ @pokemon.lastMoveUsed@ (pokemon.ts 193, battle-actions.ts 455): the 'Engine.Dex' index of the move last used, whether chosen or called, -1 for @null@. Set
-  -- at the start of every @useMoveInner@, cleared by @clearVolatile@. Distinct from 'monLastMove', which only @moveUsed@ writes. Nothing reads it yet.
+  -- at the start of every @useMoveInner@, cleared by @clearVolatile@. Distinct from 'monLastMove', which only @moveUsed@ writes. Conversion 2 reads it.
+  , monLastMoveUsedType :: !Int
+  -- ^ slice 10z. @pokemon.lastMoveUsed.type@: the type of the ActiveMove that 'monLastMoveUsed' names, as the ModifyType and ModifyMove events left it (`lastMoveUsed` is the same
+  -- object that @useMoveInner@ then mutates: Pixilate, Weather Ball, Liquid Voice, Tera Blast, Judgment, Normalize...). 'noType' when 'monLastMoveUsed' is -1. Written beside it
+  -- ('Engine.Turn.useMoveInner': the move's own type at the start, then the changed one once the events have run), cleared with it; Conversion 2 reads it.
   , monAddedType :: !Int
   -- ^ @pokemon.addedType@ (pokemon.ts 152): a type id, or -1 for @''@. Cleared by @setType@ (2146), @setSpecies@ (1416) and Terastallization (battle-actions.ts
   -- 2007); set by @addType@ (2156). Nothing sets it yet, and 'Engine.Damage.monTypes' (a pair) does not read it: @getTypes@ appends it (2166), which the phase that sets it must add (the @???@ type is 'Engine.Dex.noType', as

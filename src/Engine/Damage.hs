@@ -182,7 +182,7 @@ hasItemNamed dx b name m = monItem m /= noItem && itemId dx (monItem m) == name 
 
 -- | @pokemon.ignoringItem()@ (pokemon.ts 900-907), clause by clause in its order (slice 10 base):
 --
--- 1. LATENT: a primal orb is never ignored; none is a legal Gen 9 item;
+-- 1. a primal orb is never ignored (LATENT, unreachable in singles: Red Orb and Blue Orb are isNonstandard Past);
 -- 2. gen >= 5: a Pokemon not in play ignores its item;
 -- 3. Embargo (@volatiles['embargo']@) or Magic Room (@pseudoWeather['magicroom']@): ignored;
 -- 4. else Klutz: the item is not one with @ignoreKlutz@ and the Pokemon has the ability (@hasAbility('klutz')@, so not while the ability is ignored).
@@ -248,7 +248,7 @@ isGrounded = isGroundedWith False
 --    holder is true while the gas is up);
 -- 6. else ignored when a Pokemon in play (not fainted: @getAllActive@) has the ability Neutralizing Gas and that ability is not ending
 --    (@abilityState.ending@: 'esA' of its ability state is 1; set when the gas leaves, before its @onEnd@ restarts the others' abilities).
---    The gastroacid qualifier of the clause is slice 10h's (a gassed-out gas holder does not count); the @transformed@ and @commanding@ ones are LATENT.
+--    The gastroacid qualifier of the clause is slice 10h's (a gassed-out gas holder does not count); the @transformed@ one is slice 10x's (clause 2 above and the gas test of 'ignoringAbilityMon'). The @commanding@ one is LATENT, unreachable in singles: Commander acts only in doubles (abilities.ts 613).
 ignoringAbility :: Dex -> Battle -> Actor -> Bool
 ignoringAbility dx b a = ignoringAbilityMon dx b (monOf b a)
 
@@ -272,9 +272,9 @@ ignoringAbilityMon dx b m
 -- @runEffectiveness@ (pokemon.ts 2241: Tera Shell), in Heal Bell's and Aromatherapy's @onHit@ (data/moves.ts 571, 8260) and in six
 -- abilities' own handlers (the four Ruin abilities, Dark Aura and Fairy Aura: data/abilities.ts 386, 838, 1269, 4823, 4876, 5289).
 -- Levitate is supported, and checked against Mold Breaker by slice 8g's set. Vessel of Ruin's @onStart@ (5289) asks only to decide whether to log
--- `-ability`, so it changes no state and the engine's @NLogOnly@ need not ask. LATENT(8g): the rest are unreachable: Tera Shell, the other
--- three Ruin abilities and the two Auras are not accepted abilities, and Heal Bell and Aromatherapy are not accepted moves; each of them calls
--- this function when it arrives.
+-- `-ability`, so it changes no state and the engine's @NLogOnly@ need not ask; the other three Ruin abilities and the two Auras ask for the same log line only. Tera Shell asks through
+-- 'suppressingAbility' itself ('teraShellActive'). Heal Bell and Aromatherapy skip an ally whose ability the move ignores, which needs a Mold Breaker-family user that knows one of them
+-- (LATENT, unreachable in singles: no Gen 9 learnset has both).
 -- | @battle.suppressingAbility(target)@ (battle.ts 366-369): the move in use (Mold Breaker and its kin set @ignoreAbility@) while its
 -- user is in play and is not the target, and the target has no Ability Shield. 'bActiveMove' holds @ignoreAbility@, which Mold Breaker's
 -- @onModifyMove@ sets ('Engine.Event.MEIgnoreAbility', applied by 'Engine.Turn.useMove').
@@ -293,12 +293,12 @@ suppressingSecondaries dx b = case bActiveMove b of
 
 -- | @pokemon.hasAbility(ability)@ (pokemon.ts): false while 'ignoringAbility', otherwise the ability's id is @ability@. Every test of a
 -- Pokemon's ability outside the dispatcher's handler collection goes through here.
--- LATENT: Showdown's version takes a list and compares @this.ability@ only; 'monAbility' is that.
+-- Showdown's version takes a list and compares @this.ability@ only; 'monAbility' is that.
 hasAbility :: Dex -> Battle -> Actor -> T.Text -> Bool
 hasAbility dx b a name = not (ignoringAbility dx b a) && abilityId dx (monAbility (monOf b a)) == name
 
 -- | @pokemon.isSemiInvulnerable()@ (pokemon.ts 2184-2187): the @fly@, @bounce@, @dive@, @dig@, @phantomforce@, @shadowforce@ and @skydrop@ volatiles (slice 10 base:
--- the whole list). @isSkyDropped()@'s second clause (a foe's @skydrop@ volatile whose @source@ is this Pokemon) is LATENT: Sky Drop is a Past move, so no battle
+-- the whole list). @isSkyDropped()@'s second clause (a foe's @skydrop@ volatile whose @source@ is this Pokemon) is LATENT, unreachable in singles: Sky Drop is a Past move, so no battle
 -- has the volatile on either side.
 isSemiInvulnerable :: Mon -> Bool
 isSemiInvulnerable m = not (SV.null (monVolatiles m)) && SV.any (\(Volatile i _) -> semi i) (monVolatiles m)
@@ -314,8 +314,8 @@ typeIsNamed dx t name = t >= 0 && t < V.length (dxTypeNames dx) && dxTypeNames d
 -- its typechart @damageTaken@ entry for the key is 3 (loaded from @types.json@ @otherDamageTaken@). The key is the
 -- status (@tox@ is checked as @psn@: pokemon.ts @setStatus@) or the weather (@sandstorm@).
 -- The @Immunity@ event (Sunny Day, Sand Rush) runs after this in "Engine.Dispatch.runStatusImmunity".
--- LATENT: Misty Terrain and Safeguard (@SetStatus@, @TryAddVolatile@), and the ability checks of @setStatus@
--- (Corrosion), are not modelled; Overcoat's @Immunity@ (powder, sandstorm) comes with phase 3d.
+-- Misty Terrain and Safeguard (@SetStatus@, @TryAddVolatile@), and the ability checks of @setStatus@ (Corrosion), are not part of this table: 'Engine.Dispatch.setStatusFxMv'
+-- and the handlers of those effects run them.
 typeImmuneTo :: Dex -> T.Text -> Mon -> Bool
 typeImmuneTo dx key m = any immune [t1, t2, t3]
   where
@@ -356,7 +356,7 @@ typeMod dx atkType m
 -- effect listens to @Effectiveness@: an ability, item or condition is supported only when each handler the export lists
 -- has a body, and "Engine.Effects" has none for this event except the moves' own (a property checks it). So the
 -- @runEvent@ has no handler to run, and with fewer than two it draws nothing.
--- LATENT: Tera Shell and Terastallization (the other parts of @runEffectiveness@) are not supported.
+-- Tera Shell and Terastallization (the other parts of @runEffectiveness@) are handled by 'teraShellActive' and 'typeMod'.
 moveTypeMod :: Dex -> MoveData -> Mon -> Int
 moveTypeMod dx mv m = case moveSpec mv POwn EvEffectiveness of
   Nothing
@@ -479,7 +479,7 @@ baseDamage f level power atk def =
 
 -- | @isSTAB@ of @modifyDamage@ (battle-actions.ts 1827): `move.forceSTAB || pokemon.hasType(type) || pokemon.getTypes(false, true).includes(type)`. Both type reads
 -- go through @getTypes()@ ('monTypes', 'monTypesPreTera'). The caller handles the typeless move.
--- LATENT(doubles): @move.forceSTAB@ is not read (10a: nor in Adaptability's body); only the Pledge combinations set it (moves.ts 5419-5424, 7618-7623, 20562), which need an ally.
+-- LATENT, unreachable in singles: @move.forceSTAB@ is not read (10a: nor in Adaptability's body); only the Pledge combinations set it (moves.ts 5419-5424, 7618-7623, 20562), which need an ally.
 stabIsSTAB :: Dex -> Mon -> MoveData -> Bool
 stabIsSTAB dx attacker mv = ty /= noType && ty /= unknownType {- slice 10z: `type !== '???'` (battle-actions.ts 1819): a Revelation Dance of a Burn Up user is typeless -} && (ty == at1 || ty == at2 || ty == at3 || ty == pt1 || ty == pt2 || ty == pt3)
   where
