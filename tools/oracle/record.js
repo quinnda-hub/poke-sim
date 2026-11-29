@@ -203,7 +203,34 @@ function snapshot(battle, origOf) {
 	};
 }
 
+// A team may give a Pokemon at most 510 EVs in all, 252 in one stat, as the
+// gen9ou validator requires. Sets recorded before 2026-11-29 often exceed the
+// total: Showdown's Battle does not validate, so they replay, but no real team
+// has them. From then on record() refuses such a set, and generators bring
+// their spreads within the cap with capEvs.
+
+const EV_TOTAL = 510, EV_STAT = 252;
+
+// Scales a spread down in proportion until it totals at most 510, keeping each
+// value a multiple of 4. Draws nothing, so the rest of a generated team is
+// unchanged. Returns the same object.
+function capEvs(evs) {
+	const total = Object.values(evs).reduce((a, b) => a + b, 0);
+	if (total > EV_TOTAL) for (const s of Object.keys(evs)) evs[s] = Math.floor(evs[s] * EV_TOTAL / total / 4) * 4;
+	return evs;
+}
+
+function checkEvs(teams) {
+	teams.forEach((team, t) => team.forEach((set, i) => {
+		const evs = Object.values(set.evs || {});
+		const total = evs.reduce((a, b) => a + b, 0);
+		if (total > EV_TOTAL || evs.some(e => e < 0 || e > EV_STAT))
+			throw new Error(`team ${t + 1}, set ${i + 1} (${set.species}): EVs ${JSON.stringify(set.evs)} exceed ${EV_STAT} per stat or ${EV_TOTAL} in all; see capEvs`);
+	}));
+}
+
 function record(scenario, hooks) {
+	checkEvs(scenario.teams);
 	const draws = [];
 	const prng = new RecordingPRNG(scenario.seed, draws);
 	const battle = new Battle({ formatid: scenario.format, prng });
@@ -286,7 +313,7 @@ function record(scenario, hooks) {
 	};
 }
 
-module.exports = { record };
+module.exports = { record, capEvs };
 // record(scenario, hooks): hooks.onEnd(battle) is called with the finished Battle (for its log), before
 // the trace is returned. Optional; the trace is the same with or without it.
 

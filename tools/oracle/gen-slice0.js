@@ -26,7 +26,7 @@ const path = require('path');
 const SHOWDOWN_DIR = process.env.SHOWDOWN_DIR ||
 	path.resolve(__dirname, '..', '..', 'local', 'showdown');
 const { Dex } = require(path.join(SHOWDOWN_DIR, 'dist', 'sim'));
-const { record } = require('./record.js');
+const { record, capEvs } = require('./record.js');
 
 const dex = Dex.mod('gen9');
 
@@ -111,6 +111,7 @@ function makeScenario(seed, format, profile = 'random') {
 		while (moves.size < 4) moves.add(pick(MOVES));
 		const evs = {}, ivs = {};
 		for (const s of STATS) { evs[s] = int(4) === 0 ? 0 : int(64) * 4; ivs[s] = int(4) === 0 ? int(32) : 31; }
+		capEvs(evs);
 		const set = {
 			name: '', species: dex.species.get(pick(SPECIES)).name,
 			ability: 'No Ability', item: '', moves: [...moves],
@@ -145,6 +146,7 @@ function makeStruggleScenario(seed, format) {
 	const makeSet = () => {
 		const evs = {}, ivs = {};
 		for (const s of STATS) { evs[s] = int(4) === 0 ? 0 : int(64) * 4; ivs[s] = int(4) === 0 ? int(32) : 31; }
+		capEvs(evs);
 		const set = {
 			name: '', species: dex.species.get(pick(GHOSTS)).name,
 			ability: 'No Ability', item: '', moves: [pick(BLOCKED_MOVES)],

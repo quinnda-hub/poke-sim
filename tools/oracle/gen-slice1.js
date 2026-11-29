@@ -31,7 +31,7 @@ const path = require('path');
 const SHOWDOWN_DIR = process.env.SHOWDOWN_DIR ||
 	path.resolve(__dirname, '..', '..', 'local', 'showdown');
 const { Dex, Pokemon } = require(path.join(SHOWDOWN_DIR, 'dist', 'sim'));
-const { record } = require('./record.js');
+const { record, capEvs } = require('./record.js');
 
 const dex = Dex.mod('gen9');
 const NATURES = dex.natures.all().map(n => n.name).sort();
@@ -76,6 +76,7 @@ function makeScenario(seed, format, pool) {
 		}
 		const evs = {}, ivs = {};
 		for (const s of STATS) { evs[s] = int(4) === 0 ? 0 : int(64) * 4; ivs[s] = int(4) === 0 ? int(32) : 31; }
+		capEvs(evs);
 		const set = {
 			name: '', species: dex.species.get(pick(pool.species)).name,
 			ability: 'No Ability', item: '', moves: [...moves],
