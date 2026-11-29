@@ -2949,7 +2949,7 @@ checkBattle dx b = do
           -- the borrowed ability is gone by the check, once the foe has switched out)
           copiesAbility sd = or [mvId (dxMoves dx V.! msMove ms) `elem` ["entrainment", "skillswap", "roleplay"] | x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
             || any (\x -> any (\f -> abilityId dx (f x) == "trace") [monAbility, monSetAbility, monBaseAbility]) (SV.toList (sMons sd))
-          healedByFoe = knowsHeal (sideOf (other p) b) || (knowsHeal (sideOf p b) && (bounceOn (sideOf (other p) b) || transformOn (sideOf (other p) b) || (bounceOn (sideOf p b) && copiesAbility (sideOf (other p) b))))
+          healedByFoe = knowsHeal (sideOf (other p) b) || (knowsHeal (sideOf p b) && (bounceOn (sideOf (other p) b) || transformOn (sideOf (other p) b) || (bounceOn (sideOf p b) && (copiesAbility (sideOf (other p) b) || copiesAbility (sideOf p b) {- an Entrainment or Skill Swap of this side's holder gives the foe the ability -}))))
       -- (slice 10c: Leppa Berry's staleness is external (moves.ts 1929, 5762, 13459; rulesets.ts 2489): Bug Bite and Pluck make the berry's former holder externally stale, and
       -- Fling the target of a flung one, when the berry is eaten. Only a battle with a Leppa Berry in a set has it)
       let leppaSet = any (\sd -> any (\ix -> ix /= noItem && itemId dx ix == "leppaberry") (U.toList (sSetItems sd))) [bP1 b, bP2 b]
