@@ -10,7 +10,28 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 ## Unreleased
 
-Nothing yet.
+### Speed pass (2026-11-29)
+
+Exact optimisation: the long tier replays all 75,669 traces with the same
+6,415,206 decision points and 12,180,179 draws. On the frozen benchmark set
+(`banana`, one core) steps/s go from 47,800 to 99,800 native and 116,100 with the
+opt-in LLVM build, and instructions per step from 226,900 to 125,448 (108,364
+with LLVM). Figures are in docs/roadmap.md, "Benchmark log".
+
+- #70 GHC 9.10.3 (`with-compiler` in cabal.project).
+- #71 Benchmark fixed-work mode (`POKESIM_BENCH_BATTLES`, `POKESIM_BENCH_TEAMS`),
+  allocation output, profiling recipes (docs/profiling.md).
+- #72 Effect, move and type names resolved to ids once, at dex load.
+- #73 One-shot chance monads and a one-shot engine monad (`Engine.Monad`).
+- #74 End-of-turn rebuilds skipped when nothing changes; small list costs.
+- #75 The dispatcher's unheard path, allocation-free collection and handler runs.
+- #76 Opt-in LLVM build: `cabal build -f llvm`.
+- #77 Stored event masks on each Pokémon, side and the field (`Engine.Heard`),
+  checked by a property and by the `checkmemo` debug flag.
+
+### Recorder
+
+- #69 The recorder refuses teams over 510 EVs.
 
 ## 0.1.0.0 (2026-11-29): Gen 9 singles parity
 
