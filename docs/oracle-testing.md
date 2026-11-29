@@ -108,10 +108,10 @@ together cover everything it accepts.
 **Which pool a set uses.** Record each set from a fresh pool, built from the
 engine of the branch that adds the set's mechanics:
 
-- a phase set (slice 7a to 7e, 8a to 8f, 9a to 9i) from its own phase branch's
+- a phase set (slice 7a to 7e, 8a to 8f, 9a to 9i, 10a to 10k and 10x) from its own phase branch's
   pool, because phases are built in parallel and each phase's engine accepts
   only its own additions;
-- an integration set (7f, 8g, 9j) from the stacked engine, so that it covers the
+- an integration set (7f, 8g, 9j, 10z) from the stacked engine, so that it covers the
   interactions between the phases;
 - slices 0 to 6 from the engine of their own slice.
 
@@ -154,8 +154,14 @@ packed set at the last full run.
 | slice9e | `gen-slice9e.js` | 1000 | own phase | |
 | slice9f, g, h, i | `gen-slice9f.js`, `9g`, `9h`, `9i` | 1200 each | own phase | |
 | slice9j | `gen-slice9j.js` | 2500 | stacked | Integration set, re-recorded with the `ruin` kind (a Future Sight or Doom Desire hit on a Vessel of Ruin holder). |
+| slice10a, b, e | `gen-slice10a.js`, `10b`, `10e` | 1500 each | own phase | |
+| slice10c, f, g, h, i, k | `gen-slice10c.js`, `10f`, `10g`, `10h`, `10i`, `10k` | 1200 each | own phase | |
+| slice10d | `gen-slice10d.js` | 1183 | own phase | Recorded with 1200. A battle whose script would be cut before turn 1 is dropped. |
+| slice10j | `gen-slice10j.js` | 1187 | own phase | Recorded with 1200. A seed is left out when every policy seed tried meets a Substitute left at a half HP (the recorded exception below). |
+| slice10x | `gen-slice10x.js` | 999 | own phase | Recorded with 1000. A seed that yields no battle is skipped. |
+| slice10z | `gen-slice10z.js` | 3000 | stacked | Integration set. Re-records a battle that would leave a Substitute at a fractional HP, and repairs a scripted choice that Showdown rejects instead of cutting the script. |
 
-The corpus is 37,200 traces in 30 sets. @@S10: new sets, counts and total@@
+The corpus is 55,269 traces in 43 sets: 37,200 in the 30 sets of slices 0 to 9 and 18,069 in the 13 sets of slice 10.
 
 Re-recording one set, for example:
 

@@ -20,12 +20,12 @@ correct, fast simulator first, and no bot work until it exists.
   weaker run. Parity checks traces on several threads, by default half the
   processors and at most 8; set `POKESIM_JOBS` to change that (each thread
   takes about 150 MB).
-- Test timings, wall clock after a build (measured 2026-11-28 for banana). Check
+- Test timings, wall clock after a build (measured 2026-11-29 for banana). Check
   `hostname` before you compare a run against them:
 
   | Machine | CPU | Traces | Parity threads | Fast | Long |
   | --- | --- | --- | --- | --- | --- |
-  | `banana` (workstation) | Core Ultra 7 265K, pinned to P-cores 0-7 under `nice` | 37,200 packed | 8 | 22 to 33 s (the coverage checks stop when decided) | about 89 s |
+  | `banana` (workstation) | Core Ultra 7 265K, pinned to P-cores 0-7 under `nice` | 55,269 packed | 8 | about 76 s (the coverage checks stop when decided) | about 218 s |
   | `blueberry` (laptop) | i7-10710U, 12 threads | 9,000 JSON (before trace format v2) | 6 | about 10 s | about 190 s |
 - Parity test only: `cabal test parity --test-show-details=direct`. It honours
   `POKESIM_TIER`.
@@ -100,7 +100,7 @@ by nothing else.
   `tools/usage/gen-whitelist.js`; regenerate it, never edit it by hand.
 - `local/` is gitignored. It holds the Showdown checkout (`local/showdown`,
   read-only), the packed trace corpus and the pool files (`local/traces`,
-  about 400 MB on disk (`du`; 190 MB of trace bytes) for the current 37,200 battles), and JSON sets being recorded
+  about 600 MB on disk (`du -L`) for the current 55,269 battles), and JSON sets being recorded
   (`local/record`). Write throwaway scripts elsewhere.
 - Scope is everything legal in Gen 9 (Showdown's gen9 dex, Ubers and OU bans
   included). Do not implement mechanics for other generations or build a

@@ -10,8 +10,8 @@ level. The simulator comes first: no bot work starts until it is exact and fast.
 
 ## Status
 
-The engine is complete for the Gen 9 OU usage whitelist and is being extended to
-all of Gen 9 singles.
+The engine covers all of Gen 9 singles: every species, move and item legal in
+Showdown's Gen 9 dex, and every ability a legal Pokémon can have.
 
 - **Merged (slices 0 to 9):** everything on the whitelist is supported, which is
   the first 80% of the planned scope: 102 of 102 species, 300 of 300 moves, 85 of
@@ -24,7 +24,13 @@ all of Gen 9 singles.
   workstation (Core Ultra 7 265K, `cabal bench` on slice 9 teams). That is about
   20% slower than before slice 9, because more of Showdown's event points now
   have listeners. A speed pass is planned after the catalog.
-- **In progress (slice 10):** the rest of the Gen 9 dex. @@S10: one-line status@@
+- **Slice 10 (#50 to #63):** the rest of the Gen 9 dex. With it the
+  engine accepts every species and item legal in Gen 9, every legal move, and
+  every ability a legal Pokémon can have: 896 species, 688 moves, 274 abilities
+  and 250 items. The corpus grows to 55,269 battles in 43 sets, with 5,017,962
+  decision points and 9,435,055 draws checked, and the top of the stack runs
+  about 527 battles/s and 41,300 decision steps/s on slice 9 teams, about 14%
+  slower than slice 9.
 - **Scope:** full Gen 9 singles, meaning everything legal in Showdown's Gen 9
   dex, Ubers and OU bans included. Doubles is out of scope.
 - **Not started:** the bot.

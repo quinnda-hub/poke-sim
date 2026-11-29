@@ -9,10 +9,31 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 ## Unreleased
 
-- **Slice 10 (in progress):** the rest of Gen 9 singles, meaning everything legal
-  in Showdown's Gen 9 dex that slice 9 left out (20 species, 213 abilities, 170
-  items and 178 moves at the end of slice 9; 37 of those abilities have no legal
-  Gen 9 holder and stay rejected). @@S10: phases, PR numbers and trace counts@@
+- **Slice 10 (#50 to #63):** the rest of Gen 9 singles, meaning
+  everything legal in Showdown's Gen 9 dex that slice 9 left out (20 species, 213
+  abilities, 170 items and 178 moves at the end of slice 9; 37 of those abilities
+  have no legal Gen 9 holder and stay rejected). A base and twelve phases (10a to
+  10k, 10x) were built in parallel and stacked, then the integration phase 10z
+  added Baton Pass, Shed Tail, Dancer, Block, Jaw Lock, Splash, Present, Round and
+  Metronome (with the four Unobtainable moves it can call) and found and fixed
+  sixteen engine divergences. The 13 new sets hold 18,069 traces; the long tier
+  checks 55,269 battles, 5,017,962 decision points and 9,435,055 draws. The
+  engine accepts 896 species, 688 moves, 274 abilities and 250 items.
+
+  - #63 Slice 10z: Baton Pass, Shed Tail, Dancer, Metronome, the combined set (3,000 battles), docs.
+  - #62 Slice 10x: Transform, Imposter, Illusion, Revival Blessing, Imprison, Copycat.
+  - #61 Slice 10k: one-off move bodies, second half.
+  - #60 Slice 10j: one-off move bodies, first half.
+  - #59 Slice 10i: formes with stats, boost, faint and switch-in abilities.
+  - #58 Slice 10h: type, ability, stat and move-slot rewrites.
+  - #57 Slice 10g: trapping, side guards, rooms and weather suppression.
+  - #56 Slice 10f: charge, two-turn, accuracy, grounding and OHKO moves.
+  - #55 Slice 10e: move edits, type changers and triggered items.
+  - #54 Slice 10d: status guards, on-hit reactions, absorbs and residual abilities.
+  - #53 Slice 10c: berries and eating.
+  - #52 Slice 10b: items for power, stats and formes, Multitype and the Arceus formes.
+  - #51 Slice 10a: modifier abilities.
+  - #50 Slice 10 base: design, state, event points, rule translation, the trace contract.
 
 ## Slice 9: the rest of the whitelist (2026-11-28)
 

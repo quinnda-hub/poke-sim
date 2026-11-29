@@ -3,12 +3,11 @@
 This describes the new engine core under `src/Engine/` and the decisions behind
 it.
 
-Status: slices 0 to 9 are built. The engine accepts everything on the Gen 9 OU
-usage whitelist and replays 37,200 recorded Showdown battles with identical
-draws and state (decision 8). Every decision below is implemented except the
-Enumerate interpreter (decision 2) and the per-player view (decision 5), which
-wait for search. Slice 10, which widens the engine to all of Gen 9 singles, is in
-progress. See [roadmap.md](roadmap.md).
+Status: slices 0 to 10 are built. The engine accepts
+everything legal in Gen 9 singles and replays 55,269 recorded Showdown battles
+with identical draws and state (decision 8). Every decision below is implemented
+except the Enumerate interpreter (decision 2) and the per-player view (decision
+5), which wait for search. See [roadmap.md](roadmap.md).
 
 ## Goals, in order
 
@@ -203,10 +202,17 @@ was the first 80% of the work, finished with slice 9. The engine accepts all of 
 (`whitelist-report`: 102/102 species, 300/300 moves, 85/85 abilities, 71/71 items,
 19/19 Tera types), and in all 507 moves, 876 species, 98 abilities and 80 items.
 
-**What is left.** At the end of slice 9 the gap to the full dex was 20 species,
-213 abilities (37 of them have no legal Gen 9 holder and stay rejected), 170
-items and 178 moves. Slice 10 covers it. A broad campaign of random legal teams
-across the whole dex (10,000 to 20,000 battles) then runs before parity is
+**The rest of the dex.** At the end of slice 9 the gap to the full dex was 20
+species, 213 abilities (37 of them have no legal Gen 9 holder and stay
+rejected), 170 items and 178 moves. Slice 10 closed it: the engine accepts 896
+species, 688 moves, 274 abilities and 250 items. That is every legal move except
+Struggle (always available), plus the four Unobtainable moves Metronome can call
+(Burn Up, Corrosive Gas, Cut, Hold Back), because Showdown's Metronome filter
+lets it call them. The 37 abilities no legal Pokémon can hold stay rejected. One
+inexactness is recorded: a Metal Burst or Comeuppance hit into a Substitute can
+leave it at a fractional HP in Showdown, which neither the trace format nor the
+engine holds; generators re-record those seeds. A broad campaign of random legal
+teams across the whole dex (10,000 to 20,000 battles) runs before parity is
 declared.
 
 `whitelist-report` lists the whitelist's gaps in usage order with Showdown's

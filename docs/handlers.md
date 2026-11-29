@@ -29,6 +29,7 @@ Showdown under `local/showdown/`.
 | Volatile conditions (slice 7) | Protect family, Substitute, Encore, Taunt, Sucker Punch, Choice items |
 | Abilities (slice 8) | 58 abilities in six phases and an integration set |
 | The rest of the whitelist (slice 9) | Formes, sleep, confusion, volatile, locked and charging moves, slot conditions, callbacks, one-off moves, berries, held items |
+| Full Gen 9 (slice 10) | The rest of the dex: modifier abilities, items and formes, berries, guards and reactions, move edits, charge and OHKO moves, trapping and rooms, rewrites, formes with stats, one-off moves, Transform and Revival Blessing, Baton Pass, Dancer, Metronome; the 10z findings |
 
 ## Why it matters for parity
 
