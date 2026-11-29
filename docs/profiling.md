@@ -1,0 +1,123 @@
+# Profiling and measuring the engine
+
+Recipes for the speed pass. All of them run the benchmark (`bench/Main.hs`) in
+its fixed-work mode, so two runs do exactly the same work and instruction and
+allocation counts are exact. Check `hostname` and pin to one core. Other jobs
+make steps/s noisy; instructions and bytes per step are not.
+
+## The fixed-work run
+
+The frozen set is `local/traces/campaign` (20,000 random legal teams), with 100
+team pairs. Environment:
+
+| Variable | Meaning |
+| --- | --- |
+| `POKESIM_TRACES` | trace set whose teams are used (default `local/traces/slice0`) |
+| `POKESIM_BENCH_TEAMS` | how many team pairs, taken in trace-name order (default 20) |
+| `POKESIM_BENCH_BATTLES` | play exactly this many battles from the fixed seed; without it the run is timed (`POKESIM_BENCH_SECONDS`, default 5) |
+
+```
+export POKESIM_TRACES=local/traces/campaign POKESIM_BENCH_TEAMS=100
+B=$(cabal list-bin bench:playouts)
+POKESIM_BENCH_BATTLES=3600 taskset -c 1 $B
+```
+
+3600 battles (36 passes over the 100 teams, about 244,000 steps) take about 5 s
+on one core of banana. Output: the two lines every tool reads (`battles: ...`,
+`battles/s: ...`), then bytes allocated per step and the GC share of CPU time
+around the playout loop only (from `GHC.Stats`; the benchmark is built with
+`-T`), then an `exact:` line with battles, steps and allocated bytes, which two
+runs with the same N must repeat to the digit.
+
+### Instructions per step
+
+Start-up (loading the dex and teams) costs a fixed number of instructions
+(23.7 G on the frozen set). Run with N = 0 as well and subtract, or use two
+values of N:
+
+```
+for N in 0 3600; do
+  perf stat -x, -e cpu_core/instructions/u -o /tmp/ps$N.txt env POKESIM_BENCH_BATTLES=$N taskset -c 1 $B
+done
+```
+
+Instructions per step = (instructions at 3600 - instructions at 0) / steps at
+3600 (the `exact:` line). `cpu_core/` is the P-core PMU of the 265K; on another
+CPU use `perf list` for the name.
+
+Stability of the numbers on the frozen set (GHC 9.10.3, 2026-11-29): instructions
+per step were 217.3k for N = 1000 to 2000, 217.3k for 2000 to 4000, 217.4k for
+0 to 3600 (spread 0.3%, mostly the start-up difference); bytes per step 127.5k,
+127.5k and 127.1k; steps per battle 66.7 to 69.5 in blocks of 1000 battles.
+The steps per battle depend on N because the random seed is fixed and the draws
+continue; compare runs at the same N.
+
+## Line-level profile
+
+A `-g` build in its own build directory (never mix it into `dist-newstyle`;
+`/dist-*/` is gitignored). `-fexpose-internal-symbols` gives local closures their
+own symbols, so a profile by symbol can split `Engine.Turn`'s specialised
+dispatcher:
+
+```
+cabal build bench:playouts --builddir=dist-g --ghc-options="-g -fexpose-internal-symbols"
+G=dist-g/build/x86_64-linux/ghc-9.10.3/poke-sim-0.1.0.0/b/playouts/build/playouts/playouts
+taskset -c 1 perf record -q -e cpu_core/cycles/u -F 5000 -o /tmp/perf.data env POKESIM_BENCH_BATTLES=3600 $G
+```
+
+Run it from the repository root (the benchmark reads `local/traces` by relative
+path). Then:
+
+```
+# by source line and by top-level function (needs llvm-addr2line)
+python3 -I tools/profile/lines.py /tmp/perf.data $G .
+# by symbol, grouped into engine, rts, libc, base
+perf report -i /tmp/perf.data --no-children --sort sym --stdio > /tmp/flat.txt
+python3 -I tools/profile/agg.py /tmp/flat.txt
+```
+
+`lines.py` maps instruction addresses to `file:line` through the DWARF info, and
+puts each line under the last `name ::` signature above it in `src/Engine/<file>`.
+Time spent in the runtime system and in code without line info is under `??`
+(about 37% on the frozen set, mostly `evacuate` and `scavenge_block`). The
+start-up (dex load) is in the profile too, a few percent at N = 3600.
+
+Does `-g` change the work? Fixed-work mode answers it exactly. On the frozen set at
+N = 3600 the plain build runs 217,397 instructions per step and the build with
+`-g -fexpose-internal-symbols` 214,935, 1.1% fewer; allocated bytes are identical
+to within 0.003% (31,129,231,360 against 31,128,475,984). So the profile is of
+the same program, to about a percent, but compare instruction counts only
+between builds with the same flags.
+
+## Allocation by closure (ticky)
+
+```
+cabal build bench:playouts --builddir=dist-ticky --ghc-options="-ticky -ticky-allocd -ticky-dyn-thunk"
+T=dist-ticky/build/x86_64-linux/ghc-9.10.3/poke-sim-0.1.0.0/b/playouts/build/playouts/playouts
+for N in 1000 3600; do POKESIM_BENCH_BATTLES=$N taskset -c 1 $T +RTS -r/tmp/t$N.ticky; done
+python3 -I tools/profile/ticky.py /tmp/t3600.ticky <steps at 3600> /tmp/t1000.ticky <steps at 1000> -n 40
+```
+
+The steps are on each run's `exact:` line. Two runs and a subtraction cancel the
+start-up allocation exactly; with one run, give only the first two arguments
+(start-up is then included in the bytes). Ticky does not change the allocation
+(`exact:` bytes are the same as in the plain build).
+
+`ticky.py` prints two tables: one row per closure, and the closures summed under
+their enclosing top-level binding. Columns: share of all ticky-counted bytes,
+bytes per step, entries per step, bytes per call (allocation of the closure's own
+code divided by its entries), and bytes per step of that closure itself allocated
+by someone else (`-ticky-allocd`; this is how a thunk or a lambda is charged to
+its allocator). Names are the specialised ones (`Engine.Turn.$s$wfutureSightTry...`
+is the specialised `runEventFullMove` group); the ids in braces match
+`-ddump-stg-final`. Ticky counts about 5% fewer bytes than the RTS (array
+primitives are not attributed), so its kB/step is a little below the benchmark's.
+
+## Timed throughput
+
+```
+POKESIM_TRACES=local/traces/campaign POKESIM_BENCH_TEAMS=100 taskset -c 1 $B
+```
+
+Three rounds, base and change interleaved; report the range. Put `uptime`
+beside steps/s.
