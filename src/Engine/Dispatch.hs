@@ -130,7 +130,6 @@ module Engine.Dispatch
   ) where
 
 import Control.Monad (forM, forM_, unless, void, when)
-import Control.Monad.Trans.State.Strict (StateT, get, gets, modify')
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.List (sortBy)
 import qualified Data.Map.Strict as M
@@ -145,15 +144,13 @@ import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasT
 import Engine.Dex
 import Engine.Event
 import Engine.Format (Format (fmtTrunc), TruncRule (..))
+import Engine.Monad (Eng, get, gets, modify')
 import Engine.Modifier (baseMod, chainModify, finalModify, modify)
 import Engine.Rule (BoostStat (..), Effect (..), Hits (..), MoveRule (..), Ohko (..), RuleTarget (..), Secondary (..), StatusId (..), VolRow (..), VolSite (..), MoveFlag (..), moveDeleteFlag, moveHasFlag, volatileRowFor)
 import Engine.State
 import Engine.Format (trunc, truncBits)
 import Engine.Stats (actionSpeed, boostedStat, parSpe)
 import Engine.Team (spreadStats)
-
--- | The engine monad: battle state over the chance monad.
-type Eng m = StateT Battle m
 
 -- ---------------------------------------------------------------------------
 -- Effects on a Pokemon

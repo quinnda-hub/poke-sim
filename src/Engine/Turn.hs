@@ -26,7 +26,6 @@ module Engine.Turn
   ) where
 
 import Control.Monad (forM, forM_, unless, void, when)
-import Control.Monad.Trans.State.Strict (evalStateT, execStateT, get, gets, modify')
 import Data.Bits (setBit)
 import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
 import qualified Data.Vector.Strict as SV
@@ -42,6 +41,7 @@ import Engine.Dex
 import Engine.Dispatch
 import Engine.Event
 import Engine.Format (Format, trunc)
+import Engine.Monad (evalEng, execEng, get, gets, modify')
 import Engine.Queue
 import Engine.Rule
 import Engine.State
@@ -108,7 +108,7 @@ step dx b (c1, c2) = case request b of
         case (r1, r2) of
           (Left e, _) -> pure (Left e)
           (_, Left e) -> pure (Left e)
-          (Right x1, Right x2) -> Right <$> execStateT (commitChoices dx (x1 ++ x2)) b
+          (Right x1, Right x2) -> Right <$> execEng (commitChoices dx (x1 ++ x2)) b
     where
       validate _ False Nothing = Right Nothing
       validate p False (Just c) = Left (UnexpectedChoice p c)
@@ -120,7 +120,7 @@ step dx b (c1, c2) = case request b of
       actionsOf p (Just c) = do
         -- `pokemon.getLockedMove()` (side.ts 683, in `chooseMove`): the event's state changes are not kept (no listener in the base; the
         -- listeners of 9d draw nothing: a Pokemon has at most one lock volatile, so the handler sort has nothing to shuffle)
-        lock <- if kind == MoveRequest then evalStateT (getLockedMove dx (activeActor p b)) b else pure Nothing
+        lock <- if kind == MoveRequest then evalEng (getLockedMove dx (activeActor p b)) b else pure Nothing
         pure (maybe (Left (IllegalChoice p c)) Right (choiceActions dx b kind lock p c))
 {-# INLINABLE step #-}
 {-# SPECIALIZE step :: Dex -> Battle -> (Maybe Choice, Maybe Choice) -> Sample (Either StepError Battle) #-}
