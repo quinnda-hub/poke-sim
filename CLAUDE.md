@@ -33,7 +33,13 @@ correct, fast simulator first, and no bot work until it exists.
 - Parity test only: `cabal test parity --test-show-details=direct`. It honours
   `POKESIM_TIER`.
 - Benchmark: `cabal bench` (teams from `POKESIM_TRACES`, default
-  `local/traces/slice0`). Showdown's own throughput on the same teams:
+  `local/traces/slice0`; `POKESIM_BENCH_TEAMS` team pairs, default 20). The
+  frozen full-coverage set is `local/traces/campaign` with 100 team pairs. Its
+  fixed-work run, which `perf stat` can count exactly (about 5 s on one core):
+  `POKESIM_TRACES=local/traces/campaign POKESIM_BENCH_TEAMS=100
+  POKESIM_BENCH_BATTLES=3600 taskset -c 1 $(cabal list-bin bench:playouts)`.
+  It also prints bytes allocated per step and the GC share. Profiling recipes:
+  `docs/profiling.md`. Showdown's own throughput on the same teams:
   `node tools/bench/showdown-bench.js . local/traces/slice3`.
 - Record traces: the table of every set (generator, count, pool) is in
   `docs/oracle-testing.md`, "Recording traces". Generators write JSON to
