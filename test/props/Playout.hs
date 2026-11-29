@@ -1989,7 +1989,10 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
               then Left (who ++ "the sleep counter went up or down by more than a turn's step (Early Bird's two), or its start time changed, while it stayed asleep: " ++ show (monStatusState m0, monStatusState m1, chose p, itemId dx (monItem m0), itemId dx (monLastItem m1), abilityId dx (monAbility m0), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m0)])
                 ++ " the foe's members (ability, item, moves): " ++ show [(abilityId dx (monAbility x), itemId dx (monItem x), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x)]) | x <- SV.toList (sMons (sideOf (otherP p) b))]) else Right ()
             -- (slice 10j: a foe's Eerie Spell takes 3 PP from the slot of the sleeper's last move, moves.ts 4481)
-            if all (`elem` sleepTalkSlots) lost || eerieHit p || spiteBy p then Right () else Left (who ++ "a sleeper lost PP in a slot that is not Sleep Talk's: " ++ show lost)
+            -- (slice 10z: a sleeper that left and came back in the step (a drag after its switch-out) has its slots given back, `moveSlots = baseMoveSlots` (pokemon.ts 1541): a slot that Mimic
+            -- had replaced is the original one again, with that move's PP, so the slots are not the same ones to compare)
+            let slotsReplaced = map msMove (SV.toList (monMoves m0)) /= map msMove (SV.toList (monMoves m1))
+            if all (`elem` sleepTalkSlots) lost || eerieHit p || spiteBy p || slotsReplaced then Right () else Left (who ++ "a sleeper lost PP in a slot that is not Sleep Talk's: " ++ show lost)
             -- (slice 10k: and the foe's Spite takes 4 PP from the slot of the sleeper's last move, data/moves.ts 17646-17660; 'spiteBy')
           else Right ()
         let conf m = [esA st | Volatile k st <- SV.toList (monVolatiles m), k == fromEnum CConfusion]
