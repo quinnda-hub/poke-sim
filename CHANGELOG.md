@@ -9,6 +9,17 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 ## Unreleased
 
+- **Random-team campaign (#67): Gen 9 singles parity declared.** 20,000 battles
+  from random legal teams across the whole dex, each side's team drawn from
+  whole-dex random sets that pass Showdown's `[Gen 9] Anything Goes` validator
+  (event-only species built from their events), Showdown's Gen 9 Random Battle
+  teams or its Battle Factory teams (`tools/oracle/gen-campaign.js`). No engine
+  divergence. Fixed two gaps in reading teams: a set with no nature is neutral
+  and the other optional set fields take Showdown's defaults (a new property
+  checks it), and the cosmetic formes Showdown builds on request are exported to
+  `data/gen9` (16 legal ones, so the engine accepts 912 species). The long tier
+  checks 75,669 battles, 6,415,206 decision points and 12,180,179 draws.
+
 - **Slice 10 (#50 to #63 and #65):** the rest of Gen 9 singles, meaning
   everything legal in Showdown's Gen 9 dex that slice 9 left out (20 species, 213
   abilities, 170 items and 178 moves at the end of slice 9; 37 of those abilities

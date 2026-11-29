@@ -9,14 +9,15 @@ Last updated 2026-11-28.
 ## Status
 
 Slices 0 to 9 are merged (PRs #1 to #47), and slice 10 (#50 to #63 and #65) completes
-Gen 9 singles (below). Everything on the Gen 9 OU usage
+Gen 9 singles (below). The random-team campaign (#67) found no engine divergence, and
+Gen 9 singles parity is declared (2026-11-29). Everything on the Gen 9 OU usage
 whitelist is supported: species 102/102, moves 300/300, abilities 85/85, items
 71/71, Tera types 19/19. The engine accepts 507 moves, 876 species, 98 abilities
 and 80 items in all.
 
 - **Corpus:** 37,200 recorded battles in 30 sets. The long tier checks 3,427,331
   decision points and 6,145,760 draws, all identical to Showdown's. On `banana`
-  the long tier takes about 89 s and the fast tier 22 to 33 s (8 parity threads); with slice 10's sets, about 218 s and 76 s.
+  the long tier takes about 89 s and the fast tier 22 to 33 s (8 parity threads); with slice 10's sets, about 218 s and 76 s; with the campaign, about 194 s and 109 s.
 - **Speed:** about 615 battles/s and 48,000 decision steps/s on one core of
   `banana` (`cabal bench`, `taskset -c 2`, slice 9 teams), about 20% slower than
   before slice 9 because Showdown's event points now have listeners.
@@ -30,6 +31,16 @@ and 80 items in all.
   14 sets, the corpus is 55,669 battles; the long tier checks 5,057,427 decision
   points and 9,514,459 draws. The top of the stack is about 14% slower than slice
   9 (41,300 decision steps/s on slice 9 teams).
+- **Random-team campaign (#67): Gen 9 singles parity declared.** 20,000 battles
+  from random legal teams across the whole dex (whole-dex random sets that pass
+  Showdown's `[Gen 9] Anything Goes` validator, event-only species built from their
+  events, Showdown's own Random Battle and Battle Factory teams), recorded and
+  replayed. It found no engine divergence. It found two gaps in reading teams: a
+  set with no nature (Random Battle's) is now neutral, as Showdown's empty nature
+  is, along with Showdown's other set defaults, and 68 cosmetic formes that
+  `species.all()` omits are now exported (16 of them legal, so the engine accepts
+  912 species). The corpus is 75,669 battles in 45 sets; the long tier checks
+  6,415,206 decision points and 12,180,179 draws.
 - **Known exception:** Metal Burst or Comeuppance into a Substitute can leave it
   at a fractional HP in Showdown. The trace format and the engine use integers, so
   generators re-record those seeds instead of checking them.
@@ -52,9 +63,9 @@ Outside the slices: the first speed pass (#12, #15), research notes (#17), retir
 simulator (#25), compiler warnings (#26), trace format v2 (#27) and a property
 fix (#28).
 
-Order of work: slice 10, then a broad random-team campaign (10,000 to 20,000
-battles from random legal sets across the whole dex) before Gen 9 singles parity
-is declared, then a speed pass, then the bot. See "Next" below.
+Order of work: slice 10, then a broad random-team campaign (20,000 battles from
+random legal sets across the whole dex, done: Gen 9 singles parity is declared),
+then a speed pass, then the bot. See "Next" below.
 
 ## Done
 
@@ -527,6 +538,14 @@ Each step is gated by the parity test. See
    is declared. The slice sets so far were built from the engine's own pool with
    the generators weighted toward the mechanics of each slice; this run tests
    the combination nobody designed.
+   Done (#67, 2026-11-29): 20,000 battles (`tools/oracle/gen-campaign.js`, set `campaign`), each side's
+   team drawn from one of three sources: whole-dex random sets that pass `[Gen 9] Anything Goes`
+   validation (about 60%; an event-only species is built from one of its events), Showdown's Gen 9
+   Random Battle teams (25%) and Battle Factory teams (15%), recorded under `gen9ou` with Tera on.
+   No engine divergence. Two gaps in reading teams were fixed: a set with no nature is neutral and
+   the other optional set fields take Showdown's defaults (pokemon.ts 351-473, 1987-1989), and the
+   cosmetic formes Showdown builds in `species.get` are exported (16 legal ones: Alcremie-Salted-Cream
+   and the Flabebe, Floette, Florges and Sawsbuck formes). **Gen 9 singles parity is declared.**
 3. **A speed pass.** Exact optimisation, with draws and state unchanged and
    numbers before and after, measured on the workstation. It follows the catalog
    because every slice has added listeners to event points.
@@ -586,7 +605,7 @@ cheaper. Steps 1 to 5 are done.
    **Full Gen 9: done 2026-11-28** (slice 10: 15 phases built in parallel, stacked, and 10z's
    integration set of 3,000 battles; see handlers.md, "Full Gen 9 (slice 10)"). The engine
    accepts every species and item and every move and ability that a legal Gen 9 Pokemon can
-   have, Ubers and OU bans included: 896 team-selectable species, 250 items, 688 moves (the four
+   have, Ubers and OU bans included: 896 team-selectable species (912 with the 16 legal cosmetic formes the campaign added), 250 items, 688 moves (the four
    Unobtainable moves that Metronome can call among them) and 274 abilities. The 37 abilities no
    legal Pokemon can hold stay rejected. 10z added Baton Pass, Shed Tail, Dancer, Block, Jaw Lock,
    Splash, Present, Round and Metronome, and found sixteen engine divergences in the combined set,

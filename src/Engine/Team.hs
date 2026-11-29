@@ -88,25 +88,40 @@ parseSet dx (Object o) = do
   if length (nub moves) /= nm then Left "duplicate moves" else Right ()
   mapM_ (\(t, m) -> if mvSupported (moveData dx m) then Right () else Left ("unsupported move " ++ T.unpack t))
         (zip moveNames moves)
-  nature <- str "nature" >>= \t -> lookupIx "nature" (dxNatureIx dx) (toId t)
+  -- the set's nature is optional: Random Battle sets carry none, and 'Pokemon.getNature' (pokemon.ts 1987-1989) is @natures.get(this.set.nature)@, which for
+  -- an undefined or empty name is the empty nature with no plus and no minus stat ('statModify' battle.ts 2377-2386 and the confusion berries,
+  -- items.ts 178 and 2076, compare against them and match nothing). Hardy, like the other four neutral natures, has neither: same stats, same berries.
+  nature <- case KM.lookup "nature" o of
+    Nothing -> lookupIx "nature" (dxNatureIx dx) "hardy"
+    Just Null -> lookupIx "nature" (dxNatureIx dx) "hardy"
+    Just (String t) | T.null (toId t) -> lookupIx "nature" (dxNatureIx dx) "hardy"
+    Just (String t) -> lookupIx "nature" (dxNatureIx dx) (toId t)
+    Just _ -> Left "nature must be a string"
+  -- pokemon.ts 358: `set.level = clampIntRange(set.adjustLevel || set.level || 100, 1, 9999)`: an absent or zero level is 100 (levels above 100 stay rejected)
   level <- case KM.lookup "level" o of
     Nothing -> Right 100
+    Just Null -> Right 100
+    Just (Number n) | (toBoundedInteger n :: Maybe Int) == Just 0 -> Right 100
     Just (Number n) | Just l <- toBoundedInteger n, l >= 1, l <= 100 -> Right l
     Just _ -> Left "level must be an integer in 1..100"
-  evs <- statTable "evs" 0 252
+  -- pokemon.ts 405-421: a missing stat takes 0 (EVs) or 31 (IVs) and a given one is clamped into 0..255 (EVs) and 0..31 (IVs)
+  evs <- statTable "evs" 0 255
   ivs <- statTable "ivs" 31 31
   -- an absent or empty ability is "No Ability"
   ability <- case KM.lookup "ability" o of
     Nothing -> effectIx "ability" (dxAbilityIx dx) (dxAbilities dx) "noability"
+    Just Null -> effectIx "ability" (dxAbilityIx dx) (dxAbilities dx) "noability"
     Just (String t) -> effectIx "ability" (dxAbilityIx dx) (dxAbilities dx) (if T.null (toId t) then "noability" else toId t)
     Just _ -> Left "ability must be a string"
   item <- case KM.lookup "item" o of
     Nothing -> Right noItem
+    Just Null -> Right noItem
     Just (String t) | T.null (toId t) -> Right noItem
     Just (String t) -> effectIx "item" (dxItemIx dx) (dxItems dx) (toId t)
     Just _ -> Left "item must be a string"
   gender <- case KM.lookup "gender" o of
     Nothing -> Right Nothing
+    Just Null -> Right Nothing
     Just (String "") -> Right Nothing
     Just (String "M") -> Right (Just GenderM)
     Just (String "F") -> Right (Just GenderF)
@@ -115,6 +130,7 @@ parseSet dx (Object o) = do
   -- pokemon.ts 473: `this.teraType = this.set.teraType || this.types[0]`; any type name, Stellar included
   teraType <- case KM.lookup "teraType" o of
     Nothing -> Right Nothing
+    Just Null -> Right Nothing
     Just (String "") -> Right Nothing
     Just (String t) -> maybe (Left ("unknown teraType " ++ T.unpack t)) (Right . Just) (V.elemIndex t (dxTypeNames dx))
     Just _ -> Left "teraType must be a string"
@@ -126,14 +142,16 @@ parseSet dx (Object o) = do
     -- evs / ivs: an object over the six stat keys; missing keys take the default (Showdown), others are rejected
     statTable k dflt hi = case KM.lookup k o of
       Nothing -> Right (U.replicate 6 dflt)
+      Just Null -> Right (U.replicate 6 dflt)
       Just (Object e) -> do
         case [K.toText x | x <- KM.keys e, K.toText x `notElem` statKeys] of
           [] -> Right ()
           (bad : _) -> Left (K.toString k ++ " has unknown stat " ++ T.unpack bad)
         U.fromList <$> traverse (\s -> case KM.lookup (K.fromText s) e of
           Nothing -> Right dflt
-          Just (Number n) | Just v <- toBoundedInteger n, v >= 0, v <= hi -> Right v
-          Just _ -> Left (K.toString k ++ "." ++ T.unpack s ++ " must be an integer in 0.." ++ show (hi :: Int))) statKeys
+          Just Null -> Right dflt
+          Just (Number n) | Just v <- toBoundedInteger n -> Right (max 0 (min hi v))
+          Just _ -> Left (K.toString k ++ "." ++ T.unpack s ++ " must be an integer")) statKeys
       Just _ -> Left (K.toString k ++ " must be an object")
 parseSet _ _ = Left "set is not an object"
 

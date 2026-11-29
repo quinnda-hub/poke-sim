@@ -77,6 +77,7 @@ back to `local/showdown`.
 | `gen-slice9a.js` ... `gen-slice9j.js <outDir> <count> <poolFile> [firstSeed]` | Slice 9 (the rest of the whitelist), one generator per phase: 9a formes, 9b sleep, confusion and attraction, 9c volatile moves, 9d locked and charging moves, 9e slot conditions, 9f power and damage callbacks, 9g one-off moves, 9h berries and eating, 9i held items. 9j crosses the nine phases with about 20 kinds of scripted opening, one per interaction family, repairing a scripted choice that Showdown rejects instead of cutting the script. Deterministic per seed and pool. |
 | `gen-slice4.js <outDir> <count> <poolFile> [firstSeed]` | Slice 3's teams, with move slots weighted toward the moves with handler code and the conditions their bodies branch on (weights, statuses, boosts, held and used items, weather, terrain, grounding), recorded, then a tally of each branch from Showdown's own events. Deterministic per seed and pool. |
 | `gen-slice2.js <outDir> <count> <poolFile> [firstSeed] [profile]` | Slice 1's teams (or, with `struggle`, slice 0's Struggle teams) with abilities and items from the engine's pool, recorded, then a tally of the outcomes that distinguish each handler, observed by wrapping Showdown's event methods. Deterministic per seed and pool. |
+| `gen-campaign.js <outDir> <count> <poolFile> [firstSeed]` | The random-team campaign: each side's team drawn from whole-dex random sets that pass `[Gen 9] Anything Goes` validation (an event-only species built from one of its events), Showdown's Gen 9 Random Battle teams or its Battle Factory teams. The pool only fills the side files; it filters nothing, so a legal team the engine rejects fails the parity test. Recorded under `gen9ou` with Tera offered, with 10z's re-records. Deterministic per seed; shards by `firstSeed`. `--merge <pool> <stderr files...>` sums the shards' tallies. |
 | `export-dex.js [outDir] [mod]` | Export species, moves, abilities, items, types and natures to `data/gen9/`. |
 
 ### Recording traces
@@ -161,8 +162,9 @@ packed set at the last full run.
 | slice10x | `gen-slice10x.js` | 999 | own phase | Recorded with 1000. A seed that yields no battle is skipped. |
 | slice10z | `gen-slice10z.js` | 3000 | stacked | Integration set. Re-records a battle that would leave a Substitute at a fractional HP, and repairs a scripted choice that Showdown rejects instead of cutting the script. |
 | slice10fix | `gen-slice10fix.js` | 400 | stacked | The four divergences of the Codex review of the slice 10 stack (#65): Enigma Berry, Ice Face under weather suppression, Toxic Thread under Safeguard, Transform types. |
+| campaign | `gen-campaign.js` | 20000 | campaign's (any pool: it only fills the side files) | The random-team campaign (#67): random legal teams across the whole dex. Recorded in 8 shards of 2500 (`firstSeed` 1, 2501, ..., 17501), about 75 s on banana. |
 
-The corpus is 55,669 traces in 44 sets: 37,200 in the 30 sets of slices 0 to 9 and 18,469 in the 14 sets of slice 10.
+The corpus is 75,669 traces in 45 sets: 37,200 in the 30 sets of slices 0 to 9, 18,469 in the 14 sets of slice 10 and 20,000 in the campaign.
 
 Re-recording one set, for example:
 

@@ -4,7 +4,7 @@ This describes the new engine core under `src/Engine/` and the decisions behind
 it.
 
 Status: slices 0 to 10 are built. The engine accepts
-everything legal in Gen 9 singles and replays 55,669 recorded Showdown battles
+everything legal in Gen 9 singles and replays 75,669 recorded Showdown battles
 with identical draws and state (decision 8). Every decision below is implemented
 except the Enumerate interpreter (decision 2) and the per-player view (decision
 5), which wait for search. See [roadmap.md](roadmap.md).
@@ -204,16 +204,16 @@ was the first 80% of the work, finished with slice 9. The engine accepts all of 
 
 **The rest of the dex.** At the end of slice 9 the gap to the full dex was 20
 species, 213 abilities (37 of them have no legal Gen 9 holder and stay
-rejected), 170 items and 178 moves. Slice 10 closed it: the engine accepts 896
-species, 688 moves, 274 abilities and 250 items. That is every legal move except
+rejected), 170 items and 178 moves. Slice 10 closed it: the engine accepts 912
+species (896 at slice 10's top, and 16 cosmetic formes from the campaign), 688 moves, 274 abilities and 250 items. That is every legal move except
 Struggle (always available), plus the four Unobtainable moves Metronome can call
 (Burn Up, Corrosive Gas, Cut, Hold Back), because Showdown's Metronome filter
 lets it call them. The 37 abilities no legal Pokémon can hold stay rejected. One
 inexactness is recorded: a Metal Burst or Comeuppance hit into a Substitute can
 leave it at a fractional HP in Showdown, which neither the trace format nor the
-engine holds; generators re-record those seeds. A broad campaign of random legal
-teams across the whole dex (10,000 to 20,000 battles) runs before parity is
-declared.
+engine holds; generators re-record those seeds. A campaign of 20,000 battles from
+random legal teams across the whole dex (#67) found no engine divergence, and Gen 9
+singles parity is declared.
 
 `whitelist-report` lists the whitelist's gaps in usage order with Showdown's
 handler names; with the whitelist covered it is now a monthly check. Teams are

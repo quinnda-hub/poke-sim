@@ -15,7 +15,7 @@ import Control.Monad (foldM, void)
 import Control.Monad.Trans.State.Strict (State, evalStateT, execStateT, modify', runState, runStateT, state)
 import Data.Functor.Identity (runIdentity)
 import Data.Either (isLeft)
-import Data.List (group, isInfixOf, sort, sortOn, (\\))
+import Data.List (group, isInfixOf, nub, sort, sortOn, (\\))
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
 import Data.String (fromString)
@@ -156,6 +156,8 @@ main = do
         , ("random playouts over teams heavy in the locked and charging moves (Outrage and kin, Hyper Beam and kin, Solar Beam, Solar Blade, Meteor Beam, Phantom Force), Power Herb, the Choice items and the moves that meet them keep the invariants: a recharging Pokemon spends nothing, a locked move costs no PP, and a charge ends with its second turn",
             stat (lockPlayouts dex))
         , ("bad input is rejected without draws", withTests (fromIntegral n) (badInput dex))
+        -- campaign round 2
+        , ("the optional fields of a set take Showdown's defaults, however they are left out: the same battle, and a set with no nature has a neutral spread", withTests (fromIntegral n) (setDefaults dex))
         , ("no effect the dex accepts listens to LockMove except the volatiles of lockVolatiles, so the event is only run for a Pokemon that holds one",
             withTests 1 (lockListeners dex))
         -- slice 9 base
@@ -4762,3 +4764,84 @@ playouts10d dex = property $ do
     Right (b, _) -> case request b of
       Finished _ -> success
       Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | The optional fields of a set take Showdown's defaults, whichever way they are left out. `Pokemon`'s constructor (pokemon.ts 351-421, 442-473, 1987-1989) reads an
+-- absent, null or empty `nature` as the empty nature (no plus and no minus stat), a missing or zero `level` as 100, missing `evs` and `ivs` (or stats) as 0 and 31,
+-- an empty `ability`, `item`, `gender` and `teraType` as none (the species decides the last two), and ignores `name` and `happiness`. So two teams whose sets differ
+-- only in how a default is spelled (left out, null, empty, or the default itself, a neutral nature among them) must play the same battle on the same draws and choices,
+-- apart from which neutral nature's index a set holds; and a set with no nature must have a spread that raises and lowers no stat. The spellings are Showdown's
+-- defaults, not values read off the engine.
+setDefaults :: Dex -> Property
+setDefaults dex = property $ do
+  kits <- forAll (Gen.list (Range.linear 1 6) genKit)
+  let n = length kits
+  fa <- forAll (Gen.list (Range.singleton n) genSpelling)
+  fb <- forAll (Gen.list (Range.singleton n) genSpelling)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  steps <- forAll (Gen.int (Range.linear 0 120))
+  let team fs = parseTeam dex (Array (V.fromList (zipWith setJson kits fs)))
+  ta <- evalEither (team fa)
+  tb <- evalEither (team fb)
+  let run t = fst (runSample (mkSMGen seed) (startBattle dex t ta >>= advanceWhile dex steps (const True)))
+      scrub b = b {bP1 = s' (bP1 b), bP2 = s' (bP2 b)}
+      s' sd = sd {sSetSpreads = SV.map (\sp -> sp {spNature = 0}) (sSetSpreads sd)}
+  ra <- evalEither (run ta)
+  rb <- evalEither (run tb)
+  scrub ra === scrub rb
+  -- a set whose nature is left out holds a nature with no plus and no minus stat
+  b0 <- pure (fst (runSample (mkSMGen seed) (startBattle dex ta ta)))
+  sequence_ [ assert (natPlus nd < 0 && natMinus nd < 0)
+            | (k, sp) <- zip kits (SV.toList (sSetSpreads (sideOf P1 b0))), not (head (kitUses k))
+            , let nd = dxNatures dex V.! spNature sp ]
+  where
+    neutral = [nm | (nm, i) <- M.toList (dxNatureIx dex), natPlus (dxNatures dex V.! i) < 0, natMinus (dxNatures dex V.! i) < 0]
+    genSpelling = Gen.list (Range.singleton 10) (Gen.int (Range.linear 0 4))
+    genKit = do
+      sp <- Gen.element (supportedSpecies dex)
+      ms <- Gen.list (Range.linear 1 4) (Gen.element (supportedMoves dex))
+      ab <- Gen.element (supportedAbilities dex)
+      it <- Gen.element (supportedItems dex)
+      nat <- Gen.element (M.keys (dxNatureIx dex))
+      neu <- Gen.element neutral
+      lvl <- Gen.int (Range.linear 1 100)
+      evs <- Gen.list (Range.singleton 6) (Gen.int (Range.linear 0 252))
+      ivs <- Gen.list (Range.singleton 6) (Gen.int (Range.linear 0 31))
+      g <- Gen.element ["M", "F"]
+      tera <- Gen.element ["Fire", "Stellar", "Water"]
+      uses <- Gen.list (Range.singleton 8) Gen.bool
+      pure (SetKit sp (nub ms) ab it nat neu lvl evs ivs g tera uses)
+
+-- | The values of one set that setDefaults varies.
+data SetKit = SetKit
+  { kitSpecies :: T.Text, kitMoves :: [T.Text], kitAbility :: T.Text, kitItem :: T.Text, kitNature :: T.Text, kitNeutral :: T.Text, kitLevel :: Int
+  , kitEvs :: [Int], kitIvs :: [Int], kitGender :: T.Text, kitTera :: T.Text
+  , kitUses :: [Bool]
+  -- ^ nature, level, evs, ivs, ability, item, gender, teraType: True when the set takes its own value, False when it takes a default spelling
+  }
+  deriving (Show)
+
+-- | The JSON of a set: a field that takes its default is spelled in the way picked (an index into that field's spellings of the default).
+setJson :: SetKit -> [Int] -> Value
+setJson k spelling = Object (KM.fromList (concat
+  [ [("species", String (kitSpecies k)), ("moves", Array (V.fromList (map String (kitMoves k))))]
+  , field "nature" 0 (String (kitNature k)) [Nothing, Just Null, Just (String ""), Just (String (kitNeutral k)), Nothing]
+  , field "level" 1 (Number (fromIntegral (kitLevel k))) [Nothing, Just Null, Just (Number 0), Just (Number 100), Nothing]
+  , field "evs" 2 (stats (kitEvs k)) [Nothing, Just Null, Just (Object KM.empty), Just (stats (replicate 6 0)), Just (Object (KM.fromList [("atk", Null)]))]
+  , field "ivs" 3 (stats (kitIvs k)) [Nothing, Just Null, Just (Object KM.empty), Just (stats (replicate 6 31)), Just (Object (KM.fromList [("spe", Null)]))]
+  , field "ability" 4 (String (kitAbility k)) [Nothing, Just Null, Just (String ""), Just (String "noability"), Just (String "No Ability")]
+  , field "item" 5 (String (kitItem k)) [Nothing, Just Null, Just (String ""), Just (String ""), Nothing]
+  , field "gender" 6 (String (kitGender k)) [Nothing, Just Null, Just (String ""), Just (String ""), Nothing]
+  , field "teraType" 7 (String (kitTera k)) [Nothing, Just Null, Just (String ""), Just (String ""), Nothing]
+  -- ignored fields: name (pokemon.ts 350-355 overwrites an empty one and caps it) and happiness (255 by default; nothing in Gen 9 reads it)
+  , ignored "name" 8 [Nothing, Just (String ""), Just (String (kitSpecies k)), Nothing, Just (String "x")]
+  , ignored "happiness" 9 [Nothing, Just (Number 255), Just (Number 0), Nothing, Just (Number 70)]
+  ]))
+  where
+    stats :: [Int] -> Value
+    stats vs = Object (KM.fromList [(K.fromText s, Number (fromIntegral v)) | (s, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] vs])
+    pick i spellings = spellings !! ((spelling !! i) `mod` length spellings)
+    field :: T.Text -> Int -> Value -> [Maybe Value] -> [(K.Key, Value)]
+    field name i v spellings
+      | kitUses k !! min i 7 = [(K.fromText name, v)]
+      | otherwise = [(K.fromText name, d) | Just d <- [pick i spellings]]
+    ignored name i spellings = [(K.fromText name, d) | Just d <- [pick i spellings]]

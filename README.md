@@ -11,7 +11,9 @@ level. The simulator comes first: no bot work starts until it is exact and fast.
 ## Status
 
 The engine covers all of Gen 9 singles: every species, move and item legal in
-Showdown's Gen 9 dex, and every ability a legal Pokémon can have.
+Showdown's Gen 9 dex, and every ability a legal Pokémon can have. Gen 9 singles
+parity is declared: a campaign of 20,000 battles from random legal teams found no
+engine divergence.
 
 - **Merged (slices 0 to 9):** everything on the whitelist is supported, which is
   the first 80% of the planned scope: 102 of 102 species, 300 of 300 moves, 85 of
@@ -31,13 +33,17 @@ Showdown's Gen 9 dex, and every ability a legal Pokémon can have.
   decision points and 9,514,459 draws checked, and the top of the stack runs
   about 527 battles/s and 41,300 decision steps/s on slice 9 teams, about 14%
   slower than slice 9.
+- **Random-team campaign (#67):** 20,000 battles from random legal teams across
+  the whole dex (validated random sets, Showdown's Random Battle and Battle
+  Factory teams), replayed with no engine divergence. The engine accepts 912
+  species, and the corpus is 75,669 battles in 45 sets, with 6,415,206 decision
+  points and 12,180,179 draws checked.
 - **Scope:** full Gen 9 singles, meaning everything legal in Showdown's Gen 9
   dex, Ubers and OU bans included. Doubles is out of scope.
 - **Not started:** the bot.
 
-Order of work: slice 10, then a broad random-team campaign (10,000 to 20,000
-battles from random legal sets across the whole dex) before Gen 9 singles parity
-is declared, then a speed pass, then the bot.
+Order of work: slice 10, then a broad random-team campaign (done: Gen 9 singles
+parity is declared), then a speed pass, then the bot.
 
 One recorded exception to the parity test: Metal Burst or Comeuppance into a
 Substitute can leave it at a fractional HP in Showdown. The trace format and the

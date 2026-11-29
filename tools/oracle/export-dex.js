@@ -109,7 +109,18 @@ function main() {
 	const natures = {};
 	for (const n of dex.natures.all()) natures[n.id] = { name: n.name, plus: n.plus || null, minus: n.minus || null };
 
-	write('species.json', byId(dex.species.all().filter(s => s.exists)));
+	// Cosmetic formes that data/pokedex.ts has no entry for (Sawsbuck-Summer, Florges-Blue, Alcremie-Salted-Cream, ...) are not in `all()`: `species.get(name)`
+	// builds them from the base species (dex-species.ts 464-484: the base's fields with another name, forme and baseForme, `isCosmeticForme`, and no
+	// otherFormes or cosmeticFormes). Random Battle teams use them (teams.ts 1475) and the battle's state names them, so they are exported too.
+	const species = dex.species.all().filter(s => s.exists);
+	const have = new Set(species.map(s => s.id));
+	for (const base of dex.species.all().filter(s => s.exists)) {
+		for (const name of base.cosmeticFormes || []) {
+			const forme = dex.species.get(name);
+			if (forme.exists && !have.has(forme.id)) { have.add(forme.id); species.push(forme); }
+		}
+	}
+	write('species.json', byId(species));
 	write('moves.json', byId(dex.moves.all().filter(m => m.exists)));
 	write('abilities.json', byId(dex.abilities.all().filter(a => a.exists)));
 	write('items.json', byId(dex.items.all().filter(i => i.exists)));

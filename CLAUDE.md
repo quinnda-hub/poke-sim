@@ -25,7 +25,7 @@ correct, fast simulator first, and no bot work until it exists.
 
   | Machine | CPU | Traces | Parity threads | Fast | Long |
   | --- | --- | --- | --- | --- | --- |
-  | `banana` (workstation) | Core Ultra 7 265K, pinned to P-cores 0-7 under `nice` | 55,669 packed | 8 | about 76 s (the coverage checks stop when decided) | about 218 s |
+  | `banana` (workstation) | Core Ultra 7 265K, pinned to P-cores 0-7 under `nice` | 75,669 packed | 8 | about 109 s (the coverage checks stop when decided) | about 194 s |
   | `blueberry` (laptop) | i7-10710U, 12 threads | 9,000 JSON (before trace format v2) | 6 | about 10 s | about 190 s |
 - Parity test only: `cabal test parity --test-show-details=direct`. It honours
   `POKESIM_TIER`.
@@ -100,7 +100,7 @@ by nothing else.
   `tools/usage/gen-whitelist.js`; regenerate it, never edit it by hand.
 - `local/` is gitignored. It holds the Showdown checkout (`local/showdown`,
   read-only), the packed trace corpus and the pool files (`local/traces`,
-  about 600 MB on disk (`du -L`) for the current 55,669 battles), and JSON sets being recorded
+  about 830 MB on disk (`du -L`) for the current 75,669 battles), and JSON sets being recorded
   (`local/record`). Write throwaway scripts elsewhere.
 - Scope is everything legal in Gen 9 (Showdown's gen9 dex, Ubers and OU bans
   included). Do not implement mechanics for other generations or build a
