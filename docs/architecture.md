@@ -4,7 +4,7 @@ This describes the new engine core under `src/Engine/` and the decisions behind
 it.
 
 Status: slices 0 to 10 are built. The engine accepts
-everything legal in Gen 9 singles and replays 55,269 recorded Showdown battles
+everything legal in Gen 9 singles and replays 55,669 recorded Showdown battles
 with identical draws and state (decision 8). Every decision below is implemented
 except the Enumerate interpreter (decision 2) and the per-player view (decision
 5), which wait for search. See [roadmap.md](roadmap.md).

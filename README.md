@@ -24,11 +24,11 @@ Showdown's Gen 9 dex, and every ability a legal Pokémon can have.
   workstation (Core Ultra 7 265K, `cabal bench` on slice 9 teams). That is about
   20% slower than before slice 9, because more of Showdown's event points now
   have listeners. A speed pass is planned after the catalog.
-- **Slice 10 (#50 to #63):** the rest of the Gen 9 dex. With it the
+- **Slice 10 (#50 to #63 and #65):** the rest of the Gen 9 dex. With it the
   engine accepts every species and item legal in Gen 9, every legal move, and
   every ability a legal Pokémon can have: 896 species, 688 moves, 274 abilities
-  and 250 items. The corpus grows to 55,269 battles in 43 sets, with 5,017,962
-  decision points and 9,435,055 draws checked, and the top of the stack runs
+  and 250 items. The corpus grows to 55,669 battles in 44 sets, with 5,057,427
+  decision points and 9,514,459 draws checked, and the top of the stack runs
   about 527 battles/s and 41,300 decision steps/s on slice 9 teams, about 14%
   slower than slice 9.
 - **Scope:** full Gen 9 singles, meaning everything legal in Showdown's Gen 9

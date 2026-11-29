@@ -8,7 +8,7 @@ Last updated 2026-11-28.
 
 ## Status
 
-Slices 0 to 9 are merged (PRs #1 to #47), and slice 10 (#50 to #63) completes
+Slices 0 to 9 are merged (PRs #1 to #47), and slice 10 (#50 to #63 and #65) completes
 Gen 9 singles (below). Everything on the Gen 9 OU usage
 whitelist is supported: species 102/102, moves 300/300, abilities 85/85, items
 71/71, Tera types 19/19. The engine accepts 507 moves, 876 species, 98 abilities
@@ -25,10 +25,10 @@ and 80 items in all.
   included. The usage whitelist was the first 80%. Gap at the end of slice 9: 20
   species, 213 abilities (37 of them have no legal Gen 9 holder and stay
   rejected), 170 items and 178 moves. Doubles is out of scope.
-- **Slice 10 (#50 to #63):** the rest of the dex is built. The engine
+- **Slice 10 (#50 to #63 and #65):** the rest of the dex is built. The engine
   accepts 896 species, 688 moves, 274 abilities and 250 items. Counting slice 10's
-  13 sets, the corpus is 55,269 battles; the long tier checks 5,017,962 decision
-  points and 9,435,055 draws. The top of the stack is about 14% slower than slice
+  14 sets, the corpus is 55,669 battles; the long tier checks 5,057,427 decision
+  points and 9,514,459 draws. The top of the stack is about 14% slower than slice
   9 (41,300 decision steps/s on slice 9 teams).
 - **Known exception:** Metal Burst or Comeuppance into a Substitute can leave it
   at a fractional HP in Showdown. The trace format and the engine use integers, so
@@ -46,7 +46,7 @@ and 80 items in all.
 | 7 | Volatile conditions (7a to 7f) | #18 to #24 | 6,600 |
 | 8 | Abilities (8a to 8g) | #29 to #36 | 8,200 |
 | 9 | The rest of the whitelist (9a to 9j) | #37 to #47 | 13,400 |
-| 10 | The rest of Gen 9 singles (10a to 10k, 10x, 10z) | #50 to #63 | 18,069 |
+| 10 | The rest of Gen 9 singles (10a to 10k, 10x, 10z, 10fix) | #50 to #63 and #65 | 18,469 |
 
 Outside the slices: the first speed pass (#12, #15), research notes (#17), retiring the legacy
 simulator (#25), compiler warnings (#26), trace format v2 (#27) and a property
@@ -520,7 +520,7 @@ Each step is gated by the parity test. See
 1. **Slice 10: the rest of Gen 9 singles.** Every move, ability, item and species
    legal in Showdown's Gen 9 dex that slice 9 left out: 20 species, 213 abilities
    (37 have no legal Gen 9 holder and stay rejected), 170 items and 178 moves.
-   Done (#50 to #63): a base and twelve phases in parallel, stacked,
+   Done (#50 to #63 and #65): a base and twelve phases in parallel, stacked,
    and the integration set 10z of 3,000 battles (see "Full Gen 9: done" below).
 2. **A broad random-team campaign.** 10,000 to 20,000 battles from random legal
    sets across the whole dex, recorded and replayed, before Gen 9 singles parity

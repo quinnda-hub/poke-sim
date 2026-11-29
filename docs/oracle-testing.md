@@ -160,8 +160,9 @@ packed set at the last full run.
 | slice10j | `gen-slice10j.js` | 1187 | own phase | Recorded with 1200. A seed is left out when every policy seed tried meets a Substitute left at a half HP (the recorded exception below). |
 | slice10x | `gen-slice10x.js` | 999 | own phase | Recorded with 1000. A seed that yields no battle is skipped. |
 | slice10z | `gen-slice10z.js` | 3000 | stacked | Integration set. Re-records a battle that would leave a Substitute at a fractional HP, and repairs a scripted choice that Showdown rejects instead of cutting the script. |
+| slice10fix | `gen-slice10fix.js` | 400 | stacked | The four divergences of the Codex review of the slice 10 stack (#65): Enigma Berry, Ice Face under weather suppression, Toxic Thread under Safeguard, Transform types. |
 
-The corpus is 55,269 traces in 43 sets: 37,200 in the 30 sets of slices 0 to 9 and 18,069 in the 13 sets of slice 10.
+The corpus is 55,669 traces in 44 sets: 37,200 in the 30 sets of slices 0 to 9 and 18,469 in the 14 sets of slice 10.
 
 Re-recording one set, for example:
 
