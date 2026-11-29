@@ -171,6 +171,10 @@ data MoveData = MoveData
   , mvHasSheerForce :: !Bool
   -- ^ @move.hasSheerForce@ (Sheer Force's @onModifyMove@, 'MESheerForce'): 'Engine.Damage.suppressingSecondaries' and the five moves that read it (Ceaseless Edge, Mortal Spin, Rapid Spin,
   -- Sparkling Aria, Stone Axe).
+  -- slice 10e
+  , mvTotalDamage :: !Int
+  -- ^ @move.totalDamage@ (battle-actions.ts 1015-1017) once the hit loop has run: the sum of the hits' damage. 'Engine.Turn.useMoveHit' sets it on the copy it hands to
+  -- @AfterMoveSecondarySelf@ (Shell Bell). 0 in the dex.
   --
   -- A 'MoveData' is also the move in use (Showdown's @ActiveMove@, a copy made when the move is used): the handlers
   -- that Showdown lets change the move return a changed copy, and every later step of the use reads the copy. It is never
@@ -690,7 +694,7 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
       names2 = if ident == "naturalcure" && startAsSwitchIn then filter (/= "onCheckShow") names1 else names1
       -- ejectpack.onAnyAfterMega (items.ts 1739) runs `afterMega` events, which Gen 9 has none of (no Mega Evolution): no event point, no body
       -- slice 9i: mirrorherb.onAnyAfterMega (items.ts 4168) likewise
-      names3 = if ident `elem` ["ejectpack", "mirrorherb"] && startAsSwitchIn then filter (/= "onAnyAfterMega") names2 else names2
+      names3 = if ident `elem` ["ejectpack", "mirrorherb", "whiteherb" {- slice 10e: items.ts 7682 -}] && startAsSwitchIn then filter (/= "onAnyAfterMega") names2 else names2
       -- slice 10d. opportunist.onAnyAfterMega (abilities.ts 3060) likewise; lightningrod.onAnyRedirectTarget (abilities.ts 2353) runs from
       -- `priorityEvent('RedirectTarget')` in @getMoveTargets@ (pokemon.ts 850-851), only when `activePerHalf > 1`: never in singles. No event point and no body.
       names3b = if ident == "opportunist" && startAsSwitchIn then filter (/= "onAnyAfterMega") names3 else names3
@@ -925,7 +929,9 @@ moveOf tix condLookup conds v = do
     -- slice 9j
     0
     -- slice 10 base
-    [] (-1) (-1) (-1) (-1) False)
+    [] (-1) (-1) (-1) (-1) False
+    -- slice 10e
+    0)
 
 natureOf :: Value -> Either String NatureData
 natureOf v = do

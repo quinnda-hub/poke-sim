@@ -729,8 +729,6 @@ pendingCondIds =
   [ CEmbargo, CSkyDrop, CTelekinesis
   -- slice 10c (CMicleBerry has its body now; CLeppaBerry is Mystery Berry's, a Past item, and stays)
   , CLeppaBerry
-  -- slice 10e
-  , CGem
   -- slice 10f
   , CAquaRing, CBeakBlast, CBounce, CBurningBulwark, CCharge, CDefenseCurl, CDig, CDisable, CDive, CFly, CFocusPunch, CFollowMe, CFuryCutter, CGlaiveRush
   , CIngrain, CLockOn, CMinimize, CFreezeShock, CIceBurn, CElectroShot
@@ -1915,6 +1913,51 @@ data NativeId
   -- ^ rockhead @onDamage@: recoil is cancelled.
   | NSandSpitDamagingHit
   -- ^ sandspit @onDamagingHit@: the weather becomes a sandstorm.
+  -- slice 10e
+  | NSereneGraceModifyMove
+  -- ^ serenegrace @onModifyMove@ (priority -2): every secondary's chance doubled ('MEMultiplySecondaryChance').
+  | NSheerForceModifyMove
+  -- ^ sheerforce @onModifyMove@: a move with secondaries loses them and its @self@ ('MESheerForce').
+  | NSheerForceBasePower
+  -- ^ sheerforce @onBasePower@ (priority 21): `move.hasSheerForce` -> 5325 / 4096.
+  | NSkillLinkModifyMove
+  -- ^ skilllink @onModifyMove@: a ranged hit count becomes its top ('MEFixHits') and @multiaccuracy@ goes ('MENoMultiAccuracy').
+  | NFlinchModifyMove
+  -- ^ stench's, King's Rock's and Razor Fang's @onModifyMove@ (priority -1): a damaging move with no flinch secondary gets a 10% one ('MEAddSecondary').
+  | NStrongJawBasePower
+  -- ^ strongjaw @onBasePower@ (priority 19): a bite move, 1.5.
+  | NUnseenFistModifyMove
+  -- ^ unseenfist @onModifyMove@: a contact move loses its @protect@ flag ('MENoProtect').
+  | NScrappyModifyMove
+  -- ^ scrappy @onModifyMove@ (priority -5): Fighting and Normal moves ignore immunities ('MEIgnoreImmunityType').
+  | NMindsEyeModifyMove
+  -- ^ mindseye @onModifyMove@ (priority -5): @ignoreEvasion@ and Scrappy's edit.
+  | NTypeChangerModifyType
+  -- ^ galvanize's and pixilate's @onModifyType@ (priority -1): a Normal move becomes Electric or Fairy and is marked ('MESetType', 'METypeChangerBoosted').
+  | NTypeChangerBasePower
+  -- ^ galvanize's and pixilate's @onBasePower@ (priority 23): a move they marked, 4915 / 4096.
+  | NTypeHitUseItem
+  -- ^ absorbbulb's, luminousmoss's, cellbattery's and snowball's @onDamagingHit@: a hit of the item's type uses it (the type is read from the item).
+  | NAdrenalineOrbAfterBoost
+  -- ^ adrenalineorb @onAfterBoost@.
+  | NBigRootTryHeal
+  -- ^ bigroot @onTryHeal@ (priority 1).
+  | NDestinyKnotAttract
+  -- ^ destinyknot @onAttract@ (priority -100).
+  | NFocusBandDamage
+  -- ^ focusband @onDamage@ (priority -40).
+  | NNormalGemTryPrimaryHit
+  -- ^ normalgem @onSourceTryPrimaryHit@.
+  | NGemBasePower
+  -- ^ the @gem@ volatile's @onBasePower@ (priority 14).
+  | NRoomServiceStart
+  -- ^ roomservice @onStart@ (run as its SwitchIn, priority -1) and its @onAnyPseudoWeatherChange@.
+  | NShellBellAfterMoveSecondarySelf
+  -- ^ shellbell @onAfterMoveSecondarySelf@ (priority -1).
+  | NWhiteHerbTrigger
+  -- ^ whiteherb @onStart@, @onAnySwitchIn@ (priority -2), @onAnyAfterMove@ and @onResidual@ (order 29).
+  | NWhiteHerbUse
+  -- ^ whiteherb @onUse@.
   deriving (Eq, Show)
 
 -- | slice 10a. The parameters of the shared natives above.
@@ -2096,6 +2139,8 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CPartiallyTrapped, EvResidual) -> Just NPartiallyTrappedResidual
   (CPartiallyTrapped, EvEnd) -> Just NLogOnly
   (CPartiallyTrapped, EvTrapPokemon) -> Just NPartiallyTrappedTrap
+  -- slice 10e: the gem volatile (data/conditions.ts 467-475)
+  (CGem, EvBasePower) -> Just NGemBasePower
   _ -> Nothing
 nativeBody _ _ _ = Nothing
 

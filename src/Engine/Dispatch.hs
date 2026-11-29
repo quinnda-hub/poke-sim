@@ -254,7 +254,8 @@ addVolatileFx dx a c eff = addVolatileSrc dx a c Nothing Nothing eff
 addVolatileSrc :: MonadChance m => Dex -> Actor -> CondId -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Eng m Bool
 addVolatileSrc dx a c msrc mmv eff = do
   m <- gets (`monOf` a)
-  if monHp m <= 0
+  -- pokemon.ts 1996: `!this.hp && !status.affectsFainted` (slice 10e: the gem volatile is the one that has it)
+  if monHp m <= 0 && c /= CGem
     then pure False
     else if isJust (effectState m key)
     -- pokemon.ts 2004-2010: `if (this.volatiles[status.id]) { if (!status.onRestart) return false; return this.battle.singleEvent('Restart',
@@ -493,6 +494,20 @@ itemHasOnEat dx ix = case effectOf dx (EffectKey EffItem ix) >>= \cn -> condSpec
   Just _ -> True
   Nothing -> False
 
+-- | slice 10e. @this.field.getPseudoWeather('trickroom')@ (Room Service): Trick Room is on the field.
+trickRoomUp :: Dex -> Battle -> Bool
+trickRoomUp dx b = case M.lookup "trickroom" (dxFieldIx dx) of
+  Just ci -> any (\(CondEntry j _) -> j == ci) (fPseudo (bField b))
+  Nothing -> False
+
+-- | slice 10e. Some stage of the Pokemon is negative (White Herb's @onStart@: `for (i in pokemon.boosts) if (pokemon.boosts[i] < 0)`).
+boostsHaveNegative :: Boosts -> Bool
+boostsHaveNegative bs = any (< 0) [bsAtk bs, bsDef bs, bsSpa bs, bsSpd bs, bsSpe bs, bsAccuracy bs, bsEvasion bs]
+
+-- | slice 10e. Every negative stage set to 0 (White Herb's @onUse@ and its Fling effect: `pokemon.setBoost(boosts)` with 0 for each negative stat).
+clearNegativeBoosts :: Boosts -> Boosts
+clearNegativeBoosts bs = bs {bsAtk = max 0 (bsAtk bs), bsDef = max 0 (bsDef bs), bsSpa = max 0 (bsSpa bs), bsSpd = max 0 (bsSpd bs), bsSpe = max 0 (bsSpe bs), bsAccuracy = max 0 (bsAccuracy bs), bsEvasion = max 0 (bsEvasion bs)}
+
 -- | @pokemon.useItem(source, sourceEffect)@ (pokemon.ts 1833-1871) as far as the supported items reach. A fainted or
 -- inactive Pokemon, or one with no item, cannot; nor one an item tells to eat a different item than it holds.
 -- @runEvent('UseItem')@ (Eject Pack's @onUseItem@) can refuse it. Then the item's @boosts@ go through @battle.boost@ (source the
@@ -506,7 +521,8 @@ useItem dx a sourceEffect = do
   b <- get
   let m = monOf b a
       itemKey = EffectKey EffItem (monItem m)
-  if monHp m <= 0 || not (monActive m) || monItem m == noItem
+  -- pokemon.ts 1834: `(!this.hp && !this.getItem().isGem) || !this.isActive` (slice 10e: Normal Gem is the one gem; the user of an Explosion has no HP left by the hit)
+  if (monHp m <= 0 && itemId dx (monItem m) /= "normalgem") || not (monActive m) || monItem m == noItem
     then pure False
     else case sourceEffect of
       -- `sourceEffect?.effectType === 'Item' && this.item !== sourceEffect.id && source === this`: the source is the event's
@@ -2783,8 +2799,10 @@ runNative dx n c relay = do
     NKeenEyeModifyMove -> returning (Replace (RMoveEdits ((case relay of RMoveEdits es -> es; _ -> []) ++ [MEIgnoreEvasion])))
     -- innerfocus.onTryBoost: `effect.name === 'Intimidate' && boost.atk` deletes the Attack drop; onTryAddVolatile: `status.id === 'flinch'`
     -- returns null
+    -- (slice 10e: `boost.atk` is a truthiness test, as Guard Dog's: a stat the cap left at 0 (a holder at -6) is kept in the table, and Adrenaline Orb reads it. Scrappy's
+    -- onTryBoost is this body)
     NInnerFocusTryBoost
-      | RBoosts t <- relay, byAbility c "intimidate", any ((== BAtk) . fst) t -> returning (Replace (RBoosts (filter ((/= BAtk) . fst) t)))
+      | RBoosts t <- relay, byAbility c "intimidate", any (\(st, v) -> st == BAtk && v /= 0) t -> returning (Replace (RBoosts (filter ((/= BAtk) . fst) t)))
       | otherwise -> keep
     NInnerFocusTryAddVolatile -> if relay == RText "flinch" then returning stop else keep
     -- guarddog.onTryBoost(boost, target, source, effect) (priority 2): `effect.name === 'Intimidate' && boost.atk` deletes the drop, then
@@ -3774,6 +3792,132 @@ runNative dx n c relay = do
       keep
     -- mirrorherb.onEnd(): `delete this.effectState.boosts; delete this.effectState.ready` (the state may be gone: the item was used up)
     NMirrorHerbEnd -> setState c (\st -> st {esA = -1, esB = -1}) >> keep
+    -- slice 10e ---------------------------------------------------------------------------------------------------------------------------
+    -- serenegrace.onModifyMove(move) (abilities.ts 4129-4144, priority -2): `secondary.chance *= 2` for each secondary that has a chance, and `move.self.chance`
+    -- (LATENT(10e): a self effect's chance is not in the rule; no accepted move has one). The move's own entries only: the secondaries Stench, King's Rock and Razor Fang
+    -- add (priority -1) are in the list by now and are doubled too, as Showdown's loop does. The draw count is unchanged: the threshold is.
+    NSereneGraceModifyMove -> returning (Replace (RMoveEdits (edits ++ [MEMultiplySecondaryChance 2])))
+    -- sheerforce.onModifyMove(move) (abilities.ts 4204-4213): `if (move.secondaries && !move.hasSheerForceBoost)` deletes the secondaries and `move.self` and sets
+    -- `hasSheerForce`. No accepted move has `hasSheerForceBoost` (moves.ts 4662, 13070): LATENT(10f): Electro Shot, LATENT(10k): Order Up, whose own boost is also read by
+    -- `onBasePower` below (`move.hasSheerForce || move.hasSheerForceBoost`). A move with no secondary is untouched, `self` included
+    -- (Close Combat keeps its drop). The secondaries' draws go with them.
+    NSheerForceModifyMove -> case cMove c of
+      Just mv | not (null (mrSecondaries (mvRule mv))) -> returning (Replace (RMoveEdits (edits ++ [MESheerForce])))
+      _ -> keep
+    -- sheerforce.onBasePower (priority 21, abilities.ts 4214-4218): `move.hasSheerForce || move.hasSheerForceBoost` -> chainModify([5325, 4096])
+    NSheerForceBasePower -> case cMove c of
+      Just mv | mvHasSheerForce mv -> chained (5325, 4096)
+      _ -> keep
+    -- skilllink.onModifyMove(move) (abilities.ts 4298-4311): `move.multihit = move.multihit[1]` for a ranged count (the [2, 5] moves: 5, so no sample draw and no Loaded Dice
+    -- draw, which both live in the array branch of battle-actions.ts 928-936), and `delete move.multiaccuracy` (Triple Axel, Population Bomb)
+    NSkillLinkModifyMove -> case cMove c of
+      Just mv ->
+        let rule = mvRule mv
+            es = [MEFixHits 5 | mrHits rule == TwoToFive] ++ [MENoMultiAccuracy | mrMultiAccuracy rule]
+         in if null es then keep else returning (Replace (RMoveEdits (edits ++ es)))
+      _ -> keep
+    -- stench.onModifyMove (abilities.ts 4603-4622), kingsrock and razorfang.onModifyMove (items.ts 3221, 5125), priority -1: a non-Status move with no secondary
+    -- whose volatile is flinch gets `{chance: 10, volatileStatus: 'flinch'}` pushed after its own. A holder of both an ability and an item of these sees the first
+    -- one's secondary and adds nothing.
+    NFlinchModifyMove -> case cMove c of
+      Just mv | not (mvStatus mv), not (any (elem EFlinch . secTarget) (mrSecondaries (mvRule mv))) ->
+        returning (Replace (RMoveEdits (edits ++ [MEAddSecondary (Secondary 10 [EFlinch] [])])))
+      _ -> keep
+    -- strongjaw.onBasePower (priority 19, abilities.ts 4662-4673): `move.flags['bite']` -> chainModify(1.5)
+    NStrongJawBasePower -> case cMove c of
+      Just mv | moveHasFlag FlBite (mvRule mv) -> chained (3, 2)
+      _ -> keep
+    -- unseenfist.onModifyMove (abilities.ts 5278-5286): `if (move.flags['contact']) delete move.flags['protect']`. Punching Glove's priority 1 removed the contact flag
+    -- first, and the move this handler sees is the one with that edit: a glove holder's punch keeps its protect flag.
+    NUnseenFistModifyMove -> case cMove c of
+      Just mv | mrContact (mvRule mv) -> returning (Replace (RMoveEdits (edits ++ [MENoProtect])))
+      _ -> keep
+    -- scrappy.onModifyMove (abilities.ts 4080-4091, priority -5): `if (!move.ignoreImmunity) move.ignoreImmunity = {}`, then, unless it is `true`, Fighting and Normal are set
+    NScrappyModifyMove -> returning (Replace (RMoveEdits (edits ++ ignoreFightingNormal)))
+    -- mindseye.onModifyMove (abilities.ts 2620-2629, priority -5): `move.ignoreEvasion = true`, then Scrappy's edit
+    NMindsEyeModifyMove -> returning (Replace (RMoveEdits (edits ++ [MEIgnoreEvasion] ++ ignoreFightingNormal)))
+    -- galvanize and pixilate .onModifyType(move, pokemon) (abilities.ts 1598-1613, 3297-3312, priority -1): a Normal move that is none of judgment, multiattack, naturalgift,
+    -- revelationdance, technoblast, terrainpulse and weatherball (`!noModifyType.includes(move.id) || this.activeMove?.isMax`; no Max or Z move here) and not a
+    -- Terastallized user's Tera Blast becomes Electric (Fairy) and is marked `typeChangerBoosted = this.effect` (the ability, its index)
+    NTypeChangerModifyType -> case (cMove c, cKey c) of
+      (Just mv, EffectKey _ ai)
+        | typeIsNamed dx (mvType mv) "Normal"
+        , mvId mv `notElem` ["judgment", "multiattack", "naturalgift", "revelationdance", "technoblast", "terrainpulse", "weatherball"]
+        , not (mvId mv == "terablast" && monTerastallized m)
+        , Just t <- typeIdNamed dx (if abilityId dx ai == "galvanize" then "Electric" else "Fairy") ->
+            returning (Replace (RMoveEdits (edits ++ [MESetType t, METypeChangerBoosted ai])))
+      _ -> keep
+    -- galvanize and pixilate .onBasePower (priority 23): `move.typeChangerBoosted === this.effect` -> chainModify([4915, 4096])
+    NTypeChangerBasePower -> case (cMove c, cKey c) of
+      (Just mv, EffectKey _ ai) | mvTypeChangerBoosted mv == ai -> chained (4915, 4096)
+      _ -> keep
+    -- absorbbulb and luminousmoss (Water), cellbattery (Electric), snowball (Ice) .onDamagingHit(damage, target, source, move) (items.ts 58, 3579, 756, 5864): `move.type ===
+    -- T` -> `target.useItem()`, the item's `boosts` going through 'useItem'. The move's type is the one in use (a Normal move a -ate ability changed counts as what it became).
+    NTypeHitUseItem -> case cMove c of
+      Just mv | Just t <- lookup (itemId dx (itemIx (cKey c))) [("absorbbulb", "Water"), ("luminousmoss", "Water"), ("cellbattery", "Electric"), ("snowball", "Ice")]
+              , typeIsNamed dx (mvType mv) t -> void (useItem dx holder (Just (cKey c))) >> keep
+      _ -> keep
+    -- adrenalineorb.onAfterBoost(boost, target, source, effect) (items.ts 111-125): `target.boosts['spe'] === 6 || boost.atk === 0` returns (an Attack that the cap left at
+    -- 0: an Intimidate on a holder at -6; a deleted `boost.atk`, Clear Body's or Hyper Cutter's, is `undefined` and does not stop it), then `effect.name === 'Intimidate'`
+    -- -> `target.useItem()` (+1 Speed)
+    NAdrenalineOrbAfterBoost -> case relay of
+      RBoosts t
+        | byAbility c "intimidate", boostOf BSpe (monBoosts m) /= 6, not (any (\(st, v) -> st == BAtk && v == 0) t) -> void (useItem dx holder (Just (cKey c))) >> keep
+      _ -> keep
+    -- bigroot.onTryHeal(damage, target, source, effect) (items.ts 482-492, priority 1): `['drain', 'leechseed', 'ingrain', 'aquaring', 'strengthsap'].includes(effect.id)` ->
+    -- chainModify([5324, 4096]). The holder is the Pokemon healed (a drain's user, the seeder). LATENT(10f): Ingrain's and Aqua Ring's volatiles and Strength Sap are 10f's.
+    NBigRootTryHeal -> case relay of
+      RInt _ | bigRootCause -> chained (5324, 4096)
+      _ -> keep
+    -- destinyknot.onAttract(target, source) (items.ts 1402-1410, priority -100): `if (!source || source === target) return; if (!source.volatiles['attract'])
+    -- source.addVolatile('attract', target)`: the attacker (the event's source) falls for the holder, with the holder as the source and the item as the effect.
+    -- The attract the holder just got is on it already (the volatile is in place before its Start runs), so the nested one's own Attract event stops at the same test.
+    NDestinyKnotAttract -> case cSource c of
+      Just src | src /= holder, isNothing (effectState (monOf b0 src) (EffectKey EffVolatile (fromEnum CAttract))) -> do
+        void (addVolatileSrc dx src CAttract (Just holder) Nothing (Just (cKey c)))
+        keep
+      _ -> keep
+    -- focusband.onDamage(damage, target, source, effect) (items.ts 2265-2276, priority -40): `this.randomChance(1, 10) && damage >= target.hp && effect?.effectType === 'Move'`
+    -- -> `target.hp - 1`. The draw comes first and is made for every Damage event the holder gets, whatever its cause or size.
+    NFocusBandDamage -> do
+      saved <- randomChance 1 10
+      case (saved, cEffect c, relay) of
+        (True, Just (EffectKey EffMove _), RInt d) | d >= monHp m -> returning (Replace (RInt (monHp m - 1)))
+        _ -> keep
+    -- LATENT(10c): Incinerate burns a gem too (moves.ts 9540: `item.isBerry || item.isGem`); Normal Gem is the one gem accepted.
+    -- normalgem.onSourceTryPrimaryHit(target, source, move) (items.ts 4342-4349): `target === source || move.category === 'Status' || move.flags['pledgecombo']` returns;
+    -- `move.type === 'Normal' && source.useItem()` -> `source.addVolatile('gem')` (source and effect: the event's and the item). The holder is the attacker. 'useItem' and
+    -- 'addVolatileSrc' let a gem work at 0 HP (`affectsFainted`, `isGem`): the user of an Explosion has none by now.
+    NNormalGemTryPrimaryHit -> case cMove c of
+      Just mv
+        | cTarget c /= holder, not (mvStatus mv), not (moveHasFlag FlPledgeCombo (mvRule mv)), typeIsNamed dx (mvType mv) "Normal" -> do
+            used <- useItem dx holder (Just (cKey c))
+            when used (void (addVolatileSrc dx holder CGem (Just holder) Nothing (Just (cKey c))))
+            keep
+      _ -> keep
+    -- gem.onBasePower (priority 14, conditions.ts 467-475): chainModify([5325, 4096])
+    NGemBasePower -> chained (5325, 4096)
+    -- roomservice.onStart(pokemon) (items.ts 5334-5340, run as its SwitchIn at priority -1, and by setItem's Start): `!pokemon.ignoringItem() && trickroom` -> `pokemon.useItem()`.
+    -- onAnyPseudoWeatherChange (field.ts 214): `this.field.getPseudoWeather('trickroom')` -> `pokemon.useItem(pokemon)`, for the holder of the item. One body: the
+    -- gate already skipped an ignoring holder for the second, and Start and SwitchIn are the events it exempts.
+    NRoomServiceStart
+      | trickRoomUp dx b0, not (ignoringItem dx b0 m) -> void (useItem dx holder (Just (cKey c))) >> keep
+      | otherwise -> keep
+    -- shellbell.onAfterMoveSecondarySelf(pokemon, target, move) (items.ts 5674-5682, priority -1): `move.totalDamage && !pokemon.forceSwitchFlag` -> `this.heal(move.totalDamage /
+    -- 8, pokemon)`: the amount is a fraction, which heal raises to 1 when it is at most 1 and truncates; the event's source (the target of the move) and the item as the effect.
+    -- The total is the move's, set by the hit loop ('mvTotalDamage'); a status move has none.
+    NShellBellAfterMoveSecondarySelf -> case cMove c of
+      Just mv | mvTotalDamage mv > 0, not (monForceSwitchFlag m) ->
+        void (battleHeal dx holder (cSource c) Nothing (Just (cKey c)) (max 1 (mvTotalDamage mv `quot` 8))) >> keep
+      _ -> keep
+    -- whiteherb.onStart(pokemon) and its onAnySwitchIn (priority -2), onAnyAfterMove and onResidual (order 29), items.ts 7682-7740: `ready` when any of the holder's stages is
+    -- negative -> `(this.effectState.target as Pokemon).useItem()`. The holder is the effect's target.
+    NWhiteHerbTrigger -> do
+      when (boostsHaveNegative (monBoosts m)) (void (useItem dx holder (Just (cKey c))))
+      keep
+    -- whiteherb.onUse(pokemon): `pokemon.setBoost(this.effectState.boosts)`: the stages that were negative when onStart looked go to 0 (nothing runs between, so they are
+    -- the negative ones now), with no event
+    NWhiteHerbUse -> modify' (modifyMon holder (\x -> x {monBoosts = clearNegativeBoosts (monBoosts x)})) >> keep
     -- widelens.onSourceModifyAccuracy(accuracy) (priority -2): `typeof accuracy === 'number'` -> chainModify([4505, 4096])
     NWideLens -> case relay of
       RInt _ -> chained (4505, 4096)
@@ -4337,6 +4481,14 @@ runNative dx n c relay = do
       _ -> False
     -- the edits the earlier handlers of this event made to the move ('RMoveEdits')
     edits = case relay of RMoveEdits es -> es; _ -> []
+    -- slice 10e: scrappy's and mindseye's `move.ignoreImmunity['Fighting'] = ['Normal'] = true` ('MEIgnoreImmunityType' of the two type ids)
+    ignoreFightingNormal = [MEIgnoreImmunityType t | tn <- ["Fighting", "Normal"], Just t <- [typeIdNamed dx tn]]
+    -- slice 10e: bigroot's `['drain', 'leechseed', 'ingrain', 'aquaring', 'strengthsap'].includes(effect.id)`: the drain, the three volatiles, the move
+    bigRootCause = case cEffect c of
+      Just (EffectKey EffDrain _) -> True
+      Just (EffectKey EffVolatile i) -> i `elem` map fromEnum [CLeechSeed, CIngrain, CAquaRing]
+      Just (EffectKey EffMove _) -> maybe False ((== "strengthsap") . mvId) (cMove c)
+      _ -> False
     -- slice 8a: `source && target === source` of the TryBoost handlers: a boost the holder causes itself (Guard Dog's, Weak Armor's)
     selfCaused ctx = cSource ctx == Just (cHolder ctx)
     -- `effect.name === ...` for an ability as the boost's effect
@@ -4626,13 +4778,15 @@ runNative9c dx n c relay = do
         void (boostMon dx (Just holder) Nothing (Just key) holder ([(BDef, negate d) | d /= 0] ++ [(BSpd, negate sp) | sp /= 0]))
         keep
       _ -> keep
-    -- partiallytrapped.durationCallback(target, source) (conditions.ts 224-227): `source?.hasItem('gripclaw')` is 8 (LATENT: not on the whitelist), else `this.random(5, 7)`
-    NPartiallyTrappedDuration -> do
-      d <- roll 5 7
-      pure (Res (Replace (RInt d)) (cMod c))
-    -- partiallytrapped.onStart(pokemon, source) (228-231): `this.effectState.boundDivisor = source.hasItem('bindingband') ? 6 : 8`: Binding Band is not on the
-    -- whitelist, so it is always 8 and no state holds it. The source (`this.effectState.source`, set by addVolatile) is the state's 'esA'.
-    NPartiallyTrappedStart -> setState (\st -> st {esA = actorCode source}) >> keep
+    -- partiallytrapped.durationCallback(target, source) (conditions.ts 224-227): `source?.hasItem('gripclaw')` is 8 and skips the draw (slice 10e), else `this.random(5, 7)`
+    NPartiallyTrappedDuration
+      | hasItemNamed dx b "gripclaw" (monOf b source) -> pure (Res (Replace (RInt 8)) (cMod c))
+      | otherwise -> do
+          d <- roll 5 7
+          pure (Res (Replace (RInt d)) (cMod c))
+    -- partiallytrapped.onStart(pokemon, source) (228-231): `this.effectState.boundDivisor = source.hasItem('bindingband') ? 6 : 8` (slice 10e), kept in the state's 'esB'.
+    -- The source (`this.effectState.source`, set by addVolatile) is the state's 'esA'.
+    NPartiallyTrappedStart -> setState (\st -> st {esA = actorCode source, esB = if hasItemNamed dx b "bindingband" (monOf b source) then 6 else 8}) >> keep
     -- partiallytrapped.onResidual(pokemon) (232-243), order 13: `source = this.effectState.source`; the G-Max exemption is LATENT (not supported); a source that is
     -- not active, has no HP or has no `activeTurns` (it has not ended a turn on the field: a turn-1 lead's Fire Spin ends at once) deletes the volatile (no End event);
     -- else `this.damage(pokemon.baseMaxhp / this.effectState.boundDivisor)`
@@ -4641,7 +4795,7 @@ runNative9c dx n c relay = do
         let sm = monOf b (codeActor (esA st))
         if not (monActive sm) || monHp sm <= 0 || monActiveTurns sm == 0
           then modify' (modifyMon holder (removeVolatile (fromEnum CPartiallyTrapped))) >> keep
-          else damageKeep (max 1 (monMaxHp m `quot` 8))
+          else damageKeep (max 1 (monMaxHp m `quot` (if esB st > 0 then esB st else 8)))
       _ -> keep
     -- partiallytrapped.onTrapPokemon(pokemon) (245-249): `if (this.effectState.source?.isActive || gmaxEffect) pokemon.tryTrap()`
     NPartiallyTrappedTrap -> case myState of
@@ -5303,10 +5457,12 @@ flingPrepare dx user mv = do
     [] -> pure Nothing
 
 -- | slice 10 base. @item.fling.effect@ (data/moves.ts 5767-5768: `move.onHit = item.fling.effect`) of a flung item, called with the target: dispatched by the item. Mental
--- Herb's cures (items.ts 3910-3926). LATENT(10c): White Herb's (`onUpdate`'s reset of lowered stats, items.ts 6007-6020) has no accepted item yet.
+-- Herb's cures (items.ts 3910-3926); slice 10e: White Herb's reset of lowered stats.
 flingEffect :: Monad m => Dex -> Int -> Actor -> Eng m ()
 flingEffect dx ix target = case itemId dx ix of
   "mentalherb" -> modify' (modifyMon target mentalHerbCure)
+  -- slice 10e. whiteherb's fling effect (items.ts 7682-7700): every negative stage of the target goes to 0 (`pokemon.setBoost(boosts)`, only when some is negative)
+  "whiteherb" -> modify' (modifyMon target (\x -> x {monBoosts = clearNegativeBoosts (monBoosts x)}))
   _ -> pure ()
 
 -- | The volatiles Mental Herb cures, for 'NMentalHerbUpdate' and a flung Mental Herb (items.ts 3910-3926: attract, taunt, encore, torment, disable, healblock; the
@@ -5608,13 +5764,15 @@ moveAfterHit dx user target mv = case moveSpec mv POwn EvAfterHit >>= hsBody of
     NStoneAxeAfterHit -> unless (mvHasSheerForce mv) (foeHazard "stealthrock")
     -- knockoff.onAfterHit(target, source): `const item = target.takeItem()` (no source: the target is its own source)
     NKnockOffAfterHit -> void (takeItem dx target Nothing)
-    -- thief.onAfterHit(target, source, move): a user holding an item (or a gem volatile: LATENT, gems are unsupported) returns;
+    -- thief.onAfterHit(target, source, move): a user holding an item (or a gem volatile: slice 10e, Normal Gem's; Thief is Dark, so only a Normal-typed Thief, which no
+    -- accepted ability makes, meets it: LATENT(10e), Covet's `source.volatiles['gem']` (moves.ts 3112) is the same test and Covet is not accepted) returns;
     -- `yourItem = target.takeItem(source)`; none, or refused, returns; then the item's own TakeItem is asked again with the
     -- user as the receiver, and `source.setItem(yourItem)`; if either fails the item goes back by plain assignment
     -- (`target.item = yourItem.id`, "so we don't break choicelock or anything")
     NThiefAfterHit -> do
       uItem <- gets (\b -> monItem (monOf b user))
-      when (uItem == noItem) $ do
+      uGem <- gets (\b -> SV.any (\(Volatile i _) -> i == fromEnum CGem) (monVolatiles (monOf b user)))
+      when (uItem == noItem && not uGem) $ do
         r <- takeItem dx target (Just user)
         case r of
           Took ix -> do
