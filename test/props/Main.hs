@@ -17,7 +17,7 @@ import Data.Functor.Identity (runIdentity)
 import Data.Either (isLeft)
 import Data.List (group, isInfixOf, nub, sort, sortOn, (\\))
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.String (fromString)
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
@@ -884,11 +884,11 @@ typeMovesHold dex = property $ do
             | otherwise -> res === HitOk >> typesAfter === (want, noType, noType) >> monAddedType after === noType
           Nothing -> res === HitFail
         "conversion2" -> do
-          if null possible
-            then res === HitFail >> unchanged >> draws === 0
-            else do
+          case possible of
+            [] -> res === HitFail >> unchanged >> draws === 0
+            firstPossible : _ -> do
               draws === 1
-              if refused then res === HitFail >> unchanged else res === HitOk >> typesAfter === (head possible, noType, noType)
+              if refused then res === HitFail >> unchanged else res === HitOk >> typesAfter === (firstPossible, noType, noType)
         _ -> do
           -- reflecttype: the user takes the target's types (without the added one and `???`), Normal when it has only an added type, else fails; the added type is copied
           let targetM = monOf b0 other'
@@ -2715,7 +2715,7 @@ itemMoves dex = property $ do
       -- (slice 9 base: an item taken or set also sets `pendingStaleness`)
       sameButItem a bb = (monOf bb a) {monItem = 0, monItemState = noEffectState, monVolatiles = SV.empty, monTurn = (monTurn (monOf bb a)) {mtPendingStaleness = StaleNone}}
       hasUnburden bb a = abilityId dex (monAbility (monOf bb a)) == "unburden"
-      unburdenOrder bb a = head ([esOrder st | Volatile i st <- SV.toList (monVolatiles (monOf bb a)), i == fromEnum CUnburden] ++ [-1])
+      unburdenOrder bb a = fromMaybe (-1) (listToMaybe [esOrder st | Volatile i st <- SV.toList (monVolatiles (monOf bb a)), i == fromEnum CUnburden])
       unburdenVolatile bb a = any (\(Volatile i _) -> i == fromEnum CUnburden) (SV.toList (monVolatiles (monOf bb a)))
       active = monActive (monOf b user) && monActive (monOf b target) && monHp (monOf b user) > 0 && monHp (monOf b target) > 0
   case request b0 of
@@ -4791,7 +4791,7 @@ setDefaults dex = property $ do
   -- a set whose nature is left out holds a nature with no plus and no minus stat
   b0 <- pure (fst (runSample (mkSMGen seed) (startBattle dex ta ta)))
   sequence_ [ assert (natPlus nd < 0 && natMinus nd < 0)
-            | (k, sp) <- zip kits (SV.toList (sSetSpreads (sideOf P1 b0))), not (head (kitUses k))
+            | (k, sp) <- zip kits (SV.toList (sSetSpreads (sideOf P1 b0))), listToMaybe (kitUses k) == Just False
             , let nd = dxNatures dex V.! spNature sp ]
   where
     neutral = [nm | (nm, i) <- M.toList (dxNatureIx dex), natPlus (dxNatures dex V.! i) < 0, natMinus (dxNatures dex V.! i) < 0]

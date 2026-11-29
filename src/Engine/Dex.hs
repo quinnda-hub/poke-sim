@@ -48,7 +48,7 @@ import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import Data.Bits (setBit, unsafeShiftL, unsafeShiftR, (.&.), (.|.))
 import Data.Char (isAlphaNum, toLower)
-import Data.List (foldl', sortOn)
+import Data.List (sortOn)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isNothing)
 import Data.Scientific (toBoundedInteger)

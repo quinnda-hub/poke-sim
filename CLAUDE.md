@@ -20,13 +20,16 @@ correct, fast simulator first, and no bot work until it exists.
   weaker run. Parity checks traces on several threads, by default half the
   processors and at most 8; set `POKESIM_JOBS` to change that (each thread
   takes about 150 MB).
-- Test timings, wall clock after a build (measured 2026-11-29 for banana). Check
+- Test timings, wall clock after a build (measured 2026-11-29 for banana, on GHC 9.10.3). Check
   `hostname` before you compare a run against them:
 
   | Machine | CPU | Traces | Parity threads | Fast | Long |
   | --- | --- | --- | --- | --- | --- |
-  | `banana` (workstation) | Core Ultra 7 265K, pinned to P-cores 0-7 under `nice` | 75,669 packed | 8 | about 109 s (the coverage checks stop when decided) | about 194 s |
+  | `banana` (workstation) | Core Ultra 7 265K, pinned to P-cores 0-7 under `nice` | 75,669 packed | 8 | about 81 s (the coverage checks stop when decided) | about 228 s |
   | `blueberry` (laptop) | i7-10710U, 12 threads | 9,000 JSON (before trace format v2) | 6 | about 10 s | about 190 s |
+
+  The `blueberry` row was measured on GHC 9.4.8, before the move to 9.10.3; the laptop needs GHC 9.10.3 installed
+  (`ghcup install ghc 9.10.3`) before it can build, and the row is to be measured again then.
 - Parity test only: `cabal test parity --test-show-details=direct`. It honours
   `POKESIM_TIER`.
 - Benchmark: `cabal bench` (teams from `POKESIM_TRACES`, default
@@ -52,7 +55,7 @@ correct, fast simulator first, and no bot work until it exists.
   It caches the stats under `local/usage/`.
 - Whitelist coverage report: `cabal run whitelist-report`
 
-Toolchain: GHC 9.4.8, cabal 3.14, Node 22.18 or newer.
+Toolchain: GHC 9.10.3, cabal 3.14, Node 22.18 or newer.
 
 The parity test needs the pinned Showdown checkout and recorded traces, both
 under `local/`. If either is missing, set them up from `docs/oracle-testing.md`.

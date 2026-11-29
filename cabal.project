@@ -1,4 +1,7 @@
 packages: .
 
+-- The project builds with one named compiler.
+with-compiler: ghc-9.10.3
+
 -- The solver only finds a plan that includes the test suites (hedgehog needs a newer aeson) when asked.
 tests: True
