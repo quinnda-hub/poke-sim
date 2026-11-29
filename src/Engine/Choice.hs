@@ -137,11 +137,12 @@ legalChoices b p = case request b of
     -- or a visible disable is disabled; Imprison's hidden disable shows as enabled; no enabled slot makes the request Struggle's (`move 1`). The Pokemon's own `getMoves()` in
     -- `chooseMove` (side.ts 689) counts the hidden ones disabled: with no enabled slot there, every `move N` of the request is Struggle (side.ts 719-728), which record.js lists.
     requestShows i ms = msPP ms > 0 && (not (msDisabled ms) || testBit (monHiddenDisabled am) (i - 1))
+    slots = monMoves am
     moves
       | trapped = [Move 1]
-      | not (or [requestShows i ms | (i, ms) <- zip [1 ..] (SV.toList (monMoves am))]) = [Move 1]
-      | mustStruggle b p = concat [withTera i | i <- [1 .. SV.length (monMoves am)]]
-      | otherwise = concat [withTera i | (i, ms) <- zip [1 ..] (SV.toList (monMoves (activeMon p b))), msPP ms > 0, not (msDisabled ms)]
+      | not (SV.ifoldl' (\r i ms -> r || requestShows (i + 1) ms) False slots) = [Move 1]
+      | not (SV.any (\ms -> msPP ms > 0 && not (msDisabled ms)) slots) = concat [withTera i | i <- [1 .. SV.length slots]] -- 'mustStruggle'
+      | otherwise = SV.ifoldr (\i ms rest -> if msPP ms > 0 && not (msDisabled ms) then withTera (i + 1) ++ rest else rest) [] slots
     -- slice 10x. side.ts 943-945, 976-987 (`chooseSwitch` while the slot holds the `revivalblessing` condition): the choice is a fainted member of the side, not a
     -- live one, in slot order; the condition is the flag 'SwitchRevive' (State.hs)
     reviving = monSwitchFlag am == SwitchRevive
