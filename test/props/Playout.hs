@@ -1655,7 +1655,7 @@ leppaMayEat :: Dex -> Mon -> Bool
 leppaMayEat dx m0 =
   (monItem m0 /= noItem && itemId dx (monItem m0) == "leppaberry")
     || (abilityId dx (monAbility m0) == "cudchew" && esA (monAbilityState m0) >= 0 && itemId dx (esA (monAbilityState m0)) == "leppaberry")
-    || (monItem m0 == noItem && monLastItem m0 /= noItem && itemId dx (monLastItem m0) == "leppaberry")
+    || (monLastItem m0 /= noItem && itemId dx (monLastItem m0) == "leppaberry") -- (slice 10z: the hand need not be empty at the start: a Bug Bite empties it first, then Harvest gives the Leppa back)
 
 -- | slice 10z. A slot that the Pokemon used in a step: its PP went down, or it went up because the Leppa Berry the Pokemon ate after the use restored 10 PP to the slot
 -- that the use took to 0 (items.ts 3370-3388: onUpdate eats it when a slot has no PP, onEat restores the first slot with none, 10 PP, 20 with Ripen). So the slot ends above where it began.
@@ -2060,7 +2060,9 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     -- (a Cud Chew holder eats its remembered berry again two turns later, abilities.ts 742-766: the berry is in the ability state, not the item slot)
     chewsLeppa m0 = abilityId dx (monAbility m0) == "cudchew" && esA (monAbilityState m0) >= 0 && itemId dx (esA (monAbilityState m0)) == "leppaberry"
     -- (Recycle and Harvest hand the Pokemon its `lastItem` back, and the Update that follows may eat it)
-    recallsLeppa m0 = monItem m0 == noItem && monLastItem m0 /= noItem && itemId dx (monLastItem m0) == "leppaberry"
+    -- (slice 10z: a Pokemon with a Harvest, or a Recycle, in the step need not have an empty hand at its start: a Bug Bite or a Knock Off empties it first, and the Residual of Harvest
+    -- (abilities.ts harvest onResidual: `!pokemon.item && isBerry(lastItem)`) gives the Leppa back, which the Update eats)
+    recallsLeppa m0 = monLastItem m0 /= noItem && itemId dx (monLastItem m0) == "leppaberry"
     -- (slice 10z: a foe member with a Leppa Berry to get back counts too: its Recycle hands the berry back in the step and the Bug Bite or Pluck that follows eats it, items.ts 3370-3388)
     leppaGain p m0 d = d < 0 && d >= -20 && (holdsLeppa m0 || chewsLeppa m0 || recallsLeppa m0 || any (\x -> holdsLeppa x || recallsLeppa x) (SV.toList (sMons (sideOf (otherP p) b))))
     ppDrops = [ (p, msPP ms - msPP ms')

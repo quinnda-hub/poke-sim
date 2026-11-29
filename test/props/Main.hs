@@ -66,7 +66,7 @@ import Engine.Dex (NatureData (..))
 -- slice 10h
 import Engine.Dex (moveData, typeEffect)
 import Engine.Dispatch (moveStatusTryHit, singleEvent, Owner (..))
-import Engine.Damage (unknownType)
+import Engine.Damage (monTypesStored, unknownType)
 
 main :: IO ()
 main = do
@@ -883,7 +883,7 @@ typeMovesHold dex = property $ do
         _ -> do
           -- reflecttype: the user takes the target's types (without the added one and `???`), Normal when it has only an added type, else fails; the added type is copied
           let targetM = monOf b0 other'
-              copied = [t | t <- (let (a, b', _) = monTypes dex targetM in if monTerastallized targetM && not (typeIsNamed dex (monTeraType targetM) "Stellar") then [monTeraType targetM] else [a | a /= noType] ++ [b' | b' /= noType]), t /= unknownType]
+              copied = [t | t <- (let (a, b') = monTypesStored dex targetM {- slice 10z: `getTypes(true)` leaves the added type out, which 'monTypes' puts in the first free slot -} in if monTerastallized targetM && not (typeIsNamed dex (monTeraType targetM) "Stellar") then [monTeraType targetM] else [a | a /= noType] ++ [b' | b' /= noType]), t /= unknownType]
               ts' = if null copied && monAddedType targetM /= noType then [ty "Normal"] else copied
               userM = monOf b0 user
               userRefused = monTerastallized userM || spBaseSpecies (speciesData dex (monSpecies userM)) `elem` ["Arceus", "Silvally"] || spId (speciesData dex (monSpecies userM)) `elem` ["arceus", "silvally"]
