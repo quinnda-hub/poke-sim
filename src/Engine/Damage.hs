@@ -32,6 +32,9 @@ module Engine.Damage
   , typeMod
   , moveTypeMod
   , hitTypeMod
+  , iceFaceGuards -- slice 10i
+  , teraShellActive
+  , teraShellMod
   , disguiseGuards
   , baseDamage
   , modifyDamage
@@ -396,7 +399,10 @@ hitTypeMod :: Dex -> Battle -> Actor -> MoveData -> Int
 hitTypeMod dx b target mv
   | not (mvStatus mv), disguiseGuards dx b target mv = 0
   | ironBallLevels = 0
-  | otherwise = moveTypeMod dx mv (monOf b target)
+  -- slice 10i: Ice Face's @onEffectiveness@ (data/abilities.ts 1993-2003), for a Physical move
+  | iceFaceGuards dx b target mv = 0
+  -- slice 10i: Tera Shell's @runEffectiveness@ (pokemon.ts 2241-2253): a hit after the first activation of a move reads -1 ('teraShellMod')
+  | otherwise = teraShellMod dx b target (moveTypeMod dx mv (monOf b target))
   where
     m = monOf b target
     -- slice 10b. ironball.onEffectiveness(typeMod, target, type, move) (items.ts 3062-3075), run once per defending type by `runEvent('Effectiveness')` (pokemon.ts 2238), with
@@ -410,6 +416,35 @@ hitTypeMod dx b target mv
         && mvType mv /= noType && typeIsNamed dx (mvType mv) "Ground" && hasTypeNamed dx "Flying" m
     hasV c = not (SV.null (monVolatiles m)) && SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
     gravity = dxGravity dx >= 0 && not (SV.null (fPseudo (bField b))) && SV.any (\(CondEntry i _) -> i == dxGravity dx) (fPseudo (bField b))
+
+-- | slice 10i. The guards of Ice Face's @onCriticalHit@ and @onEffectiveness@ (data/abilities.ts 1986-2003), Disguise's with the Physical test: the holder is an
+-- Eiscue with its face (@species.id === 'eiscue'@), the move is Physical, the hit is not on its Substitute (`hitSub = target.volatiles['substitute'] &&
+-- !move.flags['bypasssub'] && !(move.infiltrates && this.gen >= 6)`), and `target.runImmunity(move)` holds (the move's @ignoreImmunity@, else no type immunity). The
+-- handler runs only while the ability counts (not ignored, not suppressed by Mold Breaker: Ice Face is @breakable@ and @cantsuppress@).
+iceFaceGuards :: Dex -> Battle -> Actor -> MoveData -> Bool
+iceFaceGuards dx b target mv =
+  mvPhysical mv && not (mvStatus mv)
+    && abilityId dx (monAbility m) == "iceface"
+    && spId (speciesData dx (monSpecies m)) == "eiscue"
+    && hasAbility dx b target "iceface" && not (suppressingAbility dx b target)
+    && not hitSub && (mrIgnoreImmunity (mvRule mv) || mvType mv `elem` mvIgnoreImmunityTypes mv || not (isImmune dx b target (mvType mv)))
+  where
+    m = monOf b target
+    hitSub = any (\(Volatile i _) -> i == fromEnum CSubstitute) (monVolatiles m) && not (mrBypassSub (mvRule mv)) && not (mvInfiltrates mv)
+
+-- | slice 10i. Whether Tera Shell's branch of @runEffectiveness@ applies to the target (pokemon.ts 2241-2242): `this.species.name === 'Terapagos-Terastal' &&
+-- this.hasAbility('Tera Shell') && !this.battle.suppressingAbility(this)`.
+teraShellActive :: Dex -> Battle -> Actor -> Bool
+teraShellActive dx b target =
+  spId (speciesData dx (monSpecies (monOf b target))) == "terapagosterastal"
+    && hasAbility dx b target "terashell" && not (suppressingAbility dx b target)
+
+-- | slice 10i. The hit's type effectiveness after Tera Shell: `if (this.abilityState.resisted) return -1` (2245-2246). The ability state's @resisted@ is 'esA' 1,
+-- written (and reset by `move.hit === 1`) by 'Engine.Turn.getDamage' where @runEffectiveness@ is called, before any reader of the hit's @typeMod@ runs.
+teraShellMod :: Dex -> Battle -> Actor -> Int -> Int
+teraShellMod dx b target t
+  | teraShellActive dx b target, esA (monAbilityState (monOf b target)) == 1 = -1
+  | otherwise = t
 
 -- | The common guards of Disguise's @onCriticalHit@ and @onEffectiveness@ (data/abilities.ts 978-1000): the holder is an intact-species Mimikyu
 -- (@['mimikyu', 'mimikyutotem'].includes(target.species.id)@), the hit is not on its Substitute (`hitSub = target.volatiles['substitute'] &&

@@ -4150,3 +4150,79 @@ Sketch); `LATENT(10i)` Terapagos-Stellar (Tera Starstorm); `LATENT(10z)` the `on
 
 **Commands.** `cabal run -v0 engine-pool > local/traces/slice10h-pool.json`; `node tools/oracle/gen-slice10h.js local/record/slice10h 1200 local/traces/slice10h-pool.json`;
 `cabal run -v0 trace-pack -- pack local/record/slice10h local/traces/slice10h --jobs 2`.
+
+
+### 10i findings
+
+10i accepts 32 abilities, two moves (Aura Wheel, Relic Song) and one species (Shaymin-Sky, through its freeze): the formes with stats (Shields Down, Zero to Hero, Tera
+Shift, Tera Shell, Teraform Zero, Ice Face, Hunger Switch, Gulp Missile, Battle Bond's boost), the boost, faint and switch-in abilities (Anger Point, Competitive,
+Steadfast, Download, Intrepid Sword, Supersweet Syrup, Soul-Heart, Chilling Neigh, Grim Neigh, As One, Anticipation, Forewarn, Frisk, Costar, Curious Medicine, Full Metal
+Body) and Shed Skin, Slow Start, Stall, Truant, Sticky Hold and Flower Veil. The bodies are `runNative10i` (Dispatch.hs), the last link of the chain that 9c's
+`runNative9c` ends. Every forme change goes through `formeChange`.
+
+**State beyond the design's list.** Four things, each the smallest that Showdown's code needs.
+- `monBondTriggered`, `monSyrupTriggered`, `monSwordBoost` on the Mon: the three flags the lead listed, never reset.
+- `monFormeRegression` on the Mon (pokemon.ts 1478-1498, battle.ts 2607-2623). The base read the flag from the species (Ogerpon's Tera formes), which cannot tell
+  Terapagos-Stellar (a Tera forme: regresses at a faint) from Terapagos-Terastal (Tera Shift: stays), nor Eiscue-Noice or Palafin-Hero (an ability's permanent change: stay).
+  `formeChange` sets it for a permanent change with no source or an Item source, and Morpeko's Terastallization sets it (battle-actions.ts 2018-2023). `regressForme`
+  reads it and clears it. 10b's Rusted Sword and Shield go through the same line.
+- `spSpecies` in `SetSpread`: `pokemon.set.species`, which no forme change alters. Beat Up reads it for each ally's Attack (moves.ts 1150): a Palafin-Hero ally has
+  Palafin's. Shields Down's `formeChange(pokemon.set.species)` reads `monBaseSpecies`, which is the same for a Minior (nothing changes a Minior's base species).
+- `mvHitCrit` on the move in use (`getMoveHitData(move).crit`, as 9j's `mvHitTypeMod`): Anger Point's `onHit` reads it. `getDamage` writes it, and `hitTargetRest` carries it
+  to the `Hit` event.
+
+**Forme changes.**
+- Permanent: Zero to Hero (`onSwitchOut`, before `clearVolatile`, so the Hero stays), Tera Shift (`onSwitchIn` priority 2: Terapagos to Terastal, ability Tera Shell, maximum
+  HP 90 to 95 base), the Stellar Tera forme (battle-actions.ts 2015-2016, in `terastallize`: `formeChange` with no source, so Teraform Zero is the ability and the maximum HP
+  goes to 160 base), Ice Face (keeps the ability: source `iceface`), Shaymin-Sky (frz's `onStart`, source the status: the ability becomes Natural Cure, the base species
+  Shaymin).
+- Non-permanent (undone by `revertForme` at the switch-out and the faint): Shields Down, Hunger Switch, Gulp Missile, Relic Song.
+- `setSpecies` writes `baseStoredStats` for every change that is no Transform (pokemon.ts 1428), a non-permanent one included. Base-a's property "baseStoredStats is the base
+  species' stats" held only without non-permanent formes; it now reads the stats of the current species. (`revertForme` takes `baseStoredStats` only when the species is the base
+  species, as before.)
+- Terapagos-Stellar does not push onto `stellarBoostedTypes` (battle-actions.ts 1839): every hit of it is boosted. The first parity run found it (the engine pushed).
+- A Hangry Morpeko that terastallizes keeps the forme (`baseSpecies = species`, `formeRegression`): `terastallize`.
+
+**Tera Shell** is no handler: `runEffectiveness` (pokemon.ts 2241-2253). `getDamage` runs its state step where Showdown calls `runEffectiveness` (after the STAB step): for a
+full-HP Terapagos-Terastal with the ability not suppressed, `move.hit === 1` clears `resisted` (the ability state's `esA` 1), and a damaging move that is not Struggle, to
+which the target is not immune and whose effectiveness is not already a resist, sets it. `Engine.Damage.hitTypeMod` (the one function every reader of the hit's `typeMod` calls)
+reads -1 once it is set. Ice Face's `onEffectiveness` and `onCriticalHit` are read the same way, through `iceFaceGuards` (Physical moves only, unlike Disguise); a property
+exempts the event, as it does Disguise's.
+
+**Surprises.**
+- `stall` has the constant `onFractionalPriority: -0.1` and no function: the table says `BConst (RInt (-1))` itself, as Shell Armor's does, since the property that bodies and
+  handlers are equal does not know the generated constant. Its sub-order 9 is base-b's data.
+- Truant adds its volatile at the first `BeforeMove`, so the move is lost the turn after; `mustrecharge` removes the volatile too (conditions.ts 371). The `truant` volatile
+  has no state and no End, so a holder that loses the ability keeps it.
+- A scripted `move N terastallize` for a locked or recharging move is accepted by Showdown (side.ts `chooseMove` returns for a lock before the Tera test) though the request
+  offers none. The generator repairs a script step that is not in `legal` to the plain move and records again (parity found it: IllegalChoice `MoveTera 1`).
+- A secondary's sleep is executable now (Relic Song, the one legal move with it); the clause of `executable` keeps the move's own sleep out (10k).
+- Relic Song's `onAfterMoveSecondarySelf` is the move's own handler, run by `singleEvent` before the `runEvent` (battle-actions.ts 605): `moveAfterSecondarySelf`, a new call
+  site beside the existing `runEvent`s. No event point is new.
+
+**As One** is one table entry with the neighing half through `NAfterFaintBoost` (moxie's body, now parametrized by the stat and an effect override: moxie, Chilling Neigh,
+Grim Neigh, the two As Ones). The Unnerve half (`NAsOneStart`, `NAsOneEnd`, `NAsOneFoeTryEatItem`: `unnerved` is the ability state's `esA`) is written here because 10c runs in
+parallel; 10c's Unnerve has the same three bodies, so at integration the As Ones can name 10c's natives and mine go. LATENT(10c).
+
+**Properties** (all in both tiers; the fast tier runs 100 cases).
+- `checkBattle` (every playout) gains `tenIRules`: the stored stats are the current species' from the set, the maximum HP the base species' (Shedinja aside), the species of a
+  member of the slice's families is one the slice gives (a non-permanent change leaves the base species alone, a permanent one moves it), the base ability is the set's or the
+  base species' first, a Meteor Minior, Eiscue-Noice, Palafin-Hero and the Cramorant formes have their cantsuppress ability, the once-only flags have an owner (the holder, its
+  set, or a Skill Swap), Tera Shell's `resisted` and Ice Face's `busted` sit on their species, Slow Start's counter is 0 to 5, and the `truant` volatile has no state.
+- `tenIPlayouts` over `genTenITeams` (every forme and boost holder on its species, the free abilities, the moves that meet them) with covers on each forme change, the flags,
+  the Truant volatile and the boosts.
+- Edited, each with its citation: `formeOne` (above); `formeStep` allows a change within a family of the slice; the Playout invariant of the base ability and the volatile
+  invariant (Truant); the berry invariant and `eatPath` exempt a foe's As One (abilities.ts 249-272, `onFoeTryEatItem`); `substituteCost` skips a Truant holder with the
+  volatile (abilities.ts 5193-5202); Bug Bite's property and the item-removal property skip a Sticky Hold holder (abilities.ts 4623-4636), the latter setting the Knock Off
+  move in use as the hit step does; the moves' rule property no longer gates a secondary's sleep; the species gate accepts Shaymin-Sky; the event-listener property exempts
+  Ice Face's `onEffectiveness` as Disguise's.
+
+**LATENT.**
+- LATENT(10e): Serene Grace (Shaymin-Sky's and Meloetta's own ability): their teams hold another ability in the set, and the freeze gives Natural Cure.
+- LATENT(10f): Dive's `onTryMove` makes the same Gulp Missile change as Surf (data/moves.ts 3769).
+- LATENT(10g): Air Lock and Cloud Nine as the source effect of `WeatherChange` (Ice Face ignores a `suppressWeather` source), and Yawn in Flower Veil's and Shields Down's
+  `TryAddVolatile`.
+- LATENT(10x): `transformed` in Shields Down, Battle Bond, Relic Song and Hunger Switch's tests (no Transform yet).
+- LATENT(10z): Mold Breaker against Sticky Hold, Flower Veil, Ice Face and Tera Shell (the first three are gated by `breakable`; Tera Shell's `suppressingAbility` test is in
+  `teraShellActive`), and Neutralizing Gas against Truant's and Slow Start's restart (the restart runs `Start`, which resets Slow Start's counter).
+- Costar and Curious Medicine have no ally to touch in singles: they are bodies that only keep, and their trigger has no log line, so the tally cannot show it.

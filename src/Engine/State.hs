@@ -175,6 +175,9 @@ data SetSpread = SetSpread
   -- ^ hp, atk, def, spa, spd, spe.
   , spIvs :: !(U.Vector Int)
   -- ^ hp, atk, def, spa, spd, spe.
+  -- slice 10i
+  , spSpecies :: !Int
+  -- ^ @pokemon.set.species@: the species the member was built with, which no forme change alters (Beat Up reads it for each ally's base Attack, moves.ts 1150-1165).
   }
   deriving (Eq, Show)
 
@@ -359,6 +362,17 @@ data Mon = Mon
   -- ^ @pokemon.addedType@ (pokemon.ts 152): a type id, or -1 for @''@. Cleared by @setType@ (2146), @setSpecies@ (1416) and Terastallization (battle-actions.ts
   -- 2007); set by @addType@ (2156). Nothing sets it yet, and 'Engine.Damage.monTypes' (a pair) does not read it: @getTypes@ appends it (2166), which the phase that sets it must add (the @???@ type is 'Engine.Dex.noType', as
   -- for Struggle).
+  -- slice 10i
+  , monBondTriggered :: !Bool
+  -- ^ @pokemon.bondTriggered@ (pokemon.ts 279, 499): Battle Bond has boosted this Pokemon. Set once and never reset, not by a switch-out nor by a faint, as 'monShieldBoost'.
+  , monSyrupTriggered :: !Bool
+  -- ^ @pokemon.syrupTriggered@ (pokemon.ts 284, 503): Supersweet Syrup has lowered the foe's evasion. Set once and never reset.
+  , monSwordBoost :: !Bool
+  -- ^ @pokemon.swordBoost@ (pokemon.ts 282, 501): Intrepid Sword has boosted this Pokemon. Set once and never reset.
+  , monFormeRegression :: !Bool
+  -- ^ @pokemon.formeRegression@ (pokemon.ts 1478-1498, 1480): a permanent forme change with no source (the Tera formes of Ogerpon and Terapagos) or an Item source sets it, and
+  -- Morpeko's Terastallization (battle-actions.ts 2018-2023); the faint path (battle.ts 2607-2623) puts @baseSpecies@ and @baseAbility@ back to the set's and clears it.
+  -- (Not in the design's list of 10i's fields: the base left the flag to be read from the species, which cannot tell Terapagos-Stellar from Terapagos-Terastal.)
   , monTurn :: !MonTurn
   -- ^ The rarely-read per-turn fields below, in one record so that the updates of the hot fields copy fewer words. Read them through the accessors
   -- named as the Showdown fields ('monMoveThisTurnResult' ...), update them with 'modTurn'.

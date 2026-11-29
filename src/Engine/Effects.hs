@@ -84,6 +84,7 @@ module Engine.Effects
 import qualified Data.Text as T
 
 import Engine.Event
+import Engine.Rule (BoostStat (..))
 
 -- | The bodies of an ability, or 'Nothing' when the engine does not implement it. The arguments resolve a type
 -- name and a weather name to their ids.
@@ -260,7 +261,7 @@ abilityBodies ty wx name = case name of
     Just [ (POwn, EvDamage, BNative NBerserkDamage), (POwn, EvAfterMoveSecondary, BNative NBerserkAfterMoveSecondary)
          , (POwn, EvTryEatItem, BNative NBerserkTryEatItem) ]
   -- moxie: onSourceAfterFaint
-  "moxie" -> Just [(PSource, EvAfterFaint, BNative NMoxieAfterFaint)]
+  "moxie" -> Just [(PSource, EvAfterFaint, BNative (NAfterFaintBoost BAtk Nothing))]
   -- shielddust: onModifySecondaries
   "shielddust" -> Just [(POwn, EvModifySecondaries, BNative NShieldDustModifySecondaries)]
   -- slice 8e (the move pipeline). pressure (abilities.ts 3438): onStart logs, onDeductPP returns 1 against a foe; prankster (3426):
@@ -528,6 +529,70 @@ abilityBodies ty wx name = case name of
   "windrider" ->
     Just [ (POwn, EvStart, BNative NWindRiderStart), (POwn, EvTryHit, BNative NWindRiderTryHit)
          , (POwn, EvSideConditionStart, BNative NWindRiderSideStart) ]
+  -- slice 10i (data/abilities.ts, one line per ability; every handler Showdown runs in singles has a body, even a no-op: it is collected and sorted with the others)
+  -- LATENT(10z): Mold Breaker against Sticky Hold, Flower Veil and Ice Face (breakable) and Tera Shell (`teraShellActive`); Neutralizing Gas against Truant, Slow Start,
+  -- Download and Shields Down (its restart runs their @Start@). LATENT(10e): Serene Grace, the ability of Shaymin-Sky and Meloetta. LATENT(10f): Dive's Gulp Missile trigger.
+  -- LATENT(10g): Yawn (Flower Veil, Shields Down), Air Lock and Cloud Nine (Ice Face's WeatherChange). LATENT(10x): Transform (`transformed` in Shields Down and Battle Bond).
+  -- chillingneigh (501), grimneigh (1717): moxie's body with Attack and Special Attack
+  "chillingneigh" -> Just [(PSource, EvAfterFaint, BNative (NAfterFaintBoost BAtk Nothing))]
+  "grimneigh" -> Just [(PSource, EvAfterFaint, BNative (NAfterFaintBoost BSpa Nothing))]
+  -- asoneglastrier (249), asonespectrier (273): the Unnerve half (onStart at switch-in priority 1, onEnd, onFoeTryEatItem) and the neighing half, whose boost has the
+  -- neighing ability as its effect. LATENT(10c): 10c's Unnerve natives have these three bodies; the entries of the two As Ones can name them at integration.
+  "asoneglastrier" -> Just (asOne BAtk "chillingneigh")
+  "asonespectrier" -> Just (asOne BSpa "grimneigh")
+  -- anticipation (174), frisk (1546): onStart only logs. costar (698), curiousmedicine (772): onStart does nothing in singles (no ally)
+  "anticipation" -> Just [(POwn, EvStart, BNative NLogOnly)]
+  "frisk" -> Just [(POwn, EvStart, BNative NLogOnly)]
+  "costar" -> Just [(POwn, EvStart, BNative NLogOnly)]
+  "curiousmedicine" -> Just [(POwn, EvStart, BNative NLogOnly)]
+  -- fullmetalbody (1559): clearbody's onTryBoost
+  "fullmetalbody" -> Just [(POwn, EvTryBoost, BNative NClearBodyTryBoost)]
+  -- angerpoint (131): onHit. competitive (645): defiant's onAfterEachBoost with Special Attack. steadfast (4550): onFlinch. download (1017): onStart
+  "angerpoint" -> Just [(POwn, EvHit, BNative NAngerPointHit)]
+  "competitive" -> Just [(POwn, EvAfterEachBoost, BNative NCompetitiveAfterEachBoost)]
+  "steadfast" -> Just [(POwn, EvFlinch, BNative NSteadfastFlinch)]
+  "download" -> Just [(POwn, EvStart, BNative NDownloadStart)]
+  "intrepidsword" -> Just [(POwn, EvStart, BNative NIntrepidSwordStart)]
+  "supersweetsyrup" -> Just [(POwn, EvStart, BNative NSupersweetSyrupStart)]
+  -- battlebond (362): onSourceAfterFaint, and onModifyMove (priority -1) for a Greninja-Ash, which no legal battle holds
+  "battlebond" -> Just [(PSource, EvAfterFaint, BNative NBattleBondAfterFaint), (POwn, EvModifyMove, BNative NBattleBondModifyMove)]
+  -- soulheart (4427): onAnyFaint (priority 1)
+  "soulheart" -> Just [(PAny, EvFaint, BNative NSoulHeartFaint)]
+  -- forewarn (1505): onStart
+  "forewarn" -> Just [(POwn, EvStart, BNative NForewarnStart)]
+  -- flowerveil (1420): onAllyTryBoost, onAllySetStatus, onAllyTryAddVolatile (the holder counts as its own ally)
+  "flowerveil" -> Just [(PAlly, EvTryBoost, BNative NFlowerVeilTryBoost), (PAlly, EvSetStatus, BNative NFlowerVeilSetStatus), (PAlly, EvTryAddVolatile, BNative NFlowerVeilTryAddVolatile)]
+  -- shedskin (4188): onResidual (order 5, subOrder 3 from the export)
+  "shedskin" -> Just [(POwn, EvResidual, BNative NShedSkinResidual)]
+  -- slowstart (4312): onStart, onResidual (order 28, subOrder 2), onModifyAtk (priority 5), onModifySpe, onEnd (a log)
+  "slowstart" ->
+    Just [ (POwn, EvStart, BNative NSlowStartStart), (POwn, EvResidual, BNative NSlowStartResidual), (POwn, EvModifyAtk, BNative NSlowStartModify)
+         , (POwn, EvModifySpe, BNative NSlowStartModify), (POwn, EvEnd, BNative NLogOnly) ]
+  -- stall (4497): `onFractionalPriority: -0.1`, a constant (in tenths of a bracket: -1; 'Engine.Dex.constBody' gives the same); the ability's subOrder is 9 ('abilitySubOrder')
+  "stall" -> Just [(POwn, EvFractionalPriority, BConst (RInt (-1)))]
+  -- truant (5183): onStart and onBeforeMove (priority 9), and the empty @truant@ volatile
+  "truant" -> Just [(POwn, EvStart, BNative NTruantStart), (POwn, EvBeforeMove, BNative NTruantBeforeMove)]
+  -- stickyhold (4623): onTakeItem
+  "stickyhold" -> Just [(POwn, EvTakeItem, BNative NStickyHoldTakeItem)]
+  -- gulpmissile (1746): onSourceTryPrimaryHit and onDamagingHit
+  "gulpmissile" -> Just [(PSource, EvTryPrimaryHit, BNative NGulpMissileTryPrimaryHit), (POwn, EvDamagingHit, BNative NGulpMissileDamagingHit)]
+  -- hungerswitch (1897): onResidual (order 29)
+  "hungerswitch" -> Just [(POwn, EvResidual, BNative NHungerSwitchResidual)]
+  -- shieldsdown (4240): onStart (switch-in priority -1), onResidual (order 29), onSetStatus, onTryAddVolatile
+  "shieldsdown" ->
+    Just [ (POwn, EvStart, BNative NShieldsDownStart), (POwn, EvResidual, BNative NShieldsDownResidual)
+         , (POwn, EvSetStatus, BNative NShieldsDownSetStatus), (POwn, EvTryAddVolatile, BNative NShieldsDownTryAddVolatile) ]
+  -- iceface (1970): onStart (switch-in priority -2), onDamage (priority 1), onCriticalHit, onEffectiveness, onUpdate, onWeatherChange
+  "iceface" ->
+    Just [ (POwn, EvStart, BNative NIceFaceStart), (POwn, EvDamage, BNative NIceFaceDamage), (POwn, EvCriticalHit, BNative NIceFaceCriticalHit)
+         , (POwn, EvEffectiveness, BNative NIceFaceEffectiveness), (POwn, EvUpdate, BNative NIceFaceUpdate), (POwn, EvWeatherChange, BNative NIceFaceWeatherChange) ]
+  -- terashift (4966): onSwitchIn (priority 2). teraformzero (4945): onAfterTerastallization. terashell (4959): no handler, the effectiveness is in runEffectiveness
+  -- ('Engine.Turn.getDamage', 'Engine.Damage.hitTypeMod')
+  "terashift" -> Just [(POwn, EvSwitchIn, BNative NTeraShiftSwitchIn)]
+  "teraformzero" -> Just [(POwn, EvAfterTerastallization, BNative NTeraformZeroAfterTerastallization)]
+  "terashell" -> Just []
+  -- zerotohero (5628): onSwitchOut, and onSwitchIn (only the log of the hero message, a handler all the same)
+  "zerotohero" -> Just [(POwn, EvSwitchIn, BNative NLogOnly), (POwn, EvSwitchOut, BNative NZeroToHeroSwitchOut)]
   _ -> Nothing
   where
     -- slice 10g
@@ -541,6 +606,9 @@ abilityBodies ty wx name = case name of
       let r = BRule (RChainModify 3 2 [CMoveType i, CHolderHpAtMost 1 3])
       Just [(POwn, EvModifyAtk, r), (POwn, EvModifySpA, r)]
     -- slice 8b: `move.type === T` -> chainModify(n / d) on both stat events, under each of the prefixes
+    -- slice 10i: the As Ones' bodies; the stat and the neighing ability are the only differences
+    -- (stacking: the Unnerve half is 10c's 'unnerveHandlers', the same three handlers; the neighing half is the AfterFaint boost)
+    asOne st neigh = unnerveHandlers ++ [(PSource, EvAfterFaint, BNative (NAfterFaintBoost st (Just neigh)))]
     typeRule t n d ps = do
       i <- ty t
       let r = BRule (RChainModify n d [CMoveType i])
@@ -1221,6 +1289,9 @@ moveBodies name = case name of
   "terablast" -> Just [(POwn, EvBasePowerCallback, BNative NTeraBlastPower), (POwn, EvModifyType, BNative NTeraBlastType), (POwn, EvModifyMove, BNative NTeraBlastModifyMove), (POwn, EvPrepareHit, BNative NLogOnly)]
   "terastarstorm" -> Just [(POwn, EvModifyType, BNative NTeraStarStormType), (POwn, EvModifyMove, BNative NTeraStarStormModifyMove)]
   "doubleshock" -> Just [(POwn, EvTryMove, BNative NDoubleShockTryMove), (POwn, EvSelfHit, BNative NDoubleShockSelfHit)]
+  -- slice 10i. aurawheel (775): onTry and onModifyType; relicsong (14939): onAfterMoveSecondarySelf
+  "aurawheel" -> Just [(POwn, EvTry, BNative NAuraWheelTry), (POwn, EvModifyType, BNative NAuraWheelType)]
+  "relicsong" -> Just [(POwn, EvAfterMoveSecondarySelf, BNative NRelicSongAfterMoveSecondarySelf)]
   _ -> Nothing
   where
     -- slice 9f: the handlers counter and mirrorcoat share
@@ -1239,7 +1310,7 @@ choiceItem statEvent =
 
 -- | slice 10c. Unnerve's handlers (abilities.ts 5260-5277: @onStart@ (switch-in priority 1), @onEnd@, @onFoeTryEatItem@). As One (Glastrier) and (Spectrier) (249, 273) run the
 -- same three; 10i's entries for them append @onSourceAfterFaint@ (Chilling Neigh and Grim Neigh) to this list. The state is the ability state's 'esA'.
--- LATENT(10i): As One (Glastrier) and (Spectrier) are not accepted here; their table entries are @unnerveHandlers ++ [(PSource, EvAfterFaint, ...)]@, 10i's.
+-- As One (Glastrier) and (Spectrier) (slice 10i) are @unnerveHandlers ++ [(PSource, EvAfterFaint, ...)]@.
 unnerveHandlers :: [(Prefix, EventId, Body)]
 unnerveHandlers =
   [ (POwn, EvStart, BNative NUnnerveStart), (POwn, EvEnd, BNative NUnnerveEnd), (PFoe, EvTryEatItem, BNative NUnnerveFoeTryEatItem) ]

@@ -414,8 +414,7 @@ runAction dx ac = do
 -- Rock or Water returns at once (no illusion is supported): nothing is set, the side keeps its Tera. Otherwise the Pokemon is
 -- terastallized and the side's @canTerastallize@ goes ('sTeraUsed'); an Ogerpon changes forme permanently
 -- (@formeChange@: Ogerpon-Teal-Tera with Embody Aspect (Teal)); then @AfterTerastallization@ runs.
--- LATENT: Morpeko's branch (2018-2023) needs Hunger Switch's forme change, which is not supported; base Terapagos
--- terastallizes like any other Pokemon (no Terapagos forme is supported).
+-- (slice 10i: Terapagos-Terastal changes to Terapagos-Stellar, and a Hangry Morpeko keeps the forme.)
 {-# INLINABLE terastallize #-}
 terastallize :: MonadChance m => Dex -> Actor -> Eng m ()
 terastallize dx a@(Actor p _) = do
@@ -426,6 +425,15 @@ terastallize dx a@(Actor p _) = do
   unless (ogerpon && teraName `notElem` ["Fire", "Grass", "Rock", "Water"]) $ do
     modify' (modifySide p (\s -> s {sTeraUsed = True}) . modifyMon a (\x -> x {monTerastallized = True, monAddedType = noType {- battle-actions.ts 2007: `pokemon.addedType = ''` -}}))
     when ogerpon (formeChangeTera dx a)
+    -- slice 10i. battle-actions.ts 2015-2023: `if (pokemon.species.name === 'Terapagos-Terastal') pokemon.formeChange('Terapagos-Stellar', null, true)` (permanent, no
+    -- source: Teraform Zero becomes its ability), and for a Morpeko that is not transformed and whose species is not its base species (it is Hangry): `formeRegression =
+    -- true; baseSpecies = species`, so the Hangry forme stays through a switch-out until it faints
+    bT <- get
+    when (spId (speciesData dx (monSpecies (monOf bT a))) == "terapagosterastal") $
+      forM_ (M.lookup "terapagosstellar" (dxSpeciesIx dx)) $ \ns -> formeChange dx a ns Nothing True
+    mT <- gets (`monOf` a)
+    when (spBaseSpecies (speciesData dx (monSpecies mT)) == "Morpeko" && monBaseSpecies mT /= monSpecies mT) $
+      modify' (modifyMon a (\x -> x {monFormeRegression = True, monBaseSpecies = monSpecies x}))
     void (runEvent dx EvAfterTerastallization a Nothing Nothing RNone)
 
 -- | @pokemon.formeChange(ogerponSpecies, null, true)@ (pokemon.ts 1449-1518) of Ogerpon's Terastallization: @setSpecies@
@@ -1134,7 +1142,8 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
               -- (slice 10 base: `!this.battle.suppressingSecondaries()`, battle-actions.ts 604)
               supSelf <- gets (suppressingSecondaries dx)
               -- (slice 10e: the move the event sees carries `move.totalDamage`, Shell Bell's)
-              when (moveResult && not (mrFutureMove rule) && not supSelf) (void (runEvent dx EvAfterMoveSecondarySelf user (Just target) (Just mv {mvTotalDamage = totalDamage}) RNone))
+              -- (slice 10i: `this.battle.singleEvent('AfterMoveSecondarySelf', move, null, pokemon, target, move)` runs the move's own handler first: Relic Song)
+              when (moveResult && not (mrFutureMove rule) && not supSelf) (moveAfterSecondarySelf dx user mv {mvTotalDamage = totalDamage} >> void (runEvent dx EvAfterMoveSecondarySelf user (Just target) (Just mv {mvTotalDamage = totalDamage}) RNone))
               pure moveResult
             else afterSecondarySelf user target (statusMove dx user target mv)
   where
@@ -1145,7 +1154,7 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
     afterSecondarySelf u t run = do
       r <- run
       supSelf <- gets (suppressingSecondaries dx)
-      when (r && not supSelf) (void (runEvent dx EvAfterMoveSecondarySelf u (Just t) (Just mv) RNone))
+      when (r && not supSelf) (moveAfterSecondarySelf dx u mv >> void (runEvent dx EvAfterMoveSecondarySelf u (Just t) (Just mv) RNone))
       pure r
     -- ID-SPECIAL: battle-actions.ts hitStepAccuracy ~797 (and hitStepInvulnerabilityEvent ~693): in gen >= 8 Toxic
     -- used by a Poison-type skips the accuracy check (`accuracy = true`), so it draws nothing
@@ -1854,7 +1863,8 @@ hitTargetRest dx user target mv mv' dealt = do
   -- slice 9i. runMoveEffects (battle-actions.ts 1340-1342): `if (!isSelf && !isSecondary) this.battle.runEvent('Hit', target, source, move)`, right
   -- after the move's own onHit: Sticky Barb moves to a contact attacker with no item. A hit on a Substitute has a null target and runs none.
   -- LATENT: a status move runs it too ('statusMoveHit'); the barb needs contact and no accepted status move has it.
-  void (runEvent dx EvHit target (Just user) (Just moved) RNone)
+  -- (slice 10i: the move carries the hit's crit, which 'getDamage' put on the copy it returned: Anger Point reads `getMoveHitData(move).crit`)
+  void (runEvent dx EvHit target (Just user) (Just moved {mvHitCrit = mvHitCrit mv'}) RNone)
   -- runMoveEffects' selfSwitch steps (1349-1353, 1369-1372): the hit landed, so the move did something (damage is a number)
   when (mvSelfSwitch moved) (setSelfSwitchFlag user)
   pure (Just dealt, mv', False)
@@ -1956,6 +1966,19 @@ getDamageRest fmt dx user target b bp0 mv = do
   stabMod <- if mvType mv == noType || isStellar dx um
     then pure (stabModifier dx um mv)
     else fromRelay (stabModifier dx um mv) <$> runEvent dx EvModifySTAB user (Just target) (Just mv) (RInt (stabModifier dx um mv))
+  -- slice 10i. modifyDamage's `target.runEffectiveness(move)` (battle-actions.ts 1854), after the STAB step: Tera Shell's state. A full-HP Terapagos-Terastal
+  -- (pokemon.ts 2241-2253) resets `abilityState.resisted` for the first hit (`move.hit === 1`); with it set every hit reads -1; otherwise a damaging move that is not
+  -- Struggle, that the target is not immune to (`runImmunity`, with its NegateImmunity event) and that is not already resisted (`totalTypeMod < 0`), against a target at
+  -- full HP, sets it (`-activate`, log only) and reads -1. ('Engine.Damage.hitTypeMod' reads the flag for every later reader of the hit's typeMod.)
+  bTS <- get
+  when (teraShellActive dx bTS target) $ do
+    when (mvHit mv == 1) (modify' (modifyMon target (\x -> x {monAbilityState = (monAbilityState x) {esA = -1}})))
+    immuneTS <- if mrIgnoreImmunity (mvRule mv) || mvType mv `elem` mvIgnoreImmunityTypes mv then pure False else isImmuneEv dx target (mvType mv)
+    bTS2 <- get
+    let tmTS = moveTypeMod dx mv (monOf bTS2 target)
+        tmon = monOf bTS2 target
+    when (esA (monAbilityState tmon) /= 1 && not (mvStatus mv) && mvId mv /= "struggle" && not immuneTS && tmTS >= 0 && monHp tmon >= monMaxHp tmon) $
+      modify' (modifyMon target (\x -> x {monAbilityState = (monAbilityState x) {esA = 1}}))
   -- modifyDamage: ... runEvent('ModifyDamage', pokemon, target, move, baseDamage), then the minimum 1 and the 16-bit truncation
   -- (slice 8b: the burn's halving skips a Guts holder, `!pokemon.hasAbility('guts')`, battle-actions.ts 1874)
   -- (slice 9a: the hit's @typeMod@ is 'hitTypeMod': 0 against an intact Disguise)
@@ -1965,12 +1988,14 @@ getDamageRest fmt dx user target b bp0 mv = do
   -- modifyDamage's STAB step (1835-1841): a Stellar user's boost marks the move in use and pushes its type onto
   -- @stellarBoostedTypes@ (never cleared: pokemon.ts 504 is the constructor). The marker is set where the state is written, the
   -- hit's result is the same either way.
-  -- LATENT: Terapagos-Stellar does not push (1839); Terapagos has no supported forme.
+  -- (slice 10i: Terapagos-Stellar does not push (1839: `pokemon.species.name !== 'Terapagos-Stellar'`), so every hit of it is a boosted one)
   -- (slice 9j: the hit data's typeMod stays on the copy of the move for the readers after the damage: 'mvHitTypeMod')
-  let mvT = (fromMaybe mv mvMarked) {mvHitTypeMod = hitTypeMod dx bNow target mv}
+  -- (slice 10i: and the hit's crit, `target.getMoveHitData(move).crit`, for Anger Point's @Hit@: 'mvHitCrit')
+  let mvT = (fromMaybe mv mvMarked) {mvHitTypeMod = hitTypeMod dx bNow target mv, mvHitCrit = crit}
   if stellarBoosts dx um mv
     then do
-      modify' (modifyMon user (\x -> x {monStellarBoosted = setBit (monStellarBoosted x) (mvType mv)}))
+      unless (spId (speciesData dx (monSpecies um)) == "terapagosstellar") $
+        modify' (modifyMon user (\x -> x {monStellarBoosted = setBit (monStellarBoosted x) (mvType mv)}))
       pure (dmg, mvT {mvStellarBoosted = True})
     else pure (dmg, mvT)
 

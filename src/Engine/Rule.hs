@@ -489,7 +489,8 @@ executable r
               ([], [], TargetAll, Nothing, Nothing, Nothing, Just _) -> True
               _ -> False)
   where
-    usesSleep = EStatus Slp `elem` mrOnHit r || any (elem (EStatus Slp) . secTarget) (mrSecondaries r)
+    -- slice 10i: only the move's own sleep status; a secondary's sleep (Relic Song's 10%, the one move with it that is legal) is executable: its trace is in 10i's set
+    usesSleep = EStatus Slp `elem` mrOnHit r
     boostOnly (EBoost _) = True
     boostOnly _ = False
     -- slice 9d: a damaging move's self effects are boosts, or the lock of Outrage or the recharge of Hyper Beam (alone)

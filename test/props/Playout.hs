@@ -70,6 +70,12 @@ module Playout
   , genTrapTeams
   , playTraps
   , TrapSeen (..)
+  , unnervedBy -- slice 10i
+  , statEditsAllowed
+  , abilityMoverIn
+  , genTenITeams
+  , playTenI
+  , TenISeen (..)
   ) where
 
 import Data.Bits (complement, (.&.))
@@ -1598,7 +1604,10 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     occupant bb p = if sHasActive (sideOf p bb) then Just (activeActor p bb) else Nothing
     -- (slice 10e, found by the long tier: a Red Card that went off in the step, whose holder came in during it, as a pivot's or a switch's replacement, is no Pokemon active at
     -- the start. Its drag of a Future Sight's user, which is also a switch-in, can put the Pokemon that was there before back into the slot. The item is gone at the end)
+    -- (slice 10i: and a Red Card holder that came in during the step, a replacement a Future Sight then hit: its drag takes the foe out and can bring it back, items.ts redcard
+    -- @onAfterMoveSecondary@; the holder is on the bench at the step's start, so 'inPlay' misses it)
     mayDragBack = forcing || any (itemIs "redcard") inPlay || or [itemIs "redcard" m0 && monItem m1 == noItem | p <- [P1, P2], (m0, m1) <- pairs p]
+      || or [itemIs "redcard" m0 | q <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf q b))) (SV.toList (sMons (sideOf q b'))), monActive m1 || monActive m0]
     slotStep = mconcat <$> mapM slotSide [P1, P2]
     slotSide p = do
       let before = slotIds b p
@@ -1719,9 +1728,14 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         let freshRest = esA (monStatusState m1) == 3 && esB (monStatusState m1) == 3 && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
         -- (slice 10d: an Effect Spore holder in play puts a sleeper that woke at its BeforeMove and then made a contact move to sleep again (abilities.ts 1161-1175:
         -- `source.trySetStatus('slp', target)` after the move's hit), a new state with time and startTime equal (conditions.ts 52-69, slp.onStart))
+        -- (slice 10i: a sleeper that woke at its BeforeMove and then met a foe's Relic Song (moves.ts 14939, `secondary: {chance: 10, status: 'slp'}`) is asleep again with a fresh
+        -- state: a new counter, equal to its start time, and a later effect order. The foe is the one Pokemon in play on the other side, and it knows the move)
         let freshSpore = esA (monStatusState m1) == esB (monStatusState m1) && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
               && or [abilityId dx (monAbility x) == "effectspore" | bb <- [b, b'], p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' bb)), monActive x]
-        if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest && not freshRest && not freshSpore
+        let foeA = activeActor (otherP p) b
+            foeRelic = sHasActive (sideOf (otherP p) b) && any (\ms -> mvId (dxMoves dx V.! msMove ms) == "relicsong") (SV.toList (monMoves (monOf b foeA)))
+            freshRelic = foeRelic && esA (monStatusState m1) == esB (monStatusState m1) && esOrder (monStatusState m1) /= esOrder (monStatusState m0)
+        if monStatus m0 == StatusSlp && monStatus m1 == StatusSlp && not usedRest && not freshRest && not freshSpore && not freshRelic
           then do
             if esA (monStatusState m1) > esA (monStatusState m0) || esA (monStatusState m1) < esA (monStatusState m0) - 2 || esB (monStatusState m1) /= esB (monStatusState m0)
               then Left (who ++ "the sleep counter went up or down by more than a turn's step (Early Bird's two), or its start time changed, while it stayed asleep: " ++ show (monStatusState m0, monStatusState m1, chose p, itemId dx (monItem m0), itemId dx (monLastItem m1), abilityId dx (monAbility m0), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves m0)])) else Right ()
@@ -1889,7 +1903,9 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         let dbgStep = show (chose P1, chose P2, bTurn b, bTurn b', [(q, i', itemId dx (monItem x), itemId dx (monItem y), monActive x, monActive y, monHp x, monHp y, monSwitchFlag y, monForceSwitchFlag y, abilityId dx (monAbility x), [mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x)]) | q <- [P1, P2], (i', (x, y)) <- zip [0 :: Int ..] (zip (SV.toList (sMons (sideOf q b))) (SV.toList (sMons (sideOf q b'))))])
         let ejected = not stealing && wasOn && itemIs "ejectbutton" m0 && monItem m1 == noItem
             -- (slice 8a: a Guard Dog attacker is not forced out: its DragOut returns null, while the Red Card is still used up)
-            guardDogFoe = sHasActive (sideOf foe b) && (abilityIs "guarddog" (monOf b (Actor foe foeBefore)) || abilityIs "suctioncups" (monOf b (Actor foe foeBefore))) -- (slice 10a: Suction Cups' onDragOut is null too, abilities.ts 4693-4703)
+            -- (slice 10i: or one that took the ability in the step, from a Skill Swap the Red Card holder used before the hit: abilities.ts guarddog @onDragOut@ returns null)
+            guardDogFoe = (sHasActive (sideOf foe b) && (abilityIs "guarddog" (monOf b (Actor foe foeBefore)) || abilityIs "suctioncups" (monOf b (Actor foe foeBefore)))) -- (slice 10a: Suction Cups' onDragOut is null too, abilities.ts 4693-4703)
+              || (sHasActive (sideOf foe b') && abilityIs "guarddog" (monOf b' (activeActor foe b')))
             -- (slice 10f: Ingrain's `onDragOut` returns null (data/moves.ts 9634-9637), so a Red Card's `DragOut` does not move an attacker that holds it)
             ingrainFoe = sHasActive (sideOf foe b) && any (\(Volatile vi _) -> vi == fromEnum CIngrain) (SV.toList (monVolatiles (monOf b (Actor foe foeBefore))))
             -- A Future Sight set on the holder's slot lands in this step's Residual, and its source is the Pokemon in the user's slot then (conditions.ts 397-418), which may
@@ -2117,6 +2133,7 @@ checkBattle dx b = do
   itemRules -- slice 9i
   formeStats -- slice 10 base
   trapRules -- slice 10g
+  tenIRules -- slice 10i
   where
     -- slice 10g. The @trapped@ and @trapper@ volatiles are linked (pokemon.ts 2033-2040, 2070-2081): the 'esB' of each is the 'actorCode' of the Pokemon it is linked to,
     -- which holds the other volatile linked back, and the link goes with either Pokemon's switch-out or faint (@clearVolatile@). So at a decision point a linked volatile
@@ -2141,6 +2158,66 @@ checkBattle dx b = do
                   [] -> False
             if monActive qm && qOk then Right () else Left (who ++ "a link to a Pokemon that is not in play or does not link back: " ++ show (esB st))
           else Right ()) (SV.toList (monVolatiles m))
+    -- slice 10i. The state of the formes and of the once-only flags of slice 10i, for every member (docs/handlers.md, "10i findings"; every line is Showdown's):
+    -- * stored stats and maximum HP: a forme change recomputes the stored stats from the set's spread on the new species (pokemon.ts 1409-1445), so they are the current species'
+    --   (LATENT(10h): Power Trick, Guard Split and Power Split edit them; Transform copies them: 10x), and a permanent change runs @updateMaxHp@ (1520-1528): the maximum HP is the
+    --   base species' HP from the set. A non-permanent one does not (Meteor Minior keeps it), and Shedinja's fixed 1 is no stat.
+    -- * the species: a member of the families of this slice is its set's species, or one of the formes that the abilities and moves of the slice give. A change that does not last
+    --   (Shields Down, Hunger Switch, Gulp Missile, Relic Song: non-permanent, undone at the switch-out and the faint) leaves 'monBaseSpecies' alone; a permanent one (Zero to Hero,
+    --   Tera Shift and the Stellar Tera forme, Ice Face, Shaymin-Sky's freeze, Morpeko's Terastallization) moves it. LATENT(10x): Transform copies a species without moving it.
+    -- * the ability a forme needs: Meteor Minior, Eiscue-Noice and Palafin-Hero can only come from their ability, which no effect removes (@failskillswap@ and @cantsuppress@:
+    --   abilities.ts 4240-4284, 1970-2025, 5628-5647).
+    -- * the once-only flags (Battle Bond, Supersweet Syrup, Intrepid Sword) are set by the ability, not by anything else: its holder, or its set, or a Skill Swap, as the Dauntless Shield
+    --   boost is.
+    -- * Tera Shell's @resisted@ ('esA' 1) is only on a Terapagos-Terastal that has the ability; Ice Face's @busted@ ('esA' 1) only on an Eiscue or Eiscue-Noice; Slow Start's counter is
+    --   0 to 5.
+    tenIRules = mapM_ tenIOne [Actor p i | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1]]
+    tenIOne a@(Actor p i) = do
+      let m = monOf b a
+          who = show p ++ " member " ++ show i ++ ": "
+          spread = sSetSpreads (sideOf p b) SV.! i
+          cur = speciesData dx (monSpecies m)
+          base = speciesData dx (monBaseSpecies m)
+          setSp = speciesData dx (spSpecies spread)
+          setId = spId setSp
+          fam = spBaseSpecies setSp
+          id' = spId
+          abilityNow = abilityId dx (monAbility m)
+          members = concatMap (SV.toList . sMons) [bP1 b, bP2 b]
+          holdsEver n x = any (\f -> abilityId dx (f x) == n) [monAbility, monSetAbility, monBaseAbility]
+          -- (slice 10h, stacking: Role Play, Entrainment, Doodle and Trace move an ability too: 'abilityMoverIn')
+          skillSwapIn = abilityMoverIn dx b
+          flagOk n flag = not flag || holdsEver n m || (skillSwapIn && any (holdsEver n) members)
+          speciesOk = case fam of
+            "Minior" -> id' base == setId && id' cur `elem` [setId, "miniormeteor"]
+            "Morpeko" -> setId == "morpeko" && id' base `elem` ["morpeko", "morpekohangry"] && id' cur `elem` ["morpeko", "morpekohangry"]
+            "Cramorant" -> id' base == setId && id' cur `elem` ["cramorant", "cramorantgulping", "cramorantgorging"]
+            "Meloetta" -> id' base == setId && id' cur `elem` ["meloetta", "meloettapirouette"]
+            "Eiscue" -> setId == "eiscue" && id' base `elem` ["eiscue", "eiscuenoice"] && id' cur == id' base
+            "Palafin" -> setId == "palafin" && id' base `elem` ["palafin", "palafinhero"] && id' cur == id' base
+            "Terapagos" -> setId == "terapagos" && id' base `elem` ["terapagos", "terapagosterastal", "terapagosstellar"] && id' cur == id' base
+            "Shaymin" -> (setId == "shayminsky" && id' base `elem` ["shayminsky", "shaymin"] || setId == "shaymin" && id' base == "shaymin") && id' cur == id' base
+            _ -> True
+          needs forme n = if id' cur == forme && abilityNow /= n then Left (who ++ T.unpack forme ++ " without " ++ T.unpack n) else Right ()
+      if monBaseAbility m == monSetAbility m || (monBaseSpecies m /= spSpecies spread && abilityId dx (monBaseAbility m) == spAbility0 base) then Right ()
+        else Left (who ++ "the base ability is neither the set's nor the base species' first")
+      if speciesOk then Right () else Left (who ++ "species " ++ T.unpack (id' cur) ++ " with base " ++ T.unpack (id' base) ++ " is no forme of " ++ T.unpack setId)
+      -- (slice 10h and 10i: the current species' stats from the set, up to the stats a move of the battle writes: 'statEditsAllowed')
+      if statEditsAllowed dx b m (snd (spreadStats (bFormat b) dx spread cur)) then Right () else Left (who ++ "stored stats are not the current species' from the set")
+      if spMaxHp base /= 0 || monMaxHp m == fst (spreadStats (bFormat b) dx spread base) then Right () else Left (who ++ "maximum HP is not the base species' from the set")
+      needs "miniormeteor" "shieldsdown"
+      needs "eiscuenoice" "iceface"
+      needs "palafinhero" "zerotohero"
+      -- (Gulp Missile is no @failskillswap@ ability: a Skill Swap can take it from a Cramorant in a Gulping or Gorging forme, abilities.ts 1746-1771)
+      if flagOk "battlebond" (monBondTriggered m) then Right () else Left (who ++ "a Battle Bond boost on another ability")
+      if flagOk "supersweetsyrup" (monSyrupTriggered m) then Right () else Left (who ++ "a Supersweet Syrup trigger on another ability")
+      if flagOk "intrepidsword" (monSwordBoost m) then Right () else Left (who ++ "an Intrepid Sword boost on another ability")
+      -- (for a Pokemon in play: a benched or fainted one keeps the state of the ability it had in play, which a switch-out and a faint leave alone (pokemon.ts clearVolatile) while
+      -- they put the set's ability back: a terastallized Ogerpon holding Ice Face has Embody Aspect's state, 'esA' 1, after its faint)
+      let st = esA (monAbilityState m)
+      if monActive m && abilityNow == "terashell" && st == 1 && id' cur /= "terapagosterastal" then Left (who ++ "Tera Shell resisted on another species") else Right ()
+      if monActive m && abilityNow == "iceface" && st == 1 && spBaseSpecies cur /= "Eiscue" then Left (who ++ "Ice Face busted on another species") else Right ()
+      if abilityNow == "slowstart" && monActive m && (st < (-1) || st > 5) then Left (who ++ "Slow Start's counter out of range") else Right ()
     -- slice 10 base. The forme state of every member, in play or not (pokemon.ts 1409-1445, 1530-1582): @baseStoredStats@ is the stats of @baseSpecies@ computed from the
     -- set's spread (@spreadModify@, which nothing but a forme change or a faint's formeRegression moves); a Pokemon whose species is its base species has them as its
     -- stored stats, its cached speed is the stored Spe unless it is in play (@updateSpeed@ changes it there), and the types it has not been given are its species'.
@@ -2150,16 +2227,13 @@ checkBattle dx b = do
       let m = monOf b a
           who = show p ++ " member " ++ show i ++ ": "
           spread = sSetSpreads (sideOf p b) SV.! i
-          expected = snd (spreadStats (bFormat b) dx spread (speciesData dx (monBaseSpecies m)))
+          -- (slice 10i: `setSpecies` writes `baseStoredStats` for every change that is not a Transform (pokemon.ts 1428), a non-permanent one included, so they are the stats of the
+          -- species the Pokemon has now; 'revertForme' recomputes from the base species when it goes back)
+          expected = snd (spreadStats (bFormat b) dx spread (speciesData dx (monSpecies m)))
       if spLevel spread == monLevel m then Right () else Left (who ++ "the set's level is not the Pokemon's")
-      if monBaseStoredStats m == expected then Right () else Left (who ++ "baseStoredStats " ++ show (monBaseStoredStats m) ++ " is not the base species' " ++ show expected)
-      -- slice 10h. The stored stats of a Pokemon in play may differ from the set's: Power Split (Attack, Special Attack), Guard Split (Defense, Special Defense), Speed Swap (Speed)
-      -- and Power Trick (Attack, Defense) write them (moves.ts 13764, 7955, 17434, 13816), and only a Pokemon in play: `clearVolatile`'s `setSpecies(baseSpecies)` (pokemon.ts 1581)
-      -- recomputes them at the switch-out and the faint. A stat may differ only when some Pokemon of the battle knows a move that writes it.
-      let writable = [s' | (mvs, ss) <- statWriters, any (\x -> any (\ms -> mvId (dxMoves dx V.! msMove ms) `elem` mvs) (SV.toList (monMoves x))) (concatMap (SV.toList . sMons) [bP1 b, bP2 b]), s' <- ss]
-          statWriters = [(["powersplit"], ["atk", "spa"]), (["guardsplit"], ["def", "spd"]), (["speedswap"], ["spe"]), (["powertrick"], ["atk", "def"])] :: [([T.Text], [T.Text])]
-          differing = [n | (n, f) <- [("atk", stAtk), ("def", stDef), ("spa", stSpa), ("spd", stSpd), ("spe", stSpe)], f (monStats m) /= f (monBaseStoredStats m)] :: [T.Text]
-          statsOk = null differing || (monActive m && not (monFainted m) && all (`elem` writable) differing)
+      if monBaseStoredStats m == expected then Right () else Left (who ++ "baseStoredStats " ++ show (monBaseStoredStats m) ++ " is not the species' " ++ show expected)
+      -- slice 10h. The stored stats of a Pokemon in play may differ from the set's, by the moves that write them ('statEditsAllowed')
+      let statsOk = statEditsAllowed dx b m (monBaseStoredStats m)
       if monSpecies m /= monBaseSpecies m || statsOk then Right () else Left (who ++ "a base-species Pokemon's stored stats differ from baseStoredStats" ++ (if monActive m then " beyond what a stat move in the battle writes" else " while benched or fainted"))
       if monActive m || monSpeed m == stSpe (monStats m) then Right () else Left (who ++ "a benched Pokemon's cached speed is not its stored Spe")
     -- slice 9i. The held items' state at a decision point. An active Air Balloon holder is never grounded (pokemon.ts 2181; a popped balloon is
@@ -2386,8 +2460,7 @@ checkBattle dx b = do
       -- no single state tells apart) and some Pokemon in the battle has it as its set, base or current ability)
       let shield x = any (\f -> abilityId dx (f x) == "dauntlessshield") [monAbility, monSetAbility, monBaseAbility]
           -- (slice 10h: Role Play, Entrainment, Doodle and Trace copy an ability too: abilities.ts 5120, moves.ts 15328, 4865, 3819)
-          skillSwapIn = or [mvId (dxMoves dx V.! msMove ms) `elem` ["skillswap", "roleplay", "entrainment", "doodle"] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x)]
-            || or [abilityId dx (monBaseAbility x) == "trace" | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd)]
+          skillSwapIn = abilityMoverIn dx b
       if monShieldBoost m && not (shield m || (skillSwapIn && any shield (concatMap (SV.toList . sMons) [bP1 b, bP2 b]))) then bad "a Dauntless Shield boost on another ability" else Right ()
       if monFainted m && monHp m /= 0 then bad "fainted with hp > 0" else Right ()
       -- slice 9 base: the per-turn state (docs/handlers.md, 9-base findings). `endTurn` (battle.ts 1690-1727) puts it in order for the Pokemon
@@ -2577,9 +2650,13 @@ checkBattle dx b = do
             -- (LATENT(10f): Wind Power adds the charge volatile (data/moves.ts 2267: no duration; it ends after an Electric move), whose bodies are 10f's)
             | i == fromEnum CCharge = inPlay' && esDuration st == 0
             | i == fromEnum CSilkTrap = inPlay' && esDuration st == 1 && not moveRequest && knowsNamed "silktrap"
+            -- slice 10i: truant is the empty volatile of Truant's onStart and onBeforeMove (abilities.ts 5183-5203): no duration and no state, on an active Pokemon with HP, and only
+            -- where some Pokemon in the battle has or had the ability (a holder that lost it to Skill Swap or Worry Seed keeps the volatile: it has no End)
+            | i == fromEnum CTruant = inPlay' && esDuration st == 0 && esA st == -1 && truantAround
             | otherwise = False
-          inPlay' = monActive m && not (monFainted m) && monHp m > 0
-          livePlay = inPlay' || (finished && monActive m && not (monFainted m)) -- slice 10f
+          -- (slice 10i: and a Pokemon at 0 HP in play when the battle has ended, a double KO whose faints were not resolved)
+          inPlay' = (monActive m && not (monFainted m) && monHp m > 0) || (finished && monActive m && monHp m == 0)
+          livePlay = inPlay' -- slice 10f's; slice 10i's 'inPlay'' above covers the same finished-battle case (an active Pokemon at 0 HP whose faint was not resolved)
           -- a live Pokemon flagged to switch out (a pivot's or an Eject Button's switch request) means the turn is not over
           -- (a battle that ends mid-turn, on Spiky Shield's damage for one, never reaches the Residual that removes them)
           finished = case request b of Finished _ -> True; _ -> False
@@ -2594,6 +2671,7 @@ checkBattle dx b = do
           ability name = abilityId dx (monAbility m) == name
           -- slice 10g: an 'actorCode' of a member of either side
           codeOk code = code >= 0 && (code `quot` 8) `elem` [0, 1] && code `rem` 8 < 6 && code `rem` 8 < SV.length (sMons (sideOf (if code >= 8 then P2 else P1) b))
+          truantAround = any (\x -> any (\f -> abilityId dx (f x) == "truant") [monAbility, monSetAbility, monBaseAbility]) (concatMap (SV.toList . sMons) [bP1 b, bP2 b])
           knowsNamed name = any (\ms -> mvId (dxMoves dx V.! msMove ms) == name) (SV.toList (monMoves m)) -- slice 9f
           hasVolatile' c' = any (\(Volatile i _) -> i == fromEnum c') (SV.toList (monVolatiles m)) -- slice 10c
           isBerryItem' ix = maybe False cnIsBerry (dxItems dx V.!? ix) -- slice 10c
@@ -2642,7 +2720,7 @@ checkBattle dx b = do
       -- (Heal Block). Gluttony's half needs the ability (not ignored) and its flag. A confused Pokemon: the confusion volatile.
       let holderActor = Actor p <$> SV.findIndex (== m) (sMons (sideOf p b))
           holderHas name = maybe False (\a -> hasAbility dx b a name) holderActor
-          foeUnnerves = sHasActive (sideOf (other p) b) && hasAbility dx b (activeActor (other p) b) "unnerve"
+          foeUnnerves = (sHasActive (sideOf (other p) b) && hasAbility dx b (activeActor (other p) b) "unnerve") || unnervedBy dx b p -- (slice 10i: As One's Unnerve half, abilities.ts 249-272)
           gluttonous = holderHas "gluttony" && esA (monAbilityState m) == 1
           confusedNow = hasVolatile' CConfusion
           healing = itemId dx (monItem m) `elem` ["sitrusberry", "oranberry", "aguavberry", "figyberry", "iapapaberry", "magoberry", "wikiberry"]
@@ -2716,8 +2794,11 @@ checkBattle dx b = do
       -- the base ability is the set's, except in a Tera forme, where the forme change made it the forme's first ability, Embody Aspect of its
       -- mask (slice 9a: the formes of the other masks, not only Teal's)
       -- slice 10b: the Crowned formes the Rusted Sword and Shield make at the start of the battle also set `baseAbility = ability` to the forme's first (conditions.ts 886-940)
+      -- (slice 10i: the permanent changes of the slice's formes (Zero to Hero, Tera Shift and the Stellar Tera forme, Shaymin-Sky's freeze) do the same; 'tenIRules' holds that case to
+      -- its own rule: a Pokemon whose base species is not its set's has the base species' first ability as its base ability, or the set's (Ice Face and Disguise keep it))
       let teraForme = (spBaseSpecies sp == "Ogerpon" && spBattleOnly sp /= "") || (spBaseSpecies sp `elem` ["Zacian", "Zamazenta"] && "crowned" `T.isSuffixOf` spId sp)
-      if (if teraForme then abilityId dx (monBaseAbility m) == spAbility0 sp else monBaseAbility m == monSetAbility m)
+          tenIFamily = spBaseSpecies (speciesData dx (monBaseSpecies m)) `elem` ["Palafin", "Terapagos", "Shaymin", "Eiscue", "Morpeko"]
+      if (if teraForme then abilityId dx (monBaseAbility m) == spAbility0 sp else tenIFamily || monBaseAbility m == monSetAbility m)
         then Right () else bad "the base ability is not the set's, outside a Tera forme"
       -- the types a Stellar boost was spent on: only a Pokemon whose Tera type is Stellar has any, once its side has used its Tera,
       -- and each is a real type. They are spent while terastallized and stay when it faints, so a Pokemon with any is
@@ -2775,7 +2856,8 @@ checkBattle dx b = do
         _ -> Right ()
       -- flinch (duration 1) lives only on an active Pokemon with HP, and never survives to a move request
       -- (Residual removes it); the one exception is a battle that ends mid-residual
-      if flinched && (not (monActive m) || monFainted m || monHp m <= 0) then bad "flinch on a Pokemon that is not active or has no HP" else Right ()
+      -- (slice 10i: a double KO that ends the battle in the step leaves both Pokemon at 0 HP before their faints are resolved: the flinch a Zen Headbutt gave one stays)
+      if flinched && (case request b of Finished _ -> False; _ -> True) && (not (monActive m) || monFainted m || monHp m <= 0) then bad "flinch on a Pokemon that is not active or has no HP" else Right ()
       case request b of
         Awaiting MoveRequest _ _ | flinched -> bad "flinch at a move request"
         _ -> Right ()
@@ -2930,7 +3012,10 @@ formeStep dx b b' = mconcat <$> mapM one [(p, i) | p <- [P1, P2], i <- [0 .. SV.
             busted = spBattleOnly s1 == spId s0 && spBaseSpecies s1 == "Mimikyu" && spId s0 `elem` ["mimikyu", "mimikyutotem"]
             regress = spBaseSpecies s0 == "Ogerpon" && spBattleOnly s0 /= "" && T.null (spBattleOnly s1) && monFainted m1
               && spId s1 == (if spBattleOnly s0 == "ogerpon" then "ogerpon" else spBattleOnly s0)
-        if changed && not (toTera || busted || regress) then Left (who ++ "a species change that is no Tera forme, Disguise break or regression") else Right ()
+            -- slice 10i: the formes of the slice's abilities and moves, within one family (the state-level rules of 'checkBattle', @tenIRules@, say which are reachable)
+            tenI = spBaseSpecies s0 == spBaseSpecies s1
+              && spBaseSpecies s0 `elem` ["Minior", "Morpeko", "Cramorant", "Meloetta", "Eiscue", "Palafin", "Terapagos", "Shaymin"]
+        if changed && not (toTera || busted || regress || tenI) then Left (who ++ "a species change that is no Tera forme, Disguise break, regression or forme of slice 10i") else Right ()
         if busted && abilityId dx (monAbility m1) /= abilityId dx (monAbility m0) then Left (who ++ "a Disguise break changed the ability") else Right ()
         if T.isPrefixOf "mimikyubusted" (spId s0) && T.isPrefixOf "mimikyu" (spId s1) && not (T.isPrefixOf "mimikyubusted" (spId s1))
           then Left (who ++ "a Busted Mimikyu is not Busted any more") else Right ()
@@ -2952,6 +3037,15 @@ formeStep dx b b' = mconcat <$> mapM one [(p, i) | p <- [P1, P2], i <- [0 .. SV.
           , fsHyperspace = length hyper
           }
       _ -> Right mempty
+
+-- | slice 10i. Whether the foe's active Pokemon makes this one's berries stay uneaten: it has As One (Glastrier or Spectrier) and its ability's @unnerved@ is up ('esA' 1),
+-- and it counts (not ignored: As One is @cantsuppress@, so only a Pokemon out of play). abilities.ts 249-272, @onFoeTryEatItem@.
+unnervedBy :: Dex -> Battle -> Player -> Bool
+unnervedBy dx b p =
+  sHasActive foeSide && abilityId dx (monAbility fm) `elem` ["asoneglastrier", "asonespectrier"] && esA (monAbilityState fm) == 1 && monActive fm && not (monFainted fm)
+  where
+    foeSide = sideOf (case p of P1 -> P2; P2 -> P1) b
+    fm = monOf b (activeActor (case p of P1 -> P2; P2 -> P1) b)
 
 -- | The Pokemon's item is the one with this id, whether or not it is ignored (the invariants read the state, not 'Engine.Damage.hasItemNamed''s gate).
 holdsRaw :: Dex -> T.Text -> Mon -> Bool
@@ -3375,3 +3469,182 @@ foeTrapsByAbility dx b p =
   where
     va = activeActor p b
     foeA = activeActor (other p) b
+
+-- ---------------------------------------------------------------------------
+-- slice 10i
+
+-- | Teams of one to three Pokemon, over half of the sets holding a forme or boost ability of slice 10i on a species that can use it (Minior with Shields Down, Palafin, Terapagos with
+-- Tera Shift, Eiscue, Morpeko with Aura Wheel, Cramorant with Surf, Meloetta with Relic Song, Greninja-Bond, Zacian, Hydrapple, the Calyrexes, Glastrier and Spectrier, Shaymin-Sky)
+-- or the free ones (Truant, Slow Start, Stall, Sticky Hold, Flower Veil, Steadfast, Anger Point, Download, Forewarn, ...), and the moves that meet them: Surf, strikes of every kind,
+-- multi-hit and critical-hit moves, flinchers, status moves, Ice moves for Shaymin-Sky's freeze, weather and terrain, Substitute, the recovery moves, and the item-takers.
+genTenITeams :: Dex -> Gen (Team, Team)
+genTenITeams dx = (,) <$> genTeam <*> genTeam
+  where
+    species = supportedSpecies dx
+    moves = supportedMoves dx
+    abilities = supportedAbilities dx
+    items = supportedItems dx
+    have = filter (`elem` moves)
+    ofSpecies = filter (`elem` species)
+    natures = M.keys (dxNatureIx dx)
+    teraTypes = [t | t <- V.toList (dxTypeNames dx), t `notElem` ["Stellar", "???"]]
+    attackKit = have [ "surf", "aurawheel", "relicsong", "earthquake", "thunderbolt", "closecombat", "knockoff", "bulletseed", "iciclespear", "populationbomb", "tripleaxel", "icebeam"
+                     , "powdersnow", "frostbreath", "flowertrick", "explosion", "selfdestruct", "uturn", "hyperbeam", "gigaimpact", "ironhead", "rockslide", "airslash", "willowisp"
+                     , "toxic", "thunderwave", "stealthrock", "freezingglare", "blizzard", "shadowball", "psychic", "bugbite" ]
+    kit = have [ "substitute", "recover", "roost", "synthesis", "protect", "snowscape", "sunnyday", "raindance", "electricterrain", "grassyterrain", "trick", "thief", "fling"
+               , "focusenergy", "swordsdance", "leechseed", "memento", "rest", "sleeptalk", "icywind", "growl", "confuseray" ]
+    pickMove = Gen.frequency [(4, Gen.element attackKit), (3, Gen.element kit), (1, Gen.element moves)]
+    freeAbilities = filter (`elem` abilities)
+      [ "truant", "slowstart", "stall", "stickyhold", "flowerveil", "steadfast", "angerpoint", "download", "forewarn", "anticipation", "frisk", "fullmetalbody", "shedskin", "soulheart"
+      , "competitive", "intrepidsword", "supersweetsyrup", "chillingneigh", "grimneigh", "asoneglastrier", "asonespectrier", "terashell", "costar", "curiousmedicine" ]
+    minior = ["minior", "miniorblue", "miniorgreen", "miniorindigo", "miniororange", "miniorviolet", "minioryellow"]
+    -- (species, ability, the tera types it takes, moves it carries)
+    holders =
+      [ (sp, ab, tera, mvs)
+      | (sps, ab, tera, mvs) <-
+          [ (minior, "shieldsdown", teraTypes, ["recover", "substitute"])
+          , (["palafin"], "zerotohero", teraTypes, ["uturn"])
+          , (["terapagos"], "terashift", "Stellar" : teraTypes, ["populationbomb", "stealthrock"])
+          , (["eiscue"], "iceface", teraTypes, ["snowscape", "substitute"])
+          , (["morpeko"], "hungerswitch", teraTypes, ["aurawheel", "aurawheel"])
+          , (["cramorant"], "gulpmissile", teraTypes, ["surf", "surf"])
+          , (["meloetta"], "noability", teraTypes, ["relicsong", "relicsong"])
+          , (["greninjabond"], "battlebond", teraTypes, [])
+          , (["zacian"], "intrepidsword", teraTypes, ["uturn"])
+          , (["hydrapple"], "supersweetsyrup", teraTypes, ["uturn"])
+          , (["calyrexice"], "asoneglastrier", teraTypes, [])
+          , (["calyrexshadow"], "asonespectrier", teraTypes, [])
+          , (["glastrier"], "chillingneigh", teraTypes, [])
+          , (["spectrier"], "grimneigh", teraTypes, [])
+          , (["shayminsky"], "noability", ["Water", "Steel", "Fire"], ["substitute"]) ]
+      , sp <- ofSpecies sps, ab `elem` abilities ]
+    genTeam = do
+      n <- Gen.int (Range.linear 1 3)
+      lead <- Gen.frequency [(7, holderSet), (3, plainSet)]
+      rest <- Gen.list (Range.singleton (n - 1)) genSet
+      either (\e -> error ("genTenITeams: parseTeam rejected a generated team: " ++ e)) pure (parseTeam dx (Array (V.fromList (lead : rest))))
+    genSet = Gen.frequency [(4, holderSet), (6, plainSet)]
+    holderSet = do
+      (sp, ab, teras, must) <- Gen.element holders
+      it <- Gen.frequency [(5, pure ""), (4, Gen.element items)]
+      ms <- (\xs -> nub (must ++ xs)) <$> Gen.list (Range.linear 1 4) pickMove
+      mk sp ms it ab teras
+    plainSet = do
+      sp <- Gen.element species
+      ms <- nub <$> Gen.list (Range.linear 1 4) pickMove
+      ab <- Gen.frequency [(3, Gen.element (if null freeAbilities then abilities else freeAbilities)), (1, Gen.element abilities)]
+      it <- Gen.frequency [(2, Gen.element items), (1, Gen.element (filter (`elem` items) ["sitrusberry", "lumberry", "quickclaw", "stickybarb", "leftovers", "flameorb", "focussash"]))]
+      mk sp ms it ab teraTypes
+    mk sp ms it ab teras = do
+      nat <- Gen.element natures
+      lvl <- Gen.frequency [(3, pure 100), (1, Gen.int (Range.linear 1 100))]
+      evs <- Gen.list (Range.singleton 6) (Gen.int (Range.linear 0 252))
+      tera <- Gen.element teras
+      pure (object
+        [ "species" .= sp, "teraType" .= tera, "moves" .= take 4 ms, "nature" .= nat, "level" .= lvl, "ability" .= ab, "item" .= it
+        , "evs" .= object [K.fromText k .= v | (k, v) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] evs]
+        ])
+
+-- | What a slice 10i playout went through (the coverage statements of its property read it): one count per kind of event, each from the states before and after a step.
+data TenISeen = TenISeen
+  { tsMeteor :: !Int
+  -- ^ a Minior changed to Minior-Meteor or back, in play
+  , tsHero :: !Int
+  -- ^ a Palafin became Palafin-Hero
+  , tsTera :: !Int
+  -- ^ a Terapagos became Terastal, or a Terastal became Stellar
+  , tsShell :: !Int
+  -- ^ Tera Shell's @resisted@ went up on a Terapagos-Terastal
+  , tsFace :: !Int
+  -- ^ an Eiscue became Eiscue-Noice, or an Eiscue-Noice its face again
+  , tsHunger :: !Int
+  -- ^ a Morpeko changed forme, in play
+  , tsGulp :: !Int
+  -- ^ a Cramorant became Gulping or Gorging, or went back
+  , tsRelic :: !Int
+  -- ^ a Meloetta changed forme, in play
+  , tsFreeze :: !Int
+  -- ^ a Shaymin-Sky became Shaymin
+  , tsFlags :: !Int
+  -- ^ a Battle Bond, Supersweet Syrup or Intrepid Sword flag went up
+  , tsTruant :: !Int
+  -- ^ a Truant holder gained the volatile
+  , tsBoost :: !Int
+  -- ^ a holder of Competitive, Soul-Heart, Steadfast, Anger Point, Chilling Neigh, Grim Neigh or As One gained stages in a step
+  }
+  deriving (Eq, Show)
+
+instance Semigroup TenISeen where
+  TenISeen a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 <> TenISeen b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 =
+    TenISeen (a1 + b1) (a2 + b2) (a3 + b3) (a4 + b4) (a5 + b5) (a6 + b6) (a7 + b7) (a8 + b8) (a9 + b9) (a10 + b10) (a11 + b11) (a12 + b12)
+
+instance Monoid TenISeen where
+  mempty = TenISeen 0 0 0 0 0 0 0 0 0 0 0 0
+
+-- | 'playChecked' ('checkBattle', which holds the slice's state invariants, and 'checkStep') with the events of the slice counted at every step.
+playTenI :: Dex -> Team -> Team -> Sample (Either String (Battle, TenISeen))
+playTenI dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
+  where
+    go :: Int -> TenISeen -> Battle -> Sample (Either String (Battle, TenISeen))
+    go n seen b
+      | n > stepCap = pure (Left ("no result within " ++ show stepCap ++ " decision steps"))
+      | Left e <- checkBattle dx b = pure (Left e)
+      | otherwise = case request b of
+          Finished _ -> pure (Right (b, seen))
+          Awaiting _ a1 a2 -> do
+            cs <- pickBoth b a1 a2
+            r <- step dx b cs
+            case r of
+              Left e -> pure (Left ("step rejected legal choices " ++ show cs ++ ": " ++ show e))
+              Right b' -> case checkStep dx b b' cs of
+                Left e -> pure (Left e)
+                Right _ -> go (n + 1) (seen <> tenIStep dx b b') b'
+
+-- | The events of a step ('TenISeen'), read from the Pokemon of both states.
+tenIStep :: Dex -> Battle -> Battle -> TenISeen
+tenIStep dx b b' = mconcat [one (p, i) | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1]]
+  where
+    idOf m = spId (speciesData dx (monSpecies m))
+    abil m = abilityId dx (monAbility m)
+    one (p, i) = case (sMons (sideOf p b) SV.!? i, sMons (sideOf p b') SV.!? i) of
+      (Just m0, Just m1) ->
+        let a0 = idOf m0
+            a1 = idOf m1
+            inPlay = monActive m0 && monActive m1
+            hasVol c m = any (\(Volatile v _) -> v == fromEnum c) (SV.toList (monVolatiles m))
+            gained = sum [max 0 (g1 - g0) | (g0, g1) <- zip (boosts (monBoosts m0)) (boosts (monBoosts m1))]
+            boosts x = [bsAtk x, bsDef x, bsSpa x, bsSpd x, bsSpe x]
+         in mempty
+              { tsMeteor = fromEnum (inPlay && a0 /= a1 && "minior" `T.isPrefixOf` a0 && "minior" `T.isPrefixOf` a1)
+              , tsHero = fromEnum (a1 == "palafinhero" && a0 /= a1)
+              , tsTera = fromEnum (a0 /= a1 && a1 `elem` ["terapagosterastal", "terapagosstellar"])
+              , tsShell = fromEnum (a1 == "terapagosterastal" && abil m1 == "terashell" && esA (monAbilityState m0) /= 1 && esA (monAbilityState m1) == 1)
+              , tsFace = fromEnum (a0 /= a1 && "eiscue" `T.isPrefixOf` a0 && "eiscue" `T.isPrefixOf` a1)
+              , tsHunger = fromEnum (inPlay && a0 /= a1 && "morpeko" `T.isPrefixOf` a0 && "morpeko" `T.isPrefixOf` a1)
+              , tsGulp = fromEnum (a0 /= a1 && "cramorant" `T.isPrefixOf` a0 && "cramorant" `T.isPrefixOf` a1)
+              , tsRelic = fromEnum (inPlay && a0 /= a1 && "meloetta" `T.isPrefixOf` a0 && "meloetta" `T.isPrefixOf` a1)
+              , tsFreeze = fromEnum (a0 == "shayminsky" && a1 == "shaymin")
+              , tsFlags = fromEnum (not (monBondTriggered m0) && monBondTriggered m1) + fromEnum (not (monSyrupTriggered m0) && monSyrupTriggered m1)
+                  + fromEnum (not (monSwordBoost m0) && monSwordBoost m1)
+              , tsTruant = fromEnum (not (hasVol CTruant m0) && hasVol CTruant m1)
+              , tsBoost = fromEnum (inPlay && gained > 0 && abil m1 `elem` ["competitive", "soulheart", "steadfast", "angerpoint", "chillingneigh", "grimneigh", "asoneglastrier", "asonespectrier"])
+              }
+      _ -> mempty
+
+-- | slice 10h (shared at stacking by 'formeStats' and 'tenIRules'). Whether a Pokemon's stored stats are the expected ones, or differ only in stats that a move of the battle
+-- writes, and only for a Pokemon in play: Power Split (Attack, Special Attack), Guard Split (Defense, Special Defense), Speed Swap (Speed) and Power Trick (Attack, Defense) write
+-- them (moves.ts 13764, 7955, 17434, 13816), and `clearVolatile`'s `setSpecies(baseSpecies)` (pokemon.ts 1581) recomputes them at the switch-out and the faint. A stat may differ
+-- only when some Pokemon of the battle knows a move that writes it.
+statEditsAllowed :: Dex -> Battle -> Mon -> Stats -> Bool
+statEditsAllowed dx b m expected = null differing || (monActive m && not (monFainted m) && all (`elem` writable) differing)
+  where
+    writable = [s' | (mvs, ss) <- statWriters, any (\x -> any (\ms -> mvId (dxMoves dx V.! msMove ms) `elem` mvs) (SV.toList (monMoves x))) (concatMap (SV.toList . sMons) [bP1 b, bP2 b]), s' <- ss]
+    statWriters = [(["powersplit"], ["atk", "spa"]), (["guardsplit"], ["def", "spd"]), (["speedswap"], ["spe"]), (["powertrick"], ["atk", "def"])] :: [([T.Text], [T.Text])]
+    differing = [n | (n, f) <- [("atk", stAtk), ("def", stDef), ("spa", stSpa), ("spd", stSpd), ("spe", stSpe)], f (monStats m) /= f expected] :: [T.Text]
+
+-- | slice 10h (shared at stacking by 'tenIRules' and the Dauntless Shield rule). Whether an ability can move between the Pokemon of the battle: a member knows Skill Swap, Role Play,
+-- Entrainment or Doodle (moves.ts 15328, 4865, 3819), or has Trace as its base ability (abilities.ts 5120).
+abilityMoverIn :: Dex -> Battle -> Bool
+abilityMoverIn dx b =
+  or [mvId (dxMoves dx V.! msMove ms) `elem` ["skillswap", "roleplay", "entrainment", "doodle"] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x)]
+    || or [abilityId dx (monBaseAbility x) == "trace" | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd)]
