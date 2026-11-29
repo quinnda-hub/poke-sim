@@ -49,7 +49,7 @@ import Engine.Rule (BoostStat (..), DamageKind (..), Effect (..), Hits (..), Mov
 import Engine.State
 import Engine.Modifier (baseMod, chain, chainModify, finalModify, modify, modifyBy)
 import Engine.Stats (actionSpeed, boostedStat, finalSpeed, parSpe)
-import Engine.Turn (endlessBattleClause, getDamage, roundDiv, runMove, stagedAccuracy)
+import Engine.Turn (copyVolatileFrom, endlessBattleClause, getDamage, roundDiv, runMove, stagedAccuracy)
 import Playout
 -- slice 9a
 import Engine.Dispatch (eachEvent, revertForme, setSpeciesMon, setSpreadOf, updateMaxHpMon)
@@ -190,6 +190,8 @@ main = do
         , ("every move translates to Right or Left and supported moves are executable",
             withTests 1 (translation dex movesJson))
         -- slice 10z
+        , ("a Baton Pass or Shed Tail copy carries exactly the volatiles that are not noCopy (Shed Tail: the Substitute alone), with their states and effectOrder 0, and the boosts of Baton Pass, and draws nothing",
+            withTests (fromIntegral n) (copyVolatiles dex conditionsJson movesJson abilitiesJson itemsJson))
         , ("Metronome's list is the export's moves with the metronome flag and no nonstandard mark but Unobtainable, by number, and the engine accepts every one of them",
             withTests 1 (metronomeList dex movesJson))
         , ("every condition the engine runs is supported: a body for each handler the export lists",
@@ -1906,6 +1908,66 @@ metronomeList dex movesJson = withTests 1 $ property $ do
   assert (supported "metronome")
   -- and Metronome cannot call itself (it has no metronome flag), nor a move the export marks Past or Future
   assert ("metronome" `notElem` expected)
+
+-- | slice 10z. @copyVolatileFrom@ (pokemon.ts 1267-1289), which a Baton Pass or Shed Tail switch runs: whatever volatiles the old Pokemon holds (any ids, any states), the
+-- replacement ends up with exactly the ones that its condition does not mark @noCopy@ (read off the export, the way @dex.conditions.getByID@ finds a condition: conditions.json,
+-- then a move's @condition@ block, an ability's, an item's), in order, with the same state but a fresh @effectOrder@ of 0, and the old Pokemon's boosts. Shed Tail copies the
+-- Substitute alone and no boosts. A Gastro Acid copied onto a holder of an ability that cannot be suppressed is removed again. Nothing is drawn and nothing else of either
+-- Pokemon changes, except the stored Attack and Defense that a copied Power Trick swaps.
+copyVolatiles :: Dex -> Value -> Value -> Value -> Value -> Property
+copyVolatiles dex conditionsV movesV abilitiesV itemsV = property $ do
+  b <- someBattle dex
+  who <- forAll Gen.enumBounded
+  shed <- forAll Gen.bool
+  let s = sideOf who b
+      old = activeActor who b
+      bench = [Actor who o | o <- U.toList (sSlots s), Actor who o /= old, not (monFainted (monOf b (Actor who o)))]
+  if null bench then success else do
+    new <- forAll (Gen.element (map (\(Actor _ o) -> o) bench))
+    let newA = Actor who new
+    ids <- forAll (Gen.subsequence [minBound .. maxBound :: CondId])
+    sts <- forAll (Gen.list (Range.singleton (length ids)) ((\o d x y -> EffectState o d x y False) <$> Gen.int (Range.linear 0 40) <*> Gen.int (Range.linear 0 5) <*> Gen.int (Range.linear (-1) 20) <*> Gen.int (Range.linear (-1) 20)))
+    atkB <- forAll (Gen.int (Range.linear (-6) 6))
+    speB <- forAll (Gen.int (Range.linear (-6) 6))
+    let vols = SV.fromList (zipWith (\i st -> Volatile (fromEnum i) st) ids sts)
+        oldMon = (monOf b old) {monVolatiles = vols, monBoosts = noBoosts {bsAtk = atkB, bsSpe = speB}}
+        newMon = (monOf b newA) {monVolatiles = SV.empty, monBoosts = noBoosts}
+        b0 = modifyMon old (const oldMon) (modifyMon newA (const newMon) b)
+        (res, draws) = runCounter (execStateT (copyVolatileFrom dex shed old newA) b0)
+    b1 <- pure res
+    draws === 0
+    -- Showdown's lookup of a condition by id
+    let objectAt v k = case v of
+          Object o -> KM.lookup (K.fromText k) o
+          _ -> Nothing
+        noCopy c =
+          let name = condName c
+              flag v = case v of
+                Just (Object o) -> case KM.lookup "noCopy" o of Just (Bool x) -> x; _ -> False
+                _ -> False
+              inBlock tbl = flag (objectAt tbl name >>= \e -> objectAt e "condition")
+           in case objectAt conditionsV name of
+                Just e -> flag (Just e)
+                Nothing | Just e <- objectAt movesV name, Just _ <- objectAt e "condition" -> inBlock movesV
+                        | Just e <- objectAt abilitiesV name, Just _ <- objectAt e "condition" -> inBlock abilitiesV
+                        | otherwise -> inBlock itemsV
+        carried = [Volatile (fromEnum i) st {esOrder = 0} | (i, st) <- zip ids sts, if shed then i == CSubstitute else not (noCopy i)]
+        gastro = maybe False cnCantSuppress (dxAbilities dex V.!? monAbility newMon)
+        expected = [v | v@(Volatile i _) <- carried, not (gastro && i == fromEnum CGastroAcid)]
+        newAfter = monOf b1 newA
+        swapped = CPowerTrick `elem` [i | (i, _) <- zip ids sts, not (noCopy i), not shed]
+        expectedStats = if swapped then (monStats newMon) {stAtk = stDef (monStats newMon), stDef = stAtk (monStats newMon)} else monStats newMon
+    SV.toList (monVolatiles newAfter) === expected
+    monBoosts newAfter === (if shed then noBoosts else monBoosts oldMon)
+    monStats newAfter === expectedStats
+    -- nothing else of the replacement, and nothing of the old Pokemon, changed
+    newAfter {monVolatiles = SV.empty, monBoosts = noBoosts, monStats = monStats newMon} === newMon
+    monOf b1 old === oldMon
+    cover 20 "a Shed Tail copy" shed
+    cover 20 "a Baton Pass copy" (not shed)
+    cover 5 "a Substitute among the copied" (CSubstitute `elem` ids)
+    cover 5 "a Power Trick copied" (CPowerTrick `elem` ids && not shed)
+    cover 5 "a Gastro Acid copied" (CGastroAcid `elem` ids && not shed)
 
 -- | slice 10 base. The rule vocabulary of the phases is translated from the export: the flags of 'MoveFlag' are the move's own (`flags[flag]`), a singles target is
 -- the one Showdown gives (`adjacentAlly` none, `adjacentAllyOrSelf` the user, `adjacentFoe` the foe), `ohko` and `ignoreAbility` are the export's and the move in

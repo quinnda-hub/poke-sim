@@ -21,6 +21,8 @@ module Engine.Turn
   , getDamage
     -- slice 9 base
   , endlessBattleClause
+    -- slice 10z
+  , copyVolatileFrom
   ) where
 
 import Control.Monad (forM, forM_, unless, void, when)
