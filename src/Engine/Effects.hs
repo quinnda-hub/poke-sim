@@ -276,6 +276,12 @@ abilityBodies ty wx name = case name of
   "moldbreaker" -> Just [(POwn, EvStart, BNative NLogOnly), (POwn, EvModifyMove, BNative NMoldBreakerModifyMove)]
   -- neutralizinggas (2906): onSwitchIn (priority 2) and onEnd; the suppression itself is Pokemon#ignoringAbility
   "neutralizinggas" -> Just [(POwn, EvSwitchIn, BNative NNeutralizingGasSwitchIn), (POwn, EvEnd, BNative NNeutralizingGasEnd)]
+  -- slice 10h. trace (abilities.ts 5120): onStart (it is also the SwitchIn), onUpdate. lingeringaroma (2388): onDamagingHit. receiver (3788), powerofalchemy (3401):
+  -- onAllyFaint, which singles never collects ('Engine.Dex.effectFor' filters it by name), so the ability has no handler
+  "trace" -> Just [(POwn, EvStart, BNative NTraceStart), (POwn, EvUpdate, BNative NTraceUpdate)]
+  "lingeringaroma" -> Just [(POwn, EvDamagingHit, BNative NLingeringAromaDamagingHit)]
+  "receiver" -> Just []
+  "powerofalchemy" -> Just []
   -- magicbounce (2438): onTryHit (priority 1) and onAllyTryHitSide reflect a reflectable move (ESCAPE HATCH)
   "magicbounce" -> Just [(POwn, EvTryHit, BNative NMagicBounce), (PAlly, EvTryHitSide, BNative NMagicBounce)]
   -- slice 9b. cutecharm (799): onDamagingHit attracts a contact attacker on a 3 in 10 draw; poisonpuppeteer (3358): onAnyAfterSetStatus
@@ -1184,6 +1190,37 @@ moveBodies name = case name of
   "wideguard" -> Just [(POwn, EvTry, BNative NSideGuardTry), (POwn, EvHitSide, BNative NSideGuardHitSide)]
   "magneticflux" -> Just [(POwn, EvHitSide, BNative NMagneticFluxHitSide)]
   "silktrap" -> Just stallingMove
+  -- slice 10h (data/moves.ts line in brackets). acupressure (137): onHit. conversion (2798), conversion2 (2817), forestscurse (6131), magicpowder (10745), soak (17190):
+  -- onHit (the type moves). doodle (3819), entrainment (4865: onTryHit, onHit), roleplay (15328: onTryHit, onHit), simplebeam (16486: onTryHit, onHit): the ability
+  -- moves. gastroacid (6432): onTryHit (its volatile is in 'nativeBody'). guardsplit (7955), powersplit (13764), speedswap (17434), guardswap (7978), heartswap
+  -- (8453): onHit. lastresort (10073): onTry. mimic (11848), sketch (16557): onHit. powertrick (13816): none of its own (the volatile is in nativeBody). ragefist (14588): basePowerCallback.
+  -- reflecttype (14888): onHit. retaliate (15000): onBasePower. terablast (19211): basePowerCallback, onModifyType, onModifyMove, onPrepareHit (log only).
+  -- terastarstorm (19247): onModifyType, onModifyMove. doubleshock (3951): onTryMove, self.onHit.
+  "acupressure" -> Just [(POwn, EvHit, BNative NAcupressureHit)]
+  "conversion" -> Just [(POwn, EvHit, BNative NConversionHit)]
+  "conversion2" -> Just [(POwn, EvHit, BNative NConversion2Hit)]
+  "forestscurse" -> Just [(POwn, EvHit, BNative NForestsCurseHit)]
+  "magicpowder" -> Just [(POwn, EvHit, BNative NMagicPowderHit)]
+  "soak" -> Just [(POwn, EvHit, BNative NSoakHit)]
+  "doodle" -> Just [(POwn, EvHit, BNative NDoodleHit)]
+  "entrainment" -> Just [(POwn, EvTryHit, BNative NEntrainmentTryHit), (POwn, EvHit, BNative NEntrainmentHit)]
+  "roleplay" -> Just [(POwn, EvTryHit, BNative NRolePlayTryHit), (POwn, EvHit, BNative NRolePlayHit)]
+  "simplebeam" -> Just [(POwn, EvTryHit, BNative NSimpleBeamTryHit), (POwn, EvHit, BNative NSimpleBeamHit)]
+  "gastroacid" -> Just [(POwn, EvTryHit, BNative NGastroAcidTryHit)]
+  "guardsplit" -> Just [(POwn, EvHit, BNative NGuardSplitHit)]
+  "powersplit" -> Just [(POwn, EvHit, BNative NPowerSplitHit)]
+  "speedswap" -> Just [(POwn, EvHit, BNative NSpeedSwapHit)]
+  "guardswap" -> Just [(POwn, EvHit, BNative NGuardSwapHit)]
+  "heartswap" -> Just [(POwn, EvHit, BNative NHeartSwapHit)]
+  "lastresort" -> Just [(POwn, EvTry, BNative NLastResortTry)]
+  "mimic" -> Just [(POwn, EvHit, BNative NMimicHit)]
+  "sketch" -> Just [(POwn, EvHit, BNative NSketchHit)]
+  "ragefist" -> Just [(POwn, EvBasePowerCallback, BNative NRageFistPower)]
+  "reflecttype" -> Just [(POwn, EvHit, BNative NReflectTypeHit)]
+  "retaliate" -> Just [(POwn, EvBasePower, BNative NRetaliatePower)]
+  "terablast" -> Just [(POwn, EvBasePowerCallback, BNative NTeraBlastPower), (POwn, EvModifyType, BNative NTeraBlastType), (POwn, EvModifyMove, BNative NTeraBlastModifyMove), (POwn, EvPrepareHit, BNative NLogOnly)]
+  "terastarstorm" -> Just [(POwn, EvModifyType, BNative NTeraStarStormType), (POwn, EvModifyMove, BNative NTeraStarStormModifyMove)]
+  "doubleshock" -> Just [(POwn, EvTryMove, BNative NDoubleShockTryMove), (POwn, EvSelfHit, BNative NDoubleShockSelfHit)]
   _ -> Nothing
   where
     -- slice 9f: the handlers counter and mirrorcoat share

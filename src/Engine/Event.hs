@@ -329,6 +329,11 @@ data EventId
   -- slice 10f
   | EvBeforeMoveCallback
   -- ^ A move's @beforeMoveCallback@ (Focus Punch's, battle-actions.ts 328-334): a move callback that @runMove@ calls directly after @BeforeMove@, as it calls @basePowerCallback@.
+  -- slice 10h
+  | EvSelfHit
+  -- ^ Not an event: a move's @self.onHit@ (the export lists it as @self.onHit@), which @selfDrops@ calls through @moveHit(source, source, move, moveData.self, ...)@ and its
+  -- @singleEvent('Hit', moveData.self, {}, source, source, move)@ (battle-actions.ts 1383-1395, 1292-1338), as 'EvSecondaryHit' is the secondary's. The engine keeps it as the
+  -- handler @(POwn, EvSelfHit)@; 'Engine.Dispatch.moveSelfHit' runs it. Double Shock.
   deriving (Eq, Show, Enum, Bounded)
 
 -- | How @runEvent@ orders the handlers of an event (battle.ts 797-803).
@@ -492,6 +497,8 @@ eventName e = case e of
   EvPseudoWeatherChange -> "PseudoWeatherChange"
   EvBattleStart -> "BattleStart"
   EvBeforeMoveCallback -> "BeforeMoveCallback"
+  -- slice 10h
+  EvSelfHit -> "SelfHit"
 
 -- | Which Pokemon a handler reacts to: the holder (@onX@), its allies (@onAllyX@), its foes (@onFoeX@), the
 -- source of the event (@onSourceX@) or anyone (@onAnyX@).
@@ -524,6 +531,7 @@ parseHandlerName "priorityChargeCallback" = Just (POwn, EvPriorityChargeCallback
 parseHandlerName "secondary.onHit" = Just (POwn, EvSecondaryHit) -- slice 9b
 parseHandlerName "beforeTurnCallback" = Just (POwn, EvBeforeTurnCallback) -- slice 9f
 parseHandlerName "beforeMoveCallback" = Just (POwn, EvBeforeMoveCallback) -- slice 10f
+parseHandlerName "self.onHit" = Just (POwn, EvSelfHit) -- slice 10h
 parseHandlerName n = case T.stripPrefix "on" n of
   Nothing -> Nothing
   Just rest -> case [(p, e) | p <- [minBound .. maxBound], e <- [minBound .. maxBound], prefixName p <> eventName e == rest] of
@@ -739,8 +747,7 @@ pendingCondIds =
   , CLeppaBerry
   -- slice 10f: written (the volatiles of 'nativeBody')
   -- slice 10g: none left (the bodies of its volatiles are in 'nativeBody')
-  -- slice 10h
-  , CGastroAcid, CPowerTrick
+  -- slice 10h: written (the bodies of both are 'nativeBody' entries; their @onCopy@ is filtered by name)
   -- slice 10i
   , CTruant
   -- slice 10k
@@ -2134,6 +2141,74 @@ data NativeId
   -- ^ magicroom @condition.onFieldStart@ (data/moves.ts 10761): `singleEvent('End', item)` for each Pokemon in play.
   | NWonderRoomModifyMove
   -- ^ wonderroom @condition.onModifyMove@: it swaps the override of Def and SpD, which 'Engine.Turn.getDamage' reads.
+  -- slice 10h: the moves that rewrite a Pokemon's type, ability, stats or move slots, and the ability copiers
+  | NAcupressureHit
+  -- ^ acupressure @onHit@ (data/moves.ts 137-167): `this.sample(stats below +6)`, then +2 to it.
+  | NConversionHit
+  -- ^ conversion @onHit@ (2798-2816): the user takes the type of its first move.
+  | NConversion2Hit
+  -- ^ conversion2 @onHit@ (2817-2851): the user takes a random type that resists the type of the target's last move.
+  | NDoodleHit
+  -- ^ doodle @onHit@ (3819-3851): the user (and its allies) take the target's ability.
+  | NDoubleShockTryMove
+  -- ^ doubleshock @onTryMove@: only an Electric type can use it.
+  | NDoubleShockSelfHit
+  -- ^ doubleshock @self.onHit@: the user's Electric type becomes @???@.
+  | NEntrainmentTryHit
+  | NEntrainmentHit
+  -- ^ entrainment @onTryHit@ and @onHit@ (4865-4893): the target takes the user's ability.
+  | NForestsCurseHit
+  -- ^ forestscurse @onHit@: `target.addType('Grass')`.
+  | NGastroAcidTryHit
+  -- ^ gastroacid @onTryHit@: fails against a @cantsuppress@ ability; an Ability Shield blocks it.
+  | NGastroAcidStart
+  -- ^ gastroacid @condition.onStart@: fails for an Ability Shield holder; the ability's @End@ (which its own gate skips: the volatile is already in place).
+  | NGuardSplitHit
+  | NPowerSplitHit
+  -- ^ guardsplit, powersplit @onHit@: the stored Defense and Special Defense (Attack and Special Attack) become the average of the two Pokemon's.
+  | NSpeedSwapHit
+  -- ^ speedswap @onHit@: the stored Speeds are exchanged.
+  | NGuardSwapHit
+  | NHeartSwapHit
+  -- ^ guardswap, heartswap @onHit@: `setBoost` of the other's Defense and Special Defense stages (all of them for Heart Swap).
+  | NLastResortTry
+  -- ^ lastresort @onTry@: every other move of the user has been used, and the user has Last Resort and another move.
+  | NMagicPowderHit
+  | NSoakHit
+  -- ^ magicpowder, soak @onHit@: the target's type becomes Psychic, Water.
+  | NMimicHit
+  | NSketchHit
+  -- ^ mimic, sketch @onHit@: the user's move slot is rewritten as the target's last move (Mimic: until the switch-out; Sketch: permanently).
+  | NPowerTrickStart
+  | NPowerTrickEnd
+  -- ^ powertrick @condition.onStart@ and @onEnd@: the stored Attack and Defense are exchanged.
+  | NPowerTrickRestart
+  -- ^ powertrick @condition.onRestart@: `pokemon.removeVolatile('Power Trick')`.
+  | NRageFistPower
+  -- ^ ragefist @basePowerCallback@: `min(350, 50 + 50 * timesAttacked)`.
+  | NReflectTypeHit
+  -- ^ reflecttype @onHit@ (14888): the user takes the target's types and added type.
+  | NRetaliatePower
+  -- ^ retaliate @onBasePower@: doubled when a Pokemon of the user's side fainted last turn.
+  | NRolePlayTryHit
+  | NRolePlayHit
+  -- ^ roleplay @onTryHit@ and @onHit@: the user takes the target's ability.
+  | NSimpleBeamTryHit
+  | NSimpleBeamHit
+  -- ^ simplebeam @onTryHit@ and @onHit@: the target's ability becomes Simple.
+  | NTeraBlastPower
+  | NTeraBlastType
+  | NTeraBlastModifyMove
+  -- ^ terablast @basePowerCallback@, @onModifyType@ and @onModifyMove@.
+  | NTeraStarStormType
+  | NTeraStarStormModifyMove
+  -- ^ terastarstorm @onModifyType@ and @onModifyMove@: only Terapagos-Stellar changes the move.
+  | NTraceStart
+  -- ^ trace @onStart@: @seek@ in the ability state, and the first @Update@.
+  | NTraceUpdate
+  -- ^ trace @onUpdate@: the holder copies the ability of one of the adjacent foes (a @sample@ draw).
+  | NLingeringAromaDamagingHit
+  -- ^ lingeringaroma @onDamagingHit@: a contact attacker takes the ability.
   deriving (Eq, Show)
 
 -- | slice 10a. The parameters of the shared natives above.
@@ -2400,6 +2475,12 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CSilkTrap, EvStart) -> Just NLogOnly
   (CSilkTrap, EvTryHit) -> Just NSilkTrapTryHit
   (CSilkTrap, EvHit) -> Just NInertZMaxHit
+  -- slice 10h. powertrick (data/moves.ts 13816-13846) and gastroacid (6432-6466) @condition@ blocks. Their @onCopy@ is reached only by Baton Pass (pokemon.ts
+  -- @copyVolatileFrom@): LATENT(10z), filtered by name in 'Engine.Dex.effectFor'.
+  (CPowerTrick, EvStart) -> Just NPowerTrickStart
+  (CPowerTrick, EvEnd) -> Just NPowerTrickEnd
+  (CPowerTrick, EvRestart) -> Just NPowerTrickRestart
+  (CGastroAcid, EvStart) -> Just NGastroAcidStart
   _ -> Nothing
 nativeBody _ _ _ = Nothing
 

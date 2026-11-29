@@ -4069,3 +4069,84 @@ listens to `Effectiveness` exempts it (data/moves.ts 18964).
 
 **LATENT notes left.** 10a: Magnetic Flux's Plus and Minus. 10b: Shed Shell's `onTrapPokemon` clears the traps (priority -10). 10f: Charge's bodies (Wind Power), Defense Curl (Rollout),
 Disable (Mental Herb). 10z: Baton Pass skips `trapped` and `trapper`.
+
+
+### 10h findings
+
+**What 10h adds.** Thirty entries: 26 moves (Acupressure, Conversion, Conversion 2, Doodle, Double Shock, Entrainment, Forest's Curse, Gastro Acid, Guard Split, Guard Swap, Heart
+Swap, Last Resort, Magic Powder, Mimic, Power Split, Power Trick, Rage Fist, Reflect Type, Retaliate, Role Play, Simple Beam, Sketch, Soak, Speed Swap, Tera Blast, Tera
+Starstorm) and four abilities (Trace, Receiver, Power of Alchemy, Lingering Aroma). The moves' bodies are `moveOwnHit10h` (the `onHit` ones), and the cases added to
+`moveStatusTryHit`, `moveTry`, `moveTryMove` and `singleMoveEvent`. The volatiles and the abilities are `runNative10h`. Set slice10h: 1200 traces.
+
+**Entries not built, with the reason.** The owner is away, so these are for the lead.
+- **Block and Jawlock.** Both add the linked `trapped` and `trapper` volatiles (pokemon.ts 2037-2046, 2061-2065). 10g owns that link and builds it for Mean Look and Spirit
+  Shackle at the same time. Recommendation: 10z adds the two moves on top of 10g's link (Block is Mean Look's body with `reflectable`; Jawlock traps both Pokemon).
+- **Sheer Cold.** It needs the `ohko` accuracy branch and the damage of battle-actions.ts 762-775 and 1665, which 10f builds for Fissure, Guillotine and Horn Drill. The `executable`
+  clause for `mrOhko` is 10f's to delete. Recommendation: 10z accepts it with 10f's path (`ohko: 'Ice'`: a non-Ice user has accuracy 20, an Ice target is immune).
+- **Round.** `onTry` calls `queue.prioritizeAction(action, move)`, which sets `action.sourceEffect` and moves the action first (battle-queue.ts 282-290), and the power callback reads
+  `move.sourceEffect === 'round'`. The engine's `Action` has no source effect: a state addition the design does not list. Recommendation: the lead decides whether `Action` gains a
+  field (one `Bool` for Round would do) and which phase builds the queue reorder.
+- **Present.** In 20% of uses `onModifyMove` makes it `heal: [1, 4]` with base power 0: `getDamage` returns undefined and `runMoveEffects` heals the target (battle-actions.ts 1678,
+  1272). No exec shape in base-b's list is a damaging move whose hit heals. Recommendation: the lead adds that shape (a damaging rule with `EHeal`, a power 0 meaning no damage and no
+  crit draw) to base-b's list for 10z.
+
+**Mimic and Sketch: the representation (reported as the brief asked, decided by the implementer).** Showdown keeps `moveSlots` and `baseMoveSlots`, which share their slot
+objects, so a PP deduction, a disable or `used` on a slot shows in both, and only Mimic (which replaces `moveSlots[i]` with a new object) and Sketch (both arrays) make them
+differ. `monMoves` is `moveSlots`. `MonTurn` gains `mtBaseMoves` (empty while the arrays are the same objects) and `mtMimicMask` (a bit per slot Mimic replaced). Mimic saves the
+slots in `mtBaseMoves`, with the replaced slot as it was, and sets the bit. Sketch writes `monMoves` and, when `mtBaseMoves` is not empty, the same slot there. `clearVolatileTurnState`
+(the switch-out and the faint) puts the saved slot back for each bit and empties both. Slots without a bit keep their live values, which is what the shared objects do. The hot
+path (no Mimic) costs one test of two fields. The rest of `MonTurn` and the design's State table are untouched.
+
+**Types.** `Engine.Damage.monTypes` and `monTypesPreTera` return three slots: the two stored types (through Roost's event) and `addedType` in the first free slot, as `getTypes`
+appends it (pokemon.ts 2166). A Terastallized Pokemon (not Stellar) returns its Tera type alone. The `???` type of Double Shock (`setType` of a list with `???`: moves.ts 3961)
+is `unknownType` (-2) in a slot, because `noType` (-1) is an empty slot and a Pokemon can be `???`/Flying. Every reader that indexes the type table reads a slot through
+`slotEffect` or `typeIsNamed`, which treat a negative slot as no table entry (dex.ts `getEffectiveness` returns 0 for a type with no data). `setTypeOf` is `setType` (refused for
+Stellar, Arceus and Silvally, and a Terastallized Pokemon; it clears `addedType`). `test/parity/Compare.hs` reads the three slots (`monTypes` returns a triple now, and `???` is
+printed): this is the one edit outside the brief's list, a strictly stricter comparison, needed because record.js snapshots `getTypes()` with the added type. The Stellar clause of
+`runEffectiveness` (pokemon.ts 2232: `terastallized && move.type === 'Stellar'` is a flat super-effective hit) is now in `typeMod` and `moveTypeMod`.
+
+**Stats.** Power Split, Guard Split, Speed Swap and Power Trick write `monStats`. `revertForme` takes `monBaseStoredStats` back at the switch-out and the faint, as `setSpecies(baseSpecies)`
+does (pokemon.ts 1581). Showdown does not refresh `pokemon.speed` after these moves, and neither does the engine: the cached speed follows at the next `updateSpeed`, while the queue's
+action speed reads the stored stats at once.
+
+**Abilities.** `setAbility` (9c) is the one path: Role Play, Entrainment, Doodle, Simple Beam, Trace and Lingering Aroma call it with Showdown's source and effect. Gastro Acid's
+volatile makes `ignoringAbility` true (pokemon.ts 886), before the Ability Shield and gas clauses, and a gas holder under Gastro Acid no longer counts (891). Its `onStart` runs the
+ability's `End` through `singleEvent`, whose own gate skips it, because the volatile is already in place (battle.ts 624-627). Trace's seek flag is the ability state's `esA`; it draws
+`random(n)` once for any n (`sample`, even for one foe). Receiver's and Power of Alchemy's `onAllyFaint` is filtered by name: `side.allies()` keeps Pokemon with HP, the fainted target has
+none, and singles has no ally. The volatiles' `onCopy` (Power Trick, Gastro Acid) is filtered by name too: only `copyVolatileFrom` (Baton Pass, Shed Tail) runs it, LATENT(10z).
+
+**Surprises** (Showdown source):
+- Terastallizing clears `addedType` (battle-actions.ts 2007), which matters for a Stellar Pokemon: its `getTypes()` still appends the added type. The first trace of Forest's Curse then
+  Stellar found it. `Engine.Turn` clears it now.
+- Tera Blast and Tera Starstorm of a Stellar Pokemon have the type Stellar, and `stellarBoostedTypes.push(type)` (battle-actions.ts 1841) pushes it: the property that bounded the types
+  of that list allows the Stellar bit for a Pokemon that knows either move (or may have copied one).
+- `clearVolatile` puts `ability` back and leaves `abilityState`. A benched Pokemon that Entrainment or Role Play changed holds the other ability's state (Libero's flag, for one) until its
+  next switch-in. The Supreme Overlord property now checks a holder in play only.
+- Acupressure's target `adjacentAllyOrSelf` is the user in singles, and the engine's hit steps for a move on the user are skipped (LATENT, as for every such move).
+- Conversion 2 reads `lastMoveUsed.type`, the type of the active move at the end of its use. The engine keeps the dex move, so a last move that changed its own type (Weather Ball, Liquid
+  Voice, Tera Blast) is read as its base type: LATENT, and the set shows no trace that meets it.
+- A Pokemon that Simple Beam gave Simple to cannot match Showdown once it is boosted (Simple is 10a's). The generator skips those battles (51 of the 1251 seeds), LATENT(10a).
+
+**Properties.** `random playouts over small teams heavy in the type, ability, stat and move-slot rewrites` (`rewritePlayouts`, over `genRewriteTeams`, with covers on each kind of rewrite),
+and four single-move properties: `typeMovesHold`, `statMovesHold`, `slotMovesHold` and `abilityMovesHold`. Each checks the engine against Showdown's formula, never against its own output:
+the type table and the moves' types for the type moves, the floor of the average and the swaps for the stat moves, the slots before and after a switch-out for Mimic and Sketch, and the
+checks of each ability move (flags from the export). Exemptions added to existing invariants, each exact:
+- stored stats may differ from the set's for a Pokemon in play, only in the stats a move known in the battle writes (moves.ts 13764, 7955, 17434, 13816);
+- stored types may differ for a Pokemon in play with HP when some Pokemon knows a type-setting move, and an added type needs Forest's Curse or Reflect Type (moves.ts 17190, 10745, 2798, 2817,
+  14888, 3951, 6131); a benched or fainted Pokemon has its species' types (pokemon.ts 1581);
+- a slot whose move changed in a step (Mimic, Sketch, the switch-out that undoes Mimic) is left out of the PP comparison (moves.ts 11848, 16557; pokemon.ts 1541);
+- `ignoringAbility` is true under Gastro Acid (pokemon.ts 886), a gas holder under it does not count (891), and Regenerator does not heal such a holder at the switch-out (battle.ts 624-627);
+- `swapMovesIn` and the Dauntless Shield rule include the moves and abilities that copy an ability (Role Play, Entrainment, Doodle, Simple Beam, Trace, Lingering Aroma);
+- the Stellar bit of `stellarBoostedTypes` is allowed for a Pokemon that knows Tera Blast, Tera Starstorm, Mimic or Sketch (battle-actions.ts 1841);
+- a Supreme Overlord holder's count is checked for a holder in play only (pokemon.ts 1543);
+- the `revertFormeUndoes` property compares the cached speed with the reverted stats, not with the stats the Pokemon had.
+- Natural Cure and Regenerator do not act at the switch-out under Gastro Acid (battle.ts 624-627);
+- the Skill Swap property skips the end state when Trace is swapped in (Trace's Start copies the foe's ability at once, abilities.ts 5122-5153);
+- the immunity property leaves out Ivy Cudgel and Raging Bull for an Ogerpon or Paldean Tauros user (their `onModifyType`: data/moves.ts 9763, 14638), and the Trick property a mask going
+  to an Ogerpon (items.ts wellspringmask). Both failed about once in five long runs, before and independently of 10h's moves; the long props passed five runs in a row after.
+
+**LATENT comments left:** `LATENT(10a)` Simple's handlers (Simple Beam); `LATENT(10b)` Ability Shield's null from `setAbility` (Doodle, Entrainment); `LATENT(10x)` `transformed` (Mimic,
+Sketch); `LATENT(10i)` Terapagos-Stellar (Tera Starstorm); `LATENT(10z)` the `onCopy` of Power Trick and Gastro Acid (Baton Pass). Also LATENT in place: Conversion 2's move type.
+
+**Commands.** `cabal run -v0 engine-pool > local/traces/slice10h-pool.json`; `node tools/oracle/gen-slice10h.js local/record/slice10h 1200 local/traces/slice10h-pool.json`;
+`cabal run -v0 trace-pack -- pack local/record/slice10h local/traces/slice10h --jobs 2`.

@@ -709,10 +709,17 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
       names7a = if ident `elem` ["counter", "mirrorcoat"] then filter (/= "onRedirectTarget") names6 else names6
       -- slice 10f. followme @condition.onFoeRedirectTarget@ (data/moves.ts 6061) is run by the same `priorityEvent('RedirectTarget')` (pokemon.ts 850), only when
       -- `activePerHalf > 1`: never in singles. Its move's own @onTry@ (`this.activePerHalf > 1`) fails the move first, so the volatile is never even added.
-      names7b = if ident == "followme" then filter (/= "onFoeRedirectTarget") names7a else names7a
+      names7f = if ident == "followme" then filter (/= "onFoeRedirectTarget") names7a else names7a
       -- slice 10a. stormdrain.onAnyRedirectTarget (data/abilities.ts 4646) runs from `priorityEvent('RedirectTarget')` in @getMoveTargets@ (pokemon.ts 850), only when
       -- `activePerHalf > 1`: never in singles. No event point and no body.
-      names7 = if ident == "stormdrain" && startAsSwitchIn then filter (/= "onAnyRedirectTarget") names7b else names7b
+      names7 = if ident == "stormdrain" && startAsSwitchIn then filter (/= "onAnyRedirectTarget") names7f else names7f
+      -- slice 10h. powertrick.condition.onCopy (data/moves.ts 13826) and gastroacid.condition.onCopy (6449) are run only by `copyVolatileFrom` (pokemon.ts
+      -- 1294-1318: `singleEvent('Copy', ...)`), which Baton Pass and Shed Tail call: LATENT(10z). No event point and no body here. receiver.onAllyFaint (abilities.ts 3788)
+      -- and powerofalchemy.onAllyFaint (3401) are collected for the fainted Pokemon's allies, `side.allies()` of the Faint event's target, which keeps only Pokemon with
+      -- HP (side.ts 'allies'): the target has none, and in singles has no ally, so no handler is ever found.
+      names7b = if ident `elem` ["powertrick", "gastroacid"] && not startAsSwitchIn then filter (/= "onCopy") names7
+                else if ident `elem` ["receiver", "powerofalchemy"] && startAsSwitchIn then filter (/= "onAllyFaint") names7
+                else names7
   -- slice 10 base. A handler whose value is no function, but a constant (Shell Armor's @onCriticalHit: false@, Ring Target's @onNegateImmunity: false@, Lagging Tail's
   -- and Stall's @onFractionalPriority: -0.1@, the Eat-less berries' @onEat: false@, mustrecharge's @onLockMove: 'recharge'@, a charge move's @onInvulnerability: false@) is not
   -- listed under @handlers@ by the export, yet Showdown collects it with the constant as its callback (battle.ts 'findPokemonEventHandlers', 'runEvent' 903-905). It is a
@@ -726,10 +733,10 @@ effectFor ident typeOrder ownPfx startAsSwitchIn v mbodies = do
           , let n = K.toText k
           , isConstant val
           , Just (_, e) <- [parseHandlerName n]
-          , n `notElem` names7
+          , n `notElem` names7b
           ]
         _ -> []
-      names = filter (/= "secondaries.0.onHit") (names7 ++ map fst constants)
+      names = filter (/= "secondaries.0.onHit") (names7b ++ map fst constants)
   boosts <- case v of
     Object o | startAsSwitchIn, Just (Object bo) <- KM.lookup "boosts" o ->
       traverse (\(k, x) -> (,) <$> boostStatOf (K.toText k) <*> asInt x) (KM.toList bo)
