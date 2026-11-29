@@ -5684,8 +5684,10 @@ singleMoveEvent dx ev user target mv = case moveSpec mv POwn ev >>= hsBody of
         level = 2 * monLevel um `quot` 5 + 2
         stat sel m boosts = boostedStat (sel (monStats m)) (boosts (monBoosts m))
         damageOf off def = level * 90 * off `quot` def `quot` 50
-        physical = damageOf (stat stAtk um bsAtk) (stat stDef tm bsDef)
-        special = damageOf (stat stSpa um bsSpa) (stat stSpd tm bsSpd)
+        -- slice 10z. pokemon.ts 622-631 (`getStat(stat, false, true)`, unmodified): under Wonder Room the stored stat is the stat's own, but the stage is the opposite defensive stat's
+        wonder = wonderRoomActive dx b
+        physical = damageOf (stat stAtk um bsAtk) (stat stDef tm (if wonder then bsSpd else bsDef))
+        special = damageOf (stat stSpa um bsSpa) (stat stSpd tm (if wonder then bsDef else bsSpd))
     toPhysical <- if physical > special then pure True else if physical == special then randomChance 1 2 else pure False
     pure (if toPhysical then mv {mvPhysical = True, mvRule = (mvRule mv) {mrContact = True}} else mv)
   Just (BNative n) -> gets (\b -> changed b n)

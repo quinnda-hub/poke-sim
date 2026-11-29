@@ -551,7 +551,7 @@ kinds10z.mimikyu = (c) => {
 
 kinds10z.latent = (c) => {
 	const n = nextOf('latent');
-	const v = n % 5;
+	const v = n % 6;
 	const { H, O, duel, set, ab, item, exact, species, strike, strikeAt, idle, cycle, only, has, hc, full, scenario, int, benchO } = c;
 	duel(int(2) === 0, 100, 100);
 	if (v === 0) {
@@ -570,9 +570,18 @@ kinds10z.latent = (c) => {
 		set(O, strikeAt(H), strikeAt(H), idle(), strikeAt(H));
 		scenario.choices = [full(), hc('move 1', 'move 1'), hc('move 3', 'move 2'), hc('move 4', 'move 1'), ...cycle(6, [1, 2, 3, 4], [1, 2, 3, 4])];
 	} else if (v === 3) {
-		set(H, 'shellsidearm', has('wonderroom') ? 'wonderroom' : idle(), strike(), idle());
-		set(O, strikeAt(H), has('wonderroom') ? 'wonderroom' : idle(), strikeAt(H), idle());
-		scenario.choices = [full(), hc('move 1', 'move 1'), hc('move 2', 'move 1'), hc('move 1', 'move 2'), ...cycle(8, [1, 1, 2, 3], [1, 2, 3])];
+		// the target has raised its Defense or Special Defense, so that Wonder Room's swap of the stages (pokemon.ts 622-631) shows in which side of Shell Side Arm is larger
+		const raise = only(['irondefense', 'amnesia', 'cosmicpower', 'acidarmor', 'calmmind', 'bulkup']);
+		set(H, has('wonderroom') ? 'wonderroom' : idle(), raise.length ? int(2) === 0 ? raise[int(raise.length)] : raise[0] : idle(), strike(), idle());
+		set(O, 'shellsidearm', has('wonderroom') ? 'wonderroom' : idle(), strikeAt(H), idle());
+		scenario.choices = [full(), hc('move 2', 'move 1'), hc('move 2', 'move 1'), hc('move 1', 'move 1'), hc('move 1', 'move 1'), ...cycle(8, [1, 2, 2, 3], [1, 1, 2, 3])];
+	} else if (v === 5) {
+		// No Guard on both leads at one speed with Acupressure: its accuracy step runs the Accuracy event (`adjacentAllyOrSelf` is no literal `self`), whose tied handlers draw
+		exact(H, 'kingambit'); exact(O, 'kingambit'); ab(H, 'noguard'); ab(O, 'noguard');
+		for (const x of [H, O]) { x.level = 100; x.nature = 'Hardy'; x.item = ''; x.evs = { hp: 252, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 }; x.ivs = { hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31 }; }
+		set(H, 'acupressure', strike(), idle(), strike());
+		set(O, 'acupressure', strikeAt(H), idle(), strikeAt(H));
+		scenario.choices = [full(), ...Array.from({ length: 8 }, (_, k) => hc(`move ${k % 3 === 2 ? 2 : 1}`, `move ${k % 4 === 3 ? 2 : 1}`))];
 	} else {
 		ab(H, 'infiltrator');
 		set(H, 'triattack', has('direclaw') ? 'direclaw' : strike(), strike(), idle());
@@ -647,7 +656,7 @@ function moreTally() {
 		transformed: { mimicFailed: 0, sketchFailed: 0, shieldsDown: 0, battleBond: 0, relicSong: 0, morpekoTera: 0, multitype: 0 },
 		mimikyu: { shucaberry: 0, chopleberry: 0, passhoberry: 0 },
 		wonderroom: { confusionSelfHit: 0, gravityWonderRoomTied: 0, gravityWonderRoomOrdered: 0 },
-		latent: { diveGulp: 0, sereneDiamondStorm: 0, incinerateGem: 0, shellSideArmWonderRoom: 0, infiltratorSafeguard: 0 },
+		latent: { diveGulp: 0, sereneDiamondStorm: 0, incinerateGem: 0, shellSideArmWonderRoom: 0, shellSideArmStaged: 0, infiltratorSafeguard: 0, acupressureNoGuardTie: 0 },
 	};
 }
 
@@ -796,7 +805,11 @@ function install() {
 			if (id === 'dive' && pokemon.ability === 'gulpmissile' && pokemon.species.name === 'Cramorant' && !pokemon.volatiles.dive) t.latent.diveGulp++;
 			if (id === 'diamondstorm' && pokemon.ability === 'serenegrace') t.latent.sereneDiamondStorm++;
 			if (id === 'incinerate' && pokemon.side.foe.active[0] && pokemon.side.foe.active[0].item === 'normalgem') t.latent.incinerateGem++;
-			if (id === 'shellsidearm' && this.battle.field.getPseudoWeather('wonderroom')) t.latent.shellSideArmWonderRoom++;
+			if (id === 'shellsidearm' && this.battle.field.getPseudoWeather('wonderroom')) {
+				t.latent.shellSideArmWonderRoom++;
+				const tg = pokemon.side.foe.active[0];
+				if (tg && (tg.boosts.def !== 0 || tg.boosts.spd !== 0)) t.latent.shellSideArmStaged++;
+			}
 			if ((id === 'triattack' || id === 'direclaw') && pokemon.ability === 'infiltrator' && pokemon.side.foe.getSideCondition('safeguard')) t.latent.infiltratorSafeguard++;
 			if (id === 'magneticflux' && !['plus', 'minus'].includes(pokemon.ability)) t.flux.noEffect++;
 			if (id === 'judgment' && PLATES.includes(pokemon.item)) t.judgment[pokemon.item]++;
@@ -890,6 +903,8 @@ function install() {
 	Battle.prototype.speedSort = function (list, comparator) {
 		const t = c();
 		if (t && list.length >= 2) {
+			const ng = list.filter(h => h.effect && h.effect.id === 'noguard');
+			if (ng.length === 2 && ng[0].speed === ng[1].speed && this.activeMove && this.activeMove.id === 'acupressure') t.latent.acupressureNoGuardTie++;
 			const g = list.find(h => h.effect && h.effect.id === 'gravity'), w = list.find(h => h.effect && h.effect.id === 'wonderroom');
 			if (g && w && g.order === w.order && g.priority === w.priority) { if (g.subOrder === w.subOrder) t.wonderroom.gravityWonderRoomTied++; else t.wonderroom.gravityWonderRoomOrdered++; }
 		}

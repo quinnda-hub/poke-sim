@@ -1147,6 +1147,12 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
     -- on one (a Protect user holds no protect volatile when it moves, and only the volatile's own TryHit would). Dancer, Instruct and
     -- the like, which let a Pokemon move twice in a turn, are not supported.
     -- (trySpreadMoveHit's first return, `if (!hitResult) return hitResult === NOT_FAIL` (battle-actions.ts 664): false, and no null)
+    -- slice 10z. battle-actions.ts 777-802: the accuracy step skips only a Status move whose target is literally `self`; Acupressure's is `adjacentAllyOrSelf` (the only one of that
+    -- target in Gen 9, data/moves.ts 163), so it runs `ModifyAccuracy` and `Accuracy` on the user: no handler changes the relay `true`, but the speed sort of tied handlers draws
+    -- (No Guard on both Pokemon at one speed: `onAnyAccuracy`, abilities.ts 2971)
+    when (ran && mvId mv == "acupressure") $ do
+      void (runEvent dx EvModifyAccuracy user (Just user) (Just mv) (RBool True))
+      void (runEvent dx EvAccuracy user (Just user) (Just mv) (RBool True))
     if ran then afterSecondarySelf user user (statusMove dx user user mv) else pure False
   -- getMoveTargets (pokemon.ts 812): foeSide -> the foes (fainted ones too), allySide -> the allies and the user,
   -- all -> both, and tryMoveHit takes targets[0]: the foe for foeSide, the user for allySide and all

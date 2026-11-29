@@ -1917,12 +1917,17 @@ metronomeList dex movesJson = withTests 1 $ property $ do
 copyVolatiles :: Dex -> Value -> Value -> Value -> Value -> Property
 copyVolatiles dex conditionsV movesV abilitiesV itemsV = property $ do
   b <- someBattle dex
-  who <- forAll Gen.enumBounded
   shed <- forAll Gen.bool
-  let s = sideOf who b
-      old = activeActor who b
-      bench = [Actor who o | o <- U.toList (sSlots s), Actor who o /= old, not (monFainted (monOf b (Actor who o)))]
-  if null bench then success else do
+  let benchOf q = [Actor q o | o <- U.toList (sSlots (sideOf q b)), Actor q o /= activeActor q b, not (monFainted (monOf b (Actor q o)))]
+      players = [q | q <- [P1, P2], not (null (benchOf q))]
+  if null players then discard else do
+    who <- forAll (Gen.element players)
+    let old = activeActor who b
+        bench = benchOf who
+    copyCase b who old bench shed
+
+  where
+   copyCase b who old bench shed = do
     new <- forAll (Gen.element (map (\(Actor _ o) -> o) bench))
     let newA = Actor who new
     ids <- forAll (Gen.subsequence [minBound .. maxBound :: CondId])
@@ -2303,7 +2308,9 @@ movesSupported dex movesV = withTests 1 $ property $ do
         -- helpinghand.onTryHit, which needs a target that `adjacentAlly` never finds (529-532); happyhour.onTryHit, never run for a move on `allySide` (1102-1103))
         Object o | Just (Array hs) <- KM.lookup "handlers" o ->
           [ h | String h <- V.toList hs, not ("condition." `T.isPrefixOf` h), h /= "secondaries.0.onHit"
-              , not ((nm `elem` ["comeuppance", "metalburst"] && h == "onModifyTarget") || (nm `elem` ["helpinghand", "happyhour"] && h == "onTryHit")) ]
+              , not ((nm `elem` ["comeuppance", "metalburst"] && h == "onModifyTarget") || (nm `elem` ["helpinghand", "happyhour"] && h == "onTryHit")
+                     -- (slice 10z: `self.onHit` of Baton Pass and Shed Tail only sets `skipPursuit` (data/moves.ts 1108-1112, 16192-16196), which `Engine.Turn.switchRequests` reads off the flag)
+                     || (nm `elem` ["batonpass", "shedtail"] && h == "self.onHit")) ]
         _ -> []
       byKey = sortOn (\(p, e) -> (fromEnum p, fromEnum e))
   mapM_ (\(k, v) -> do

@@ -1673,6 +1673,8 @@ usesMove dx b b' q wanted = or
   [ if slotsKept dx m0 m1
       then any (\(ms, ms') -> (wanted (mvOf ms) || wanted (mvOf ms')) && slotMayBeUsed m0 ms ms') slots
            || (any (\(ms, ms') -> mvId (mvOf ms) `elem` ["sleeptalk", "copycat"] && slotMayBeUsed m0 ms ms') slots && knownInBattle)
+           -- (slice 10z: Metronome calls any move that has the `metronome` flag, whoever knows it: moves.ts 11804-11815, `useMove(randomMove, pokemon)`, which spends no PP of its own)
+           || (any (\(ms, ms') -> mvId (mvOf ms) == "metronome" && slotMayBeUsed m0 ms ms') slots && any (\mv -> moveHasFlag FlMetronome (mvRule mv) && wanted mv) (V.toList (dxMoves dx)))
       else any (wanted . mvOf) (SV.toList (monMoves m0) ++ SV.toList (monMoves m1) ++ SV.toList (monBaseMoves m0) ++ SV.toList (monBaseMoves m1))
   | (m0, m1) <- zip (SV.toList (sMons (sideOf q b))) (SV.toList (sMons (sideOf q b')))
   , let slots = zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)) ]
@@ -2142,7 +2144,8 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     inPlay = [monOf b (activeActor p b) | p <- [P1, P2], sHasActive (sideOf p b)]
     -- (slice 9h: Fling takes the user's own item: its volatile removes it at the Update after the hit, data/moves.ts 5774-5782)
     -- (slice 10j: Covet takes the target's item as Thief does, data/moves.ts 3102-3131)
-    removers = ["knockoff", "thief", "trick", "switcheroo", "fling", "covet"]
+    -- (slice 10z: Corrosive Gas takes the target's item too, data/moves.ts 2927-2934, and Metronome can call Knock Off and Fling, moves.ts 11804-11815)
+    removers = ["knockoff", "thief", "trick", "switcheroo", "fling", "covet", "corrosivegas", "metronome"]
     -- (slice 8d: Magician and Pickpocket take an item too, but only a holder that was in play during the step: active at its start or at its
     -- end, which includes one that came in during it (a pivot's replacement or a drag). A Pokemon that came in and left again inside one step
     -- cannot be told from the two states, but a switch-in during a step ends it at the next request, and a drag leaves the dragged one in play.)
@@ -2152,7 +2155,7 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
             -- (in play during the step: active at its start or end, or benched at both with its HP or item changed: it switched in, was hit or stole, and was gone or fainted by the end)
             , monActive m0 || monActive m1 || monHp m0 /= monHp m1 || monItem m0 /= monItem m1 ]
     -- (a later forced switch in the same step, a Roar after a Red Card, can bring the attacker back in)
-    forcing = any (any (`elem` ["roar", "whirlwind", "dragontail", "circlethrow"]) . knownMoves) inPlay
+    forcing = any (any (`elem` ["roar", "whirlwind", "dragontail", "circlethrow", "metronome" {- slice 10z: can call each, moves.ts 11804-11815 -}]) . knownMoves) inPlay
       -- slice 10x: Copycat calls the battle's last move, which may be a Roar or Dragon Tail used by a Pokemon that has since left (moves.ts 2861-2870); an Instruct or Imposter copy
       -- repeats or copies one in the same way, and each drags (a revived member can come in: battle.ts 1584-1587 samples every unfainted member)
       || (any (("copycat" `elem`) . knownMoves) inPlay
@@ -2213,7 +2216,8 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
             draggedBack = forcing && any (itemIs "redcard") inPlay
             packedStillIn = monActive m1 && monHp m1 > 0 && monSwitchFlag m1 /= SwitchForced && not draggedBack
         if ejected && not ((monActive m1 && monSwitchFlag m1 == SwitchForced && monHp m1 > 0) || monFainted m1)
-          then Left (who ++ "Eject Button used up, but its holder is neither flagged to switch nor fainted") else Right ()
+          then Left (who ++ "Eject Button used up, but its holder is neither flagged to switch nor fainted (moves of both actives: "
+                 ++ show [[mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves (monOf b (activeActor q b)))] | q <- [P1, P2]] ++ ")") else Right ()
         if carded && foeAfter && not guardDogFoe && not ingrainFoe && not futureLanding then Left (who ++ "Red Card used up, but the attacker was not forced out") else Right ()
         if packed && packedStillIn then Left (who ++ "Eject Pack used up, but its holder is neither flagged to switch, nor benched, nor fainted") else Right ()
         -- slice 8a: pokemon.shieldBoost is set once and never reset (not by a switch-out nor by a faint)
@@ -2890,7 +2894,7 @@ checkBattle dx b = do
       -- (slice 10j: Floral Healing and Heal Pulse make the Pokemon they heal on the foe's side externally stale, `target.staleness = 'external'`, data/moves.ts 5841, 8422: so a
       -- Pokemon is stale in that way only when a Pokemon of the other side's team knows one of them.)
       -- A Magic Bounce holder on the foe's team sends the move back (abilities.ts 2440-2460: both are reflectable): then the Pokemon of the user's team is healed by the foe.
-      let knowsHeal sd = or [mvId (dxMoves dx V.! msMove ms) `elem` ["floralhealing", "healpulse", "copycat", "instruct", "mimic"] | x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
+      let knowsHeal sd = or [mvId (dxMoves dx V.! msMove ms) `elem` ["floralhealing", "healpulse", "copycat", "instruct", "mimic", "metronome" {- slice 10z: both have the metronome flag, moves.ts 11804-11815 -}] | x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
           -- (slice 10x, stacking: Copycat calls the last move used in the battle and Instruct repeats a move, so either can be the heal: moves.ts copycat, instruct)
           -- (slice 10z: a foe that has transformed since still used its own base moves: 'monBaseMoves'; and a Mimic copies the heal the target just used into a slot of its own, which a later use heals the target with: moves.ts mimic 11848)
           bounceOn sd = any (\x -> any (\f -> abilityId dx (f x) == "magicbounce") [monAbility, monSetAbility, monBaseAbility]) (SV.toList (sMons sd))
@@ -2977,7 +2981,10 @@ checkBattle dx b = do
             -- to 0, where it goes
             -- (a holder that fainted as the battle ended, its own Life Orb recoil or a residual that ended it, is queued to faint but not resolved: `resolveFaints` returns at once
             -- once the battle has ended, battle.ts 2563, so it is at 0 HP, unfainted, with its volatiles)
-            | i == fromEnum CSubstitute = ((monActive m && not (monFainted m) && monHp m > 0) || (finished && monFaintQueued m && monHp m <= 0)) && esDuration st == 0 && esA st >= 1 && esA st <= monMaxHp m `quot` 4
+            | i == fromEnum CSubstitute = ((monActive m && not (monFainted m) && monHp m > 0) || (finished && monFaintQueued m && monHp m <= 0)) && esDuration st == 0 && esA st >= 1
+              -- (slice 10z: a Baton Pass or Shed Tail hands its Substitute on with the HP it had, `{...pokemon.volatiles[i]}` (pokemon.ts 1274), made from the maximum HP of the member that
+              -- made it, a quarter of it, which another member of the side need not have)
+              && esA st <= maximum (monMaxHp m : [monMaxHp x | x <- SV.toList (sMons (sideOf p b))]) `quot` 4
             -- slice 8b: flashfire has no duration and lives only on a holder of the ability (the ability's End removes it on a switch-out and a faint)
             | i == fromEnum CFlashFire = ability "flashfire" && esDuration st == 0
             -- slice 9b. confusion: no duration, only an active Pokemon with HP has it (a switch-out and a faint clear it), and its counter is 1..5 (random(2, 6)
@@ -3105,6 +3112,8 @@ checkBattle dx b = do
           -- (slice 10x: Copycat calls the battle's last move, whatever the user's slots hold: the lock or charge it starts names a move that is in none of them)
           knows mm ix = any ((== ix) . msMove) (SV.toList (monMoves mm))
             || (any (\ms -> mvId (dxMoves dx V.! msMove ms) == "copycat") (SV.toList (monMoves mm)) && not (moveHasFlag FlFailCopycat (mvRule (dxMoves dx V.! ix))))
+            -- (slice 10z: Metronome calls any move with the `metronome` flag (data/moves.ts 11804-11811) with `useMove`, so a lock or a charge it starts names a move that is in none of the slots)
+            || (any (\ms -> mvId (dxMoves dx V.! msMove ms) == "metronome") (SV.toList (monMoves mm)) && moveHasFlag FlMetronome (mvRule (dxMoves dx V.! ix)))
           -- the volatile that a charge move adds under its own id
           charged ix = maybe CPhantomForce id (lookup (mvId (dxMoves dx V.! ix)) [("meteorbeam", CMeteorBeam), ("solarbeam", CSolarBeam), ("solarblade", CSolarBlade), ("phantomforce", CPhantomForce), ("shadowforce", CShadowForce), ("skyattack", CSkyAttack) {- slice 10k -}
             -- slice 10f
@@ -3204,7 +3213,7 @@ checkBattle dx b = do
           -- puts the species' types back and clears the added one at the switch-out and the faint. So only a Pokemon in play with HP may differ, and only when some Pokemon of the
           -- battle knows a move that sets types; an added type needs Forest's Curse or Reflect Type (which copies one).
           knownMoves' = concat [[mvId (dxMoves dx V.! msMove ms) | ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x) {- slice 10z: a transformed user's own moves, which a Soak or Reflect Type it used may have been, are in 'monBaseMoves' -}] | x <- concatMap (SV.toList . sMons) [bP1 b, bP2 b]]
-          typeSetterIn = monActive m && not (monFainted m) && any (`elem` ["soak", "magicpowder", "conversion", "conversion2", "reflecttype", "doubleshock"]) knownMoves'
+          typeSetterIn = monActive m && not (monFainted m) && any (`elem` ["soak", "magicpowder", "conversion", "conversion2", "reflecttype", "doubleshock", "burnup" {- slice 10z: data/moves.ts 2111-2116 -}, "metronome" {- calls any of them: moves.ts 11804-11815 -}]) knownMoves'
           -- (slice 10x, stacking: a Transform copies the target's added type, pokemon.ts 1316-1317, and Copycat, Instruct, Mimic and Sketch run or copy the move: 'callerIn')
           addedIn = monAddedType m == noType || monTransformed m || (monActive m && not (monFainted m) && (any (`elem` ["forestscurse", "reflecttype"]) knownMoves' || callerIn dx b))
           baseTypes = if liberoUsed || typeSetterIn then storedTypes else [t | t <- [spType1 sp, spType2 sp], t /= noType]
@@ -3246,7 +3255,7 @@ checkBattle dx b = do
       let boosted = monStellarBoosted m
           -- slice 10h: Tera Blast and Tera Starstorm of a Stellar Pokemon have the type Stellar, and `stellarBoostedTypes.push(type)` pushes it (battle-actions.ts 1836-1841),
           -- so the Stellar bit is allowed for a Pokemon that knows either (or may have copied one: Mimic, Sketch, and Copycat or Instruct, which run the last move used, moves.ts copycat, instruct)
-          stellarMoveKnown = any (\ms -> mvId (dxMoves dx V.! msMove ms) `elem` ["terablast", "terastarstorm", "mimic", "sketch", "copycat", "instruct"]) (SV.toList (monMoves m) ++ SV.toList (monBaseMoves m) {- slice 10z: a Mimic slot that a later copy replaced is in the saved slots -}) || transformIn dx b {- slice 10x: a Transform copies the moves, and the bit it spent stays after the revert -}
+          stellarMoveKnown = any (\ms -> mvId (dxMoves dx V.! msMove ms) `elem` ["terablast", "terastarstorm", "mimic", "sketch", "copycat", "instruct", "metronome" {- slice 10z: calls Tera Blast, moves.ts 11804-11815 -}]) (SV.toList (monMoves m) ++ SV.toList (monBaseMoves m) {- slice 10z: a Mimic slot that a later copy replaced is in the saved slots -}) || transformIn dx b {- slice 10x: a Transform copies the moves, and the bit it spent stays after the revert -}
           realTypes = foldr (\(i, t) acc -> if t `notElem` (if stellarMoveKnown then ["???"] else ["Stellar", "???"]) then acc + 2 ^ i else acc) (0 :: Int) (zip [0 :: Int ..] (V.toList (dxTypeNames dx)))
       if boosted == 0 || (stellar && sTeraUsed' && (monTerastallized m || monFainted m || battleRevives dx b {- slice 10x: a revived member lost its Tera at the faint and keeps the types -}) && boosted .&. complement realTypes == 0)
         then Right () else bad ("boosted types " ++ show boosted ++ " without a Stellar Tera type or the side's Tera, or with a type that is not real")
@@ -4088,14 +4097,16 @@ statEditsAllowed :: Dex -> Battle -> Mon -> Stats -> Bool
 statEditsAllowed dx b m expected = null differing || (monActive m && not (monFainted m) && all (`elem` writable) differing)
   where
     writable = [s' | (mvs, ss) <- statWriters, any (\x -> any (\ms -> mvId (dxMoves dx V.! msMove ms) `elem` mvs) (SV.toList (monMoves x) ++ SV.toList (monBaseMoves x))) (concatMap (SV.toList . sMons) [bP1 b, bP2 b]), s' <- ss] -- (slice 10x: a Pokemon that transformed after the write no longer has the move in 'monMoves': 'monBaseMoves')
-    statWriters = [(["powersplit"], ["atk", "spa"]), (["guardsplit"], ["def", "spd"]), (["speedswap"], ["spe"]), (["powertrick"], ["atk", "def"])] :: [([T.Text], [T.Text])]
+    -- (slice 10z: Metronome calls each of them, which all have the `metronome` flag, and Baton Pass and Shed Tail copy Power Trick's volatile, whose Copy swaps the replacement's
+    -- stored Attack and Defense again: pokemon.ts 1285-1288, moves.ts 13826; the Power Trick user is then a member that knows the move)
+    statWriters = [(["powersplit", "metronome"], ["atk", "spa"]), (["guardsplit", "metronome"], ["def", "spd"]), (["speedswap", "metronome"], ["spe"]), (["powertrick", "metronome"], ["atk", "def"])] :: [([T.Text], [T.Text])]
     differing = [n | (n, f) <- [("atk", stAtk), ("def", stDef), ("spa", stSpa), ("spd", stSpd), ("spe", stSpe)], f (monStats m) /= f expected] :: [T.Text]
 
 -- | slice 10h (shared at stacking by 'tenIRules' and the Dauntless Shield rule). Whether an ability can move between the Pokemon of the battle: a member knows Skill Swap, Role Play,
 -- Entrainment or Doodle (moves.ts 15328, 4865, 3819), or has Trace as its base ability (abilities.ts 5120).
 abilityMoverIn :: Dex -> Battle -> Bool
 abilityMoverIn dx b =
-  or [mvId (dxMoves dx V.! msMove ms) `elem` ["skillswap", "roleplay", "entrainment", "doodle"] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
+  or [mvId (dxMoves dx V.! msMove ms) `elem` ["skillswap", "roleplay", "entrainment", "doodle", "metronome" {- slice 10z: calls Skill Swap, Role Play, moves.ts 11804-11815 -}] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
     || or [abilityId dx (monBaseAbility x) == "trace" | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd)]
     -- (slice 10x: a Transform or an Imposter copies the ability, whose Start spends the boost on the copy (pokemon.ts 1363, abilities.ts 855); the flag outlives the copy)
     || transformIn dx b
@@ -4104,7 +4115,7 @@ abilityMoverIn dx b =
 -- knew one: 'monBaseMoves'), or has Imposter (moves.ts copycat, instruct, transform, mimic, sketch).
 callerIn :: Dex -> Battle -> Bool
 callerIn dx b =
-  or [mvId (dxMoves dx V.! msMove ms) `elem` ["copycat", "instruct", "transform", "mimic", "sketch"] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
+  or [mvId (dxMoves dx V.! msMove ms) `elem` ["copycat", "instruct", "transform", "mimic", "sketch", "metronome" {- slice 10z: moves.ts 11804-11815 -}] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
     || transformIn dx b
 
 -- | slice 10x. Whether a Transform or an Imposter can be at work in the battle: a member knows Transform (or knew it: 'monBaseMoves'), or has Imposter as its set ability.
