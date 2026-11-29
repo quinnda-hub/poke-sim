@@ -95,7 +95,7 @@ unknownType = -2
 
 -- | A type slot's effectiveness code against an attacking type: 0 for a slot that is no table entry ('noType', 'unknownType').
 slotEffect :: Dex -> Int -> Int -> Int
-slotEffect dx t atkType = if t < 0 then 0 else typeEffect dx t atkType
+slotEffect dx t atkType = if t < 0 || atkType < 0 then 0 else typeEffect dx t atkType -- slice 10z: an attacking type of `???` ('unknownType') is neutral: `dex.getEffectiveness` has no entry for it
 {-# INLINE slotEffect #-}
 
 -- | @pokemon.terastallized === 'Stellar'@.
