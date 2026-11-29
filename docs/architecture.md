@@ -221,13 +221,14 @@ not rejected for being outside the whitelist: the supported pool is the gate.
 
 ### 9. The engine monad
 
-Designed 2026-11-26; the representation was chosen by benchmark (below).
+Designed 2026-11-26; the representation was chosen by benchmark (below), and
+changed in the speed pass on 2026-11-29 (the last result below).
 
 Engine code runs in `Eng m`, a state monad over the battle on top of a chance
-monad `m`. It is `type Eng m = StateT Battle m`, defined in `Engine.Dispatch`. With the engine
-specialised to `Sample`, profiling puts much of what is left in its binds:
-every bind that is not inlined allocates a lazy `(a, Battle)` pair, and 55%
-of all allocation is thunks.
+monad `m`. Since the speed pass it is a newtype in `Engine.Monad`,
+`Eng m a = Eng (Battle -> m (a, Battle))`, the strict `StateT Battle m` of
+transformers written by hand so that its lambda is marked one-shot (below).
+Until then it was `type Eng m = StateT Battle m` in `Engine.Dispatch`.
 
 **Constraint.** `m` stays a parameter. Decision 2 needs an Enumerate
 interpreter for search that branches on every outcome, and a monad fused
@@ -244,12 +245,12 @@ interpreter. If keeping `m` a parameter turns out to cost real speed, the
 fallback is a fused monad plus prefix-replay enumeration. That narrows this
 document's promise, so it is the owner's decision when it arises.
 
-**Shape (not built, since `StateT` stays).** A new module, `Engine.Monad`, would
-own `Eng` and export `Eng`, `runEng`, `execEng` and `evalEng`, the state
-operations under the names the engine uses now, and
-`instance MonadChance m => MonadChance (Eng m)`. Every method would be `INLINE`,
-and `Eng` a newtype, so nothing outside the module could depend on its
-representation.
+**Shape (built 2026-11-29).** `Engine.Monad` owns `Eng` and exports `Eng`,
+`runEng`, `execEng` and `evalEng`, the state operations under the names the
+engine used with `StateT` (`get`, `gets`, `put`, `modify'`), and
+`instance MonadChance m => MonadChance (Eng m)`. Every method is `INLINE`, and
+`Eng` is a newtype whose raw constructor is not exported, so nothing outside
+the module depends on its representation.
 
 **Candidates**, both able to branch over `m`:
 1. Strict result: `newtype Eng m a = Eng (Battle -> m (Res a))` with
@@ -285,6 +286,30 @@ so the representation is not where the time goes. It also means keeping `m`
 a parameter costs no measurable speed here, so the fallback above is not
 needed. Handler collection, about 65% of allocation then, was the next target;
 it was cut by about 31% in a later change (roadmap, benchmark log).
+
+**Result (2026-11-29, speed pass work package 1a): a one-shot `Eng`.** The
+third candidate is `StateT`'s own shape with its lambda marked `oneShot`
+through a pattern synonym's builder, as GHC does for its own state monads
+(Note [The one-shot state monad trick] in `GHC.Utils.Monad`), and the same for
+`Sample` and `Replay` in `Engine.Chance`. `m` stays a parameter. On GHC 9.10.3
+(banana, exact counts per step), against `StateT`:
+
+| Teams | Instructions per step | Bytes allocated per step | Steps/s |
+|---|---|---|---|
+| slice 6 | -5.3% | -24.9% | +13% |
+| slice 10z | -6.2% | -28.3% | +15% |
+| campaign | -5.2% | -22.9% | +13% |
+
+The one-shot `Sample` and `Replay` alone gave under 1% of the instructions.
+The gain is that GHC now unboxes the `(a, Battle)` pair into the chance
+monad's unboxed result (the specialised `runEventFullMove` returns
+`(# Relay, Maybe MoveData, Battle, SMGen #)`), so a bind allocates no pair; a
+handler run fell from about 4,800 to about 500 bytes. The mark's one hazard is
+lost sharing (work before the first bind is redone each time the same action
+value is run); an audit found no action run more than once with such work, and
+ticky entry counts per step are unchanged. The long-tier parity run passed
+with identical draw counts. So keeping `m` a parameter still costs nothing
+measurable, and the fused fallback above is still not needed.
 
 ## Data
 
