@@ -1204,6 +1204,9 @@ selfCostMoves dex = property $ do
           -- (a foe that switches in with Mirror Armor reflects a drop back at the holder: the Sticky Web on its side lowers the incoming Pokemon's Speed with the holder as the source,
           -- abilities.ts mirrorarmor `onTryBoost`, moves.ts stickyweb `onSwitchIn`)
           foeDisturbs = any (\x -> abilityId dex (monAbility x) `elem` (["intimidate", "neutralizinggas", "mirrorarmor", "supersweetsyrup"] ++ [ab | itemId dex (monItem m) == "mirrorherb", ab <- ["dauntlessshield", "intrepidsword", "download" {- slice 10z: abilities.ts download onStart -}]])) foeBench
+            -- (slice 10z: an Imposter foe that switches in takes the user's ability, whose Start runs for the copy: an Intimidate user's copy lowers the user's Attack first, abilities.ts
+            -- imposter onSwitchIn, pokemon.ts 1373)
+            || (any (\x -> abilityId dex (monAbility x) == "imposter") foeBench && abilityId dex (monAbility m) `elem` ["intimidate", "supersweetsyrup"])
           -- (a Mirror Herb holder copies the stage a foe raises as it switches in, Dauntless Shield's Defense or Intrepid Sword's Attack: items.ts mirrorherb `onFoeAfterBoost`)
           -- (slice 10i: Supersweet Syrup lowers the foe's evasion at its switch-in, which a Competitive or Defiant user answers: abilities.ts 4713-4730)
           quiet x = fWeather (bField x) == noCond && fTerrain (bField x) == noCond
@@ -1236,6 +1239,8 @@ selfCostMoves dex = property $ do
                         next = [if throat && st == BSpa then stepStage (stepStage v) else stepStage v | (st, v) <- zip stats (stages m)]
                      in (100 * monHp m > 33 * monMaxHp m && monMaxHp m /= 1 && next /= stages m, hpSoul, next)
           cover 5 "Belly Drum or Clangorous Soul was tried in isolation" True
+          footnote ("the user's ability, item, moves, then the foe's members' abilities, items and moves: " ++ show (abilityId dex (monAbility m), itemId dex (monItem m), [mvId (moveData dex (msMove ms)) | ms <- SV.toList (monMoves m)], monHp m, monHp m')
+            ++ show [(abilityId dex (monAbility x), itemId dex (monItem x), [mvId (moveData dex (msMove ms)) | ms <- SV.toList (monMoves x)]) | x <- foeBench])
           -- (and only when the turn was played out: a foe whose incoming Pokemon a hazard knocks out asks for its replacement before the holder's move, battle.ts runAction)
           -- (slice 10z: and whose ability is the one it began with: a Trace holder copies the incoming foe's ability when that foe switches in, abilities.ts trace onStart, and a copied Contrary or
           -- Simple changes what the move does, as in 'filletAwayCost')
@@ -1553,6 +1558,8 @@ filletAwayCost dex = property $ do
       if quiet b' && activeActor p b' == a && monActive m' && monHp m' > 0 && monStatus m' == StatusNone && abilityId dex (monAbility m') == abilityId dex (monAbility m) && not (berryMayEat dex m (max 1 (monMaxHp m `quot` 2)))
         -- (slice 10i, stacking: a Truant holder with the volatile loses the move at BeforeMove, abilities.ts 5191-5196; slice 10d: a Moody holder's Residual moves two stages, 2702-2727)
         && not (hasVolatileOf CTruant m) && abilityId dex (monAbility m) /= "moody"
+        -- (slice 10z: and an Imposter foe copies an Intimidate user's ability at its switch-in, whose Start lowers the user's Attack: abilities.ts imposter onSwitchIn, pokemon.ts 1373)
+        && not (any (\x -> abilityId dex (monAbility x) == "imposter") (SV.toList (sMons (sideOf (other p) b))) && abilityId dex (monAbility m) `elem` ["intimidate", "supersweetsyrup"])
         -- (slice 10i, stacking: and a foe that brings Intimidate or Supersweet Syrup in lowers a stage of the user at its switch-in, which Defiant or Competitive answers: abilities.ts 4713-4730; a Mirror Armor holder reflects the Sticky Web's Speed drop back, as in 'selfCostMoves')
         && not (any (\x -> abilityId dex (monAbility x) `elem` (["intimidate", "supersweetsyrup", "mirrorarmor"] ++ [ab | itemId dex (monItem m) == "mirrorherb", ab <- ["download", "dauntlessshield", "intrepidsword"]])) (SV.toList (sMons (sideOf (other p) b)))) {- slice 10z: a Mirror Herb holder copies a foe's switch-in raise, items.ts mirrorherb onFoeAfterBoost -}
         then
