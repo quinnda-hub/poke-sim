@@ -1781,8 +1781,12 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
           -- (slice 10x: Instruct makes the locked Pokemon move twice in a turn, and a lock's last turn ends after its first use (lockedmove.onAfterMove, data/conditions.ts 274-276: `duration === 1`
           -- removes the volatile), so the second use is an ordinary one that costs PP)
           let instructed = instructedBy dx b b' p
-          if (ran CLockedMove || ran CTwoTurnMove) && ppSpent && not (spiteUsed dx b b') && not eerieOn && not instructed then Left (who ++ "a locked move cost PP") else Right ()
-          if ran CTwoTurnMove && moveRequest && (holds m1 CTwoTurnMove || any (holds m1) ([CMeteorBeam, CSolarBeam, CSolarBlade, CPhantomForce] ++ [CFly, CBounce, CDig, CDive, CFreezeShock, CIceBurn, CElectroShot] {- slice 10f -} ++ [CShadowForce, CSkyAttack] {- slice 10k -}))
+          -- (slice 10z: a Dancer holder in the middle of a two-turn move that copies a foe's dance move runs it through `runMove` first, whose BeforeMove can fail (a confusion self-hit,
+          -- full paralysis, an attraction, battle-actions.ts 311-318); the failed one runs MoveAborted, which removes `twoturnmove` (data/conditions.ts 320-322), and the
+          -- Pokemon's own move in the turn is then a fresh first turn that costs PP and charges again)
+          let dancerAborted = abilityId dx (monAbility m0) == "dancer" && not (ran CLockedMove) && usesMove dx b b' (other p) (moveHasFlag FlDance . mvRule)
+          if (ran CLockedMove || ran CTwoTurnMove) && ppSpent && not (spiteUsed dx b b') && not eerieOn && not instructed && not dancerAborted then Left (who ++ "a locked move cost PP") else Right ()
+          if ran CTwoTurnMove && moveRequest && not dancerAborted && (holds m1 CTwoTurnMove || any (holds m1) ([CMeteorBeam, CSolarBeam, CSolarBlade, CPhantomForce] ++ [CFly, CBounce, CDig, CDive, CFreezeShock, CIceBurn, CElectroShot] {- slice 10f -} ++ [CShadowForce, CSkyAttack] {- slice 10k -}))
             then Left (who ++ "a charging Pokemon still holds twoturnmove or its move's volatile at a move request after its second turn") else Right ()
           pure mempty
             { seenRechargeRan = fromEnum (ran CMustRecharge)
@@ -2920,7 +2924,12 @@ checkBattle dx b = do
           bounceOn sd = any (\x -> any (\f -> abilityId dx (f x) == "magicbounce") [monAbility, monSetAbility, monBaseAbility]) (SV.toList (sMons sd))
           -- (slice 10x, stacking: a foe that transformed into the heal's knower (a Transform copies the moves of the target, which is on this side) heals this side's Pokemon too)
           transformOn sd = any (\x -> any (\ms -> mvId (dxMoves dx V.! msMove ms) == "transform") (SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)) || abilityId dx (monSetAbility x) == "imposter") (SV.toList (sMons sd))
-          healedByFoe = knowsHeal (sideOf (other p) b) || (knowsHeal (sideOf p b) && (bounceOn (sideOf (other p) b) || transformOn (sideOf (other p) b)))
+          -- (slice 10z: a foe that took the Magic Bounce of a holder on this side during the battle held it when it sent the heal back: Entrainment bounced by the holder gives the user the
+          -- holder's ability (moves.ts entrainment, `reflectable`; abilities.ts 2440-2460), and Skill Swap, Role Play and Trace copy it (moves.ts skillswap, roleplay; abilities.ts trace);
+          -- the borrowed ability is gone by the check, once the foe has switched out)
+          copiesAbility sd = or [mvId (dxMoves dx V.! msMove ms) `elem` ["entrainment", "skillswap", "roleplay"] | x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
+            || any (\x -> any (\f -> abilityId dx (f x) == "trace") [monAbility, monSetAbility, monBaseAbility]) (SV.toList (sMons sd))
+          healedByFoe = knowsHeal (sideOf (other p) b) || (knowsHeal (sideOf p b) && (bounceOn (sideOf (other p) b) || transformOn (sideOf (other p) b) || (bounceOn (sideOf p b) && copiesAbility (sideOf (other p) b))))
       -- (slice 10c: Leppa Berry's staleness is external (moves.ts 1929, 5762, 13459; rulesets.ts 2489): Bug Bite and Pluck make the berry's former holder externally stale, and
       -- Fling the target of a flung one, when the berry is eaten. Only a battle with a Leppa Berry in a set has it)
       let leppaSet = any (\sd -> any (\ix -> ix /= noItem && itemId dx ix == "leppaberry") (U.toList (sSetItems sd))) [bP1 b, bP2 b]
