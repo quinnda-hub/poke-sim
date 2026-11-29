@@ -106,6 +106,18 @@ generator copies the pool into its output as `<set>-moves.json` and
 test checks that each list is accepted by the engine and that the lists
 together cover everything it accepts.
 
+**EVs.** From 2026-11-29, `record.js` refuses a team in which a Pokémon has
+more than 252 EVs in a stat or 510 in all, the gen9ou validator's limits.
+Showdown's `Battle` does not validate teams, so the sets recorded before then
+replay as they are, but most of them exceed the total and no real team could.
+The random-team helpers in `gen-slice0.js` and `gen-slice1.js` scale their
+spreads down with `capEvs` (exported by `record.js`; it draws nothing), and
+`gen-campaign.js` already drew within the limits. The scenario generators that
+write spreads by hand (`gen-slice8b`, `8c`, `9d`, `9j`, `10a`, `10b`, `10d` to
+`10i`, `10k`, `10x`, `10z`) still exceed it, so re-running one of them now
+stops at the first such team until its spreads are brought within the cap. A
+new generator keeps every spread within it.
+
 **Which pool a set uses.** Record each set from a fresh pool, built from the
 engine of the branch that adds the set's mechanics:
 
