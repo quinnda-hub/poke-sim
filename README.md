@@ -112,8 +112,9 @@ POKESIM_TRACES=local/traces/campaign POKESIM_BENCH_TEAMS=100 \
   POKESIM_BENCH_BATTLES=3600 taskset -c 1 $(cabal list-bin bench:playouts)
 ```
 
-The opt-in LLVM build (`-f llvm`, about 12% faster, needs `llc` and `opt`) and
-the profiling recipes are in `CLAUDE.md` and
+The opt-in LLVM build (`cabal build -f llvm --builddir dist-llvm`, about 12%
+faster, about 2.7 times slower to build, needs `llc` and `opt`; its own
+builddir keeps the default build valid) and the profiling recipes are in
 [docs/profiling.md](docs/profiling.md).
 
 Parity checks traces on several threads, by default half the processors and at

@@ -207,7 +207,7 @@ tree; Python builds nothing). Any entry point starts the runtime with the defaul
   library when the interpreter unloads it; handles collected after that are not freed (the process is ending).
 
 Run the tests with `python3 -m unittest discover python/tests` and the benchmark with `python3 python/bench_random.py` (both need
-`flib:pokesim` built; see `CLAUDE.md` for the memory-capped commands).
+`flib:pokesim` built). To cap their memory, wrap them in `systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0`.
 
 ## What this is not (yet)
 
