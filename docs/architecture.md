@@ -364,12 +364,13 @@ Wish's wisher in the high bits of `esA`, a binding trap's move above the divisor
 in `esB`, and Crash's move in the id of the effect key.
 Measured on banana (campaign set, 3,600 battles, one core, instructions of
 `cpu_core`): plain `Sample` playouts are 54,347.2 M instructions and 54.0 kB per step
-on main (12a5cb3), and 54,487.1 M (+0.26%) and 54.4 kB per step (+0.65%) with the
-emission sites; `Logged Sample`, which now builds the messages, is 55,983.5 M
-(+3.0% over plain `Sample`) and 56.9 kB per step. Forcing the message in `emit`
-beat the lazy cons of the first version: lazy 58,903 M and 57.2 kB with 10% of the
-time in the collector, forced to the head 56,377 M and 56.9 kB (3.9% GC), forced
-through the tags 55,983 M and 56.9 kB (2.5% GC).
+on main (12a5cb3), and 54,487.8 M (+0.26%) and 54.4 kB per step (+0.65%) with the
+emission sites; `Logged Sample`, which now builds the messages, is 56,006.9 M
+(+2.8% over plain `Sample`) and 57.0 kB per step. Forcing the message in `emit`
+beat the lazy cons of the first version (same engine, the figures of an earlier
+commit of the lane): lazy 58,903 M and 57.2 kB with 10% of the time in the
+collector, forced to the head 56,377 M and 56.9 kB (3.9% GC), forced through the
+tags 55,983 M and 56.9 kB (2.5% GC).
 The LLVM build of `Engine.Turn` compiles the engine once per specialisation and
 is at the edge of an 8 GB memory cap with two (main: it finished at the cap);
 with three or four it was killed at 8 GB on banana, so that build needs a higher
