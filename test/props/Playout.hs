@@ -83,7 +83,7 @@ module Playout
   , TenISeen (..)
   ) where
 
-import Data.Bits (complement, (.&.))
+import Data.Bits (complement, shiftR, (.&.))
 import Control.Monad.Trans.State.Strict (State, modify', runState)
 import Data.Aeson (Value (..), object, (.=))
 import qualified Data.Aeson.Key as K
@@ -2725,8 +2725,9 @@ checkBattle dx b = do
         if n == "revivalblessing" && not (sHasActive s && maybe False ((== SwitchRevive) . monSwitchFlag) (slotMon s 0)) then Left (who ++ "revivalblessing without a flagged Pokemon") else Right ()
         if n `elem` ["healingwish", "lunardance"] && sLeft s >= SV.length (sMons s) && not (battleRevives dx b {- slice 10x: a revive can bring back the member whose faint the wish waits for -}) then Left (who ++ show n ++ " waits but nobody on the side has fainted") else Right ()
         if n == "wish"
-          then if esA st >= 1 && esB st >= 0 && esB st < 256 && (esB st == 255 || (turn - 1) `mod` 256 `elem` [esB st, (esB st + 1) `mod` 256])
-                 then Right () else Left (who ++ "wish with amount " ++ show (esA st) ++ " from turn " ++ show (esB st) ++ " at turn " ++ show turn)
+          -- (view slice: 'esA' is the amount in its low 10 bits and the wisher's team index above them)
+          then if (esA st .&. 1023) >= 1 && (esA st `shiftR` 10) >= 0 && (esA st `shiftR` 10) < SV.length (sMons s) && esB st >= 0 && esB st < 256 && (esB st == 255 || (turn - 1) `mod` 256 `elem` [esB st, (esB st + 1) `mod` 256])
+                 then Right () else Left (who ++ "wish with amount " ++ show (esA st .&. 1023) ++ " by team member " ++ show (esA st `shiftR` 10) ++ " from turn " ++ show (esB st) ++ " at turn " ++ show turn)
           else Right ()
         if n == "futuremove"
           then if esA st >= 2 && (esA st >= 256 || turn <= esA st + 1) && esB st >= 0 && esB st < 32 && ((esB st `rem` 16) `quot` 8) /= playerIx p && (esB st `rem` 8) < 6 {- slice 10j: +16 is Doom Desire's -}

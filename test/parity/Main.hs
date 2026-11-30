@@ -292,9 +292,12 @@ checkShape tr = do
   expect "traceVersion" (trVersion tr == if hasView then 2 else 1)
     "traceVersion must be 2 for a trace with log, requests, rejected or endLog fields (trace format v3), and 1 for one without"
   expect "format" (trFormat tr == "gen9ou") "format must be gen9ou"
+  -- a trace with view fields compares its logs at every decision point and at the end: a missing one would silently skip a comparison
+  expect "log" (not hasView || (all (isJust . stLog) (trSteps tr) && isJust (trEndLog tr)))
+    "a trace with view fields (trace format v3) must have a log on every step and an endLog"
   where
     expect w ok msg = if ok then Right () else Left (Failure ("trace shape (" ++ w ++ ")") Nothing 0 msg)
-    hasView = isJust (trEndLog tr) || any (\s -> isJust (stLog s) || isJust (stRequests s) || isJust (stRejected s)) (trSteps tr)
+    hasView = isJust (trEndLog tr) || any (\s -> isJust (stLog s) || isJust (stRequests s) || isJust (stRejected s) || isJust (stLateEdits s)) (trSteps tr)
 
 -- | The clock of the engine's @|t:|@ lines: the recorder stubs @Date.now@ to a constant (record.js @FIXED_NOW@), so every recorded @t:@ is this.
 recordedClock :: Clock
