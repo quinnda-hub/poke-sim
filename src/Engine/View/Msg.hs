@@ -34,6 +34,7 @@
 --   tags with values ('TWisher', 'TAbility', 'TMove' as an index) and the flags the fixtures show.
 module Engine.View.Msg
   ( Msg (..)
+  , rechargeMoveIx
   , Channel (..)
   , Ident (..)
   , Details (..)
@@ -195,6 +196,11 @@ data MoveTarget
   | TgtNone -- ^ blank: a move with @[still]@ hides its target
   | TgtNull -- ^ the word @null@ (a move with no target)
   deriving (Eq, Show, Generic)
+
+-- | The move index of the recharge placeholder (Showdown's @recharge@, which no dex entry holds): the engine runs it on a recharge turn, and a Dancer that ended the
+-- recharge makes it a @|move|@ line. It renders as @recharge@ and parses back to this.
+rechargeMoveIx :: Int
+rechargeMoveIx = -1
 
 -- | One protocol line. Constructor names follow the line kind; arguments are positional as in Showdown.
 data Msg
