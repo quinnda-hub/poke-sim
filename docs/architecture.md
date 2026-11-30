@@ -323,6 +323,24 @@ ticky entry counts per step are unchanged. The long-tier parity run passed
 with identical draw counts. So keeping `m` a parameter still costs nothing
 measurable, and the fused fallback above is still not needed.
 
+**The log (view slice, 2026-11-29): `MonadLog`, a class of its own.** The engine
+writes the protocol messages of `Engine.View.Msg` through
+`class Monad m => MonadLog m where emit :: Msg -> m ()` (`Engine.Log`).
+`MonadChance` keeps its one method. Engine functions take both through the
+synonym `type MonadEngine m = (MonadChance m, MonadLog m)`, which replaced
+`MonadChance m =>` in every engine signature (`newBattle` and `step` included).
+`Sample` and `Replay` have `emit _ = pure ()`, `INLINE`, so a plain playout
+carries no trace of it. `Logged m`, a one-shot state function over a reversed
+message list on top of a chance monad (built like `Eng`), keeps the messages;
+`runLogged clock` gives them in emission order and stamps each `MTime` with the
+clock's value (a pure function of the message's position). `Engine.Turn`
+specialises `newBattle` and `step` for `Sample`, `Replay`, `Logged Sample` and
+`Logged Replay`; the plain `Replay` copy goes when the parity test moves to
+`Logged Replay`. Measured on banana with no emission sites yet (campaign set,
+3,600 battles, one core): plain `Sample` playouts are 54,341.7 M instructions on
+main and 54,336.7 M with the class (-0.01%), 54.0 kB allocated per step on both;
+`Logged Sample` is 54,700.9 M (+0.66%) and 54.9 kB per step (+1.6%).
+
 ## Data
 
 `data/gen9/` is exported from the pinned Showdown build by
