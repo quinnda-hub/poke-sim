@@ -1,7 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | The protocol vocabulary against real Showdown output (view slice, lane A1).
 --
--- Fixtures (written by a throwaway script from the pinned Showdown; see docs/oracle-testing.md): for each battle @b<N>@ in
+-- Fixtures (written from the pinned Showdown by the gitignored script local/view-fixtures/gen-logs.js, a copy of
+-- tools/oracle/gen-campaign.js and record.js that also writes each battle's log, the four channels cut by
+-- Showdown's extractChannelMessages, nicknames, shiny flags, player names, avatars, ratings and a constant clock): for each battle @b<N>@ in
 -- @POKESIM_VIEW_LOGS@ (default @local/view-fixtures/logs@), the omniscient channel @b<N>.omni@, the spectator's @b<N>.spec@
 -- and each player's @b<N>.p1@, @b<N>.p2@, one line each. Optional real replays: @*.log@ in @POKESIM_VIEW_REPLAYS@ (default
 -- @local/view-fixtures/replays@).
@@ -98,8 +100,9 @@ main = do
               Right (m, st') -> do
                 case m of
                   MUnknown t -> modifyIORef' unknowns (M.insertWith (+) (kindOf t) 1)
-                  MServer {} -> pure ()
+                  MServer {} -> count "replay server lines" 1
                   _ -> do
+                    count "replay typed lines" 1
                     let back = render (psRoster st') dx m
                     unless (back == l) $ report (f ++ ": replay line renders back differently: " ++ T.unpack l ++ " => " ++ T.unpack back)
                 go st' rest
