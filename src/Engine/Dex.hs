@@ -11,6 +11,7 @@ module Engine.Dex
   , NatureData (..)
   , Condition (..)
   , FlingData (..)
+  , DisplayNames (..)
   , cnHasFlag
   , conditionOf
   , condSpec
@@ -292,6 +293,28 @@ evMaskSet (EvMask lo hi) i
   | i < 64 = EvMask (setBit lo i) hi
   | otherwise = EvMask lo (setBit hi (i - 64))
 
+-- | Showdown's display names (the @name@ of the export), for the protocol view ('Engine.View'): what a battle log line writes
+-- for an entry. Vectors are indexed as the tables of 'Dex' are (species, moves, abilities, items, natures, field conditions) and by
+-- 'fromEnum' of the 'CondId' (conditions); the maps go back from a display name to the index (an exact, case-sensitive match).
+data DisplayNames = DisplayNames
+  { dnSpecies :: !(V.Vector T.Text)
+  , dnMoves :: !(V.Vector T.Text)
+  , dnAbilities :: !(V.Vector T.Text)
+  , dnItems :: !(V.Vector T.Text)
+  , dnNatures :: !(V.Vector T.Text)
+  , dnFields :: !(V.Vector T.Text)
+  -- ^ The name of each 'dxFieldConds' entry: the @name@ of its @conditions.json@ entry (a weather), else of the move that defines it.
+  , dnConds :: !(V.Vector T.Text)
+  -- ^ The name of each 'CondId': the @name@ of the @conditions.json@ entry of 'condName', else of the move, ability or item of that id.
+  , dnSpeciesBy :: !(M.Map T.Text Int)
+  , dnMovesBy :: !(M.Map T.Text Int)
+  , dnAbilitiesBy :: !(M.Map T.Text Int)
+  , dnItemsBy :: !(M.Map T.Text Int)
+  , dnFieldsBy :: !(M.Map T.Text Int)
+  , dnCondsBy :: !(M.Map T.Text Int)
+  , dnTypesBy :: !(M.Map T.Text Int)
+  }
+
 -- | The static tables.
 data Dex = Dex
   { dxSpecies :: !(V.Vector SpeciesData)
@@ -300,6 +323,8 @@ data Dex = Dex
   -- ^ Struggle: Showdown's @onModifyMove@ makes it typeless ('noType').
   , dxNatures :: !(V.Vector NatureData)
   , dxTypeNames :: !(V.Vector T.Text)
+  , dxNames :: !DisplayNames
+  -- ^ Showdown's display names (view slice): what a protocol line writes for a species, move, ability, item, condition or field condition.
   , dxTypeChart :: !(U.Vector Int)
   , dxTypeImmune :: !(V.Vector [T.Text])
   -- ^ By type id: the non-type keys of typechart @damageTaken@ that are 3 (immune): @brn@, @par@, @psn@, @tox@,
@@ -747,12 +772,45 @@ loadDex dir = do
         -- every well-known id names an entry of the gen9 dex: a misspelt name stops the load here (the fields are strict) rather than
         -- reading as -1 and silently turning a mechanic off
         idIn m n = M.findWithDefault (error ("loadDex: a well-known id is not in the dex: " ++ T.unpack n)) n m
+    -- view slice: the display names, by the same indices as the tables above
+    speciesNameL <- traverse (nameOf "species" . snd) =<< objectEntries speciesV
+    moveNameL <- traverse (nameOf "move" . snd) moveEntries
+    abilityNameL <- traverse (nameOf "ability" . snd) abilityEntries
+    itemNameL <- traverse (nameOf "item" . snd) itemEntries
+    natureNameL <- traverse (nameOf "nature" . snd) natureEntries
+    condEntriesV <- objectEntries conditionsV
+    let nameIn k entries = case lookup k entries of
+          Just v -> either (const Nothing) Just (nameOf "" v)
+          Nothing -> Nothing
+        firstName k = case [n | Just n <- [nameIn k condEntriesV, nameIn k moveEntries, nameIn k abilityEntries, nameIn k itemEntries]] of
+          n : _ -> n
+          [] -> k
+        fieldNameL = map (firstName . fst) fieldL
+        condNameL = [firstName (condName c) | c <- [minBound .. maxBound]]
+        indexed xs = M.fromList (zip xs [0 ..])
+        names = DisplayNames
+          { dnSpecies = V.fromList speciesNameL
+          , dnMoves = V.fromList moveNameL
+          , dnAbilities = V.fromList abilityNameL
+          , dnItems = V.fromList itemNameL
+          , dnNatures = V.fromList natureNameL
+          , dnFields = V.fromList fieldNameL
+          , dnConds = V.fromList condNameL
+          , dnSpeciesBy = indexed speciesNameL
+          , dnMovesBy = indexed moveNameL
+          , dnAbilitiesBy = indexed abilityNameL
+          , dnItemsBy = indexed itemNameL
+          , dnFieldsBy = indexed fieldNameL
+          , dnCondsBy = indexed condNameL
+          , dnTypesBy = indexed (V.toList tnames)
+          }
     pure Dex
       { dxSpecies = V.fromList speciesL
       , dxMoves = V.fromList movesFinal
       , dxStruggle = struggle {mvIx = struggleIx}
       , dxNatures = V.fromList natureL
       , dxTypeNames = tnames
+      , dxNames = names
       , dxTypeChart = chart
       , dxTypeImmune = immune
       , dxConditions = V.fromList conds
@@ -987,6 +1045,10 @@ asInt _ = Left "expected a number"
 asArray :: Value -> Either String [Value]
 asArray (Array xs) = Right (V.toList xs)
 asArray _ = Left "expected an array"
+
+-- | The @name@ of an exported entry.
+nameOf :: String -> Value -> Either String T.Text
+nameOf what v = either (\e -> Left (what ++ ": " ++ e)) (asText) (field "name" v)
 
 asText :: Value -> Either String T.Text
 asText (String t) = Right t
