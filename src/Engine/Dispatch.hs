@@ -7825,6 +7825,9 @@ formeChange dx a ns source permanent = do
       -- (slice 9c's 'setAbility', its forme-change form: nothing without HP; the old ability's End, a fresh state, the new ability's Start)
       unless keepsPermanent (void (setAbility dx a ab Nothing Nothing True False))
       modify' (modifyMon a (\x -> x {monBaseAbility = ab}))
+  -- pokemon.ts 1513-1516, for every forme change: `if (this.terastallized) { this.knownType = true; this.apparentType = this.terastallized; }`
+  -- ('setSpeciesMon' left the apparent type unset: a Pokemon that transforms into this one copies it, pokemon.ts 1319)
+  modify' (modifyMon a (\x -> if monTerastallized x then setApparentType (apparentCode (monTeraType x, noType)) x else x))
 
 -- | slice 10x. ESCAPE HATCH: transform. @pokemon.transformInto(pokemon, effect)@ (pokemon.ts 1291-1405, gen 9), the user @self@ copying the target @tgt@. It fails (false, nothing
 -- changes) when the target has fainted, when either has an Illusion (@illusion@ is set), when the target has a Substitute or is already transformed, when the user is, when the
@@ -7862,7 +7865,8 @@ transformInto dx self tgt _eff = do
           slots = SV.map (\ms -> let pp = min 5 (mvPP (moveData dx (msMove ms))) in MoveSlot (msMove ms) pp pp False False) (monMoves t)
       modify' $ modifyMon self $ \x ->
         let x1 = setSpeciesMon fmt dx spread (monSpecies t) x
-         in setApparentType (monApparentType t) {- (pokemon.ts 1319: `this.apparentType = pokemon.apparentType`) -} $ (modTurn (\tn -> tn {mtTransformed = True, mtBaseMoves = baseMoveSlotsOf x, mtMimicMask = 0, mtTimesAttacked = monTimesAttacked t, mtHidden = 0}) x1)
+         in setApparentType (if monTerastallized x then apparentCode (monTeraType x, noType) else monApparentType t)
+              {- (pokemon.ts 1319: `this.apparentType = pokemon.apparentType`; 1369-1372: a Terastallized user keeps its Tera type as the apparent type) -} $ (modTurn (\tn -> tn {mtTransformed = True, mtBaseMoves = baseMoveSlotsOf x, mtMimicMask = 0, mtTimesAttacked = monTimesAttacked t, mtHidden = 0}) x1)
               { monBaseStoredStats = monBaseStoredStats x
               , monType1 = fst (monTypesBase dx t), monType2 = snd (monTypesBase dx t), monAddedType = monAddedType t
               , monStats = monStats t, monMoves = slots, monBoosts = monBoosts t }
