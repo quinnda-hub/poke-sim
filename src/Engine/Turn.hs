@@ -1022,8 +1022,9 @@ runMoveFull fmt dx user@(Actor p _) slot qprio src ext = do
         -- slice 10 base. pokemon.ts 913: `deductPP` sets `ppData.used = true` before it tests the PP, so a slot with none left is marked too
         unless (locked || ext) $ forM_ mslot $ \i ->
           modify' (modifyMon user (\m -> m {monMoves = SV.imap (\j x -> if j == i then x {msUsed = True} else x) (monMoves m)}))
-        -- (battle-actions.ts 340: `this.battle.add('cant', pokemon, 'nopp', move)`)
-        unless (locked || ext || struggling || hasPP) (emitB (\bF -> MCant (identOf bF user) [Literal LNoPp, moveBareIx dx (mvIx mv)] []) >> clearActiveMoveFailed >> setMoveResult user MoveFalse)
+        -- (battle-actions.ts 340: `this.battle.add('cant', pokemon, 'nopp', move)`; the recharge placeholder move, which has no dex index, is named `recharge`: a Dancer's
+        -- copied dance move runs BeforeMove first and ends the Pokemon's recharge, so its own recharge action then finds the volatile gone, runs on and has no PP to pay)
+        unless (locked || ext || struggling || hasPP) (emitB (\bF -> MCant (identOf bF user) [Literal LNoPp, if mvIx mv < 0 then Literal LRecharge else moveBareIx dx (mvIx mv)] []) >> clearActiveMoveFailed >> setMoveResult user MoveFalse)
         when (locked || ext || struggling || hasPP) $ do
           unless (locked || ext) $ forM_ mslot $ \i ->
             modify' (modifyMon user (\m -> m {monMoves = SV.imap (\j x -> if j == i then x {msPP = msPP x - 1} else x) (monMoves m)}))
