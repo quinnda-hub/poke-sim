@@ -22,6 +22,7 @@ module Engine.Damage
   , typeIdNamed
   , isGrounded
   , isGroundedWith
+  , groundedNull
   , ignoringItem
   , ignoringItemFling
   , ignoringAbility
@@ -243,6 +244,19 @@ isGroundedWith negateImmunity dx b a
   | (hasAbility dx b a (dxAbLevitate dx) || hasAbility dx b a (dxAbEelevate dx)) && not (suppressingAbility dx b a) = False
   | holds CMagnetRise || holds CTelekinesis = False
   | otherwise = not (hasItemNamed dx b (dxItAirballoon dx) m)
+  where
+    m = monOf b a
+    hasUnknown = let (t1, t2, t3) = monTypes dx m in unknownType `elem` [t1, t2, t3]
+    gravity = dxGravity dx >= 0 && not (SV.null (fPseudo (bField b))) && SV.any (\(CondEntry i _) -> i == dxGravity dx) (fPseudo (bField b))
+    holds c = not (SV.null (monVolatiles m)) && SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
+
+-- | Whether @isGrounded(negateImmunity)@ returns @null@ (pokemon.ts 2178): none of the clauses above the ability one settles it, and Levitate or Eelevate counts. The
+-- @-immune@ line of @runImmunity@ names the ability in that case only (2277-2284).
+groundedNull :: Bool -> Dex -> Battle -> Actor -> Bool
+groundedNull negateImmunity dx b a =
+  not gravity && not (holds CIngrain || holds CSmackDown) && not (hasItemNamed dx b (dxItIronball dx) m)
+    && not (not negateImmunity && hasTypeId dx (dxTyFlying dx) m && not (hasUnknown && holds CRoost))
+    && (hasAbility dx b a (dxAbLevitate dx) || hasAbility dx b a (dxAbEelevate dx)) && not (suppressingAbility dx b a)
   where
     m = monOf b a
     hasUnknown = let (t1, t2, t3) = monTypes dx m in unknownType `elem` [t1, t2, t3]

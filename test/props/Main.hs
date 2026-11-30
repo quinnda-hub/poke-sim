@@ -509,13 +509,20 @@ loggedPlayouts dex = property $ do
   if not distinct then success else case parseAll (newParseState Omniscient roster) msgs of
     Left e -> footnote e >> failure
     Right _ -> success
-  -- the turn structure: `turn` lines 1, 2, 3, ...; the header first; the result last
+  -- the turn structure: `turn` lines 1, 2, 3, ...; the header first; the result once, after a blank line, with no turn structure after it.
+  -- The move in progress may still add its lines after the result (battle-actions.ts 1038-1042: `resolveFaints({ checkWin: !pokemon.hp })`
+  -- declares the winner before a multi-hit move's `-hitcount`).
   let turns = [n | MTurn n <- msgs]
   turns === take (length turns) [1 ..]
   take 4 msgs === [MTime 0, MGameType, MPlayer P1, MPlayer P2]
+  let isResult m = case m of MWin _ -> True; MTie -> True; _ -> False
+      (beforeResult, fromResult) = break isResult msgs
   case request (last logged) of
-    Finished _ -> assert (case reverse msgs of (MWin _ : MBlank : _) -> True; (MTie : MBlank : _) -> True; _ -> False)
-    Awaiting {} -> success
+    Finished _ -> do
+      length (filter isResult msgs) === 1
+      take 1 (reverse beforeResult) === [MBlank]
+      [m | m <- drop 1 fromResult, case m of MTurn _ -> True; MUpkeep -> True; _ -> False] === []
+    Awaiting {} -> filter isResult msgs === []
   -- no reference outside a team, no health beyond its maximum
   let idents m = case m of
         MSwitch i _ _ _ -> [i]

@@ -182,7 +182,9 @@ packed set at the last full run.
 
 | viewa | `gen-viewa.js` | 1,000 | viewa's (a fresh pool) | The battle frame's set: campaign-style battles with logs, requests and rejected choices as in `view0`, recorded for the check of the claimed kinds (see "The parity test and the view fields"). Recorded in 8 shards of 125 (`firstSeed` 1001 + 125 k), about 20 s each; 67,756 decision points, 134,446 draws, 75 rejected choices (41 trapped switches, 2 disabled moves, 32 testfights). Packed 16.7 KB a battle. |
 
-The corpus is 75,669 traces in 45 sets: 37,200 in the 30 sets of slices 0 to 9, 18,469 in the 14 sets of slice 10 and 20,000 in the campaign; `view0` and `viewa` add 300 and 1,000 more (the 46th and 47th sets, 76,969 traces), with the log, request and rejection fields.
+| viewb | `gen-viewb.js` | 1,000 | viewb's (a fresh pool) | The move outcomes' set (lane v-b): campaign-style battles with logs and requests (no rejected choices) in which about half the team slots are replaced by a set built for a rare site of the outcome lines: 26 groups of two lists that meet in play (Gravity with the moves it stops, Armor Tail with priority moves, a veil with the status moves it blocks, Ability Shield with the ability moves, the absorbing abilities with what they absorb, the stat-protecting abilities with Intimidate and stat drops, Metronome and Copycat for the moves that fail alone, ...); the rest of each team is the campaign's. `gen-campaign.js` gained `config.transform` for it. Recorded in one run of 1,000 (`firstSeed` 5001), about 40 s; 87,490 decision points, 157,107 draws. Packed 20 KB a battle. |
+
+The corpus is 75,669 traces in 45 sets: 37,200 in the 30 sets of slices 0 to 9, 18,469 in the 14 sets of slice 10 and 20,000 in the campaign; `view0`, `viewa` and `viewb` add 300, 1,000 and 1,000 more (the 46th to 48th sets, 77,969 traces), with the log, request and rejection fields.
 
 Re-recording one set, for example:
 
@@ -469,7 +471,8 @@ the view stack, deleted by its last phase: today it is the blank line, `t:`,
 `gametype`, `player`, `teamsize`, `gen`, `tier`, `rated`, `rule`, `clearpoke`, `poke`,
 `teampreview`, `start`, `turn`, `upkeep`, `win`, `tie`, `switch`, `drag`, `move`
 (every `|move|` line, with the edits Showdown makes to it), `-damage`, `-heal`,
-`-sethp` and `faint`, each compared on every line of that kind, whatever adds it.
+`-sethp` and `faint`, and the move outcomes (`claimedVB`): `cant`, `-miss`, `-crit`, `-supereffective`, `-resisted`,
+`-immune`, `-fail`, `-block`, `-hitcount`, `-ohko`, `-nothing`, `-prepare`, `-mustrecharge` and `-anim`, each compared on every line of that kind, whatever adds it.
 The engine runs under `Logged Replay` with the recorder's clock (`t:` is 1700000000,
 `Date.now` stubbed to a constant); the messages it logged since the previous
 decision point (since `newBattle` for the first, since the last point for the end)
