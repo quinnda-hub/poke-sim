@@ -102,6 +102,8 @@ data SpeciesData = SpeciesData
   , spAbilitySlots :: ![(T.Text, T.Text)]
   -- ^ @species.abilities@ (sim/dex-species.ts): the slot key (@0@, @1@, @H@, @S@) and the ability's id, in the export's order. The request's @maybeTrapped@ reads it for the
   -- foe's displayed species (battle.ts 1751-1773, 'Engine.Turn.endTurn'; that loop also skips an @H@ slot of an @unreleasedHidden@ species, and no gen9 species has the flag).
+  , spTrapAbilities :: ![T.Text]
+  -- ^ The ids among 'spAbilitySlots' that have an @onFoeMaybeTrapPokemon@ (Arena Trap, Magnet Pull, Shadow Tag): empty for nearly every species, so the loop of @endTurn@ is a test of one list.
   }
   deriving (Show)
 
@@ -455,6 +457,9 @@ data Dex = Dex
   , dxMvHydrosteam :: !Int
   , dxMvIronhead :: !Int
   , dxMvMefirst :: !Int
+  , dxTypeUnknownMakers :: !(U.Vector Bool)
+  -- ^ view slice (v-f). By move index: whether the move can end with the user's @knownType@ false, directly or by calling another move: Transform and Reflect Type, and Metronome, Copycat,
+  -- Assist, Mimic, Sketch and Sleep Talk, which may call them. 'Engine.Turn.statusMoveHit' keeps the entry of a status hit only for a Pokemon whose type is unknown or that knows one of these.
   , dxMvMirrorcoat :: !Int
   , dxMvPresent :: !Int
   , dxMvRevivalblessing :: !Int
@@ -982,6 +987,7 @@ loadDex dir = do
       , dxMvHydrosteam = idIn (moveIxMap) "hydrosteam"
       , dxMvIronhead = idIn (moveIxMap) "ironhead"
       , dxMvMefirst = idIn (moveIxMap) "mefirst"
+      , dxTypeUnknownMakers = U.fromList [mvId m `elem` ["transform", "reflecttype", "metronome", "copycat", "assist", "mimic", "sketch", "sleeptalk"] | m <- movesFinal]
       , dxMvMirrorcoat = idIn (moveIxMap) "mirrorcoat"
       , dxMvPresent = idIn (moveIxMap) "present"
       , dxMvRevivalblessing = idIn (moveIxMap) "revivalblessing"
@@ -1430,7 +1436,7 @@ speciesOf itemOk tix v = do
       abilitySlots = case v of
         Object o | Just (Object ab) <- KM.lookup "abilities" o -> [(K.toText k, T.filter isAlphaNum (T.toLower a)) | (k, String a) <- KM.toList ab]
         _ -> []
-  pure (SpeciesData ident t1 t2 (U.fromList base) gender maxHp supported weight paradox baseSp ability0 battleOnly (truthyField "nfe" v) abilitySlots)
+  pure (SpeciesData ident t1 t2 (U.fromList base) gender maxHp supported weight paradox baseSp ability0 battleOnly (truthyField "nfe" v) abilitySlots [a | (_, a) <- abilitySlots, a `elem` ["arenatrap", "magnetpull", "shadowtag"]])
 
 typeIx :: M.Map T.Text Int -> T.Text -> Either String Int
 typeIx tix t = maybe (Left ("unknown type " ++ T.unpack t)) Right (M.lookup t tix)

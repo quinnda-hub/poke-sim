@@ -8,7 +8,7 @@ module Request (requestProps, requestCovered) where
 import Control.Monad.Trans.State.Strict (State, modify', runState)
 import Data.Aeson (Value (..), object, (.=))
 import qualified Data.Aeson.Key as K
-import Data.Bits (xor, shiftR)
+import Data.Bits (complement, xor, shiftR, (.&.))
 import Data.List (nub)
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
@@ -190,6 +190,10 @@ checkPoint dex seed b = concatMap one [P1, P2]
       , [ show p ++ ": offered choices have a duplicate: " ++ show off | length (nub off) /= length off ]
       , concat [rejectionChecks p c | c <- off, c `notElem` legal, c /= TestFight]
       , probeChecks p
+      -- a Pokemon that must Struggle: a Tera variant is Struggle without a Terastallization (side.ts 706-716), the same step as the plain choice
+      , [ show p ++ ": " ++ show c ++ " of a Pokemon that must Struggle goes differently from the plain choice"
+        | asked p, mustStruggle b p, MoveTera i <- legal, c <- [MoveTera i]
+        , fst (runSample (mkSMGen seed) (step dex b (inputFor b p c))) /= fst (runSample (mkSMGen seed) (step dex b (inputFor b p (Move i)))) ]
       , [ show p ++ ": " ++ show c ++ " is neither offered nor legal yet not illegal: " ++ show r
         | c <- [Move 0, Move 9, MoveTera 9, Switch 0, Switch 9], c `notElem` off, c `notElem` legal, asked p
         , r <- [fst (runSample (mkSMGen seed) (step dex b (inputFor b p c)))], not (isIllegal p c r) ]
@@ -253,7 +257,8 @@ checkPoint dex seed b = concatMap one [P1, P2]
         off = offeredChoices (requestView dex b p)
 
 clearUpdates :: Battle -> Battle
-clearUpdates b = b {bP1 = (bP1 b) {sReqUpdate = 0}, bP2 = (bP2 b) {sReqUpdate = 0}}
+clearUpdates b = foldr clear b [P1, P2]
+  where clear p = modifyMon (activeActor p b) (\m -> m {monTurn = modReq (.&. complement reqUpdateBits) (monTurn m)})
 
 -- ---------------------------------------------------------------------------
 -- JSON
@@ -443,11 +448,11 @@ lockstep dex seed mine foeA foeB = go (0 :: Int) gA0 gB0 bA0 bB0 (project' mA0) 
       RqMove a _ _ -> avMaybeTrapped a
       _ -> False
 
--- | A side without what a request alone reads from the foe: the trap ('monTrapped' and its hidden bit) and the other bits of 'Engine.State.mtReq', and the updates of rejected choices.
+-- | A side without what a request alone reads from the foe: the trap ('monTrapped' and its hidden bit) and the other request fields of 'Engine.State.reqOf', and the updates of rejected choices.
 maskRequestFields :: Side -> Side
-maskRequestFields s = s {sReqUpdate = 0, sMons = SV.map mask (sMons s)}
+maskRequestFields s = s {sMons = SV.map mask (sMons s)}
   where
-    mask m = (modTurn (\t -> t {mtReq = 0}) m) {monTrapped = False}
+    mask m = (modTurn (modReq (const 0)) m) {monTrapped = False}
 
 -- | A cheap mixing of two words (splitmix's finaliser), for choices that must not depend on how many draws a battle made.
 mix :: Word64 -> Word64 -> Word64

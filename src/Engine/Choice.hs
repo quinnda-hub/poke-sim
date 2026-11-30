@@ -78,7 +78,7 @@ data Rejection = Rejection
   , rejError :: !(Maybe ChoiceError)
   -- ^ The @|error|@ line, sent to that player only; 'Nothing' for @testfight@, which answers with the request alone.
   , rejBattle :: Battle
-  -- ^ The battle after the rejection: the same but for the player's request ('Engine.State.sReqUpdate').
+  -- ^ The battle after the rejection: the same but for the player's request ('Engine.State.reqUpdated').
   }
   deriving (Eq, Show)
 

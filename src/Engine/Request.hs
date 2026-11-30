@@ -4,9 +4,9 @@
 -- Showdown's JSON and parsed back; and the choices a request offers.
 --
 -- A 'RequestView' is a function of one player's side of the battle and of nothing else Showdown withholds from that player:
--- 'requestView' reads the player's own Pokemon, the fields of the active one that @endTurn@ computed for the request ('Engine.State.mtReq':
+-- 'requestView' reads the player's own Pokemon, the fields of the active one that @endTurn@ computed for the request ('Engine.State.reqOf':
 -- @maybeDisabled@, @maybeTrapped@, whether the trap is hidden), and what rejected choices have changed in the request already
--- ('Engine.State.sReqUpdate'). The foe's hidden facts (its moves, item, ability, exact HP) never enter: the one place Showdown lets the foe
+-- ('Engine.State.reqUpdated'). The foe's hidden facts (its moves, item, ability, exact HP) never enter: the one place Showdown lets the foe
 -- shape a request is @maybeTrapped@ and @maybeDisabled@, which @endTurn@ writes from public facts (the foe's displayed species and a
 -- visible Imprison) before the request is made. A property checks that ("Engine.Request" is not given the foe).
 --
@@ -181,7 +181,7 @@ requestView :: Dex -> Battle -> Player -> RequestView
 requestView dx b p = case request b of
   Finished _ -> RqNone
   Awaiting TeamPreview _ _ -> RqTeamPreview side
-  Awaiting MoveRequest _ _ -> RqMove (activeView dx b p) (testBit (sReqUpdate (sideOf p b)) 0) side
+  Awaiting MoveRequest _ _ -> RqMove (activeView dx b p) (hasReq reqUpdated (activeMon p b)) side
   Awaiting SwitchRequest a1 a2
     | asked -> RqSwitch (not (if p == P1 then a2 else a1)) side
     | otherwise -> RqWait side
@@ -220,13 +220,12 @@ activeView dx b p = ActiveView
   , avTrapped = trapped
   , avMaybeTrapped = not trapped && switchable && monMaybeTrapped am && not hard
   , avMaybeDisabled = not hard && monMaybeDisabled am
-  , avMaybeLocked = not hard && monMaybeDisabled am && not (testBit upd 2)
+  , avMaybeLocked = not hard && monMaybeDisabled am && not (hasReq reqLockedGone am)
   , avCanTerastallize = if isJust locked || not usable || sTeraUsed s || monNoTera am then Nothing else Just (monTeraType am)
   }
   where
     s = sideOf p b
     am = activeMon p b
-    upd = sReqUpdate s
     slots = SV.toList (monMoves am)
     actor = activeActor p b
     -- `getLockedMove()` (pokemon.ts 965-968): the event draws nothing, and only a Pokemon that holds a lock volatile gets one
@@ -236,7 +235,7 @@ activeView dx b p = ActiveView
     switchable = or [monHp m > 0 | i <- [1 .. U.length (sSlots s) - 1], Just m <- [slotMon s i]]
     -- 1107-1109, 1134-1138, 1149-1153: a hard lock sets `trapped` and the request shows it; otherwise `trapped` is shown for a visible trap (`=== true`), and a rejected switch makes
     -- it so (side.ts 996-1004: `req.trapped = true`, `delete req.maybeTrapped`)
-    trapped = hard || (switchable && monTrapped am && not (monTrapHidden am)) || testBit upd 1
+    trapped = hard || (switchable && monTrapped am && not (monTrapHidden am)) || hasReq reqTrappedNow am
     lockedEntry = case locked of
       Just "recharge" -> RmRecharge
       Just lk -> maybe RmRecharge RmLocked (moveIxById dx lk)
@@ -245,7 +244,7 @@ activeView dx b p = ActiveView
     shownDisabled i ms = msPP ms <= 0 || (msDisabled ms && not (testBit (monHiddenDisabled am) i))
     usable = or [not (shownDisabled i ms) | (i, ms) <- zip [0 ..] slots]
     slotEntry (i, ms) = RmSlot (msMove ms) (msPP ms) (msMaxPP ms) (targetOf (msMove ms))
-      (if testBit upd (8 + i) then DisabledByRejection else if shownDisabled i ms then Disabled else Enabled)
+      (if hasReq (reqSlotDisabled i) am then DisabledByRejection else if shownDisabled i ms then Disabled else Enabled)
     -- 1009-1030: Curse's target is Normal's for a Ghost and Self's otherwise, Pollen Puff's `adjacentFoe` under Heal Block, Terapagos-Stellar's Tera Starstorm `allAdjacentFoes`
     targetOf ix = case moveId ix of
       "curse" | not (hasTypeId dx (dxTyGhost dx) am) -> TgSelf
@@ -311,7 +310,7 @@ rejection dx b p c = case request b of
   where
     am = activeMon p b
     offered = c `elem` offeredChoices (requestView dx b p)
-    made err bits = Rejection p c err (modifySide p (\s -> s {sReqUpdate = sReqUpdate s .|. bits}) b)
+    made err bits = Rejection p c err (modifyMon (activeActor p b) (setReqFlag bits True) b)
     -- the first slot of that move (side.ts 755-766 marks the first entry of `req.moves` with the id)
     disabledMove n = case SV.toList (monMoves am) of
       slots | n >= 1, n <= length slots ->

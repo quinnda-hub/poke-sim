@@ -383,15 +383,22 @@ probe `TestFight` while `maybeLocked`. `legalChoices` stays what Showdown accept
 it is a subset of the offered ones except for the probe, and a property checks the
 difference is exactly the three kinds of rejection below.
 
-The state the request needs beyond the battle's own: a Pokemon's `mtReq` bits
-(`pokemon.maybeDisabled`, `pokemon.maybeTrapped`, whether `pokemon.trapped` is
-`'hidden'`, and `pokemon.knownType === false`, written where Showdown writes them:
-Imprison's `onFoeDisableMove`, the three trapping abilities' `onFoeTrapPokemon` and
-`onFoeMaybeTrapPokemon`, Shed Shell, the loop over the foe species' abilities at the
-end of `endTurn`, Transform, Reflect Type and every type change), and a side's
-`sReqUpdate` bits (what rejected choices have changed in `side.activeRequest`: the
-`update` flag, `trapped`, `maybeLocked` gone, a move marked disabled). `step` clears
-`sReqUpdate` where it commits the choices, as a new request is a new object.
+The state the request needs beyond the battle's own: request bits of a Pokemon's
+`mtHidden` (from bit 8, `reqOf`; they sit beside the hidden-disabled slots because one
+more word in `MonTurn`, which every update of a Pokemon's rarely-read state copies, was
+0.3% of a playout's allocation): `pokemon.maybeDisabled`, `pokemon.maybeTrapped`,
+whether `pokemon.trapped` is `'hidden'`, and `pokemon.knownType === false`, written where
+Showdown writes them (Imprison's `onFoeDisableMove`, the three trapping abilities'
+`onFoeTrapPokemon` and `onFoeMaybeTrapPokemon`, Shed Shell, the loop over the foe
+species' abilities at the end of `endTurn`, Transform, Reflect Type and every type
+change); and, higher up, what rejected choices have changed in `side.activeRequest` (the
+`update` flag, `trapped`, `maybeLocked` gone, a move marked disabled). Those are in the
+active Pokemon, not in the `Side`, whose copies every update of a Pokemon makes: one
+more word there cost 1.2% of a playout's allocation. `step` clears them where it commits
+the choices, as a new request is a new object. A status move that hits adds an
+`attackedBy` entry (Showdown's `gotAttacked` does for every hit, and `endTurn` reads
+`getLastAttackedBy()` for `knownType`) only for a Pokemon whose type is unknown or that
+knows a move that can make it so, which keeps the entry off the hot path.
 `maybeLocked` is derived: `getMoveRequestData` sets it to `maybeDisabled` and nothing
 else sets it in Gen 9.
 
@@ -420,7 +427,7 @@ marked disabled, with an empty `disabledSource`, and `maybeLocked` gone), and
 `TestFight` (a `Choice` constructor, offered only while the request says `maybeLocked`,
 never in `legalChoices`; no error line, `maybeLocked` gone, `update: true`). The error
 is typed (`ChoiceError`; `renderChoiceError roster dex` writes the line with the
-nickname), the battle in the `Rejection` differs only in the side's `sReqUpdate`, and
+nickname), the battle in the `Rejection` differs only in those bits of the active Pokemon, and
 the side chooses again. A choice that the request does not offer is an
 `IllegalChoice` as before. `chooseMove` recomputes `maybeLocked` at every call, so
 `TestFight` is answered again after a rejection that already took `maybeLocked` out of

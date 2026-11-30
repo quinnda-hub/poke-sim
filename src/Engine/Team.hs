@@ -232,7 +232,6 @@ buildSide fmt dx (Team team) = do
     -- slice 9e
     , sSlotConds = SV.empty
     -- speed pass 2: no conditions yet
-    , sReqUpdate = 0
     , sCondsHeard = EvMask 0 0
     , sSlotHeard = EvMask 0 0
     }

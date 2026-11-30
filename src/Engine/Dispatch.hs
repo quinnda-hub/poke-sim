@@ -144,7 +144,7 @@ module Engine.Dispatch
   ) where
 
 import Control.Monad (forM, forM_, unless, void, when)
-import Data.Bits (shiftL, shiftR, (.&.), (.|.))
+import Data.Bits (complement, shiftL, shiftR, (.&.), (.|.))
 import Data.List (sortBy)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
@@ -807,14 +807,17 @@ maybeTrapGuard dx b ability victim = not (monFainted vm) && case ability of
 -- (battle.ts 619, a Pokemon that is not active included). The foe's actual ability is not consulted: the loop reads the species list only, which is why it is part of what the
 -- request tells a player. Returns whether the victim got @maybeTrapped@ from it.
 speciesMaybeTrap :: Dex -> Battle -> Actor -> Bool
-speciesMaybeTrap dx b victim@(Actor p _) = not (ignoringAbility dx b victim) && any foeTraps foes
+speciesMaybeTrap dx b victim@(Actor p _)
+  | not (sHasActive foeSide) || monFainted f = False
+  -- (the species lists the three trappers' holders only: for every other foe this is one test)
+  | otherwise = case spTrapAbilities (speciesData dx shown) of
+      [] -> False
+      traps -> not (ignoringAbility dx b victim) && any (\ab -> ab `notElem` bannedAbilities && maybeTrapGuard dx b ab victim) traps
   where
     foeSide = sideOf (other p) b
-    foes = [f | sHasActive foeSide, let f = activeMon (other p) b, not (monFainted f)]
-    foeTraps f = any (\(_, ab) -> ab `notElem` bannedAbilities && maybeTrapGuard dx b ab victim) (spAbilitySlots (speciesData dx (shownSpecies f)))
-    shownSpecies f = case sMons foeSide SV.!? monIllusion f of
-      Just mask | monIllusion f >= 0 -> monSpecies mask
-      _ -> monSpecies f
+    f = activeMon (other p) b
+    ill = monIllusion f
+    shown = if ill >= 0 then maybe (monSpecies f) monSpecies (sMons foeSide SV.!? ill) else monSpecies f
     bannedAbilities = ["arenatrap", "shadowtag"]
 
 -- | @pokemon.setItem(item)@ (pokemon.ts 1890-1913) with no source or effect: false for a Pokemon with no HP or not in play.
@@ -8119,7 +8122,7 @@ transformInto dx self tgt _eff = do
       modify' $ modifyMon self $ \x ->
         let x1 = setSpeciesMon fmt dx spread (monSpecies t) x
          in setApparentType (if monTerastallized x then apparentCode (monTeraType x, noType) else monApparentType t)
-              {- (pokemon.ts 1319: `this.apparentType = pokemon.apparentType`; 1369-1372: a Terastallized user keeps its Tera type as the apparent type) -} $ (modTurn (\tn -> tn {mtTransformed = True, mtBaseMoves = baseMoveSlotsOf x, mtMimicMask = 0, mtTimesAttacked = monTimesAttacked t, mtHidden = 0}) (
+              {- (pokemon.ts 1319: `this.apparentType = pokemon.apparentType`; 1369-1372: a Terastallized user keeps its Tera type as the apparent type) -} $ (modTurn (\tn -> tn {mtTransformed = True, mtBaseMoves = baseMoveSlotsOf x, mtMimicMask = 0, mtTimesAttacked = monTimesAttacked t, mtHidden = mtHidden tn .&. complement 255}) (
                  -- pokemon.ts 1318, 1370: `this.knownType = this.isAlly(pokemon) && pokemon.knownType` (the target is the foe: false), then true again `if (this.terastallized)`
                  setReqFlag reqTypeUnknown (not (monTerastallized x)) x1))
               { monBaseStoredStats = monBaseStoredStats x

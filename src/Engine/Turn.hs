@@ -26,7 +26,7 @@ module Engine.Turn
   ) where
 
 import Control.Monad (forM, forM_, unless, void, when)
-import Data.Bits (complement, setBit, (.&.), (.|.))
+import Data.Bits (complement, setBit, shiftL, (.&.), (.|.))
 import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
 import qualified Data.Vector.Strict as SV
 import qualified Data.Map.Strict as M
@@ -162,12 +162,15 @@ step dx b (c1, c2) = case request b of
 {-# SPECIALIZE step :: Dex -> Battle -> (Maybe Choice, Maybe Choice) -> Logged Sample (Either StepError Battle) #-}
 {-# SPECIALIZE step :: Dex -> Battle -> (Maybe Choice, Maybe Choice) -> Logged Replay (Either StepError Battle) #-}
 
--- | The new requests of the next decision point are new objects: what rejected choices changed in the old ones ('Engine.State.sReqUpdate') goes. A test first, so the usual
+-- | The new requests of the next decision point are new objects: what rejected choices changed in the old ones ('Engine.State.reqUpdated') goes. A test first, so the usual
 -- battle is not copied.
 clearRequestUpdates :: Battle -> Battle
 clearRequestUpdates b
-  | sReqUpdate (bP1 b) == 0 && sReqUpdate (bP2 b) == 0 = b
-  | otherwise = b {bP1 = (bP1 b) {sReqUpdate = 0}, bP2 = (bP2 b) {sReqUpdate = 0}}
+  | not (updated P1) && not (updated P2) = b
+  | otherwise = foldr clear b [p | p <- [P1, P2], updated p]
+  where
+    updated p = sHasActive (sideOf p b) && hasReq reqUpdateBits (activeMon p b)
+    clear p = modifyMon (activeActor p b) (\m -> m {monTurn = modReq (.&. complement reqUpdateBits) (monTurn m)})
 
 -- | Build the actions of a legal choice (Showdown @side.choose@ -> @choice.actions@). @lock@ is the active Pokemon's @getLockedMove()@ for a move
 -- request.
@@ -200,6 +203,10 @@ choiceActions dx b kind lock p c = case (kind, c) of
   -- battle-queue.ts 230-236: `unshift` of a 'terastallize' action (only when the Pokemon is not already terastallized),
   -- ahead of the move; its priority is unset (0) and its speed the Pokemon's action speed ('Engine.Queue.resolveAction').
   -- The priority charge is unshifted after it (242), so it comes first in the list: [priorityChargeMove, terastallize, move].
+  -- side.ts 706-716: with no move that is not disabled (hidden disables count), `chooseMove` pushes Struggle's action and returns before the Terastallization code
+  -- (817-844 of the same function), whatever the choice said: a Tera variant of a Pokemon that must Struggle ('legalChoices' lists them: Showdown accepts them) is Struggle
+  -- without a Terastallization. (Found by the `viewf` set: Imprison on every move of a Pokemon with a Tera type.)
+  (MoveRequest, MoveTera n) | mustStruggle b p -> choiceActions dx b kind lock p (Move n)
   (MoveRequest, MoveTera n) ->
     (\ms -> let (charge, rest) = span ((== KPriorityChargeMove) . acKind) ms
             in charge ++ [mk KTerastallize active 0 0 | not (monTerastallized (activeMon p b))] ++ rest)
@@ -318,8 +325,8 @@ endTurn dx = do
           , mtStatsRaisedThisTurn = mtStatsRaisedThisTurn tn && t == 1
           , mtStatsLoweredThisTurn = mtStatsLoweredThisTurn tn && t == 1
           , mtHurtThisTurn = if t == 1 then mtHurtThisTurn tn else -1
-          , mtHidden = 0 -- (slice 10x: and no slot is hidden-disabled any more)
-          , mtReq = mtReq tn .&. complement reqMaybeDisabled -- view slice: `pokemon.maybeDisabled = false` (battle.ts 1702)
+          -- (slice 10x: no slot is hidden-disabled any more; view slice: `pokemon.maybeDisabled = false`, battle.ts 1702, the other request fields stay)
+          , mtHidden = mtHidden tn .&. complement (255 .|. (reqMaybeDisabled `shiftL` 8))
           }) (if SV.any msDisabled (monMoves m) then m {monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)} else m)
         void (runEvent dx EvDisableMove a Nothing Nothing RNone)
         -- slice 9g. battle.ts 1709-1715, for each move slot after the DisableMove event: `this.singleEvent('DisableMove', activeMove, null, pokemon)` (no
@@ -345,17 +352,18 @@ endTurn dx = do
               attacked
                 | SV.null (mtAttackedBy tn) = tn
                 | otherwise = tn {mtAttackedBy = SV.mapMaybe (\at -> if monActive (monOf bb (atSource at)) then Just at {atThisTurn = False} else Nothing) (mtAttackedBy tn)}
-           in m1 {monTurn = attacked, monTrapped = False}) bb
-        -- view slice. battle.ts 1743: `pokemon.trapped = pokemon.maybeTrapped = false` (the trap is cleared above, with 'monTrapped')
-        modify' (modifyMon a clearReqFlags)
+              -- view slice. battle.ts 1743: `pokemon.trapped = pokemon.maybeTrapped = false` (the trap is cleared with 'monTrapped'; 'clearReqFlags' says what stays)
+              kept = mtHidden attacked .&. complement ((reqMaybeTrapped .|. reqTrapHidden .|. reqUpdateBits) `shiftL` 8)
+           in m1 {monTurn = if kept == mtHidden attacked then attacked else attacked {mtHidden = kept}, monTrapped = False}) bb
         void (runEvent dx EvTrapPokemon a Nothing Nothing RNone)
         void (runEvent dx EvMaybeTrapPokemon a Nothing Nothing RNone)
         -- view slice. battle.ts 1751-1773 (`if (this.gen > 2)`): the foe's displayed species' own abilities may set `maybeTrapped` too ('speciesMaybeTrap')
         bTrap <- get
+        let m = monOf bTrap a
+        -- (`m` is read before the flag is set: nothing below reads the flag)
         when (speciesMaybeTrap dx bTrap a) (modify' (modifyMon a (setReqFlag reqMaybeTrapped True)))
-        m <- gets (`monOf` a)
         -- battle.ts 1730-1740, between the `attackedBy` pass and the trapping events in Showdown (which add no line): the players are told the real types when they differ from the
-        -- apparent ones. The test that something can differ is made here, on the Pokemon already read, so that no call is made for the Pokemon that cannot ('apparentTypeLines').
+        -- apparent ones. The test that something can differ is made here, on the Pokemon already read (the request flag set above is not read), so that no call is made for the Pokemon that cannot ('apparentTypeLines').
         when (monApparentType m >= 0 || monIllusion m >= 0 || monAbility m == dxMultitype dx) (apparentTypeLines dx a)
         -- `if (pokemon.fainted) continue;`
         if monFainted m
@@ -1785,6 +1793,11 @@ statusMoveHit dx user tgt mv0 = do
       userDown <- gets (\bb -> monHp (monOf bb user) <= 0)
       resolveFaints dx False userDown
       eachEvent dx EvUpdate -- second eachEvent('Update')
+      -- view slice. hitStepMoveHitLoop 1055: `target.gotAttacked(move, moveDamage[i], pokemon)` for a target that is not the user and that the hit did not fail or hand to a Substitute
+      bGot <- get
+      let tm' = monOf bGot tgt
+      -- (the entry matters to one reader, `endTurn`'s `knownType`: kept for a Pokemon whose type is unknown, or that may Transform or Reflect Type later, 'dxTypeUnknownMakers')
+      when (user /= tgt && not blocked && (monTypeUnknown tm' || SV.any (\ms -> dxTypeUnknownMakers dx U.! msMove ms) (monMoves tm'))) (gotAttackedNoDamage user tgt mv)
       pure True
     else do
       -- battle-actions.ts 1363-1368 (@runMoveEffects@): `if (!didAnything && didAnything !== 0 && !moveData.self && !moveData.selfdestruct) { if (!isSelf && !isSecondary) { if (didAnything === false)
@@ -1933,6 +1946,14 @@ multiAccuracy dx user target mv
         _ -> do
           r <- roll 0 100
           pure (fromIntegral r < final)
+
+-- | @pokemon.gotAttacked(move, damage, source)@ (pokemon.ts 938-950) for a status move that hit (@damage@ is @true@, not a number; a move on a side or the field goes through
+-- @tryMoveHit@, which has no @hitStepMoveHitLoop@ and no @gotAttacked@): the entry
+-- 'afterHits' makes with a damage of 0 and 'atNumeric' false. 'lastAttackedBy' reads the newest entry of either kind, and `endTurn` turns @knownType@ true when there is one.
+gotAttackedNoDamage :: Monad m => Actor -> Actor -> MoveData -> Eng m ()
+gotAttackedNoDamage user target mv = modify' $ modifyMon target $ modTurn $ \m -> m
+  { mtAttackedBy = SV.snoc (mtAttackedBy m) Attacker
+      { atSource = user, atDamage = 0, atNumeric = False, atThisTurn = True, atMove = mvIx mv, atSlot = playerOfActor user } }
 
 -- | The part of 'hitLoop' after the hits (battle-actions.ts @hitStepMoveHitLoop@ 1018-1060): faint resolution, recoil, the closing @Update@
 -- and @AfterMoveSecondary@. @total@ is @move.totalDamage@, @lastSub@ whether the last hit went to a Substitute and @lastDealt@ the last hit's damage.
