@@ -24,7 +24,7 @@ import System.Random.SplitMix (mkSMGen)
 
 import Engine
 import Engine.Dex (Dex (..), SpeciesData (..), speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
-import Engine.Request (parseRequest, renderChoiceError, renderRequest)
+import Engine.Request (parseRequest)
 import Engine.State
 import Engine.Team (SetSpec (ssName), teamSets)
 
@@ -413,11 +413,6 @@ lockstep dex seed mine foeA foeB = go (0 :: Int) gA0 gB0 bA0 bB0 (project' mA0) 
     go i gA gB bA bB logA logB
       | i > 300 = []
       | logA /= logB = []
-      -- The engine's log does not yet carry every line Showdown writes (the other lanes of the view slice add them), so "told the same" also asks for the player's own side to be
-      -- the same in the two battles, but for the fields of the request that the foe's hidden facts reach ('maskRequestFields'): a lost item, a copied ability (Trace, Imposter,
-      -- Transform) or a change in HP that no line reports yet is then a difference the player has been told of in Showdown's log, and the comparison stops. When the log is
-      -- complete this clause is redundant, and goes.
-      | maskRequestFields (bP1 bA) /= maskRequestFields (bP1 bB) = []
       | requestOf bA /= requestOf bB = [Left ("the two battles are at different requests: " ++ show (request bA) ++ " and " ++ show (request bB))]
       | otherwise =
           let rvA = requestView dex bA P1
@@ -447,12 +442,6 @@ lockstep dex seed mine foeA foeB = go (0 :: Int) gA0 gB0 bA0 bB0 (project' mA0) 
     maybeTrappedIn rv = case rv of
       RqMove a _ _ -> avMaybeTrapped a
       _ -> False
-
--- | A side without what a request alone reads from the foe: the trap ('monTrapped' and its hidden bit) and the other request fields of 'Engine.State.reqOf', and the updates of rejected choices.
-maskRequestFields :: Side -> Side
-maskRequestFields s = s {sMons = SV.map mask (sMons s)}
-  where
-    mask m = (modTurn (modReq (const 0)) m) {monTrapped = False}
 
 -- | A cheap mixing of two words (splitmix's finaliser), for choices that must not depend on how many draws a battle made.
 mix :: Word64 -> Word64 -> Word64
