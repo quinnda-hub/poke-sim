@@ -26,7 +26,7 @@
 extern "C" {
 #endif
 
-#define PS_ABI_VERSION 1
+#define PS_ABI_VERSION 2
 
 /* ---- Status codes ---- */
 #define PS_OK 0
@@ -39,6 +39,11 @@ extern "C" {
  * step in its turn. When both sides' actions are offered but not accepted, the status names p1 first. */
 #define PS_REJECTED_P1 1
 #define PS_REJECTED_P2 2
+/* ps_damage only (not errors: the battle is as it was, and nothing is written to `out`): */
+#define PS_DAMAGE_NONE 3        /* no damage: a status move, a move with no power in this use, a move that fails before the hit */
+#define PS_DAMAGE_IMMUNE 4      /* the target is immune to the move's type */
+#define PS_DAMAGE_UNSUPPORTED 5 /* the hit makes a random draw besides the critical hit and the damage roll (Present, Fickle Beam, ...); the reason is in ps_last_error */
+#define PS_DAMAGE_INVALID 6     /* not a move decision point, an active Pokemon missing or fainted, no such move slot, or a Terastallization that cannot happen; the reason is in ps_last_error */
 #define PS_ERR_ILLEGAL (-1)    /* an action that the side's request does not offer (and the engine does not accept) */
 #define PS_ERR_FINISHED (-2)   /* the battle is over */
 #define PS_ERR_MISSING (-3)    /* a side that must choose was given -1 */
@@ -141,6 +146,22 @@ int32_t ps_request_json(ps_battle *b, int32_t player, char *buf, size_t len, siz
  *    under hidden information: it leaks what the request hides (a trap, a disable by Imprison). */
 int32_t ps_offered_mask(ps_battle *b, int32_t player, uint8_t mask[PS_NUM_ACTIONS]);
 int32_t ps_legal_mask(ps_battle *b, int32_t player, uint8_t mask[PS_NUM_ACTIONS]);
+
+/* ---- The damage query ---- */
+
+/* The damage that `player`'s (1 or 2) active Pokemon's move in move slot `slot` (0 to 3) would deal to the foe's active Pokemon, if that hit
+ * happened now, as the first hit of the move, for each of the 16 values of the damage roll, with and without a critical hit. With `tera` not 0 the
+ * attacker Terastallizes first. It draws nothing and changes nothing: it runs on a copy of the battle (the generator and the log included).
+ * Valid at a move decision point (ps_request kind PS_KIND_MOVE) with both active Pokemon present and not fainted, `slot` a move slot of the attacker
+ * and, with `tera`, only while the attacker can Terastallize (a PS_DAMAGE_INVALID otherwise). It is the damage of the hit only: no accuracy, no
+ * Protect or absorbing ability, no Substitute, no Focus Sash or Sturdy; the number is `getDamage`'s, before it is capped at the target's HP.
+ *
+ * Returns PS_OK and writes 34 integers to `out`: out[0..15] the damage for the roll draw 0..15 (the engine's own order: out[0] is the highest, the
+ * list never increases); out[16..31] the same for a critical hit, each -1 when no critical hit can happen; out[32], out[33] the chance of a critical
+ * hit as numerator and denominator (1/24, 1/8, 1/2, 1/1 for a certain one, in which case out[0..15] are the damage of the critical hit; 0/1 for none).
+ * Otherwise returns PS_DAMAGE_NONE, PS_DAMAGE_IMMUNE, PS_DAMAGE_UNSUPPORTED or PS_DAMAGE_INVALID and writes nothing (the last two leave their reason in
+ * ps_last_error). A player other than 1 or 2, a slot outside 0..3 or a NULL `out` is PS_ERR_ARG. docs/ffi.md has the rest. */
+int32_t ps_damage(ps_battle *b, int32_t player, int32_t slot, int32_t tera, int32_t *out);
 
 /* ---- Stepping ---- */
 

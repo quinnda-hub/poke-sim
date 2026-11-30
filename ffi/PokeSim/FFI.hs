@@ -15,6 +15,7 @@
 module PokeSim.FFI
   ( -- * Status codes and the action space
     psOk, psRejectedP1, psRejectedP2
+  , psDamageNone, psDamageImmune, psDamageUnsupported, psDamageInvalid
   , psErrIllegal, psErrFinished, psErrMissing, psErrUnexpected, psErrArg, psErrParse, psErrInternal
   , numActions
   , actionChoice
@@ -32,6 +33,8 @@ module PokeSim.FFI
   , reseed
   , offeredMask
   , legalMask
+  , damageOf
+  , damageBuffer
   , requestSummary
   , requestJsonBytes
   , channelOf
@@ -52,6 +55,7 @@ module PokeSim.FFI
   , psRequestJson
   , psOfferedMask
   , psLegalMask
+  , psDamage
   , psStep
   , psStepTeam
   , psStepMany
@@ -108,6 +112,13 @@ psErrUnexpected = -4
 psErrArg = -5
 psErrParse = -6
 psErrInternal = -100
+
+-- | The statuses of @ps_damage@ besides 'psOk' (rolls written): not errors, so the battle is as it was and the call is made again with another question.
+psDamageNone, psDamageImmune, psDamageUnsupported, psDamageInvalid :: Int32
+psDamageNone = 3
+psDamageImmune = 4
+psDamageUnsupported = 5
+psDamageInvalid = 6
 
 -- | @PS_NUM_ACTIONS@: moves 1-4 (0-3), the same with Terastallization (4-7), switches 1-6 (8-13).
 numActions :: Int
@@ -252,6 +263,21 @@ offeredMask c p = maskOf (offeredChoices (requestView (cDex c) (cBattle c) p))
 -- | The mask of what the engine accepts.
 legalMask :: Cell -> Player -> [Word8]
 legalMask c p = maskOf (legalChoices (cBattle c) p)
+
+-- | The damage query ('damageQuery') of a move slot (0-3) of a player's active Pokemon, with or without Terastallizing first.
+damageOf :: Cell -> Player -> Int -> Bool -> DamageResult
+damageOf c = damageQuery (cDex c) (cBattle c)
+
+-- | The status of a damage answer, the 34 integers of @ps_damage@'s buffer (16 rolls, 16 critical-hit rolls or -1 each when no critical hit can happen, the critical
+-- chance's numerator and denominator; all zero but for 'psOk'), and the reason that 'psDamageUnsupported' and 'psDamageInvalid' carry.
+damageBuffer :: DamageResult -> (Int32, [Int32], String)
+damageBuffer r = case r of
+  DamageRolls rs cs (n, d) -> (psOk, map fromIntegral rs ++ maybe (replicate 16 (-1)) (map fromIntegral) cs ++ [fromIntegral n, fromIntegral d], "")
+  DamageNone -> (psDamageNone, zeros, "")
+  DamageImmune -> (psDamageImmune, zeros, "")
+  DamageUnsupported why -> (psDamageUnsupported, zeros, "ps_damage: unsupported: " ++ T.unpack why)
+  DamageInvalid why -> (psDamageInvalid, zeros, "ps_damage: invalid: " ++ T.unpack why)
+  where zeros = replicate 34 0
 
 -- | Kind (0 preview, 1 move, 2 switch, 3 finished), p1 asked, p2 asked, winner (0 none, 1 p1, 2 p2, 3 tie).
 requestSummary :: Cell -> [Int32]
@@ -489,6 +515,21 @@ psOfferedMask = maskCall offeredMask
 
 psLegalMask :: StablePtr BattleRef -> Int32 -> Ptr Word8 -> IO Int32
 psLegalMask = maskCall legalMask
+
+-- | @ps_damage@: the damage a move slot of a player's active Pokemon would deal, see "Engine.DamageQuery". Writes 34 integers to @out@ only for 'psOk'; the reason of
+-- 'psDamageUnsupported' and 'psDamageInvalid' is kept for 'psLastError'. A player other than 1 or 2, a slot outside 0 to 3 and a NULL @out@ are 'psErrArg'.
+psDamage :: StablePtr BattleRef -> Int32 -> Int32 -> Int32 -> Ptr Int32 -> IO Int32
+psDamage sp player slot tera out
+  | out == nullPtr = failWith psErrArg "ps_damage: NULL out"
+  | slot < 0 || slot > 3 = failWith psErrArg ("ps_damage: slot must be 0 to 3, got " ++ show slot)
+  | otherwise = guarded $ readCell sp $ \c -> case playerOf player of
+      Nothing -> failWith psErrArg ("player must be 1 or 2, got " ++ show player)
+      Just p -> do
+        (code, vals, why) <- evaluate (damageBuffer (damageOf c p (fromIntegral slot) (tera /= 0)))
+        -- every value is forced before the first is written, so a value that throws leaves `out` as it was
+        when (code == psOk) (evaluate (foldl' (+) 0 vals) >> pokeList out vals)
+        when (code == psDamageUnsupported || code == psDamageInvalid) (setLastError why)
+        pure code
 
 -- | A log read: the channel's index and the bytes.
 logCall :: Bool -> (Cell -> Channel -> BS.ByteString) -> StablePtr BattleRef -> Int32 -> Ptr Word8 -> CSize -> Ptr CSize -> IO Int32

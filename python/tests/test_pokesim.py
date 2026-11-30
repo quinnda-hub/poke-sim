@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import pokesim  # noqa: E402
+from pokesim._lib import CONSTS  # noqa: E402
 from pokesim import Battle, BattleBatch, EngineError, Team  # noqa: E402
 import support  # noqa: E402
 
@@ -308,6 +309,117 @@ class Freeing(unittest.TestCase):
         self.assertEqual(cm.exception.code, pokesim.PS_ERR_PARSE)
         with self.assertRaises(EngineError):
             make(0).offered_mask(3)
+
+
+def present_vs_tackle_teams():
+    """Two one-Pokemon teams: a Pikachu with Present (a move that draws besides the crit and the roll), Tackle, Growl and Thunder Wave; a Ghost that Tackle cannot hurt."""
+    def mon(species, moves, tera):
+        return {"name": species, "species": species, "item": "", "ability": "", "moves": moves, "nature": "Hardy", "gender": "", "level": 100,
+                "evs": {"hp": 85, "atk": 85, "def": 85, "spa": 85, "spd": 85, "spe": 85}, "ivs": {}, "teraType": tera}
+    return [mon("Pikachu", ["present", "tackle", "growl", "thunderwave"], "Electric")], [mon("Gengar", ["shadowball", "tackle", "sludgebomb", "hex"], "Ghost")]
+
+
+class DamageQuery(unittest.TestCase):
+    def at_move_point(self, i, seed=1, steps=0):
+        b = make(i, seed=seed)
+        rng = random.Random(i)
+        support.play(b, rng, stop_after=1 + steps)  # past team preview, then some turns
+        return b
+
+    def snapshot(self, b):
+        return (b.request(), [b.offered_mask(p).tolist() for p in (1, 2)], [b.legal_mask(p).tolist() for p in (1, 2)], b.debug())
+
+    def check_shape(self, d):
+        if d.status == "ok":
+            self.assertEqual(len(d.rolls), 16)
+            self.assertEqual(d.rolls, sorted(d.rolls, reverse=True))  # the engine's roll order runs from the highest damage to the lowest
+            n, den = d.crit_chance
+            if d.crit_rolls is None:
+                self.assertEqual(d.crit_chance, (0, 1))
+            else:
+                self.assertEqual(len(d.crit_rolls), 16)
+                self.assertEqual(d.crit_rolls, sorted(d.crit_rolls, reverse=True))
+                self.assertEqual(n, 1)
+                self.assertIn(den, (1, 2, 8, 24))
+                self.assertTrue(all(c >= r for c, r in zip(d.crit_rolls, d.rolls)) or d.crit_chance == (1, 1))
+            self.assertTrue(all(r >= 0 for r in d.rolls))
+            self.assertEqual(d.reason, "")
+        else:
+            self.assertIn(d.status, ("none", "immune", "unsupported", "invalid"))
+            self.assertEqual((d.rolls, d.crit_rolls, d.crit_chance), ([], None, (0, 1)))
+            self.assertEqual(bool(d.reason), d.status in ("unsupported", "invalid"))
+
+    def test_answers_leave_the_battle_and_its_future_alone(self):
+        seen = Counter()
+        for i in range(25):
+            b = self.at_move_point(i, seed=i, steps=i % 4)
+            if b.request().kind != "move":
+                continue
+            before = self.snapshot(b)
+            twin = b.fork()
+            for player in (1, 2):
+                for slot in range(4):
+                    for tera in (False, True):
+                        d = b.damage(player, slot, tera=tera)
+                        self.check_shape(d)
+                        seen[d.status] += 1
+                        self.assertEqual(self.snapshot(b), before)
+            # the generator is untouched: the same turn from the same state gives the same battle as on the fork that was never asked
+            rng1, rng2 = random.Random(i), random.Random(i)
+            support.play(b, rng1, stop_after=2)
+            support.play(twin, rng2, stop_after=2)
+            self.assertEqual(b.debug(), twin.debug())
+        self.assertGreater(seen["ok"], 20)
+        self.assertGreater(seen["none"], 5)  # the status moves
+
+    def test_invalid_outside_the_conditions(self):
+        b = make(0, seed=3)
+        d = b.damage(1, 0)  # team preview
+        self.assertEqual(d.status, "invalid")
+        self.assertIn("decision point", d.reason)
+        support.play(b, random.Random(1), stop_after=1)
+        self.assertEqual(b.request().kind, "move")
+        self.assertIn(b.damage(1, 0).status, ("ok", "none", "immune", "unsupported"))
+        # a tera that cannot happen: the side that has Terastallized cannot again
+        used = next(a for a in range(4, 8) if b.legal_mask(1)[a])
+        self.assertIn(b.damage(1, used - 4, tera=True).status, ("ok", "none", "immune", "unsupported"))
+        a2 = next(a for a in range(0, 4) if b.legal_mask(2)[a])
+        b.step(used, a2)
+        if b.request().kind == "move":
+            d = b.damage(1, 0, tera=True)
+            self.assertEqual((d.status, "Terastallize" in d.reason), ("invalid", True))
+        # a finished battle has no decision point
+        support.play(b, random.Random(2))
+        self.assertEqual(b.request().kind, "finished")
+        self.assertEqual(b.damage(1, 0).status, "invalid")
+
+    def test_bad_arguments_are_errors(self):
+        b = self.at_move_point(1)
+        for args in ((3, 0), (0, 0), (1, 4), (1, -1)):
+            with self.assertRaises(EngineError) as cm:
+                b.damage(*args)
+            self.assertEqual(cm.exception.code, CONSTS["PS_ERR_ARG"])
+
+    def test_immune_none_unsupported_and_tera_on_a_two_pokemon_battle(self):
+        t1, t2 = present_vs_tackle_teams()
+        b = Battle(DEX, Team(DEX, t1), Team(DEX, t2), 5)
+        b.step_team([1], [1])
+        self.assertEqual(b.request().kind, "move")
+        names = [m["id"] for m in b.request_json(1)["active"][0]["moves"]]
+        self.assertEqual(names, ["present", "tackle", "growl", "thunderwave"])
+        self.assertEqual(b.damage(1, 0).status, "unsupported")  # Present's power is a draw
+        self.assertIn("random draw", b.damage(1, 0).reason)
+        self.assertEqual(b.damage(1, 1).status, "immune")  # Tackle against a Ghost
+        self.assertEqual(b.damage(1, 2).status, "none")  # Growl
+        d = b.damage(2, 0)  # Shadow Ball against an Electric type
+        self.assertEqual(d.status, "ok")
+        self.assertEqual(d.crit_chance, (1, 24))
+        self.assertTrue(all(c > r for c, r in zip(d.crit_rolls, d.rolls)))
+        self.assertGreater(d.rolls[0], d.rolls[15])
+        # Terastallizing into Ghost raises the Ghost's own STAB (an original type: 2x instead of 1.5x), so Hex and Shadow Ball rise
+        t = b.damage(2, 0, tera=True)
+        self.assertEqual(t.status, "ok")
+        self.assertGreater(t.rolls[0], d.rolls[0])
 
 
 class Boundaries(unittest.TestCase):
