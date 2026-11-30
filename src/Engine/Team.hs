@@ -302,7 +302,7 @@ buildMon fmt dx s = do
     , monBondTriggered = False
     , monSyrupTriggered = False
     , monSwordBoost = False
-    , monFormeRegression = False
+    , monFormeFlags = 0
     , monHeard = EvMask 0 0 -- speed pass 2: refreshed from the ability and item by 'refreshMonHeard'
     , monTurn = freshTurn
     }

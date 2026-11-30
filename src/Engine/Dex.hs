@@ -407,6 +407,8 @@ data Dex = Dex
   , dxAbSoundproof :: !Int
   , dxAbStickyhold :: !Int
   , dxAbTerashell :: !Int
+  , dxAbHadronengine :: !Int
+  , dxAbOrichalcumpulse :: !Int
   , dxAbVesselofruin :: !Int
   , dxAbVitalspirit :: !Int
   , dxItAbilityshield :: !Int
@@ -428,9 +430,14 @@ data Dex = Dex
   , dxItProtectivepads :: !Int
   , dxItRingtarget :: !Int
   , dxItStickybarb :: !Int
+  , dxItLeftovers :: !Int
+  , dxItBerryjuice :: !Int
   , dxItTerrainextender :: !Int
   , dxItUtilityumbrella :: !Int
   , dxMvAcupressure :: !Int
+  , dxMvAccuracyOnUser :: ![Int]
+  -- ^ The moves on the user whose Showdown @target@ is not the literal @self@ (Acupressure's @adjacentAllyOrSelf@; Howl, Jungle Healing, Life Dew and Lunar Blessing's @allies@): the
+  -- @Accuracy@ event runs for them (battle-actions.ts 796-801 skips it only for a Status move on `self`). 'Engine.Turn.useMoveHit' runs it.
   , dxMvAxekick :: !Int
   , dxMvBurnup :: !Int
   , dxMvCharge :: !Int
@@ -927,6 +934,8 @@ loadDex dir = do
       , dxAbSoundproof = idIn (abilityIxM) "soundproof"
       , dxAbStickyhold = idIn (abilityIxM) "stickyhold"
       , dxAbTerashell = idIn (abilityIxM) "terashell"
+      , dxAbHadronengine = idIn (abilityIxM) "hadronengine"
+      , dxAbOrichalcumpulse = idIn (abilityIxM) "orichalcumpulse"
       , dxAbVesselofruin = idIn (abilityIxM) "vesselofruin"
       , dxAbVitalspirit = idIn (abilityIxM) "vitalspirit"
       , dxItAbilityshield = idIn (itemIxM) "abilityshield"
@@ -948,9 +957,12 @@ loadDex dir = do
       , dxItProtectivepads = idIn (itemIxM) "protectivepads"
       , dxItRingtarget = idIn (itemIxM) "ringtarget"
       , dxItStickybarb = idIn (itemIxM) "stickybarb"
+      , dxItLeftovers = idIn (itemIxM) "leftovers"
+      , dxItBerryjuice = idIn (itemIxM) "berryjuice"
       , dxItTerrainextender = idIn (itemIxM) "terrainextender"
       , dxItUtilityumbrella = idIn (itemIxM) "utilityumbrella"
       , dxMvAcupressure = idIn (moveIxMap) "acupressure"
+      , dxMvAccuracyOnUser = map (idIn moveIxMap) ["acupressure", "howl", "junglehealing", "lifedew", "lunarblessing"]
       , dxMvAxekick = idIn (moveIxMap) "axekick"
       , dxMvBurnup = idIn (moveIxMap) "burnup"
       , dxMvCharge = idIn (moveIxMap) "charge"

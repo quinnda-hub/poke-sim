@@ -17,6 +17,10 @@ module Engine.State
   -- slice 10 base
   , SetSpread (..)
   , monHurtThisTurn
+  , monFormeRegression
+  , monHeroShown
+  , setFormeRegression
+  , setHeroShown
   , monTimesAttacked
   -- slice 10x
   , monTransformed
@@ -391,10 +395,8 @@ data Mon = Mon
   -- ^ @pokemon.syrupTriggered@ (pokemon.ts 284, 503): Supersweet Syrup has lowered the foe's evasion. Set once and never reset.
   , monSwordBoost :: !Bool
   -- ^ @pokemon.swordBoost@ (pokemon.ts 282, 501): Intrepid Sword has boosted this Pokemon. Set once and never reset.
-  , monFormeRegression :: !Bool
-  -- ^ @pokemon.formeRegression@ (pokemon.ts 1478-1498, 1480): a permanent forme change with no source (the Tera formes of Ogerpon and Terapagos) or an Item source sets it, and
-  -- Morpeko's Terastallization (battle-actions.ts 2018-2023); the faint path (battle.ts 2607-2623) puts @baseSpecies@ and @baseAbility@ back to the set's and clears it.
-  -- (Not in the design's list of 10i's fields: the base left the flag to be read from the species, which cannot tell Terapagos-Stellar from Terapagos-Terastal.)
+  , monFormeFlags :: !Int
+  -- ^ Two of Showdown's forme flags in one word (every Pokemon update copies the whole record, so a word is paid by every step): bit 0 is 'monFormeRegression', bit 1 'monHeroShown'.
   , monHeard :: {-# UNPACK #-} !EvMask
   -- ^ Derived (speed pass, work package 2): the union of 'Engine.Dex.cnEvents' over the Pokemon's status condition, volatiles, ability and item (not the slot conditions, which
   -- 'sSlotHeard' holds). 'Engine.Heard.eventHeard' reads it. Every write of 'monStatus', 'monVolatiles', 'monAbility' or 'monItem' refreshes it ('Engine.Heard.refreshMonHeard');
@@ -840,3 +842,20 @@ willMove :: Battle -> Actor -> Maybe Action
 willMove b a
   | monFainted (monOf b a) = Nothing
   | otherwise = SV.find (\ac -> acKind ac == KMove && acActor ac == Just a) (bQueue b)
+
+-- | @pokemon.formeRegression@ (pokemon.ts 1478-1498, 1480; bit 0 of 'monFormeFlags'): a permanent forme change with no source (the Tera formes of Ogerpon and Terapagos) or an Item
+-- source sets it, and Morpeko's Terastallization (battle-actions.ts 2018-2023); the faint path (battle.ts 2607-2623) puts @baseSpecies@ and @baseAbility@ back to the set's and clears it.
+-- (Not in the design's list of 10i's fields: the base left the flag to be read from the species, which cannot tell Terapagos-Stellar from Terapagos-Terastal.)
+monFormeRegression :: Mon -> Bool
+monFormeRegression m = testBit (monFormeFlags m) 0
+
+-- | @pokemon.heroMessageDisplayed@ (pokemon.ts 281, 500; view slice; bit 1 of 'monFormeFlags'): Zero to Hero has told the battle that this Palafin is the Hero. False from the start; Zero to
+-- Hero's switch-out sets it false again as it changes the forme (abilities.ts 5632), its switch-in sets it once the line is added. No faint or switch resets it.
+monHeroShown :: Mon -> Bool
+monHeroShown m = testBit (monFormeFlags m) 1
+
+setFormeRegression :: Bool -> Mon -> Mon
+setFormeRegression v m = m {monFormeFlags = (if v then setBit else clearBit) (monFormeFlags m) 0}
+
+setHeroShown :: Bool -> Mon -> Mon
+setHeroShown v m = m {monFormeFlags = (if v then setBit else clearBit) (monFormeFlags m) 1}

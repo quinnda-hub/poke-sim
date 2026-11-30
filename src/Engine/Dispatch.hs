@@ -156,6 +156,7 @@ import Engine.Emit
 import Engine.EmitCond
 import Engine.Log (MonadEngine, MonadLog (..))
 import Engine.View.Msg
+import Engine.View.Names (abilityName, fieldName, itemName)
 import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeId, hasTypeNamed, hitTypeMod, iceFaceGuards, ignoringAbility, ignoringItem, ignoringItemFling, isGrounded, isImmuneNeg, isSemiInvulnerable, isStellar, monTypes, monTypesBase, monTypesStored, suppressingAbility, suppressingSecondaries, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod, unknownType)
 import Engine.Dex
 import Engine.Event
@@ -827,6 +828,11 @@ setAbilityR dx a newIx msource meff isFromFormeChange isTransform = do
           void (singleEventFx dx EvEnd (EffectKey EffAbility old) (OwnMon a) msource Nothing meff RNone)
           order <- stateOrderFor a
           modify' (modifyMon a (\x -> refreshMonHeard dx x {monAbility = newIx, monAbilityState = noEffectState {esOrder = order}}))
+          -- pokemon.ts 1948-1953: Mummy and Lingering Aroma say `-activate`, the source, the effect's name, this Pokemon and `[ability]` the old ability (the other effects say `-ability`)
+          when (not isFromFormeChange && not isTransform) $ case (meff, msource) of
+            (Just (EffectKey EffAbility ai), Just src) | abilityId dx ai `elem` ["mummy", "lingeringaroma"] ->
+              emitB (\bF -> MActivate (Just (identOf bF src)) [Full (EAbility ai), Poke (identOf bF a)] [TAbility old])
+            _ -> pure ()
           when (not isTransform || old /= newIx) (void (singleEventFx dx EvStart (EffectKey EffAbility newIx) (OwnMon a) msource Nothing meff RNone))
           pure Succeeded
 
@@ -854,6 +860,8 @@ skillSwapR dx source target = do
       if not (relayTruthy relTarget && relayTruthy relSource)
         then pure (if relTarget == RNull || (relayTruthy relTarget && relSource == RNull) then FailedNull else FailedFalse)
         else do
+          -- (battle.ts 1345: `-activate`, the user, `Skill Swap`, the target's ability and the user's (bare names), `[of]` the target; the allies' form says no abilities)
+          emitB (\bF -> MActivate (Just (identOf bF source)) [effNamed dx "Skill Swap", effNamed dx (abilityName dx ta), effNamed dx (abilityName dx sa)] [TOf (identOf bF target)])
           void (singleEvent dx EvEnd (EffectKey EffAbility sa) (OwnMon source) Nothing Nothing RNone)
           void (singleEvent dx EvEnd (EffectKey EffAbility ta) (OwnMon target) Nothing Nothing RNone)
           so <- stateOrderFor source
@@ -918,7 +926,8 @@ setWeather dx ci source isAbility = do
         else do
           modify' (\bb -> bb {bField = refreshFieldHeard dx (bField bb) {fWeather = ci, fWeatherState = noEffectState {esDuration = maybe 0 cnDuration (effectOf dx key)}}})
           setDurationFromCallback dx key OwnField source
-          started <- singleEvent dx EvStart key OwnField (Just source) Nothing RNone
+          -- (`effect?.effectType === 'Ability'` in onFieldStart: the source effect, `this.effect` of the ability's handler, is the source's ability)
+          started <- singleEventFx dx EvStart key OwnField (Just source) Nothing (if isAbility then Just (EffectKey EffAbility (monAbility (monOf b source))) else Nothing) RNone
           if relayTruthy started
             then eachEvent dx EvWeatherChange >> pure True
             else do
@@ -984,6 +993,18 @@ removeSideCondition dx p ci = do
 -- condition for is never in place.
 removeNamedSide :: MonadEngine m => Dex -> Player -> T.Text -> Eng m Bool
 removeNamedSide dx p name = or <$> mapM (removeSideCondition dx p) (fieldIds dx [name])
+
+-- | 'removeNamedSide' of a hazard (or any condition) that the mover then tells with a @-sideend@ line (Defog, Rapid Spin, Mortal Spin, Tidy Up: @this.add('-sideend', side,
+-- this.dex.conditions.get(c).name, ...)@): the condition's name bare, then the tags the mover gives (@[from] move: Defog@, @[of] user@), added only when the side had it.
+removeNamedSideTold :: MonadEngine m => Dex -> Player -> T.Text -> (Battle -> [Tag]) -> Eng m Bool
+removeNamedSideTold dx p name tags = do
+  removed <- removeNamedSide dx p name
+  when removed (emitB (\b -> MSideEnd (Side' p) (case fieldIds dx [name] of ci : _ -> effNamed dx (fieldName dx ci); [] -> Literal LEmpty) (tags b)))
+  pure removed
+
+-- | The tags of a move that sweeps a side (@[from] move: Rapid Spin@, @[of] user@).
+sweepTags :: Dex -> Actor -> MoveData -> Battle -> [Tag]
+sweepTags _ user mv b = [TFrom (Full (EMove (mvIx mv))), TOf (identOf b user)]
 
 -- | @side.addSlotCondition(target, status, source, sourceEffect)@ (side.ts 466-488) of a field-condition id on a side's slot 0 (singles) by a source Pokemon. A
 -- condition the slot already has restarts through its @onRestart@ (Wish's and futuremove's return false: the move fails); otherwise its state is created
@@ -1105,7 +1126,11 @@ removePseudoWeather dx key@(EffectKey _ i) = do
 -- the @durationCallback@ (Terrain Extender); @FieldStart@ runs and a falsy result restores the previous terrain.
 -- @eachEvent('TerrainChange')@ follows (no handler until phase 3e, but it sorts). There is no @SetTerrain@ event.
 setTerrain :: MonadEngine m => Dex -> Int -> Actor -> Eng m Bool
-setTerrain dx ci source = do
+setTerrain dx ci source = setTerrainFx dx ci source Nothing
+
+-- | 'setTerrain' with the source effect that is an ability (@sourceEffect@, which @onFieldStart@ reads: the Surge abilities and Seed Sower), for the line's @[from]@.
+setTerrainFx :: MonadEngine m => Dex -> Int -> Actor -> Maybe EffectKey -> Eng m Bool
+setTerrainFx dx ci source eff = do
   b <- get
   let f = bField b
       key = EffectKey EffTerrain ci
@@ -1114,7 +1139,7 @@ setTerrain dx ci source = do
     else do
       modify' (\bb -> bb {bField = refreshFieldHeard dx (bField bb) {fTerrain = ci, fTerrainState = noEffectState {esDuration = maybe 0 cnDuration (effectOf dx key)}}})
       setDurationFromCallback dx key OwnField source
-      started <- singleEvent dx EvStart key OwnField (Just source) Nothing RNone
+      started <- singleEventFx dx EvStart key OwnField (Just source) Nothing eff RNone
       if relayTruthy started
         then eachEvent dx EvTerrainChange >> pure True
         else do
@@ -1184,6 +1209,45 @@ setDurationFromCallback dx key owner source = do
       case out of
         Replace (RInt d) -> modify' (\bb -> maybe bb (\st -> setOwnerState owner key st {esDuration = d} bb) (ownerState bb owner key))
         _ -> pure ()
+
+-- | The log lines of the start or end handler of a side, field, weather or terrain condition (the @onSideStart@, @onFieldStart@, @onSideEnd@, @onFieldEnd@ that
+-- data/moves.ts and data/conditions.ts write for it; view slice). The start handlers get the event's source (the Pokemon that set the condition: the move's user, the
+-- ability's holder) and its source effect: a weather or terrain that an ability sets says so (@effect?.effectType === 'Ability'@). Each text is Showdown's, read in
+-- the canonical form by 'effNamed': a move's condition is named with its kind (@move: Light Screen@), a few bare (@Reflect@, @Mist@, @Safeguard@, @Spikes@, the Pledges),
+-- Misty Terrain's end bare too (data/moves.ts 12211).
+fieldLogMsgs :: Dex -> Battle -> EffectKey -> Owner -> Maybe Actor -> Maybe EffectKey -> Bool -> [Msg]
+fieldLogMsgs dx b ckey cowner csource ceffect start = case ckey of
+  key@(EffectKey kind ci) ->
+    let name = fieldName dx ci
+        cid = maybe "" cnId (effectOf dx key)
+        moveNamed = effNamed dx ("move: " <> name)
+        ofSource = [TOf (identOf b src) | Just src <- [csource]]
+        viaAbility = case ceffect of
+          Just (EffectKey EffAbility ai) -> TFrom (Full (EAbility ai)) : ofSource
+          _ -> []
+     in case kind of
+          EffSideCond
+            | OwnSide p <- cowner ->
+                if cid `elem` ["quickguard", "wideguard"]
+                  then [MSingleTurn (identOf b src) [effNamed dx name] [] | start, Just src <- [csource]] -- (quickguard.onSideStart, wideguard.onSideStart: `-singleturn`)
+                  else
+                    let named = if cid `elem` ["reflect", "mist", "safeguard", "spikes", "firepledge", "waterpledge", "grasspledge"] then effNamed dx name else moveNamed
+                     in [(if start then MSideStart else MSideEnd) (Side' p) named []]
+          EffWeather -> [if start then MWeather (Just (effNamed dx name)) viaAbility else MWeather Nothing []]
+          EffTerrain
+            | start -> [MFieldStart moveNamed viaAbility]
+            | otherwise -> [MFieldEnd (if cid == "mistyterrain" then effNamed dx name else moveNamed) []]
+          EffPseudoWeather -> case cid of
+            "trickroom" -> [if start then MFieldStart moveNamed ofSource else MFieldEnd moveNamed []]
+            "wonderroom" -> [if start then MFieldStart moveNamed ofSource else MFieldEnd moveNamed []]
+            "magicroom"
+              | start -> [MFieldStart moveNamed ofSource]
+              -- magicroom.onFieldEnd (data/moves.ts 10797): `'[of] ' + this.effectState.source`, the state's 'esB' (set by 'NMagicRoomStart')
+              | otherwise -> [MFieldEnd moveNamed [TOf (identOf b (Actor (if so >= 8 then P2 else P1) (so `rem` 8))) | Just st <- [ownerState b OwnField key], let so = esB st, so >= 0]]
+            "gravity" -> [if start then MFieldStart moveNamed [] else MFieldEnd moveNamed []]
+            "fairylock" -> [MFieldActivate moveNamed [] | start]
+            _ -> []
+          _ -> []
 
 -- ---------------------------------------------------------------------------
 -- Collection and keys
@@ -1991,6 +2055,13 @@ runNative dx n !c relay = do
       when (cKey c == EffectKey EffVolatile (fromEnum CChillyReception) && maybe False ((== "chillyreception") . mvId) (cMove c)) $
         emit (MPrepare (identOf b0 holder) [moveBare dx "chillyreception"] [TPremajor])
       keep
+    -- (a side, field, weather or terrain condition's start or end handler that only logs: data/moves.ts @condition@ blocks, data/conditions.ts)
+    -- (a volatile's onStart that adds `-singleturn` or `-singlemove` for its Pokemon)
+    NActivateOwn -> activateOwn c >> keep
+    NActivateLog t -> emit (MActivate (Just (identOf b0 holder)) [effNamed dx t] []) >> keep
+    NSingleTurnLog t -> emit (MSingleTurn (identOf b0 holder) [effNamed dx t] []) >> keep
+    NSingleMoveLog t silent -> emit (MSingleMove (identOf b0 holder) [effNamed dx t] [TSilent | silent]) >> keep
+    NFieldLog start -> emitMsgs (fieldLogMsgs dx b0 (cKey c) (cOwner c) (cSource c) (cEffect c) start) >> keep
     -- brn.onResidual: this.damage(pokemon.baseMaxhp / 16)
     NBrnResidual -> damageKeep (max 1 (monMaxHp m `quot` 16))
     -- psn.onResidual: this.damage(pokemon.baseMaxhp / 8)
@@ -2092,7 +2163,7 @@ runNative dx n !c relay = do
     NFickleBeamPower -> do
       hit <- randomChance 3 10
       -- (data/moves.ts 5233-5237: `this.attrLastMove('[anim] Fickle Beam All Out')`, then `-activate`)
-      when hit (attrLastMove [TAnim AnimFickleBeamAllOut])
+      when hit (attrLastMove [TAnim AnimFickleBeamAllOut] >> emitB (\bF -> MActivate (Just (identOf bF holder)) [moveFull dx "ficklebeam"] []))
       if hit then chained (2, 1) else keep
     -- venoshock, barbbarrage: `target.status === 'psn' || target.status === 'tox'` -> chainModify(2)
     NVenoshockPower -> do
@@ -2139,7 +2210,7 @@ runNative dx n !c relay = do
     NPainSplitHit -> keep
     -- roost.condition.onType is applied by 'Engine.Damage.monTypes' at every read of the types, not run here
     -- roost.onStart(target): `if (target.terastallized) { ...; return false }`, else only a message
-    NRoostStart -> if monTerastallized m then returning stop else keep
+    NRoostStart -> if monTerastallized m then returning stop else emit (MSingleTurn (identOf b0 holder) [moveFull dx "roost"] []) >> keep -- (data/moves.ts 15455)
     NRoostType -> keep
     -- slice 7b: substitute's move bodies are run by 'moveStatusTryHit' and 'moveOwnHit'
     NSubstituteTryHit -> keep
@@ -2218,6 +2289,10 @@ runNative dx n !c relay = do
     -- blocks both; slice 8g's set meets Magic Guard with each.
     NMagicGuardDamage -> case cEffect c of
       Just (EffectKey EffMove _) -> keep
+      -- (`if (effect.effectType === 'Ability') this.add('-activate', source, 'ability: ' + effect.name)`: the damage's source, which holds that ability)
+      Just (EffectKey EffAbility ai) -> do
+        forM_ (cSource c) (\src -> emitB (\bF -> MActivate (Just (identOf bF src)) [Full (EAbility ai)] []))
+        returning stop
       _ -> returning stop
     -- poisonheal.onDamage (3332, priority 1): `effect.id === 'psn' || effect.id === 'tox'` -> `this.heal(target.baseMaxhp / 8)`, false
     NPoisonHealDamage -> case cEffect c of
@@ -2287,7 +2362,7 @@ runNative dx n !c relay = do
     -- endure.condition.onDamage(damage, target, source, effect): `if (effect?.effectType === 'Move' && damage >= target.hp)` the
     -- damage becomes `target.hp - 1` (data/moves.ts 4834-4839)
     NEndureDamage -> case (cEffect c, relay) of
-      (Just (EffectKey EffMove _), RInt d) | d >= monHp m -> returning (Replace (RInt (monHp m - 1)))
+      (Just (EffectKey EffMove _), RInt d) | d >= monHp m -> activateTarget c (moveFull dx "endure") >> returning (Replace (RInt (monHp m - 1)))
       _ -> keep
     -- slice 6a: run by 'moveTry', 'moveOwnHit' and 'movePriorityCharge'
     NTeleportTry -> keep
@@ -2527,7 +2602,7 @@ runNative dx n !c relay = do
           damageKeep (max 1 dmg)
       | otherwise -> keep
     -- spikes, toxicspikes onSideStart: this.effectState.layers = 1
-    NLayerStart -> setLayers 1 >> keep
+    NLayerStart -> emitMsgs (fieldLogMsgs dx b0 (cKey c) (cOwner c) (cSource c) (cEffect c) True) >> setLayers 1 >> keep -- (`-sidestart` first: data/moves.ts 17520, 19769)
     -- spikes.onSideRestart: `if (this.effectState.layers >= 3) return false; layers++`
     NSpikesRestart -> restartLayers 3
     -- toxicspikes.onSideRestart: the same, at 2 layers
@@ -2549,6 +2624,8 @@ runNative dx n !c relay = do
       | hasTypeId dx (dxTyPoison dx) m -> do
           let Actor p _ = holder
               EffectKey _ ci = cKey c
+          -- (data/moves.ts 19780: `-sideend`, `move: Toxic Spikes`, `[of] pokemon`, then the removal)
+          emit (MSideEnd (Side' p) (effNamed dx "move: Toxic Spikes") [TOf (identOf b0 holder)])
           void (removeSideCondition dx p ci)
           keep
       | hasTypeId dx (dxTySteel dx) m || boots -> keep
@@ -2566,6 +2643,7 @@ runNative dx n !c relay = do
       -- (the source is the foe's active Pokemon; no move is in use: the switch-in comes after the action tail's clearActiveMove or
       -- runPursuitActivation's, docs/handlers.md "6d: Eject Pack")
       | otherwise -> do
+          activateTarget c (moveFull dx "stickyweb") -- (data/moves.ts 17958: `-activate`, the Pokemon, `move: Sticky Web`, before the boost)
           b <- get
           let Actor hp' _ = holder
           void (boostMon dx (Just (activeActor (other hp') b)) Nothing (Just (cKey c)) holder [(BSpe, -1)])
@@ -2611,10 +2689,11 @@ runNative dx n !c relay = do
       duration (if maybe False (hasItemNamed dx b rock . monOf b) (cSource c) then 8 else 5)
     -- onFieldResidual: `this.add('-weather', ..., '[upkeep]'); this.eachEvent('Weather')`. Sandstorm and snowscape do it
     -- `if (this.field.isWeather(own id))`
-    NWeatherResidual -> eachEventFx dx (Just (cKey c)) EvWeather >> keep
+    NWeatherResidual -> weatherUpkeep dx c >> eachEventFx dx (Just (cKey c)) EvWeather >> keep
     NWeatherResidualIfActive -> do
       b <- get
       let EffectKey _ ci = cKey c
+      weatherUpkeep dx c
       when (effectiveWeather dx b == Just ci) (eachEventFx dx (Just (cKey c)) EvWeather)
       keep
     -- sandstorm.onWeather(target): this.damage(target.baseMaxhp / 16). spreadDamage first asks
@@ -2657,7 +2736,7 @@ runNative dx n !c relay = do
     NHydration -> do
       b <- get
       let rainy = [dxFcRaindance dx, dxFcPrimordialsea dx]
-      when (monStatus m /= StatusNone && maybe False (`elem` rainy) (effectiveWeatherOf dx b holder)) (void (cureStatus dx holder))
+      when (monStatus m /= StatusNone && maybe False (`elem` rainy) (effectiveWeatherOf dx b holder)) (activateOwn c >> void (cureStatus dx holder))
       keep
     -- electricterrain, grassyterrain, mistyterrain, psychicterrain durationCallback(source, effect): `source?.hasItem(
     -- 'terrainextender')` -> 8, else 5
@@ -2666,9 +2745,16 @@ runNative dx n !c relay = do
       duration (if maybe False (hasItemNamed dx b (dxItTerrainextender dx) . monOf b) (cSource c) then 8 else 5)
     -- electricterrain.onSetStatus(status, target, source, effect): `status.id === 'slp' && target.isGrounded() &&
     -- !target.isSemiInvulnerable()` -> false (no supported move or ability inflicts sleep)
-    NElectricTerrainSetStatus -> if relay == RText "slp" && groundedHolder then returning stop else keep
+    NElectricTerrainSetStatus
+      | relay == RText "slp" && groundedHolder -> do
+          -- (`effect.id === 'yawn' || (effect.effectType === 'Move' && !effect.secondaries)`: `-activate`, `move: Electric Terrain`)
+          when (cEffect c == Just (EffectKey EffVolatile (fromEnum CYawn)) || (effectIsMove c && not (moveWithSecondaries c))) (activateTarget c (moveFull dx "electricterrain"))
+          returning stop
+      | otherwise -> keep
     -- electricterrain.onTryAddVolatile(status, target): a grounded target is protected from yawn (return null)
-    NElectricTerrainTryAddVolatile -> if relay == RText "yawn" && groundedHolder then returning stop else keep
+    NElectricTerrainTryAddVolatile
+      | relay == RText "yawn" && groundedHolder -> activateTarget c (moveFull dx "electricterrain") >> returning stop
+      | otherwise -> keep
     -- electricterrain.onBasePower(basePower, attacker, defender, move): an Electric move by a grounded attacker,
     -- chainModify([5325, 4096]); the event's target is the attacker
     NElectricTerrainPower -> moveTypePower "Electric" groundedHolder (5325, 4096)
@@ -2688,9 +2774,18 @@ runNative dx n !c relay = do
       when groundedHolder (void (battleHeal dx holder (Just holder) Nothing (Just (cKey c)) (max 1 (monMaxHp m `quot` 16))))
       keep
     -- mistyterrain.onSetStatus(status, target, source, effect): a grounded target takes no status (return false)
-    NMistyTerrainSetStatus -> if groundedHolder then returning stop else keep
+    NMistyTerrainSetStatus
+      | groundedHolder -> do
+          -- (`effect && (effect.status || effect.id === 'yawn')`: `-activate`, `move: Misty Terrain`)
+          when (effectHasStatus dx c || cEffect c == Just (EffectKey EffVolatile (fromEnum CYawn))) (activateTarget c (moveFull dx "mistyterrain"))
+          returning stop
+      | otherwise -> keep
     -- mistyterrain.onTryAddVolatile(status, target, source, effect): a grounded target takes no confusion (return null)
-    NMistyTerrainTryAddVolatile -> if relay == RText "confusion" && groundedHolder then returning stop else keep
+    NMistyTerrainTryAddVolatile
+      | relay == RText "confusion" && groundedHolder -> do
+          when (effectIsMove c && not (moveWithSecondaries c)) (activateTarget c (moveFull dx "mistyterrain"))
+          returning stop
+      | otherwise -> keep
     -- mistyterrain.onBasePower: a Dragon move against a grounded defender, chainModify(0.5)
     NMistyTerrainPower -> do
       b <- get
@@ -2706,7 +2801,7 @@ runNative dx n !c relay = do
         | mvPriority mv <= 0 -> keep
         | isSemiInvulnerable m || src == holder -> keep
         | not (isGrounded dx b0 holder) -> keep
-        | otherwise -> returning stop
+        | otherwise -> activateTarget c (moveFull dx "psychicterrain") >> returning stop
       _ -> keep
     -- psychicterrain.onBasePower: a Psychic move by a grounded attacker, chainModify([5325, 4096])
     NPsychicTerrainPower -> moveTypePower "Psychic" groundedHolder (5325, 4096)
@@ -2715,7 +2810,12 @@ runNative dx n !c relay = do
     -- overcoat.onTryHit(target, source, move): `move.flags['powder'] && target !== source &&
     -- this.dex.getImmunity('powder', target)` (the target is not naturally immune) -> return null
     NOvercoatTryHit -> case (cMove c, cSource c) of
-      (Just mv, Just src) | mrPowder (mvRule mv), src /= holder, not (typeImmuneTo dx "powder" m) -> immuneFrom c holder >> returning stop
+      (Just mv, Just src) | mrPowder (mvRule mv), src /= holder, not (typeImmuneTo dx "powder" m) -> do
+        case cKey c of
+          -- (safetygoggles.onTryHit, items.ts 5488-5492: `-activate`, the holder, `item: Safety Goggles`, the move's name)
+          EffectKey EffItem _ -> emitB (\bF -> MActivate (Just (identOf bF holder)) (maybeToList (effectNameOf (cKey c)) ++ [moveBareIx dx (mvIx mv)]) [])
+          _ -> immuneFrom c holder
+        returning stop
       _ -> keep
     -- leafguard.onSetStatus(status, target, source, effect): in sun (or Desolate Land) any status fails
     NLeafGuardSetStatus -> do
@@ -2733,6 +2833,8 @@ runNative dx n !c relay = do
       let fromBooster = case cEffect c of
             Just (EffectKey EffItem i) -> i == dxItBoosterenergy dx
             _ -> False
+      -- (`-activate`, `ability: Protosynthesis` or `Quark Drive`, with `[fromitem]` for a Booster Energy's)
+      emit (MActivate (Just (identOf b holder)) [abilityFull dx (if cKey c == EffectKey EffVolatile (fromEnum CProtosynthesis) then "protosynthesis" else "quarkdrive")] [TFromItem | fromBooster])
       modify' (\bb -> maybe bb (\st -> setOwnerState (cOwner c) (cKey c) st {esA = bestStatIx (wonderRoomActive dx b) (monOf b holder), esB = if fromBooster then 1 else 0} bb) (ownerState bb (cOwner c) (cKey c)))
       keep
     -- the five modifiers: `this.effectState.bestStat !== stat || pokemon.ignoringAbility()` returns; else
@@ -2808,6 +2910,8 @@ runNative dx n !c relay = do
     NTrickHit -> keep
     NThiefAfterHit -> keep
     NPoltergeistTry -> keep
+    -- poltergeist.onTryHit is run by 'moveTryHit'
+    NPoltergeistTryHit -> keep
     -- slice 9h: bugbite, recycle (moveOwnHit) and fling (Engine.Turn.useMoveWith, 'flingPrepare')
     NBugBiteHit -> keep
     NRecycleHit -> keep
@@ -2896,7 +3000,7 @@ runNative dx n !c relay = do
         (Just mv, Just (Actor sp _), Just ts)
           | mvPhysical mv
           , maybe True ((< 2) . esA) (ownerState b (OwnSide sp) (EffectKey EffSideCond ts)) ->
-              void (addSideCondition dx sp ts holder) >> keep
+              activateOwn c >> void (addSideCondition dx sp ts holder) >> keep
         _ -> keep
     -- embodyaspectteal.onStart(pokemon) (data/abilities.ts 1225-1231): `pokemon.baseSpecies.name === 'Ogerpon-Teal-Tera' &&
     -- pokemon.terastallized && !this.effectState.embodied` -> embodied = true, boost({spe: 1}). baseSpecies is the species:
@@ -2951,6 +3055,7 @@ runNative dx n !c relay = do
     -- Skill Swap and Worry Seed cannot change Disguise (`failskillswap`, `cantsuppress`).
     NDisguiseDamage -> case cEffect c of
       Just (EffectKey EffMove _) | mimikyu m -> do
+        activateOwn c
         setState c (\st -> st {esA = 1})
         returning (Replace (RInt 0))
       _ -> keep
@@ -3068,7 +3173,7 @@ runNative dx n !c relay = do
       | otherwise -> keep
     -- guarddog.onDragOut (priority 1): `-activate`, `return null`. The null is falsy but is not `false`, which makes `forceSwitch` end
     -- without failing a Status move (battle-actions.ts 1419-1423): the same here, where a falsy result sets no flag
-    NGuardDogDragOut -> returning stop
+    NGuardDogDragOut -> activateOwn c >> returning stop
     -- mirrorarmor.onTryBoost(boost, target, source, effect) (abilities.ts): `if (!source || target === source || !boost || effect.name ===
     -- 'Mirror Armor') return;` then, for each stat of the table in order, a negative one (unless the holder is at -6) is deleted and, if
     -- the source still has HP, reflected: `this.boost(negativeBoost, source, target, null, true)` runs at once, inside this loop
@@ -3102,8 +3207,9 @@ runNative dx n !c relay = do
       | otherwise -> keep
     -- gooey.onDamagingHit(damage, target, source, move): `this.checkMoveMakesContact(move, source, target, true)` (Protective Pads is read by 'checkMoveMakesContact') -> `this.boost({spe: -1}, source, target, null, true)`
     NGooeyDamagingHit
-      | Just mv <- cMove c, Just src <- cSource c, checkMoveMakesContact dx b0 mv src -> do
-          void (boostMonFlags True False dx (Just holder) (cMove c) (Just (cKey c)) src [(BSpe, -1)])
+      | Just mv <- cMove c, Just src <- cSource c -> do
+          contact <- checkContactAnnounced dx holder (cKey c) mv src
+          when contact (void (boostMonFlags True False dx (Just holder) (cMove c) (Just (cKey c)) src [(BSpe, -1)]))
           keep
       | otherwise -> keep
     -- speedboost.onResidual(pokemon) (order 28, subOrder 2): `if (pokemon.activeTurns) this.boost({spe: 1})`; the Residual event has no source
@@ -3151,7 +3257,7 @@ runNative dx n !c relay = do
     -- slice 9j. insomnia.onUpdate(pokemon) (data/abilities.ts 2170-2175): a sleeping holder logs `-activate` and `cureStatus()`s. Its onSetStatus refuses `slp` (the
     -- `-immune` line is only for a move's own status), and its onTryAddVolatile refuses yawn (Yawn is not accepted). Breakable: the gate is the dispatcher's.
     NInsomniaUpdate -> do
-      when (monStatus m == StatusSlp) (void (cureStatus dx holder))
+      when (monStatus m == StatusSlp) (activateOwn c >> void (cureStatus dx holder))
       keep
     NInsomniaSetStatus
       | relay == RText "slp" -> setStatusRefused dx c >> returning stop
@@ -3166,7 +3272,7 @@ runNative dx n !c relay = do
     -- waterbubble.onUpdate(pokemon): a burned holder is cured (`pokemon.cureStatus()`). A burn can only be there when the status was set past the
     -- onSetStatus above (a Mold Breaker user's Will-O-Wisp, or a suppressed ability that comes back: both are in slice 8g's set).
     NWaterBubbleUpdate -> do
-      when (monStatus m == StatusBrn) (void (cureStatus dx holder))
+      when (monStatus m == StatusBrn) (activateOwn c >> void (cureStatus dx holder))
       keep
     -- flashfire.onTryHit(target, source, move) (data/abilities.ts 1342): `target !== source && move.type === 'Fire'`: `move.accuracy = true` (the
     -- move is dropped for this target right after, so no later step reads it), `target.addVolatile('flashfire')` (false when it is already there:
@@ -3193,6 +3299,7 @@ runNative dx n !c relay = do
     NSupremeOverlordStart -> do
       let tf = sTotalFainted (sideOf (playerOf holder) b0)
       when (tf /= 0) $ do
+        activateOwn c
         modify' (modifyMon holder (\x -> x {monAbilityState = (monAbilityState x) {esA = min tf 5}}))
         -- (abilities.ts 4735-4737: `-activate`, then `this.add('-start', pokemon, `fallen${fallen}`, '[silent]')`)
         emit (MStart' (identOf b0 holder) [Literal (LFallen (min tf 5))] [TSilent])
@@ -3240,8 +3347,10 @@ runNative dx n !c relay = do
     -- target)` (the effect is the ability, which Damp reads by name and Magic Guard blocks). The hit that faints the holder has not yet faulted it (`fainted` is set by
     -- `faintMessages`), so the event runs.
     NAftermathDamagingHit -> case (cMove c, cSource c) of
-      (Just mv, Just src) | monHp m <= 0, checkMoveMakesContact dx b0 mv src ->
-        void (damageMon dx src (Just holder) Nothing (Just (cKey c)) (max 1 (monMaxHp (monOf b0 src) `quot` 4))) >> keep
+      (Just mv, Just src) | monHp m <= 0 -> do
+        contact <- checkContactAnnounced dx holder (cKey c) mv src
+        when contact (void (damageMon dx src (Just holder) Nothing (Just (cKey c)) (max 1 (monMaxHp (monOf b0 src) `quot` 4))))
+        keep
       _ -> keep
     -- damp.onAnyTryMove(target, source, effect) (811): `['explosion', 'mindblown', 'mistyexplosion', 'selfdestruct'].includes(effect.id)` -> false (the move in use is the
     -- event's effect). onAnyDamage(damage, target, source, effect): `effect?.name === 'Aftermath'` -> false. Breakable: the dispatcher's gate.
@@ -3346,11 +3455,12 @@ runNative dx n !c relay = do
     -- 'attract'` -> false. onTryHit(pokemon, target, move): Attract, Captivate and Taunt -> null. onTryBoost: Inner Focus's body. Breakable.
     NObliviousUpdate -> do
       when (hasVolatileId CAttract m) $ do
+        activateOwn c
         void (removeVolatileEnd dx holder CAttract)
         -- (abilities.ts 3014, after the removal: `-end ... move: Attract [from] ability: Oblivious`)
         emit (MEnd (identOf b0 holder) [effText dx "move: Attract"] [TFrom (effText dx "ability: Oblivious")])
       bU <- get
-      when (hasVolatileId CTaunt (monOf bU holder)) (void (removeVolatileEnd dx holder CTaunt))
+      when (hasVolatileId CTaunt (monOf bU holder)) (activateOwn c >> void (removeVolatileEnd dx holder CTaunt))
       keep
     NObliviousImmunity
       | relay == RText "attract" -> returning stop
@@ -3371,7 +3481,7 @@ runNative dx n !c relay = do
     -- owntempo.onUpdate (3145): the confusion volatile is removed. onTryAddVolatile(status, pokemon): `status.id === 'confusion'` -> null. onHit only logs (`move?.volatileStatus
     -- === 'confusion'`). onTryBoost: Inner Focus's body. Breakable.
     NOwnTempoUpdate -> do
-      when (hasVolatileId CConfusion m) (void (removeVolatileEnd dx holder CConfusion))
+      when (hasVolatileId CConfusion m) (activateOwn c >> void (removeVolatileEnd dx holder CConfusion))
       keep
     NOwnTempoTryAddVolatile
       | relay == RText "confusion" -> returning stop
@@ -3444,8 +3554,10 @@ runNative dx n !c relay = do
     NRoughSkinDamagingHit -> do
       b <- get
       case (cMove c, cSource c) of
-        (Just mv, Just src) | checkMoveMakesContact dx b mv src ->
-          void (damageMon dx src (Just holder) Nothing (Just (cKey c)) (max 1 (monMaxHp (monOf b src) `quot` 8))) >> keep
+        (Just mv, Just src) -> do
+          contact <- checkContactAnnounced dx holder (cKey c) mv src
+          when contact (void (damageMon dx src (Just holder) Nothing (Just (cKey c)) (max 1 (monMaxHp (monOf b src) `quot` 8))))
+          keep
         _ -> keep
     -- toxicchain.onSourceDamagingHit(damage, target, source, move): the holder is the attacker (the event's source) and the target is
     -- the defender, the foe in singles. `if (target.hasAbility('shielddust') || target.hasItem('covertcloak')) return;` (no draw), then
@@ -3484,6 +3596,7 @@ runNative dx n !c relay = do
           , maybe True (`notElem` toxicSpikes) (cEffect c)
           , Just status <- lookup st [("brn", Brn), ("par", Par), ("psn", Psn), ("tox", Tox)] ->
               do
+                activateOwn c -- (`-activate`, the target (the holder), `ability: Synchronize`, before `source.trySetStatus`)
                 -- pokemon.ts 1726-1736: the pseudo-effect has a `status`, so a source that already holds another status is refused with `-fail` and `[still]` (the last move line's)
                 srcBefore <- gets (`monOf` src)
                 r <- trySetStatusFx dx src status (Just holder) (Just (cKey c))
@@ -3759,6 +3872,7 @@ runNative dx n !c relay = do
           void (removeVolatileEnd dx holder CConfusion)
           keep
         else do
+          emit (MActivate (Just (identOf b0 holder)) [Bare (ECond CConfusion)] []) -- (data/conditions.ts 186: `-activate`, `confusion`, before the 33% draw)
           hit <- randomChance 33 100
           if not hit
             then keep
@@ -3800,6 +3914,8 @@ runNative dx n !c relay = do
       keep
     -- attract.condition.onBeforeMove(pokemon, target, move) (priority 2; 742-748): `-activate`, then `randomChance(1, 2)`: `cant` and false
     NAttractBeforeMove -> do
+      -- (`-activate`, `move: Attract`, `[of] this.effectState.source`: the source is the state's 'esA')
+      emit (MActivate (Just (identOf b0 holder)) [moveFull dx "attract"] [TOf (identOf b0 (codeActor (maybe 0 esA (effectState m (cKey c)))))])
       stuck <- randomChance 1 2
       when stuck (emit (MCant (identOf b0 holder) [moveBare dx "attract"] []))
       returning (if stuck then stop else Keep)
@@ -4067,6 +4183,8 @@ runNative dx n !c relay = do
       _ | Just mv <- cMove c, mvStatus mv, hasAbility dx b0 holder (dxAbMyceliummight dx) -> keep
       RInt p | p <= 0, pinchBerryReady dx b0 holder -> do
         ate <- eatItem dx holder False (Just holder) (Just (cKey c))
+        -- (`-activate`, the holder, `item: Custap Berry`, `[consumed]`)
+        when ate (emitB (\bF -> MActivate (Just (identOf bF holder)) (maybeToList (effectNameOf (cKey c))) [TConsumed]))
         if ate then returning (Replace (RInt 1)) else keep
       _ -> keep
     -- quickclaw.onFractionalPriority (priority -2): `priority <= 0 && this.randomChance(1, 5)` -> 0.1 (scaled: 1). The draw is made only when the
@@ -4076,7 +4194,7 @@ runNative dx n !c relay = do
       _ | Just mv <- cMove c, mvStatus mv, hasAbility dx b0 holder (dxAbMyceliummight dx) -> keep
       RInt p | p <= 0 -> do
         hit <- randomChance 1 5
-        if hit then returning (Replace (RInt 1)) else keep
+        if hit then activateOwn c >> returning (Replace (RInt 1)) else keep
       _ -> keep
     -- the fling volatile's onUpdate(pokemon) (data/moves.ts 5775-5782): `const item = pokemon.getItem(); pokemon.setItem(''); pokemon.lastItem = item.id;
     -- pokemon.usedItemThisTurn = true; runEvent('AfterUseItem', pokemon, null, null, item); pokemon.removeVolatile('fling')`. setItem('') sets the
@@ -4262,7 +4380,7 @@ runNative dx n !c relay = do
     NFocusBandDamage -> do
       saved <- randomChance 1 10
       case (saved, cEffect c, relay) of
-        (True, Just (EffectKey EffMove _), RInt d) | d >= monHp m -> returning (Replace (RInt (monHp m - 1)))
+        (True, Just (EffectKey EffMove _), RInt d) | d >= monHp m -> activateOwn c >> returning (Replace (RInt (monHp m - 1)))
         _ -> keep
     -- normalgem.onSourceTryPrimaryHit(target, source, move) (items.ts 4342-4349): `target === source || move.category === 'Status' || move.flags['pledgecombo']` returns;
     -- `move.type === 'Normal' && source.useItem()` -> `source.addVolatile('gem')` (source and effect: the event's and the item). The holder is the attacker. 'useItem' and
@@ -4538,7 +4656,7 @@ runNative dx n !c relay = do
       Just mv | mvStatus mv -> keep
       _ -> do
         hit <- randomChance 3 10
-        if hit then returning (Replace (RInt 1)) else keep
+        if hit then activateOwn c >> returning (Replace (RInt 1)) else keep
     -- merciless.onModifyCritRatio(critRatio, source, target) (2573): a poisoned target (psn or tox) -> 5 (clamped to 4 by getDamage). The target is the event's source
     NMercilessModifyCritRatio -> case cSource c of
       Just t | monStatus (monOf b0 t) == StatusPsn || monStatus (monOf b0 t) == StatusTox -> returning (Replace (RInt 5))
@@ -4712,8 +4830,10 @@ runNative dx n !c relay = do
               i : _ -> Just i
               [] -> Nothing
           added = if hasAbility dx b0 holder (dxAbRipen dx) then 20 else 10
-      forM_ pick $ \k ->
+      forM_ pick $ \k -> do
         modify' (modifyMon holder (\x -> x {monMoves = SV.imap (\j ms -> if j == k then ms {msPP = min (msPP ms + added) (msMaxPP ms)} else ms) (monMoves x)}))
+        -- (items.ts 3390: `-activate`, the holder, `item: Leppa Berry`, the slot's move, `[consumed]`)
+        forM_ (monMoves m SV.!? k) $ \ms -> emitB (\bF -> MActivate (Just (identOf bF holder)) (maybeToList (effectNameOf (cKey c)) ++ [moveBareIx dx (msMove ms)]) [TConsumed])
       keep
     -- enigmaberry.onHit(target, source, move) (1858): `target.getMoveHitData(move).typeMod > 0` -> `if (target.eatItem()) this.heal(target.baseMaxhp / 4)`; the heal's source is the
     -- event's (the attacker) and its effect the berry. onTryEatItem: TryHeal for a quarter
@@ -4795,6 +4915,7 @@ runNative dx n !c relay = do
             else do
               let ix = esA st
                   key = EffectKey EffItem ix
+              activateOwn c -- (`-activate`, `ability: Cud Chew`, then `-enditem` and the eating)
               ate <- case effectOf dx key >>= \cn -> condSpec cn POwn EvEat >>= hsBody of
                 Nothing -> pure True
                 Just body -> relayTruthy <$> singleBodyFx dx EvEat body key (OwnMon holder) holder Nothing Nothing Nothing RNone
@@ -4815,9 +4936,12 @@ runNative dx n !c relay = do
     -- ripen (3843). onTryHeal(damage, target, source, effect): `if (!effect) return; ... if (effect.isBerry) return this.chainModify(2)`; onChangeBoost: a berry's boost
     -- is doubled; onSourceModifyDamage (priority -1): `target.abilityState.berryWeaken` (the holder's, 'esA' 1) -> reset and chainModify(0.5); onEatItem: records whether
     -- the berry eaten is one of the eighteen resist berries (Chilan included)
-    NRipenTryHeal -> case cEffect c of
-      Just (EffectKey EffItem i) | isBerryItem dx i -> chained (2, 1)
-      _ -> keep
+    NRipenTryHeal -> do
+      -- (`effect.name === 'Berry Juice' || effect.name === 'Leftovers'`: `-activate`, the target, `ability: Ripen`)
+      when (case cEffect c of Just (EffectKey EffItem i) -> i == dxItLeftovers dx || i == dxItBerryjuice dx; _ -> False) (activateOwn c)
+      case cEffect c of
+        Just (EffectKey EffItem i) | isBerryItem dx i -> chained (2, 1)
+        _ -> keep
     NRipenChangeBoost -> case (cEffect c, relay) of
       (Just (EffectKey EffItem i), RBoosts t) | isBerryItem dx i -> returning (Replace (RBoosts [(st, v * 2) | (st, v) <- t]))
       _ -> keep
@@ -4929,7 +5053,7 @@ runNative dx n !c relay = do
     -- a status the holder carries now, for the Update cures
     cureWhen sts = do
       bC <- get
-      when (monStatus (monOf bC (cHolder c)) `elem` sts) (void (cureStatus dx (cHolder c)))
+      when (monStatus (monOf bC (cHolder c)) `elem` sts) (activateOwn c >> void (cureStatus dx (cHolder c)))
       pure (Res Keep (cMod c))
     -- the `eject` key of the holder's item state ('esA': 1 set, -1 absent)
     ejectSet mm = esA (monItemState mm) == 1
@@ -4964,13 +5088,26 @@ runNative dx n !c relay = do
       Just mv | typeIsNamed dx (mvType mv) ty, cond -> chained nd
       _ -> pure (Res Keep (cMod c))
     setTerrainNamed ci0 = case knownId ci0 of
-      Just ci -> setTerrain dx ci (cHolder c) >> pure (Res Keep (cMod c))
+      Just ci -> do
+        ok <- setTerrainFx dx ci (cHolder c) (Just (cKey c))
+        -- hadronengine.onStart (data/abilities.ts 1783-1787): `if (!this.field.setTerrain('electricterrain') && this.field.isTerrain('electricterrain'))` `-activate`
+        bT <- get
+        when (not ok && fTerrain (bField bT) == ci && cKey c == EffectKey EffAbility (dxAbHadronengine dx)) (activateOwn c)
+        pure (Res Keep (cMod c))
       Nothing -> pure (Res Keep (cMod c))
     inSun b a =
       let sun = [dxFcSunnyday dx, dxFcDesolateland dx]
        in maybe False (`elem` sun) (effectiveWeatherOf dx b a)
     setWeatherNamed ci0 = case knownId ci0 of
-      Just ci -> setWeather dx ci (cHolder c) True >> pure (Res Keep (cMod c))
+      Just ci -> do
+        ok <- setWeather dx ci (cHolder c) True
+        -- orichalcumpulse.onStart (3089-3095): `if (setWeather('sunnyday')) -activate pokemon 'Orichalcum Pulse' [source]` else, if the sun is up, `-activate pokemon 'ability: Orichalcum Pulse'`
+        bW <- get
+        when (cKey c == EffectKey EffAbility (dxAbOrichalcumpulse dx)) $
+          if ok
+            then emit (MActivate (Just (identOf bW (cHolder c))) [effNamed dx "Orichalcum Pulse"] [TSource])
+            else when (effectiveWeather dx bW == Just ci) (activateOwn c)
+        pure (Res Keep (cMod c))
       Nothing -> pure (Res Keep (cMod c))
     weatherStat ty = do
       b <- get
@@ -4993,7 +5130,10 @@ runNative dx n !c relay = do
     setLayers v = modify' (\b -> maybe b (\st -> setOwnerState (cOwner c) (cKey c) st {esA = v} b) (ownerState b (cOwner c) (cKey c)))
     restartLayers limit = do
       layers <- getLayers
-      if layers >= limit then pure (Res stop (cMod c)) else setLayers (layers + 1) >> pure (Res Keep (cMod c))
+      bL <- get
+      if layers >= limit
+        then pure (Res stop (cMod c))
+        else emitMsgs (fieldLogMsgs dx bL (cKey c) (cOwner c) (cSource c) (cEffect c) True) >> setLayers (layers + 1) >> pure (Res Keep (cMod c)) -- (`-sidestart` again for the new layer: 17525, 19774)
     defrost = maybe False (mrDefrost . mvRule) (cMove c)
     chained nd = do
       fmt <- gets bFormat
@@ -5023,6 +5163,7 @@ runNative dx n !c relay = do
     -- the punishment for contact (checkMoveMakesContact: the contact flag; Protective Pads is not accepted) runs, then NOT_FAIL
     protectBlock punish = case (cMove c, cSource c) of
       (Just mv, Just src) | mrProtect (mvRule mv) -> do
+        activateTarget c (moveFull dx "protect") -- (`-activate`, `move: Protect`: the same line for Protect, Spiky Shield, Baneful Bunker, Burning Bulwark and Silk Trap)
         -- slice 9d. `const lockedmove = source.getVolatile('lockedmove'); if (lockedmove) { // Outrage counter is reset
         -- if (source.volatiles['lockedmove'].duration === 2) delete source.volatiles['lockedmove'] }` (data/moves.ts 1015-1021, 13996-14002,
         -- 17569-17575), before the contact punishment: the volatile goes with no End event (no confusion)
@@ -5106,13 +5247,18 @@ runNative10f dx n !c relay = do
     -- removeVolatile('fly')`, each with its End event), its queued move is cancelled and `twoturnmove` goes; Magnet Rise is deleted with no End event; the Pokemon is
     -- told `-activate`. (Sky Drop and Telekinesis, 7799-7810, are no accepted volatile: Sky Drop and Telekinesis are Past moves (data/moves.ts, `isNonstandard: 'Past'`), so no legal Gen 9 Pokemon has a source. Unreachable.)
     NGravityStart -> do
+      emitMsgs (fieldLogMsgs dx b (cKey c) (cOwner c) (cSource c) (cEffect c) True) -- (`-fieldstart` of Gravity, before the Pokemon in the air come down)
       forM_ (getAllActive False b) $ \a -> do
         bounced <- removeVolatileEnd dx a CBounce
         flew <- if bounced then pure False else removeVolatileEnd dx a CFly
         when (bounced || flew) $ do
           modify' (cancelMove a)
           void (removeVolatileEnd dx a CTwoTurnMove)
+        bG <- get
+        let hadRise = hasVolatileId CMagnetRise (monOf bG a)
         modify' (modifyMon a (removeVolatile dx (fromEnum CMagnetRise)))
+        -- (data/moves.ts 7810: `if (applies) this.add('-activate', pokemon, 'move: Gravity')`: a Pokemon in Fly or Bounce, or with Magic Rise, was brought down)
+        when (bounced || flew || hadRise) (emitB (\bF -> MActivate (Just (identOf bF a)) [moveFull dx "gravity"] []))
       keep
     -- gravity.condition.onModifyAccuracy(accuracy) (7823-7826): `if (typeof accuracy !== 'number') return; return this.chainModify([6840, 4096])`
     NGravityModifyAccuracy -> case relay of
@@ -5158,7 +5304,7 @@ runNative10f dx n !c relay = do
     -- ingrain.condition.onTrapPokemon(pokemon) (9630-9632): `pokemon.tryTrap()`
     NIngrainTrap -> void (tryTrap dx holder) >> keep
     -- ingrain.condition.onDragOut(pokemon) (9634-9637): `-activate`, `return null`: Roar, Whirlwind, Dragon Tail and Circle Throw fail to move it
-    NIngrainDragOut -> returning stop
+    NIngrainDragOut -> activateTarget c (moveFull dx "ingrain") >> returning stop -- (data/moves.ts 9637: `-activate`, the Pokemon, `move: Ingrain`)
     -- allyswitch.condition.onStart (338-340): `this.effectState.counter = 3` (the state's esA)
     NAllySwitchStart -> setState (\st -> st {esA = 3}) >> keep
     -- allyswitch.condition.onRestart(pokemon) (341-357): `const counter = this.effectState.counter || 1; success = this.randomChance(1, counter)`; a failure deletes the
@@ -5297,7 +5443,7 @@ runNative9c dx n !c relay = do
     -- a Destiny Bond holder that the explosion knocks out takes the user (already queued) with it by the same test, and a user holding Destiny Bond reads its own faint here.
     NDestinyBondFaint -> case (cSource c, cEffect c) of
       (Just src, Just eff) | eff == EffectKey EffMove 0, monHp (monOf b src) > 0, playerOf src /= playerOf holder ->
-        modify' (\bb -> applyDamage src Nothing Nothing (monHp (monOf bb src)) bb) >> keep
+        activateTarget c (moveFull dx "destinybond") >> modify' (\bb -> applyDamage src Nothing Nothing (monHp (monOf bb src)) bb) >> keep
       _ -> keep
     -- destinybond.onBeforeMove(pokemon, target, move) (3513-3517), priority -1: `if (move.id === 'destinybond') return;` else `pokemon.removeVolatile('destinybond')`
     NDestinyBondBeforeMove
@@ -5388,7 +5534,7 @@ runNative9c dx n !c relay = do
           pure (Res (Replace (RInt d)) (cMod c))
     -- partiallytrapped.onStart(pokemon, source) (228-231): `this.effectState.boundDivisor = source.hasItem('bindingband') ? 6 : 8` (slice 10e), kept in the state's 'esB'.
     -- The source (`this.effectState.source`, set by addVolatile) is the state's 'esA'.
-    NPartiallyTrappedStart -> setState (\st -> st {esA = actorCode source, esB = (if hasItemNamed dx b (dxItBindingband dx) (monOf b source) then 6 else 8) + 16 * (maybe 0 ((+ 1) . mvIx) (cMove c))}) >> keep
+    NPartiallyTrappedStart -> forM_ (cMove c) (\mv -> emit (MActivate (Just (identOf b holder)) [Full (EMove (mvIx mv))] [TOf (identOf b source)])) >> setState (\st -> st {esA = actorCode source, esB = (if hasItemNamed dx b (dxItBindingband dx) (monOf b source) then 6 else 8) + 16 * (maybe 0 ((+ 1) . mvIx) (cMove c))}) >> keep
     -- partiallytrapped.onResidual(pokemon) (232-243), order 13: `source = this.effectState.source`; the G-Max exemption is LATENT, unreachable (isNonstandard Gmax); a source that is
     -- not active, has no HP or has no `activeTurns` (it has not ended a turn on the field: a turn-1 lead's Fire Spin ends at once) deletes the volatile (no End event);
     -- else `this.damage(pokemon.baseMaxhp / this.effectState.boundDivisor)`
@@ -5522,6 +5668,7 @@ runNative10i dx n !c relay = do
       | monBondTriggered m -> keep
       | Just (EffectKey EffMove _) <- cEffect c, speciesIs m (dxSpGreninjabond dx), monHp m > 0, not (monTransformed m), sLeft (sideOf (other (playerOf holder)) b) > 0 -> do
           void (boostMon dx (Just holder) Nothing (Just key) holder [(BAtk, 1), (BSpa, 1), (BSpe, 1)])
+          activateOwn c -- (`-activate`, `ability: Battle Bond`, after the boost)
           modify' (modifyMon holder (\x -> x {monBondTriggered = True}))
           keep
       | otherwise -> keep
@@ -5550,7 +5697,11 @@ runNative10i dx n !c relay = do
              in if bp > best then (bp, 1 :: Int) else if bp == best then (best, cnt + 1) else (best, cnt)
           slots = [moveData dx (msMove ms) | f <- foes, ms <- SV.toList (monMoves (monOf b f))]
           (_, count) = foldl' step (1, 0) slots
-      when (count > 0) (void (roll 0 count))
+      when (count > 0) $ do
+        pick <- roll 0 count
+        -- (`-activate`, the holder, `ability: Forewarn`, the move's name, `[of]` the foe: the pick-th of the best moves, in the order they were collected)
+        emitMsgs [ MActivate (Just (identOf b holder)) [Full (EAbility (let EffectKey _ ai = cKey c in ai)), moveBareIx dx (mvIx mv)] [TOf (identOf b f)]
+                 | (mv, f) <- take 1 (drop pick [(mv', f') | f' <- foes, ms <- SV.toList (monMoves (monOf b f')), let mv' = moveData dx (msMove ms), bpOf mv' == fst (foldl' step (1, 0) slots)]) ]
       keep
     -- flowerveil.onAllyTryBoost(boost, target, source, effect) (1420-1432): `(source && target === source) || !target.hasType('Grass')` returns, else every
     -- negative stage is deleted. The holder is its own ally (`alliesAndSelf`), the only ally in singles.
@@ -5575,7 +5726,7 @@ runNative10i dx n !c relay = do
     NShedSkinResidual
       | monHp m > 0, monStatus m /= StatusNone -> do
           hit <- randomChance 33 100
-          when hit (void (cureStatus dx holder))
+          when hit (activateOwn c >> void (cureStatus dx holder))
           keep
       | otherwise -> keep
     -- slowstart.onStart (4312): `this.effectState.counter = 5`; onResidual (order 28, subOrder 2): `if (pokemon.activeTurns && this.effectState.counter)` the counter goes
@@ -5615,7 +5766,7 @@ runNative10i dx n !c relay = do
     -- itself as the source when there is none). `this.activeMove` is null only outside a move, which every taker is inside.
     NStickyHoldTakeItem
       | monHp m > 0, monItem m == noItem || (monItem m) /= dxItStickybarb dx
-      , cSource c /= Just holder || activeIsKnockOff b -> returning stop
+      , cSource c /= Just holder || activeIsKnockOff b -> activateOwn c >> returning stop
       | otherwise -> keep
     -- gulpmissile.onSourceTryPrimaryHit(target, source, effect) (1746-1771): `effect?.id === 'surf' && source.hasAbility('gulpmissile') && source.species.name ===
     -- 'Cramorant'` -> `source.formeChange(source.hp <= source.maxhp / 2 ? 'cramorantgorging' : 'cramorantgulping', effect)`: not permanent. Dive's `onTryMove` makes the same change
@@ -5658,7 +5809,7 @@ runNative10i dx n !c relay = do
     -- iceface.onStart(pokemon) (1970-1977): `this.field.isWeather(['hail', 'snowscape']) && pokemon.species.id === 'eiscuenoice'` -> `this.effectState.busted = false` ('esA' 0),
     -- `pokemon.formeChange('Eiscue', this.effect, true)`: permanent, and the ability stays (pokemon.ts 1495)
     NIceFaceStart
-      | iceWeather, speciesIs m (dxSpEiscuenoice dx) -> setState (\st -> st {esA = 0}) >> changeForme "eiscue" True >> keep
+      | iceWeather, speciesIs m (dxSpEiscuenoice dx) -> activateOwn c >> setState (\st -> st {esA = 0}) >> changeForme "eiscue" True >> keep
       | otherwise -> keep
     -- iceface.onDamage(damage, target, source, effect) (1978-1985, priority 1): `effect?.effectType === 'Move' && effect.category === 'Physical' && target.species.id ===
     -- 'eiscue'` -> `busted = true` ('esA' 1), and the damage is 0
@@ -5666,6 +5817,7 @@ runNative10i dx n !c relay = do
     -- absorb it, though the engine's copy of it ('mvId' "confused", a Struggle's body) is physical)
     NIceFaceDamage -> case (cEffect c, cMove c) of
       (Just (EffectKey EffMove _), Just mv) | mvPhysical mv, mvId mv /= "confused", speciesIs m (dxSpEiscue dx) -> do
+        activateOwn c
         setState (\st -> st {esA = 1})
         returning (Replace (RInt 0))
       _ -> keep
@@ -5685,12 +5837,12 @@ runNative10i dx n !c relay = do
     -- (104, 557) is what the first line reads: the snow that returns when the suppression ends does not restore the forme)
     NIceFaceWeatherChange
       | Just (EffectKey EffAbility ix) <- cEffect c, abilityId dx ix `elem` ["airlock", "cloudnine"] -> keep
-      | monHp m > 0, iceWeather, speciesIs m (dxSpEiscuenoice dx) -> setState (\st -> st {esA = 0}) >> changeForme "eiscue" True >> keep
+      | monHp m > 0, iceWeather, speciesIs m (dxSpEiscuenoice dx) -> activateOwn c >> setState (\st -> st {esA = 0}) >> changeForme "eiscue" True >> keep
       | otherwise -> keep
     -- terashift.onSwitchIn(pokemon) (4966-4979, priority 2): `pokemon.baseSpecies.baseSpecies !== 'Terapagos'` returns; a Pokemon whose forme is not Terastal ->
     -- `formeChange('Terapagos-Terastal', this.effect, true)`: permanent, so the ability becomes Tera Shell and the maximum HP follows the new base stat
     NTeraShiftSwitchIn
-      | spBaseSpecies (speciesData dx (monBaseSpecies m)) == "Terapagos", not (speciesIs m (dxSpTerapagosterastal dx)) -> changeForme "terapagosterastal" True >> keep
+      | spBaseSpecies (speciesData dx (monBaseSpecies m)) == "Terapagos", not (speciesIs m (dxSpTerapagosterastal dx)) -> activateOwn c >> changeForme "terapagosterastal" True >> keep
       | otherwise -> keep
     -- teraformzero.onAfterTerastallization(pokemon) (4945-4958): `pokemon.baseSpecies.name !== 'Terapagos-Stellar'` returns; `this.field.weather || this.field.terrain` ->
     -- `this.field.clearWeather(); this.field.clearTerrain()`
@@ -5702,7 +5854,14 @@ runNative10i dx n !c relay = do
     -- zerotohero.onSwitchOut(pokemon) (5628-5647): `pokemon.baseSpecies.baseSpecies !== 'Palafin'` returns; a Pokemon whose forme is not Hero ->
     -- `formeChange('Palafin-Hero', this.effect, true)` (permanent: it stays the hero through the switch's `clearVolatile`, and Zero to Hero is its own first ability again)
     NZeroToHeroSwitchOut
-      | spBaseSpecies (speciesData dx (monBaseSpecies m)) == "Palafin", not (speciesIs m (dxSpPalafinhero dx)) -> changeForme "palafinhero" True >> keep
+      | spBaseSpecies (speciesData dx (monBaseSpecies m)) == "Palafin", not (speciesIs m (dxSpPalafinhero dx)) ->
+          changeForme "palafinhero" True >> modify' (modifyMon holder (setHeroShown False)) >> keep
+      | otherwise -> keep
+    -- zerotohero.onSwitchIn(pokemon) (5636-5641): `pokemon.baseSpecies.baseSpecies !== 'Palafin'` returns; a Hero whose message has not been shown -> `-activate`, `ability: Zero to Hero`,
+    -- and `heroMessageDisplayed = true`
+    NZeroToHeroSwitchIn
+      | spBaseSpecies (speciesData dx (monBaseSpecies m)) == "Palafin", not (monHeroShown m), speciesIs m (dxSpPalafinhero dx) ->
+          activateOwn c >> modify' (modifyMon holder (setHeroShown True)) >> keep
       | otherwise -> keep
     -- aurawheel's onTry and onModifyType and relicsong's onAfterMoveSecondarySelf are run at their call sites ('moveTry', 'singleMoveEvent', 'Engine.Turn')
     NAuraWheelTry -> keep
@@ -6147,6 +6306,33 @@ effectIsSynchronize dx c = cEffect c == Just (EffectKey EffAbility (M.findWithDe
 veilBlock :: MonadEngine m => Ctx -> Eng m ()
 veilBlock c = emitB (\b -> MBlock (identOf b (cTarget c)) (maybeToList (effectNameOf (cKey c))) [TOf (identOf b (cHolder c))])
 
+-- | @battle.checkMoveMakesContact(move, attacker, defender, true)@ (battle.ts 1303-1312) as Aftermath, Gooey, Iron Barbs, Rough Skin and Tangling Hair call it: a contact move whose
+-- attacker holds Protective Pads is announced, `-activate` for the defender (the holder of the running ability) with that ability and `-activate` for the attacker with the pads;
+-- the result is 'checkMoveMakesContact''s.
+checkContactAnnounced :: MonadEngine m => Dex -> Actor -> EffectKey -> MoveData -> Actor -> Eng m Bool
+checkContactAnnounced dx holder key mv attacker = do
+  b <- get
+  when (mrContact (mvRule mv) && hasItemNamed dx b (dxItProtectivepads dx) (monOf b attacker)) $ do
+    emit (MActivate (Just (identOf b holder)) (maybeToList (effectNameOf key)) [])
+    emit (MActivate (Just (identOf b attacker)) [itemFull dx "protectivepads"] [])
+  pure (checkMoveMakesContact dx b mv attacker)
+
+-- | The weather's @onFieldResidual@ line (data/conditions.ts): `this.add('-weather', name, '[upkeep]')`, before the Weather event. A top-level function: a binding of
+-- @runNative@'s @where@ that two branches use is allocated at every call of it.
+weatherUpkeep :: MonadEngine m => Dex -> Ctx -> Eng m ()
+weatherUpkeep dx c = emit (MWeather (Just (effNamed dx (fieldName dx (let EffectKey _ wi = cKey c in wi)))) [TUpkeep])
+{-# INLINE weatherUpkeep #-}
+
+-- | @this.add('-activate', pokemon, 'ability: Own Name')@ (or the item's): the running effect's holder and the effect itself, the line most abilities and items give when they act.
+activateOwn :: MonadEngine m => Ctx -> Eng m ()
+activateOwn c = emitB (\b -> MActivate (Just (identOf b (cHolder c))) (maybeToList (effectNameOf (cKey c))) [])
+{-# INLINE activateOwn #-}
+
+-- | @this.add('-activate', target, effect)@ of a handler: the event's target and one effect (a move's condition, an ability).
+activateTarget :: MonadEngine m => Ctx -> EffectName -> Eng m ()
+activateTarget c e = emitB (\b -> MActivate (Just (identOf b (cTarget c))) [e] [])
+{-# INLINE activateTarget #-}
+
 -- | The refusal of an @onSetStatus@ handler that logs @-immune@ for a status move: the line, then the handler's @false@.
 setStatusRefused :: MonadEngine m => Dex -> Ctx -> Eng m ()
 setStatusRefused dx c = when (effectHasStatus dx c) (immuneFrom c (cHolder c))
@@ -6299,6 +6485,7 @@ moveOwnHitOwn dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
   Just (BNative NLockOnHit) -> do
     void (addVolatileSrc dx user CLockOn (Just target) (Just mv) moveCause)
     modify' (setVolatileState user CLockOn (\st -> st {esA = actorCode target}))
+    emitB (\bb -> MActivate (Just (identOf bb user)) [moveFull dx "lockon"] [TOf (identOf bb target)]) -- (data/moves.ts 10417: `-activate` after the volatile is added)
     pure (HitOk, mv)
   -- allyswitch.onHit(pokemon) (data/moves.ts 319-337): in singles `success` is false: `-fail`, and `return this.NOT_FAIL` (a failure that is not a failure)
   -- (data/moves.ts 326-330: `-fail`, `this.attrLastMove('[still]')`, NOT_FAIL)
@@ -6431,10 +6618,12 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
         boosted <- if behindSub then pure False else boostMon dx (Just user) (Just mv) moveCause target [(BEvasion, -1)]
         let tp = playerOf target
             up = playerOf user
-        onTarget <- forM (defogTargetOnly ++ hazards) $ \name -> do
-          removed <- removeNamedSide dx tp name
-          pure (removed && name `elem` hazards)
-        onUser <- mapM (removeNamedSide dx up) hazards
+        onTarget <- forM (defogTargetOnly ++ hazards) $ \name ->
+          -- (only a `removeAll` condition is told, `-sideend` with `[from] move: Defog` and `[of] source`: data/moves.ts 3467)
+          if name `elem` hazards
+            then removeNamedSideTold dx tp name (sweepTags dx user mv)
+            else removeNamedSide dx tp name >> pure False
+        onUser <- mapM (\name -> removeNamedSideTold dx up name (sweepTags dx user mv)) hazards
         clearTerrain dx
         pure (if boosted || or onTarget || or onUser then HitOk else HitFail)
       -- tidyup.onHit(pokemon): every active Substitute goes (`removeVolatile('substitute')`: a Pokemon with HP; a success), then the
@@ -6444,7 +6633,9 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
         subs <- gets (\bb -> [a | a <- getAllActive False bb, isJust (monSubstituteHp (monOf bb a))])
         forM_ subs (\a -> removeVolatileEnd dx a CSubstitute)
         let up = playerOf target
-        removed <- forM [up, other up] $ \p -> or <$> mapM (removeNamedSide dx p) hazards
+        removed <- forM [up, other up] $ \p -> or <$> mapM (\name -> removeNamedSideTold dx p name (const [])) hazards
+        -- (`if (success) this.add('-activate', pokemon, 'move: Tidy Up')`, success: a Substitute or a hazard went)
+        when (or removed || not (null subs)) $ emitB (\bb -> MActivate (Just (identOf bb target)) [moveFull dx "tidyup"] [])
         boosted <- boostMonFlags False True dx (Just user) (Just mv) moveCause target [(BAtk, 1), (BSpe, 1)]
         pure (if boosted || or removed || not (null subs) then HitOk else HitFail)
       -- trick, switcheroo .onHit(target, source, move): `yourItem = target.takeItem(source)`, `myItem = source.takeItem()` (both
@@ -6470,6 +6661,8 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
             if not (okMine && okYours)
               then putBack >> pure HitFail
               else do
+                -- (data/moves.ts 18679, 19900: both Trick and Switcheroo say `-activate`, the user, `move: Trick`, `[of]` the target, before the items change hands)
+                emitB (\bb -> MActivate (Just (identOf bb user)) [moveFull dx "trick"] [TOf (identOf bb target)])
                 case mine of
                   Took ix -> void (setItem dx target ix)
                   _ -> pure ()
@@ -6540,7 +6733,8 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
             team = [Actor up o | o <- U.toList (sSlots (sideOf up b))]
             skipped' ally = ally /= user && not (suppressingAbility dx b ally) && (hasAbility dx b ally (dxAbSoundproof dx) || hasAbility dx b ally (dxAbGoodasgold dx))
             cures = [ally | ally <- team, not (skipped' ally), let am = monOf b ally, monHp am > 0, monStatus am /= StatusNone]
-        -- (data/moves.ts 8256-8272: each of the side's Pokemon in turn; one with Soundproof or Good as Gold is `-immune` and skipped, any other is cured if it has a status)
+        -- (data/moves.ts 8256-8272: `-activate` for the user, then each of the side's Pokemon in turn; one with Soundproof or Good as Gold is `-immune` and skipped, any other is cured if it has a status)
+        emitB (\bb -> MActivate (Just (identOf bb user)) [moveFull dx "healbell"] [])
         forM_ team $ \ally ->
           if skipped' ally
             then emitB (\bF -> MImmune (identOf bF ally) [] [TFrom (abilityFull dx (if hasAbility dx b ally (dxAbSoundproof dx) then "soundproof" else "goodasgold"))])
@@ -6638,6 +6832,8 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
             Just i -> do
               let slot = monMoves t SV.! i
               modify' (modifyMon target (\x -> x {monMoves = SV.imap (\j ms -> if j == i then ms {msUsed = True, msPP = max 0 (msPP ms - 4)} else ms) (monMoves x)}))
+              -- (data/moves.ts 17662: `-activate`, the target, `move: Spite`, the move's name and the PP taken, `ppDeducted`)
+              when (msPP slot /= 0) (emitB (\bF -> MActivate (Just (identOf bF target)) [moveFull dx "spite", moveBareIx dx (monLastMove t), Literal (LNum (min 4 (msPP slot)))] []))
               pure (if msPP slot == 0 then HitFail else HitOk)
       -- swallow.onHit(pokemon) (18580): `layers = pokemon.volatiles['stockpile']?.layers || 1`, `success = !!this.heal(this.modify(pokemon.maxhp, [0.25, 0.5, 1][layers - 1]))`,
       -- `-fail` when it healed nothing, the stockpile removed either way (its onEnd gives back the stages), and `return success || this.NOT_FAIL`
@@ -6709,8 +6905,11 @@ moveSecondaryHit dx user target mv = case moveSpec mv POwn EvSecondaryHit >>= hs
     b <- get
     let t = monOf b target
         lm = monLastMove t
-    when (monHp t > 0 && lm >= 0) $
+    when (monHp t > 0 && lm >= 0) $ do
       modify' (modifyMon target (\x -> x {monMoves = SV.map (\ms -> if msMove ms == lm then ms {msUsed = True, msPP = max 0 (msPP ms - 3)} else ms) (monMoves x)}))
+      -- (data/moves.ts 4483: `-activate`, the target, `move: Eerie Spell`, the move's name and the PP taken, when any was: `if (!ppDeducted) return`)
+      forM_ (SV.find ((== lm) . msMove) (monMoves t)) $ \ms ->
+        when (msPP ms > 0) (emitB (\bF -> MActivate (Just (identOf bF target)) [moveFull dx "eeriespell", moveBareIx dx lm, Literal (LNum (min 3 (msPP ms)))] []))
   -- slice 10k. triattack.secondary.onHit(target, source) (data/moves.ts 19852): `const status = this.sample(['brn', 'par', 'frz']); target.trySetStatus(status, source)`: one
   -- `random(3)` draw (after the secondary's chance draw), then the status with the user as source. Showdown passes no effect, so the status runs under the running
   -- effect, the secondary object (no effect type, so no `infiltrates` and no `status` flag).
@@ -7208,6 +7407,9 @@ moveTryHit dx user target mv = do
       forM_ [target, user] (\a -> do
         slept <- gets (\bb -> monStatus (monOf bb a) == StatusSlp)
         when slept (void (cureStatus dx a)))
+    -- poltergeist.onTryHit(target, source, move) (data/moves.ts 13612-13614): `-activate`, the target, `move: Poltergeist`, the target's item (its bare name)
+    Just (BNative NPoltergeistTryHit) ->
+      emitB (\bF -> MActivate (Just (identOf bF target)) [moveFull dx "poltergeist", effNamed dx (itemName dx (monItem (monOf bF target)))] [])
     _ -> pure ()
 
 -- | The HP of the target's Substitute (the state's 'esA'), if it has one: @target.volatiles['substitute'].hp@.
@@ -7254,7 +7456,11 @@ moveStatusTryHitBody dx user target mv = case moveSpec mv POwn EvTryHit >>= hsBo
   Just (BNative NSubstituteTryHit) ->
     gets (\b -> let m = monOf b user in (not (isJust (monSubstituteHp m)) && 4 * monHp m > monMaxHp m && monMaxHp m /= 1, mv))
   -- splash.onTryHit (data/moves.ts 17708-17710): `this.add('-nothing')`; Celebrate's `-activate` is the other log-only one
-  Just (BNative NLogOnly) -> when (mvId mv == "splash") (emit MNothing) >> pure (True, mv)
+  Just (BNative NLogOnly)
+    | mvId mv == "splash" -> emit MNothing >> pure (True, mv)
+    -- (celebrate.onTryHit, data/moves.ts 2260: `-activate`, the target, `move: Celebrate`)
+    | mvId mv == "celebrate" -> emitB (\bb -> MActivate (Just (identOf bb target)) [moveFull dx "celebrate"] []) >> pure (True, mv)
+    | otherwise -> pure (True, mv)
   -- slice 10z. shedtail.onTryHit(source) (data/moves.ts 16175-16188): fails (NOT_FAIL) when the side cannot switch (or the user is commanded), when the user has a Substitute, or when
   -- `source.hp <= Math.ceil(source.maxhp / 2)`
   Just (BNative NShedTailTryHit) ->
@@ -7339,7 +7545,7 @@ moveAfterHit dx user target mv = case moveSpec mv POwn EvAfterHit >>= hsBody of
       removed <- removeVolatileEnd dx user CLeechSeed
       -- (data/moves.ts 12336, 14711: `this.add('-end', pokemon, 'Leech Seed', '[from] move: Rapid Spin', `[of] ${pokemon}`)` after the removal)
       when removed (gets (\b -> identOf b user) >>= \i -> emit (MEnd i [effText dx "Leech Seed"] [TFrom (Full (EMove (mvIx mv))), TOf i]))
-      forM_ hazards (void . removeNamedSide dx (playerOf user))
+      forM_ hazards (\name -> removeNamedSideTold dx (playerOf user) name (sweepTags dx user mv))
       void (removeVolatileEnd dx user CPartiallyTrapped)
     -- icespinner: `this.field.clearTerrain()`
     NIceSpinnerAfterHit -> clearTerrain dx
@@ -7398,6 +7604,9 @@ moveFieldHit dx user mv = case moveSpec mv POwn EvHitField >>= hsBody of
     if SV.null out && SV.null inn
       then pure HitFail
       else do
+        -- (courtchange.onHitField, data/moves.ts 3096-3097: `-swapsideconditions`, then `-activate` of the user with the move; the swap itself adds no line)
+        emit MSwapSideConditions
+        emitB (\bb -> MActivate (Just (identOf bb user)) [moveFull dx "courtchange"] [])
         modify' (modifySide up (\s -> refreshSideConds dx s {sConds = SV.filter (not . swapped) mine SV.++ inn})
                    . modifySide (other up) (\s -> refreshSideConds dx s {sConds = SV.filter (not . swapped) theirs SV.++ out}))
         pure HitOk
@@ -7415,6 +7624,7 @@ moveFieldHit dx user mv = case moveSpec mv POwn EvHitField >>= hsBody of
           hit <- runEvent dx EvTryHit a (Just user) (Just mv) RNone
           held <- gets (\bb -> monItem (monOf bb a))
           pure [a | relayTruthy hit && isBerryItem dx held]
+    emit (MFieldActivate (moveFull dx "teatime") []) -- (data/moves.ts 19059: `-fieldactivate`, before the `-fail` or the eating; always)
     if null targets
       then emitB (\bF -> MFail (identOf bF user) [moveFull dx "teatime"] []) >> attrLastMove [TStill] >> pure HitNotFail -- (data/moves.ts 19060-19064: `-fail`, `this.attrLastMove('[still]')`, NOT_FAIL)
       else do
@@ -7428,19 +7638,21 @@ moveFieldHit dx user mv = case moveSpec mv POwn EvHitField >>= hsBody of
     b <- get
     rs <- forM (getAllActive False b) $ \pk -> do
       inv <- runEvent dx EvInvulnerability pk (Just user) (Just mv) RNone
-      if inv == RBool False then emitB (\bF -> MMiss (identOf bF user) (Just (identOf bF pk))) >> pure True else do
+      if inv == RBool False then emitB (\bF -> MMiss (identOf bF user) (Just (identOf bF pk))) >> pure (True, False) else do
         th <- runEvent dx EvTryHit pk (Just user) (Just mv) RNone
-        if th `elem` [RBool False, RNull, RBounce] then pure True else do
+        if th `elem` [RBool False, RNull, RBounce] then pure (True, False) else do
           bb <- get
           if hasVolatileId CPerishSong (monOf bb pk)
-            then pure False
+            then pure (False, False)
             else do
               void (addVolatileSrc dx pk CPerishSong (Just user) (Just mv) moveCause)
               -- (data/moves.ts 13258: `this.add('-start', pokemon, 'perish3', '[silent]')`, after `addVolatile`)
               bP <- get
               emit (MStart' (identOf bP pk) [Literal (LPerish 3)] [TSilent])
-              pure True
-    pure (if or rs then HitOk else HitFail)
+              pure (True, True)
+    -- (`if (message) this.add('-fieldactivate', 'move: Perish Song')`: some Pokemon got the volatile; data/moves.ts 13264)
+    when (any snd rs) (emit (MFieldActivate (moveFull dx "perishsong") []))
+    pure (if any fst rs then HitOk else HitFail)
   _ -> pure HitOk
 
 -- | slice 10 base. @singleEvent('HitSide', moveData, {}, target.side, source, move)@ (battle-actions.ts 1333) of a move on a side, in @runMoveEffects@ after the move's own side,
@@ -7808,7 +8020,7 @@ formeChange dx a ns source permanent = do
           Just (EffectKey EffItem _) -> True
           _ -> False
     maxBefore <- gets (monMaxHp . (`monOf` a))
-    modify' (modifyMon a (\x -> updateMaxHpMon fmt dx spread (x {monBaseSpecies = ns, monFormeRegression = monFormeRegression x || regression})))
+    modify' (modifyMon a (\x -> updateMaxHpMon fmt dx spread (setFormeRegression (monFormeRegression x || regression) x {monBaseSpecies = ns})))
     -- pokemon.ts 1527 (@updateMaxHp@): `if (this.hp) this.battle.add('-heal', this, this.getHealth, '[silent]')` once the maximum changed
     bMax <- get
     when (monMaxHp (monOf bMax a) /= maxBefore && monHp (monOf bMax a) > 0) $
@@ -8100,9 +8312,8 @@ regressForme dx m
   -- Terastallization, the item formes). The set's species is the base species' battle-only name (`this.dex.species.get(pokemon.set.species)`)
   | monFormeRegression m && not (monTransformed m) =
       -- (slice 10c: the ability goes back through 'revertAbility', so the Embody Aspect state of the Tera forme does not outlive it as a Cud Chew memory)
-      revertAbility m { monBaseSpecies = M.findWithDefault (monBaseSpecies m) (spBattleOnly sp) (dxSpeciesIx dx)
-        , monBaseAbility = monSetAbility m
-        , monFormeRegression = False }
+      revertAbility (setFormeRegression False m) { monBaseSpecies = M.findWithDefault (monBaseSpecies m) (spBattleOnly sp) (dxSpeciesIx dx)
+        , monBaseAbility = monSetAbility m }
   | otherwise = revertAbility m
   where
     sp = speciesData dx (monBaseSpecies m)
@@ -8362,7 +8573,10 @@ runNative10g dx n !c relay = do
     NMistTryBoost -> case relay of
       RBoosts bs
         | infiltrating && maybe True (\src -> playerOf src /= playerOf holder) (cSource c) -> keep
-        | Just src <- cSource c, src /= holder -> returning (Replace (RBoosts [(s, v) | (s, v) <- bs, v >= 0]))
+        | Just src <- cSource c, src /= holder -> do
+            -- (`showMsg && !effect.secondaries`: a stage was deleted, and the effect is no move with secondaries)
+            when (any ((< 0) . snd) bs && not (moveWithSecondaries c)) (activateTarget c (moveFull dx "mist"))
+            returning (Replace (RBoosts [(s, v) | (s, v) <- bs, v >= 0]))
       _ -> keep
     -- safeguard.condition.onSetStatus(status, target, source, effect) (data/moves.ts 15590-15602): no effect or no source returns; `effect.id === 'yawn'` returns; a Move that infiltrates against
     -- a foe returns; `target !== source` -> null. onTryAddVolatile(status, target, source, effect) (15603-15611): the same three returns, then confusion and yawn from another Pokemon -> null.
@@ -8371,12 +8585,17 @@ runNative10g dx n !c relay = do
       (Just eff, Just src)
         | eff == EffectKey EffVolatile (fromEnum CYawn) -> keep
         | infiltrating && playerOf src /= playerOf holder -> keep
-        | src /= holder -> returning (Replace RNull)
+        | src /= holder -> do
+            -- (`effect.id === 'synchronize' || (effect.effectType === 'Move' && !effect.secondaries)`: `-activate`, `move: Safeguard`)
+            when (effectIsSynchronize dx c || (effectIsMove c && not (moveWithSecondaries c))) (activateTarget c (moveFull dx "safeguard"))
+            returning (Replace RNull)
       _ -> keep
     NSafeguardTryAddVolatile -> case cEffect c of
       Just _
         | infiltrating && maybe False (\src -> playerOf src /= playerOf holder) (cSource c) -> keep
-        | relay `elem` [RText "confusion", RText "yawn"], maybe False (/= holder) (cSource c) -> returning stop
+        | relay `elem` [RText "confusion", RText "yawn"], maybe False (/= holder) (cSource c) -> do
+            when (effectIsMove c && not (moveWithSecondaries c)) (activateTarget c (moveFull dx "safeguard"))
+            returning stop
       _ -> keep
     -- quickguard.condition.onTryHit(target, source, move) (data/moves.ts 14507-14522), priority 4: `move.priority <= 0.1` returns (the move in use has the priority of its queued action);
     -- `checkMoveBypassesProtect(move, source, target)` returns for a move with no `protect` flag; else the Outrage reset and NOT_FAIL. wideguard (20832-20846): the move's target
@@ -8384,12 +8603,12 @@ runNative10g dx n !c relay = do
     NQuickGuardTryHit -> case (cMove c, cSource c) of
       (Just mv, Just src)
         | mvPriority mv <= 0 || not (mrProtect (mvRule mv)) -> keep
-        | otherwise -> lockedMoveReset dx src >> pure (Res (Replace (RText "")) (cMod c))
+        | otherwise -> activateTarget c (moveFull dx "quickguard") >> lockedMoveReset dx src >> pure (Res (Replace (RText "")) (cMod c))
       _ -> keep
     NWideGuardTryHit -> case (cMove c, cSource c) of
       (Just mv, Just src)
         | not (mrSpreadTarget (mvRule mv)) || not (mrProtect (mvRule mv)) -> keep
-        | otherwise -> lockedMoveReset dx src >> pure (Res (Replace (RText "")) (cMod c))
+        | otherwise -> activateTarget c (moveFull dx "wideguard") >> lockedMoveReset dx src >> pure (Res (Replace (RText "")) (cMod c))
       _ -> keep
     -- the moves' own onHitSide, onHitField and onHit are run by 'moveSideHit', 'moveFieldHit' and 'moveOwnHitResult'
     NSideGuardHitSide -> keep
@@ -8419,6 +8638,7 @@ runNative10g dx n !c relay = do
     -- (`this.boost({spe: -1}, source, target, Silk Trap)`: the attacker's boost, the holder its source, the move Silk Trap its effect); NOT_FAIL
     NSilkTrapTryHit -> case (cMove c, cSource c) of
       (Just mv, Just src) | mrProtect (mvRule mv), not (mvStatus mv) -> do
+        activateTarget c (moveFull dx "protect") -- (data/moves.ts 16437: `-activate`, `move: Protect`, before the Outrage reset)
         lockedMoveReset dx src
         bC <- get
         when (checkMoveMakesContact dx bC mv src) $
@@ -8428,6 +8648,9 @@ runNative10g dx n !c relay = do
     -- magicroom.condition.onFieldStart(target, source) (data/moves.ts 10780-10790): `singleEvent('End', mon.getItem(), mon.itemState, mon)` for each Pokemon in play (the room
     -- is already there, so every item is ignored and 'singleEvent' refuses the End)
     NMagicRoomStart -> do
+      -- (the line first, with the source: `-fieldstart`, `[of] source`; the source is kept for the end line, whose `[of]` is `this.effectState.source`, in 'esB')
+      emitMsgs (fieldLogMsgs dx b (cKey c) (cOwner c) (cSource c) (cEffect c) True)
+      forM_ (cSource c) $ \(Actor sp so) -> setState (\st -> st {esB = playerIx sp * 8 + so})
       forM_ (getAllActive False b) $ \a ->
         let am = monOf b a
          in when (monItem am /= noItem) (void (singleEvent dx EvEnd (EffectKey EffItem (monItem am)) (OwnMon a) Nothing Nothing RNone))
@@ -8614,16 +8837,19 @@ moveOwnHit10h dx user target mv n = do
       let d = (stDef (monStats t) + stDef (monStats u)) `quot` 2
           sd = (stSpd (monStats t) + stSpd (monStats u)) `quot` 2
       mapM_ (\a -> setStatsOf a (\s -> s {stDef = d, stSpd = sd})) [target, user]
+      emitB (\bF -> MActivate (Just (identOf bF user)) [moveFull dx "guardsplit"] [TOf (identOf bF target)]) -- (data/moves.ts 7971)
       pure HitOk
     NPowerSplitHit -> do
       let at = (stAtk (monStats t) + stAtk (monStats u)) `quot` 2
           sa = (stSpa (monStats t) + stSpa (monStats u)) `quot` 2
       mapM_ (\a -> setStatsOf a (\s -> s {stAtk = at, stSpa = sa})) [target, user]
+      emitB (\bF -> MActivate (Just (identOf bF user)) [moveFull dx "powersplit"] [TOf (identOf bF target)]) -- (data/moves.ts 13780)
       pure HitOk
     -- speedswap (17434-17447): the stored Speeds are exchanged
     NSpeedSwapHit -> do
       setStatsOf target (\s -> s {stSpe = stSpe (monStats u)})
       setStatsOf user (\s -> s {stSpe = stSpe (monStats t)})
+      emitB (\bF -> MActivate (Just (identOf bF user)) [moveFull dx "speedswap"] [TOf (identOf bF target)]) -- (data/moves.ts 17447)
       pure HitOk
     -- guardswap (7978-8006): `source.setBoost(targetBoosts)` and `target.setBoost(sourceBoosts)` for Defense and Special Defense (no boost events); heartswap (8453-8481):
     -- every stage
@@ -8663,6 +8889,7 @@ moveOwnHit10h dx user target mv n = do
           let old = mtBaseMoves (monTurn x)
               keepBase tn = if SV.null old then tn else tn {mtBaseMoves = old SV.// [(idx, new)]}
            in (modTurn keepBase x) {monMoves = monMoves x SV.// [(idx, new)]}))
+        emitB (\bF -> MActivate (Just (identOf bF user)) [moveFull dx "sketch", moveBareIx dx lm] []) -- (data/moves.ts 16587: `-activate`, the user, `move: Sketch`, the sketched move's name)
         pure HitOk
       Nothing -> pure HitFail
     -- reflecttype (14888-14910): a user that is Arceus or Silvally, or Terastallized, fails; `newBaseTypes = target.getTypes(true).filter(type => type !== '???')`, with none left
@@ -8773,9 +9000,10 @@ runNative10h dx n !c relay = do
     -- (`checkMoveMakesContact(move, source, target, ...)`) gives the source the ability, `source.setAbility('lingeringaroma', target)` (the effect is the ability)
     NLingeringAromaDamagingHit -> case (cMove c, cSource c, knownId (dxAbLingeringaroma dx)) of
       (Just mv, Just src, Just ix)
-        | let sa = monAbility (monOf b src), not (abilityFlag dx sa "cantsuppress" || sa == ix)
-        , checkMoveMakesContact dx b mv src -> do
-            void (setAbility dx src ix (Just holder) (Just key) False False)
+        | let sa = monAbility (monOf b src), not (abilityFlag dx sa "cantsuppress" || sa == ix) -> do
+            -- (`checkMoveMakesContact(move, source, target, !source.isAlly(target))`, abilities.ts 2394: announced against a foe)
+            contact <- checkContactAnnounced dx holder (cKey c) mv src
+            when contact (void (setAbility dx src ix (Just holder) (Just key) False False))
             keep
       _ -> keep
     -- slice 10i: the next block of the chain

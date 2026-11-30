@@ -940,6 +940,19 @@ relayTruthy r = case r of
 data NativeId
   = NLogOnly
   -- ^ A handler whose only effect is a log line (@this.add(...)@): brn, par, psn and frz @onStart@.
+  | NFieldLog !Bool
+  -- ^ A handler of a side, field, weather or terrain condition whose only effect is its log line (view slice): @True@ for the start line
+  -- (@onSideStart@, @onFieldStart@), @False@ for the end line. The line is 'Engine.Dispatch.fieldLogMsgs'.
+  | NSingleTurnLog !T.Text
+  -- ^ A volatile's @onStart@ that adds @-singleturn@ for the Pokemon (Protect and its kin, Endure, Focus Punch, Follow Me, Rage Powder, Beak Blast, Silk Trap): the effect's text.
+  | NZeroToHeroSwitchIn
+  -- ^ zerotohero @onSwitchIn@: the Hero Palafin says so once ('Engine.State.monHeroShown').
+  | NActivateOwn
+  -- ^ A handler whose only effect is @-activate@ for its Pokemon with the running ability or item itself (Ripen's @onTryEatItem@).
+  | NActivateLog !T.Text
+  -- ^ A volatile's @onStart@ that adds @-activate@ for the Pokemon with one effect (trapped): the effect's text.
+  | NSingleMoveLog !T.Text !Bool
+  -- ^ The same with @-singlemove@ (Destiny Bond, Glaive Rush), and whether the line is @[silent]@.
   | NBrnResidual
   | NPsnResidual
   | NToxStart
@@ -1050,6 +1063,8 @@ data NativeId
   -- ^ trick, switcheroo @onHit@: the two Pokemon swap items.
   | NThiefAfterHit
   -- ^ thief @onAfterHit@: the user takes the target's item when it has none.
+  | NPoltergeistTryHit
+  -- ^ poltergeist @onTryHit@: `-activate` with the target's item.
   | NPoltergeistTry
   -- ^ poltergeist @onTry@: fails against a target with no item.
   | NBoosterEnergyStart
@@ -2483,7 +2498,7 @@ nativeBody CLockOn PSource EvAccuracy = Just (BNative NLockOnAccuracy)
 nativeBody CUproar PAny EvSetStatus = Just (BNative NUproarSetStatus)
 nativeBody c POwn e = BNative <$> case (c, e) of
   -- slice 10k. ragepowder.condition.onStart (data/moves.ts 14611): `-singleturn` (a log line). Its onFoeRedirectTarget is filtered ('Engine.Dex.effectFor')
-  (CRagePowder, EvStart) -> Just NLogOnly
+  (CRagePowder, EvStart) -> Just (NSingleTurnLog "move: Rage Powder")
   (CBrn, EvStart) -> Just NLogOnly
   (CBrn, EvResidual) -> Just NBrnResidual
   (CPar, EvStart) -> Just NLogOnly
@@ -2515,15 +2530,15 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CStall, EvStart) -> Just NStallStart
   (CStall, EvStallMove) -> Just NStallStallMove
   (CStall, EvRestart) -> Just NStallRestart
-  (CProtect, EvStart) -> Just NLogOnly
+  (CProtect, EvStart) -> Just (NSingleTurnLog "Protect")
   (CProtect, EvTryHit) -> Just NProtectTryHit
-  (CSpikyShield, EvStart) -> Just NLogOnly
+  (CSpikyShield, EvStart) -> Just (NSingleTurnLog "move: Protect")
   (CSpikyShield, EvTryHit) -> Just NSpikyShieldTryHit
   (CSpikyShield, EvHit) -> Just NInertZMaxHit
-  (CBanefulBunker, EvStart) -> Just NLogOnly
+  (CBanefulBunker, EvStart) -> Just (NSingleTurnLog "move: Protect")
   (CBanefulBunker, EvTryHit) -> Just NBanefulBunkerTryHit
   (CBanefulBunker, EvHit) -> Just NInertZMaxHit
-  (CEndure, EvStart) -> Just NLogOnly
+  (CEndure, EvStart) -> Just (NSingleTurnLog "move: Endure")
   (CEndure, EvDamage) -> Just NEndureDamage
   -- slice 7e: choicelock (data/conditions.ts 324-362)
   (CChoiceLock, EvStart) -> Just NChoiceLockStart
@@ -2609,22 +2624,22 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CIngrain, EvDragOut) -> Just NIngrainDragOut
   (CAllySwitch, EvStart) -> Just NAllySwitchStart
   (CAllySwitch, EvRestart) -> Just NAllySwitchRestart
-  (CBeakBlast, EvStart) -> Just NLogOnly
+  (CBeakBlast, EvStart) -> Just (NSingleTurnLog "move: Beak Blast")
   (CBeakBlast, EvHit) -> Just NBeakBlastHit
-  (CBurningBulwark, EvStart) -> Just NLogOnly
+  (CBurningBulwark, EvStart) -> Just (NSingleTurnLog "move: Protect")
   (CBurningBulwark, EvTryHit) -> Just NBurningBulwarkTryHit
   (CBurningBulwark, EvHit) -> Just NInertZMaxHit
   (CDisable, EvStart) -> Just NDisableStart
   (CDisable, EvBeforeMove) -> Just NDisableBeforeMove
   (CDisable, EvDisableMove) -> Just NDisableDisableMove
   (CDisable, EvEnd) -> Just NLogOnly
-  (CFocusPunch, EvStart) -> Just NLogOnly
+  (CFocusPunch, EvStart) -> Just (NSingleTurnLog "move: Focus Punch")
   (CFocusPunch, EvHit) -> Just NFocusPunchHit
   (CFocusPunch, EvTryAddVolatile) -> Just NFocusPunchTryAddVolatile
-  (CFollowMe, EvStart) -> Just NLogOnly
+  (CFollowMe, EvStart) -> Just (NSingleTurnLog "move: Follow Me")
   (CFuryCutter, EvStart) -> Just NFuryCutterStart
   (CFuryCutter, EvRestart) -> Just NFuryCutterRestart
-  (CGlaiveRush, EvStart) -> Just NLogOnly
+  (CGlaiveRush, EvStart) -> Just (NSingleMoveLog "Glaive Rush" True)
   (CGlaiveRush, EvAccuracy) -> Just NGlaiveRushAccuracy
   (CGlaiveRush, EvBeforeMove) -> Just NGlaiveRushBeforeMove
   (_, EvModifyAtk) | paradox c -> Just NParadoxAtk
@@ -2640,7 +2655,7 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CSaltCure, EvEnd) -> Just NLogOnly
   (CCurse, EvStart) -> Just NLogOnly
   (CCurse, EvResidual) -> Just NCurseResidual
-  (CDestinyBond, EvStart) -> Just NLogOnly
+  (CDestinyBond, EvStart) -> Just (NSingleMoveLog "Destiny Bond" False)
   (CDestinyBond, EvFaint) -> Just NDestinyBondFaint
   (CDestinyBond, EvBeforeMove) -> Just NDestinyBondBeforeMove
   (CDestinyBond, EvMoveAborted) -> Just NDestinyBondMoveAborted
@@ -2677,7 +2692,7 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   -- slice 10g. trapped (data/conditions.ts 208-217: onStart logs, onTrapPokemon traps; trapper has no handler) and the volatiles of the moves (data/moves.ts @condition@
   -- blocks, the line is the move's): noretreat 12797, perishsong 13238, yawn 21144, torment 19708, uproar 20217 (onLockMove is a constant), rollout 15368
   -- (onLockMove is a constant), syrupbomb 18768, tarshot 18952, silktrap 16409 (its @onHit@ is for Z and Max moves only). A handler that only logs is 'NLogOnly'.
-  (CTrapped, EvStart) -> Just NLogOnly
+  (CTrapped, EvStart) -> Just (NActivateLog "trapped")
   (CTrapped, EvTrapPokemon) -> Just NTrappedTrap
   (CNoRetreat, EvStart) -> Just NNoRetreatStart
   (CPerishSong, EvEnd) -> Just NPerishSongEnd
@@ -2698,7 +2713,7 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CSyrupBomb, EvEnd) -> Just NLogOnly
   (CTarShot, EvStart) -> Just NTarShotStart
   (CTarShot, EvEffectiveness) -> Just NTarShotEffectiveness
-  (CSilkTrap, EvStart) -> Just NLogOnly
+  (CSilkTrap, EvStart) -> Just (NSingleTurnLog "Protect")
   (CSilkTrap, EvTryHit) -> Just NSilkTrapTryHit
   (CSilkTrap, EvHit) -> Just NInertZMaxHit
   -- slice 10h. powertrick (data/moves.ts 13816-13846) and gastroacid (6432-6466) @condition@ blocks. Their @onCopy@ is reached only by Baton Pass (pokemon.ts

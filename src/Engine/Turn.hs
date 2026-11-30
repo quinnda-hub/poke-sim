@@ -523,7 +523,7 @@ terastallize dx a@(Actor p _) = do
       forM_ (knownId (dxSpTerapagosstellar dx)) $ \ns -> formeChange dx a ns Nothing True
     mT <- gets (`monOf` a)
     when (spBaseSpecies (speciesData dx (monSpecies mT)) == "Morpeko" && not (monTransformed mT) && monBaseSpecies mT /= monSpecies mT) $
-      modify' (modifyMon a (\x -> x {monFormeRegression = True, monBaseSpecies = monSpecies x}))
+      modify' (modifyMon a (\x -> (setFormeRegression True x) {monBaseSpecies = monSpecies x}))
     void (runEvent dx EvAfterTerastallization a Nothing Nothing RNone)
 
 -- | @pokemon.formeChange(ogerponSpecies, null, true)@ (pokemon.ts 1449-1518) of Ogerpon's Terastallization: @setSpecies@
@@ -1035,7 +1035,9 @@ dancers fmt dx (Actor p _) mv = do
         -- (`resolveFaints` is true when the win check ended the battle in this call, undefined when it had ended before)
         unless (before == Ongoing && after /= Ongoing) $ do
           fainted <- gets (\bb -> monFainted (monOf bb d))
-          unless fainted (runMoveFull fmt dx d (negate (3 + ix)) Nothing (-1) True)
+          unless fainted $ do
+            emitB (\bF -> MActivate (Just (identOf bF d)) [abilityFull dx "dancer"] []) -- (battle-actions.ts 395: `-activate`, the dancer, `ability: Dancer`, then its `runMove`)
+            runMoveFull fmt dx d (negate (3 + ix)) Nothing (-1) True
           loop ds
   when (ix >= 0) (loop candidates)
 
@@ -1088,6 +1090,8 @@ useMoveInner fmt dx fromPPless user target mv0 = do
   setActiveMove dx user mv0
   mvT <- singleMoveEvent dx EvModifyType user (Just eventTarget) mv0
   mv1 <- singleMoveEvent dx EvModifyMove user (Just eventTarget) mvT
+  -- struggle.onModifyMove (data/moves.ts 18230-18233): `move.type = '???'` and `-activate`, `move: Struggle`
+  when (isMove mv0 (dxMvStruggle dx)) (emitB (\bF -> MActivate (Just (identOf bF user)) [moveFull dx "struggle"] []))
   -- the holders' handlers edit the move ('MoveEdit'): ModifyType's result is the move ModifyMove sees (battle-actions.ts 502-503)
   let edited r m = case r of
         RMoveEdits es@(_ : _) -> applyMoveEdits es m
@@ -1244,12 +1248,13 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
     -- `target !== source`).
     -- (trySpreadMoveHit's first return, `if (!hitResult) return hitResult === NOT_FAIL` (battle-actions.ts 664): false, and no null)
     -- slice 10z. battle-actions.ts 777-801: `ModifyAccuracy` runs for every move that is not an OHKO one; only the `Accuracy` event is skipped, for a Status move whose target
-    -- is literally `self` (796-801). This engine skips both for the moves on the user, except Acupressure's, whose target `adjacentAllyOrSelf` (the only one in Gen 9, data/moves.ts
-    -- 163) is no literal `self`: it runs `ModifyAccuracy` and `Accuracy` on the user. LATENT, unreachable in singles: the skipped `ModifyAccuracy` of another self move could
+    -- is literally `self` (796-801). This engine skips both for the moves on the user, except those whose target is no literal `self` ('dxMvAccuracyOnUser': Acupressure's
+    -- `adjacentAllyOrSelf` (data/moves.ts 163), and the `allies` of Howl, Jungle Healing, Life Dew and Lunar Blessing, which `Engine.Rule` reads as a move on the user; found by
+    -- viewd-14001: the `micleberry` volatile's `onSourceAccuracy` ended at Jungle Healing): they run `ModifyAccuracy` and `Accuracy` on the user. LATENT, unreachable in singles: the skipped `ModifyAccuracy` of another self move could
     -- draw only if two of its handlers tied: Victory Star is rejected (Victini is not in Gen 9), the user's ability and item handlers differ in priority (-1 and -2), and Gravity's is alone.
     -- Acupressure's: no handler changes the relay `true`, but the speed sort of tied handlers draws
     -- (No Guard on both Pokemon at one speed: `onAnyAccuracy`, abilities.ts 2971)
-    when (ran && isMove mv (dxMvAcupressure dx)) $ do
+    when (ran && any (isMove mv) (dxMvAccuracyOnUser dx)) $ do
       void (runEvent dx EvModifyAccuracy user (Just user) (Just mv) (RBool True))
       void (runEvent dx EvAccuracy user (Just user) (Just mv) (RBool True))
     if ran then afterSecondarySelf user user (statusMove dx user user mv) else pure False
@@ -1382,7 +1387,7 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
          else do
           -- slice 9a. hitStepBreakProtect (battle-actions.ts 822-845, step 5, after the accuracy step): `move.breaksProtect` (Hyperspace Fury; a
           -- move with the `protect` flag was already blocked by the protect volatile's TryHit, so this reaches only a move that bypasses it)
-          when (mrBreaksProtect rule) (breakProtect dx target)
+          when (mrBreaksProtect rule) (breakProtect dx target mv)
           if mrDamaging rule
             then do
               (moveResult, totalDamage) <- hitLoop fmt dx user target mv
@@ -1427,16 +1432,20 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
 -- | @hitStepBreakProtect@ (battle-actions.ts 822-845) for the one target: @removeVolatile@ of each of banefulbunker, burningbulwark, protect, silktrap and spikyshield
 -- (kingsshield and obstruct are not supported, and none of the volatiles has an @onEnd@), then the target's side's quickguard and wideguard (craftyshield and
 -- matblock are not supported), and when one was there (`broke`) `delete target.volatiles['stall']` (gen >= 6).
-breakProtect :: Monad m => Dex -> Actor -> Eng m ()
-breakProtect dx target@(Actor tp _) = do
+breakProtect :: MonadEngine m => Dex -> Actor -> MoveData -> Eng m ()
+breakProtect dx target@(Actor tp _) mv = do
   -- slice 10g: silktrap is in the list, and (gen >= 6) so are the side conditions quickguard and wideguard (craftyshield and matblock are not supported); none has an @onEnd@
   let sideIds = knownIds [dxFcQuickguard dx, dxFcWideguard dx]
   sideBroke <- gets (\b -> any (\(CondEntry j _) -> j `elem` sideIds) (sConds (sideOf tp b)))
   modify' (modifySide tp (\s -> refreshSideConds dx s {sConds = SV.filter (\(CondEntry j _) -> j `notElem` sideIds) (sConds s)}))
+  let ids = map fromEnum [CBanefulBunker, CBurningBulwark, CProtect, CSilkTrap, CSpikyShield]
+  volBroke <- gets (\b -> any (\(Volatile j _) -> j `elem` ids) (monVolatiles (monOf b target)))
   modify' (modifyMon target (\m ->
-    let ids = map fromEnum [CBanefulBunker, CBurningBulwark, CProtect, CSilkTrap, CSpikyShield]
-        broke = sideBroke || any (\(Volatile j _) -> j `elem` ids) (monVolatiles m)
+    let broke = sideBroke || any (\(Volatile j _) -> j `elem` ids) (monVolatiles m)
      in if broke then removeVolatile dx (fromEnum CStall) (foldr (removeVolatile dx) m ids) else m))
+  -- (battle-actions.ts 836-839: `-activate`, the target, `move: Feint`; any other move says `move: <its name>` with `[broken]`)
+  when (sideBroke || volBroke) $
+    emitB (\bF -> MActivate (Just (identOf bF target)) [moveFull dx (mvId mv)] [TBroken | mvId mv /= "feint"])
 
 -- | ESCAPE HATCH: magicbounce (slice 8f). The nested @useMove(newMove, target, { target: source })@ of Magic Bounce's @onTryHit@ and
 -- @onAllyTryHitSide@ (data/abilities.ts 2444-2447, 2454-2457): the bouncer uses the move again on the Pokemon that used it.
@@ -1657,6 +1666,7 @@ statusMoveHit dx user tgt mv0 = do
         -- at the queue's head, ahead of every other action.
         HitInstruct ix -> do
           bNow <- get
+          emit (MSingleTurn (identOf bNow tgt) [moveFull dx "instruct"] [TOf (identOf bNow user)]) -- (data/moves.ts 9667: `-singleturn`, the target, `move: Instruct`, `[of]` the user)
           let instructed = monOf bNow tgt
               slot = maybe (negate (3 + ix)) id (SV.findIndex ((== ix) . msMove) (monMoves instructed))
           ac <- resolveAction dx Action
@@ -2142,7 +2152,10 @@ hitSubstituteDamage dx user target mv mv' dmg = do
       -- (data/moves.ts 18364: `if (move.ohko) this.add('-ohko')` when the Substitute breaks)
       when (mrOhko rule /= NoOhko) (emit MOhko)
       void (removeVolatileEnd dx target CSubstitute) -- (`target.removeVolatile('substitute')`: the End line)
-    else modify' (modifyMon target (\x -> x {monVolatiles = SV.map (\v@(Volatile j st) -> if j == fromEnum CSubstitute then Volatile j st {esA = left} else v) (monVolatiles x)}))
+    else do
+      modify' (modifyMon target (\x -> x {monVolatiles = SV.map (\v@(Volatile j st) -> if j == fromEnum CSubstitute then Volatile j st {esA = left} else v) (monVolatiles x)}))
+      -- (data/moves.ts 18366-18367: the Substitute holds, `-activate`, `move: Substitute`, `[damage]`)
+      emitB (\bF -> MActivate (Just (identOf bF target)) [moveFull dx "substitute"] [TDamage])
   -- `if (damage) this.actions.applyRecoilDamage(damage, move, source)`
   when (dealt > 0) $ case (mvStruggleRecoil mv, mrRecoil rule) of
     (True, _) -> directDamageWith [TFrom (Literal LRecoil)] user (Just user) (Just (EffectKey EffRecoil 0)) (max 1 (roundDiv (monMaxHp um) 4))
@@ -2346,7 +2359,8 @@ getDamageRest fmt dx user target b bp0 mv = do
     bTS2 <- get
     let tmTS = moveTypeMod dx mv (monOf bTS2 target)
         tmon = monOf bTS2 target
-    when (esA (monAbilityState tmon) /= 1 && not (mvStatus mv) && not (isMove mv (dxMvStruggle dx)) && not immuneTS && tmTS >= 0 && monHp tmon >= monMaxHp tmon) $
+    when (esA (monAbilityState tmon) /= 1 && not (mvStatus mv) && not (isMove mv (dxMvStruggle dx)) && not immuneTS && tmTS >= 0 && monHp tmon >= monMaxHp tmon) $ do
+      emitB (\bF -> MActivate (Just (identOf bF target)) [abilityFull dx "terashell"] []) -- (pokemon.ts 2250: `-activate`, the target, `ability: Tera Shell`)
       modify' (modifyMon target (\x -> x {monAbilityState = (monAbilityState x) {esA = 1}}))
   -- modifyDamage: ... runEvent('ModifyDamage', pokemon, target, move, baseDamage), then the minimum 1 and the 16-bit truncation
   -- (slice 8b: the burn's halving skips a Guts holder, `!pokemon.hasAbility('guts')`, battle-actions.ts 1874)
