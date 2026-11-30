@@ -472,8 +472,8 @@ runAction dx ac = do
     KPriorityChargeMove -> do
       b <- get
       case acActor ac of
-        Just a | monActive (monOf b a), not (monFainted (monOf b a)), Just ms <- monMoves (monOf b a) SV.!? acArg ac -> do
-          movePriorityCharge dx a (moveData dx (msMove ms))
+        Just a | monActive (monOf b a), not (monFainted (monOf b a)), Just mix <- actionMoveAt (monOf b a) (acArg ac) -> do
+          movePriorityCharge dx a (moveData dx mix)
           afterAction dx ac
         _ -> pure ()
     -- slice 9f. battle.ts 2784-2791: `case 'beforeTurnMove'`: `if (!pokemon.isActive) return false; if (pokemon.fainted) return false;` (no tail), `target =
@@ -482,8 +482,8 @@ runAction dx ac = do
     KBeforeTurnMove -> do
       b <- get
       case acActor ac of
-        Just a | monActive (monOf b a), not (monFainted (monOf b a)), Just ms <- monMoves (monOf b a) SV.!? acArg ac -> do
-          moveBeforeTurn dx a (moveData dx (msMove ms))
+        Just a | monActive (monOf b a), not (monFainted (monOf b a)), Just mix <- actionMoveAt (monOf b a) (acArg ac) -> do
+          moveBeforeTurn dx a (moveData dx mix)
           afterAction dx ac
         _ -> pure ()
     KRunSwitch -> do
@@ -622,6 +622,14 @@ switchAction dx ac = case acActor ac of
   -- (slice 10z: `this.actions.switchIn(action.target, action.pokemon.position, action.sourceEffect)`, battle.ts 2754-2757)
   Just (Actor p _) -> switchInWith dx (if acKind ac == KSwitch then HowSwitch else HowInsta) (acSource ac) p (acArg ac)
   Nothing -> pure ()
+
+-- | The move index an action names by its argument: the move in that slot, or, for a move in no slot, the -(3 + index) of 'HitInstruct' and Sleep Talk's lock
+-- ('Nothing' for the placeholders -1 and -2: Struggle and a recharge).
+actionMoveAt :: Mon -> Int -> Maybe Int
+actionMoveAt m arg
+  | arg >= 0 = msMove <$> monMoves m SV.!? arg
+  | arg <= -3 = Just (negate arg - 3)
+  | otherwise = Nothing
 
 -- | The part of @runAction@ after the action's own work.
 {-# INLINABLE afterAction #-}
@@ -1730,7 +1738,17 @@ statusMoveHit dx user tgt mv0 = do
               slot = maybe (negate (3 + ix)) id (SV.findIndex ((== ix) . msMove) (monMoves instructed))
           ac <- resolveAction dx Action
             { acKind = KMove, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just tgt, acArg = slot, acPranksterBoosted = False, acFractional = 0, acSource = -1}
-          modify' (\bb -> bb {bQueue = SV.cons ac {acOrder = 3} (bQueue bb)})
+          -- `resolveAction(...)[0]` is the first of the actions it returns, and it is called with `midTurn` unset (battle-queue.ts 160, 206-245): a move with a
+          -- `priorityChargeCallback` (Focus Punch, Beak Blast, Chilly Reception) has its 'priorityChargeMove' action unshifted last, so it comes first, and a move with a
+          -- `beforeTurnCallback` (Counter, Mirror Coat) its 'beforeTurnMove' action, ahead of the move. It is that action which `prioritizeAction` queues, so the instructed
+          -- Pokemon runs the callback and not the move (no `|move|` line, no PP). The move action's own `FractionalPriority` event ran above (261: it is run when the
+          -- 'move' action is resolved, whichever element the caller takes).
+          let lmv = moveData dx ix
+              kind
+                | isJust (moveSpec lmv POwn EvPriorityChargeCallback) = KPriorityChargeMove
+                | isJust (moveSpec lmv POwn EvBeforeTurnCallback) = KBeforeTurnMove
+                | otherwise = KMove
+          modify' (\bb -> bb {bQueue = SV.cons ac {acKind = kind, acOrder = 3} (bQueue bb)})
         HitCallMove ix -> do
           bNow <- get
           let foe = activeActor (other (playerOfActor user)) bNow
