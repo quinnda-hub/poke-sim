@@ -113,6 +113,7 @@ library internal
                       Engine.Effects,
                       Engine.Dispatch,
                       Engine.Emit,
+                      Engine.EmitCond,
                       Engine.Event,
                       Engine.Format,
                       Engine.Heard,

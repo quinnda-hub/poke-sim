@@ -330,6 +330,8 @@ endTurn dx = do
                 | SV.null (mtAttackedBy tn) = tn
                 | otherwise = tn {mtAttackedBy = SV.mapMaybe (\at -> if monActive (monOf bb (atSource at)) then Just at {atThisTurn = False} else Nothing) (mtAttackedBy tn)}
            in m1 {monTurn = attacked, monTrapped = False}) bb
+        -- battle.ts 1730-1740: the players are told the real types when they differ from the apparent ones, after the `attackedBy` pass and before the trapping events
+        apparentTypeLines dx a
         void (runEvent dx EvTrapPokemon a Nothing Nothing RNone)
         void (runEvent dx EvMaybeTrapPokemon a Nothing Nothing RNone)
         m <- gets (`monOf` a)
@@ -510,7 +512,7 @@ terastallize dx a@(Actor p _) = do
     -- battle-actions.ts 1997-1999 (slice 10x): `if (pokemon.illusion && ['Ogerpon', 'Terapagos'].includes(pokemon.illusion.species.baseSpecies)) singleEvent('End', Illusion, ...)`
     when (illusionBase `elem` ["Ogerpon", "Terapagos"]) $
       void (singleEvent dx EvEnd (EffectKey EffAbility (monAbility m)) (OwnMon a) Nothing Nothing RNone)
-    modify' (modifySide p (\s -> s {sTeraUsed = True}) . modifyMon a (\x -> x {monTerastallized = True, monAddedType = noType {- battle-actions.ts 2007: `pokemon.addedType = ''` -}}))
+    modify' (modifySide p (\s -> s {sTeraUsed = True}) . modifyMon a (\x -> x {monTerastallized = True, monAddedType = noType {- battle-actions.ts 2007: `pokemon.addedType = ''` -}, monApparentType = apparentCode (monTeraType x, noType) {- 2009: `pokemon.apparentType = type` -}}))
     when ogerpon (formeChangeTera dx a)
     -- slice 10i. battle-actions.ts 2015-2023: `if (pokemon.species.name === 'Terapagos-Terastal') pokemon.formeChange('Terapagos-Stellar', null, true)` (permanent, no
     -- source: Teraform Zero becomes its ability), and for a Morpeko that is not transformed and whose species is not its base species (it is Hangry): `formeRegression =
@@ -727,7 +729,10 @@ switchInWith dx how src p target = do
         -- 142-143: Protosynthesis, Quark Drive and Unburden remove their volatile)
         -- (slice 10x: `oldActive.beingCalledBack = true` (battle-actions.ts 92) keeps Illusion's `onEnd` from clearing the disguise: it is put back after the events)
         illusionWas <- gets (monIllusion . (`monOf` o))
+        -- (view slice: `beingCalledBack` for the length of those events, so that the lines of an End that a call-back skips are not added)
+        modify' (modifyMon o (modTurn (\tn -> tn {mtBeingCalledBack = True})))
         endAbilityAndItem dx o
+        modify' (modifyMon o (modTurn (\tn -> tn {mtBeingCalledBack = False})))
         -- slice 10g. clearVolatile (pokemon.ts 1548-1552): `removeLinkedVolatiles` for each linked volatile (trapped, trapper), before the volatiles go
         removeLinkedVolatiles dx o
         modify' (modifyMon o (modTurn (\tn -> tn {mtIllusion = illusionWas})))
@@ -1389,7 +1394,7 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
               -- LATENT, unreachable in singles: a first hit that fails (a move TryHit that returns false, as Low Kick's against a Dynamaxed target: no Dynamax) would
               -- make `moveResult` false and skip the boost.
               -- (slice 8c: `moveResult` is false when the first hit's damage event failed, 'hitLoop': the boost and the events below are skipped)
-              when (moveResult && not (null (mrSelfBoost rule))) (void (boostMon dx (Just user) (Just mv) moveCause user (mrSelfBoost rule)))
+              when (moveResult && not (null (mrSelfBoost rule))) (void (boostMonFlags False True dx (Just user) (Just mv) moveCause user (mrSelfBoost rule)))
               -- useMoveInner: the move succeeded (`moveResult`), the user is queued to faint if it has no HP, then
               -- runEvent('AfterMoveSecondarySelf', pokemon, target, move): Life Orb's recoil. A status move
               -- raises it too, but no supported handler acts on one.
@@ -1607,7 +1612,7 @@ statusMoveHit dx user tgt mv0 = do
             then do
               -- selfDrops (battle-actions.ts 1157, 1383-1395), after runMoveEffects of the same hit and only when it did not
               -- fail: `moveHit(source, source, move, moveData.self, ..., true)` adds roost's volatile (no draw)
-              forM_ (mrSelf (mvRule mv0)) (applyEffect dx user mv0 tgt)
+              forM_ (mrSelf (mvRule mv0)) (applyEffect dx user mv0 True tgt)
               pure (True, mv0, False)
             -- battle-actions.ts 1270-1276: `if (!d && d !== 0) { if (d !== null) { this.battle.add('-fail', source); this.battle.attrLastMove('[still]') } ... continue }`. Only a
             -- `TryHeal` handler can make `heal` return falsy here (the HP and fullness tests are above), and none of the supported ones does (Heal Block is not accepted; Liquid Ooze
@@ -1740,7 +1745,7 @@ statusMoveHit dx user tgt mv0 = do
       -- slice 9c. spreadMoveHit step 4, @selfDrops@ (battle-actions.ts 1383-1395): `self.boosts` draws `random(100)` (the chance, when absent, always passes) and boosts the user
       -- (Curse for a user that is not a Ghost type; a status move's `self` is otherwise a volatile that its own branch above adds). Roost's is added in the heal branch.
       unless blocked $ forM_ (mrSelf (mvRule mv)) $ \e -> case e of
-        EBoost bs -> roll 0 100 >> void (boostMon dx (Just user) (Just mv) moveCause user bs)
+        EBoost bs -> roll 0 100 >> void (boostMonFlags False True dx (Just user) (Just mv) moveCause user bs)
         _ -> pure ()
       -- spreadMoveHit step 6 (battle-actions.ts 1165), before the hit loop's first Update
       unless blocked (forceSwitchStep dx user tgt mv)
@@ -1973,7 +1978,7 @@ hitEffects dx user target mv onSub dealt = do
     -- (slice 10j: `typeof moveData.self.chance === 'undefined' || secondaryRoll < moveData.self.chance`, battle-actions.ts 1387-1389: Diamond Storm's 50)
     EBoost bs -> do
       r <- roll 0 100
-      when (maybe True (r <) (mrSelfChance rule)) (void (boostMon dx (Just user) (Just mv) moveCause user bs))
+      when (maybe True (r <) (mrSelfChance rule)) (void (boostMonFlags False True dx (Just user) (Just mv) moveCause user bs))
     -- slice 9d. `self: {volatileStatus: ...}` with no boosts: `moveHit(source, source, move, moveData.self, isSecondary, true)` with no chance draw
     -- (battle-actions.ts 1390-1392), whose runMoveEffects adds the volatile (`target.addVolatile(moveData.volatileStatus, source, move)`, 1294):
     -- the user is the source and the move the effect
@@ -2000,8 +2005,8 @@ hitEffects dx user target mv onSub dealt = do
     when (r < secChance sec) $ do
       -- slice 7b: a hit that went to a Substitute has a null target: `secondaries` (1398-1411) still draws and still calls moveHit,
       -- whose runMoveEffects does nothing for a null target, and whose selfDrops still applies the secondary's `self` effects
-      unless onSub (forM_ (secTarget sec) (applyEffect dx user mv target))
-      forM_ (secSelf sec) (applyEffect dx user mv user)
+      unless onSub (forM_ (secTarget sec) (applyEffect dx user mv False target))
+      forM_ (secSelf sec) (applyEffect dx user mv True user)
   -- slice 7b: steps 6 and the events after it need a target that took the hit: `forceSwitch` tests `target &&`, and `damagedTargets`
   -- holds only targets with a numeric damage and a Pokemon (battle-actions.ts 1170-1190). A Substitute's hit gives neither.
   unless onSub $ do
@@ -2034,9 +2039,10 @@ forceSwitchStep dx user target mv = when (mrForceSwitch (mvRule mv)) $ do
     when (relayTruthy r) (modify' (modifyMon target (\m -> m {monForceSwitchFlag = True})))
 
 -- | One effect of a secondary on a Pokemon (@moveHit@ with @isSecondary@ -> @runMoveEffects@), of the move @mv@ used by @user@.
-applyEffect :: MonadEngine m => Dex -> Actor -> MoveData -> Actor -> Effect -> Eng m ()
-applyEffect dx user mv a e = case e of
-  EBoost bs -> void (boostMon dx (Just user) (Just mv) moveCause a bs)
+applyEffect :: MonadEngine m => Dex -> Actor -> MoveData -> Bool -> Actor -> Effect -> Eng m ()
+applyEffect dx user mv isSelf a e = case e of
+  -- (`moveHit(target, source, move, secondary, true, isSelf)`, battle-actions.ts 1408 and 1387-1391: a secondary's boosts have isSecondary; its `self` ones isSelf too)
+  EBoost bs -> void (boostMonFlags True isSelf dx (Just user) (Just mv) moveCause a bs)
   -- (slice 8d: a secondary's status: `target.trySetStatus(moveData.status, source, move)`)
   EStatus st -> void (trySetStatusFxMv dx a st (Just user) moveCause (Just mv))
   -- addVolatile('flinch'): needs HP (no affectsFainted), fails if it is already there; no immunity, no
@@ -2136,7 +2142,7 @@ hitSubstituteDamage dx user target mv mv' dmg = do
     then do
       -- (data/moves.ts 18364: `if (move.ohko) this.add('-ohko')` when the Substitute breaks)
       when (mrOhko rule /= NoOhko) (emit MOhko)
-      modify' (modifyMon target (removeVolatile dx (fromEnum CSubstitute)))
+      void (removeVolatileEnd dx target CSubstitute) -- (`target.removeVolatile('substitute')`: the End line)
     else modify' (modifyMon target (\x -> x {monVolatiles = SV.map (\v@(Volatile j st) -> if j == fromEnum CSubstitute then Volatile j st {esA = left} else v) (monVolatiles x)}))
   -- `if (damage) this.actions.applyRecoilDamage(damage, move, source)`
   when (dealt > 0) $ case (mvStruggleRecoil mv, mrRecoil rule) of

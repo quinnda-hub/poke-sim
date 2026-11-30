@@ -301,6 +301,7 @@ buildMon fmt dx s = do
     -- slice 10i: pokemon.ts 279-284, 499-503, 1478
     , monBondTriggered = False
     , monSyrupTriggered = False
+    , monApparentType = -1
     , monSwordBoost = False
     , monFormeRegression = False
     , monHeard = EvMask 0 0 -- speed pass 2: refreshed from the ability and item by 'refreshMonHeard'
