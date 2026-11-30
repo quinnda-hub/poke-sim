@@ -1728,10 +1728,10 @@ statusMoveHit dx user tgt mv0 = do
       -- (slice 9j: Sleep Talk never calls a charge move, `flags['charge']` in its filter; it can call a locked or recharge move: the called move sets the lock or the recharge itself)
       case r of
         -- slice 10x. ESCAPE HATCH: instruct. `this.queue.prioritizeAction(this.queue.resolveAction({choice: 'move', pokemon: target, moveid: target.lastMove.id, targetLoc:
-        -- target.lastMoveTargetLoc}))` (data/moves.ts 9668-9673): the target's move action is made as the queue makes one (the Terastallization and charge
-        -- actions it would unshift do not apply: Instruct refuses charge moves; `FractionalPriority` runs, Quick Claw draws), its slot the target's first slot of the move (a
-        -- move in no slot, which a Transform leaves as the last move, is named by -(3 + index): 'runMovePrio' deducts no PP and fails it), and `prioritizeAction` makes it order 3
-        -- at the queue's head, ahead of every other action.
+        -- target.lastMoveTargetLoc})[0])` (data/moves.ts 9668-9673): the target's move action is made as the queue makes one (no Terastallization action: the choice has none;
+        -- `FractionalPriority` runs, Quick Claw draws), its slot the target's first slot of the move (a move in no slot, which a Transform leaves as the last move, is
+        -- named by -(3 + index): 'runMovePrio' deducts no PP and fails it), and `prioritizeAction` makes it order 3 at the queue's head, ahead of every other action. Which
+        -- action that is depends on the move, see below: for most moves the move action itself.
         HitInstruct ix -> do
           bNow <- get
           emit (MSingleTurn (identOf bNow tgt) [moveFull dx "instruct"] [TOf (identOf bNow user)]) -- (data/moves.ts 9667: `-singleturn`, the target, `move: Instruct`, `[of]` the user)
@@ -1740,10 +1740,11 @@ statusMoveHit dx user tgt mv0 = do
           ac <- resolveAction dx Action
             { acKind = KMove, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just tgt, acArg = slot, acPranksterBoosted = False, acFractional = 0, acSource = -1}
           -- `resolveAction(...)[0]` is the first of the actions it returns, and it is called with `midTurn` unset (battle-queue.ts 160, 206-245): a move with a
-          -- `priorityChargeCallback` (Focus Punch, Beak Blast, Chilly Reception) has its 'priorityChargeMove' action unshifted last, so it comes first, and a move with a
-          -- `beforeTurnCallback` (Counter, Mirror Coat) its 'beforeTurnMove' action, ahead of the move. It is that action which `prioritizeAction` queues, so the instructed
-          -- Pokemon runs the callback and not the move (no `|move|` line, no PP). The move action's own `FractionalPriority` event ran above (261: it is run when the
-          -- 'move' action is resolved, whichever element the caller takes).
+          -- `priorityChargeCallback` has its 'priorityChargeMove' action unshifted last, so it comes first, and a move with a `beforeTurnCallback` its 'beforeTurnMove'
+          -- action, ahead of the move. It is that action which `prioritizeAction` queues, so the instructed Pokemon runs the callback and not the move (no `|move|` line,
+          -- no PP). Instruct's own filter (`failinstruct`, data/moves.ts 9660) already refuses Focus Punch, Beak Blast and Shell Trap, so of the accepted moves only Chilly
+          -- Reception reaches the priority-charge branch and only Counter and Mirror Coat the before-turn one (Pursuit's callback would be the same, if it were accepted).
+          -- The move action's own `FractionalPriority` event ran above (261: it is run when the 'move' action is resolved, whichever element the caller takes).
           let lmv = moveData dx ix
               kind
                 | isJust (moveSpec lmv POwn EvPriorityChargeCallback) = KPriorityChargeMove

@@ -3996,7 +3996,7 @@ runNative dx n !c relay = do
                   base = truncBits fmt 16 (baseDamage fmt (monLevel m) 40 attack defense + 2)
                   dmg = max 1 (trunc fmt (trunc fmt (base * (100 - r)) `quot` 100))
                   -- `{ id: 'confused', effectType: 'Move', type: '???' }`: a typeless one-hit Move for the Damage handlers (Berserk reads `multihit`)
-                  confused = (dxStruggle dx) {mvId = "confused", mvIx = -1 {- no dex move: the Map lookup of "confused" gave -1 -}, mvType = noType, mvStruggleRecoil = False}
+                  confused = (dxStruggle dx) {mvId = "confused", mvIx = -1 {- no dex move: the Map lookup of "confused" gave -1; the same -1 as 'Engine.View.Msg.rechargeMoveIx', but this pseudo-move is only an effect of the damage and is never the move of a message -}, mvType = noType, mvStruggleRecoil = False}
               void (damageMon dx holder (Just holder) (Just confused) moveCause dmg)
               returning stop
     -- attract.condition.onStart(pokemon, source, effect) (data/moves.ts 718-733): fails (false) unless one is a man and the other a woman;
