@@ -1734,7 +1734,7 @@ data NativeId
   | NBatteryBasePower
   -- ^ battery @onAllyBasePower@ (abilities.ts 344-349): the same for a Special move.
   | NSinglesNoOp
-  -- ^ A handler Showdown runs in singles that returns before any write or draw there (Commander, Minus, Plus, Power Spot, Propeller Tail, Stalwart, Symbiosis,
+  -- ^ A handler Showdown runs in singles that returns before any write or draw there (Commander, Minus, Plus, Propeller Tail, Stalwart, Symbiosis,
   -- Telepathy): it is collected and takes part in the speed sort.
   | NAbsorbTryHit !AbsorbKind
   -- ^ voltabsorb, stormdrain and wellbakedbody @onTryHit@.
