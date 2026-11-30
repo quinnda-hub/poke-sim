@@ -306,7 +306,7 @@ addVolatileSrcR dx a c msrc mmv eff = do
           then do
             -- (Charge's `onRestart` adds its `-start` line again, data/moves.ts 2285-2290)
             bR <- get
-            emitAll (restartMsgs dx bR a c msrc mmv eff)
+            emitMsgs (restartMsgs dx bR a c msrc mmv eff)
             pure Succeeded
           else pure (if c `elem` [CDefenseCurl, CMinimize] then FailedNull else FailedFalse)
     else do
@@ -329,7 +329,7 @@ addVolatileSrcR dx a c msrc mmv eff = do
             then do
               -- the `-start` line of the condition's `onStart` (a handler that interleaves it with other lines writes its own: Stockpile, Substitute)
               bV <- get
-              emitAll (startMsgs dx bV a c msrc mmv eff)
+              emitMsgs (startMsgs dx bV a c msrc mmv eff)
               pure Succeeded
             else modify' (modifyMon a (removeVolatile dx (fromEnum c))) >> pure FailedFalse
   where
@@ -349,7 +349,7 @@ removeVolatileEnd dx a c = do
     else do
       -- the `-end` line of the condition's `onEnd`, before the volatile goes (a handler that adds other lines first writes its own: Stockpile)
       bE <- get
-      emitAll (endMsgs dx bE a c)
+      emitMsgs (endMsgs dx bE a c)
       void (singleEvent dx EvEnd key (OwnMon a) Nothing Nothing RNone)
       modify' (modifyMon a (removeVolatile dx (fromEnum c)))
       pure True
