@@ -4,9 +4,13 @@
 -- | The battle log as an effect class, free when unused (view slice, docs/architecture.md section 9).
 --
 -- 'MonadLog' is a class of its own beside 'MonadChance', which keeps its one method. Engine code takes both through
--- the synonym 'MonadEngine'. The plain interpreters ('Sample', 'Replay') drop every message: their 'emit' is
--- @pure ()@ and @INLINE@, so a specialised playout contains no trace of the call. 'Logged' wraps a chance monad and
+-- the synonym 'MonadEngine'. The plain interpreters ('Sample', 'Replay') drop every message: their methods are
+-- @pure ()@ and @INLINE@, so a specialised playout contains no trace of the calls. 'Logged' wraps a chance monad and
 -- keeps the messages, in emission order, for 'runLogged'.
+--
+-- Besides 'emit' the class has the two edits Showdown makes to the last @|move|@ line (@attrLastMove@, @retargetLastMove@,
+-- sim/battle.ts 3182-3205): the line is already in the log when a later event decides to mark it @[still]@ or @[miss]@, so
+-- the edit reaches back to it.
 --
 -- 'Logged' is built like 'Eng' and the chance interpreters: a newtype over a state function whose lambda is marked
 -- 'oneShot' by the builder of a pattern synonym, instances written by hand and @INLINE@ throughout (see the comments
@@ -21,15 +25,24 @@ module Engine.Log
 
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT)
+import qualified Data.Text as T
 import GHC.Exts (oneShot)
 
 import Engine.Chance (MonadChance (..), Replay, Sample)
-import Engine.View.Msg (Msg (..))
+import Engine.View.Msg (Ident, Msg (..), MoveTarget (..), Tag (..))
 
 -- | A monad the engine can write protocol messages to. The engine emits each message once, omniscient
 -- ("Engine.View.Msg").
 class Monad m => MonadLog m where
   emit :: Msg -> m ()
+  -- | @battle.attrLastMove(...tags)@ (sim/battle.ts 3182-3198): add tags to the last @|move|@ (or @|-anim|@) line emitted, wherever it
+  -- is in the log. A @[still]@ blanks the target of a @|move|@ line and drops a @|-anim|@ line (after which the last move line is none:
+  -- a later edit does nothing), as Showdown does.
+  attrLastMove :: [Tag] -> m ()
+  attrLastMove _ = pure ()
+  -- | @battle.retargetLastMove(target)@ (sim/battle.ts 3200-3205): the last move line's target becomes this Pokemon.
+  retargetLastMove :: Ident -> m ()
+  retargetLastMove _ = pure ()
 
 -- | What every engine function that draws or may log needs.
 type MonadEngine m = (MonadChance m, MonadLog m)
@@ -37,15 +50,27 @@ type MonadEngine m = (MonadChance m, MonadLog m)
 instance MonadLog m => MonadLog (StateT s m) where
   emit msg = lift (emit msg)
   {-# INLINE emit #-}
+  attrLastMove ts = lift (attrLastMove ts)
+  {-# INLINE attrLastMove #-}
+  retargetLastMove i = lift (retargetLastMove i)
+  {-# INLINE retargetLastMove #-}
 
 -- | The plain interpreters keep no log.
 instance MonadLog Sample where
   emit _ = pure ()
   {-# INLINE emit #-}
+  attrLastMove _ = pure ()
+  {-# INLINE attrLastMove #-}
+  retargetLastMove _ = pure ()
+  {-# INLINE retargetLastMove #-}
 
 instance MonadLog Replay where
   emit _ = pure ()
   {-# INLINE emit #-}
+  attrLastMove _ = pure ()
+  {-# INLINE attrLastMove #-}
+  retargetLastMove _ = pure ()
+  {-# INLINE retargetLastMove #-}
 
 -- | The messages emitted so far, newest first.
 type LogState = [Msg]
@@ -91,8 +116,99 @@ instance MonadChance m => MonadChance (Logged m) where
   {-# INLINE roll #-}
 
 instance Monad m => MonadLog (Logged m) where
-  emit msg = Logged (\s -> pure ((), msg : s))
+  -- The message is forced to weak head normal form first (its fields are strict): a lazy message would hold the battle state it was
+  -- computed from alive until the log is read.
+  emit msg = Logged (\s -> forceMsg msg `seq` pure ((), msg : s))
   {-# INLINE emit #-}
+  attrLastMove ts = Logged (\s -> pure ((), editLastMove (attrMove ts) s))
+  {-# INLINE attrLastMove #-}
+  retargetLastMove i = Logged (\s -> pure ((), editLastMove (retarget i) s))
+  {-# INLINE retargetLastMove #-}
+
+-- | Evaluate a message completely: the constructor and its strict fields, and the elements of its tag and effect lists (a list field is strict in its first cell
+-- only, and an element built from the battle state would keep that state alive until the message is read).
+forceMsg :: Msg -> ()
+forceMsg m = case m of
+  MSwitch _ _ _ ts -> forceTags ts
+  MDrag _ _ _ ts -> forceTags ts
+  MDetailsChange _ _ ts -> forceTags ts
+  MFormeChange _ _ _ ts -> forceTags ts
+  MTransform _ _ ts -> forceTags ts
+  MMove _ _ _ ts -> forceTags ts
+  MAnim _ _ _ ts -> forceTags ts
+  MCant _ es ts -> forceEffs es `seq` forceTags ts
+  MPrepare _ es ts -> forceEffs es `seq` forceTags ts
+  MFail _ es ts -> forceEffs es `seq` forceTags ts
+  MImmune _ es ts -> forceEffs es `seq` forceTags ts
+  MBlock _ es ts -> forceEffs es `seq` forceTags ts
+  MDamage _ _ ts -> forceTags ts
+  MHeal _ _ ts -> forceTags ts
+  MSetHp _ _ ts -> forceTags ts
+  MBoost _ _ _ ts -> forceTags ts
+  MUnboost _ _ _ ts -> forceTags ts
+  MSetBoost _ _ _ ts -> forceTags ts
+  MSwapBoost _ _ _ ts -> forceTags ts
+  MCopyBoost _ _ ts -> forceTags ts
+  MClearBoost _ ts -> forceTags ts
+  MClearAllBoost ts -> forceTags ts
+  MClearNegativeBoost _ ts -> forceTags ts
+  MInvertBoost _ ts -> forceTags ts
+  MStatus _ _ ts -> forceTags ts
+  MCureStatus _ _ ts -> forceTags ts
+  MStart' _ es ts -> forceEffs es `seq` forceTags ts
+  MEnd _ es ts -> forceEffs es `seq` forceTags ts
+  MActivate _ es ts -> forceEffs es `seq` forceTags ts
+  MSingleTurn _ es ts -> forceEffs es `seq` forceTags ts
+  MSingleMove _ es ts -> forceEffs es `seq` forceTags ts
+  MSideStart _ _ ts -> forceTags ts
+  MSideEnd _ _ ts -> forceTags ts
+  MFieldStart _ ts -> forceTags ts
+  MFieldEnd _ ts -> forceTags ts
+  MFieldActivate _ ts -> forceTags ts
+  MWeather _ ts -> forceTags ts
+  MItem _ _ ts -> forceTags ts
+  MEndItem _ _ ts -> forceTags ts
+  MAbility _ es ts -> forceEffs es `seq` forceTags ts
+  MEndAbility _ ts -> forceTags ts
+  _ -> ()
+  where
+    forceTags = foldr seq ()
+    forceEffs = foldr seq ()
+
+-- | What stands in the log where Showdown dropped a @|-anim|@ line (sim/battle.ts 3185-3188): the last move line is then none, so the search
+-- of 'editLastMove' stops there. 'runLogged' removes it. The engine never emits an unknown line, so no message is this one.
+tombstone :: Msg
+tombstone = MUnknown T.empty
+
+-- | Apply an edit to the newest move line of the (reversed) log: 'Nothing' from the edit drops the line. A log with no move line, or one
+-- whose newest is a tombstone, is left alone.
+editLastMove :: (Msg -> Maybe Msg) -> LogState -> LogState
+editLastMove f = go
+  where
+    go [] = []
+    go (m : ms) = case m of
+      MMove {} -> maybe tombstone id (f m) : ms
+      MAnim {} -> maybe tombstone id (f m) : ms
+      MUnknown t | T.null t -> m : ms
+      _ -> m : go ms
+
+-- | @attrLastMove@ on a line: tags are appended; @[still]@ blanks a move's target and removes an animation.
+attrMove :: [Tag] -> Msg -> Maybe Msg
+attrMove ts m = case m of
+  MMove i mv tg old
+    | TStill `elem` ts -> Just (MMove i mv TgtNone (old ++ ts))
+    | otherwise -> Just (MMove i mv tg (old ++ ts))
+  MAnim i mv tg old
+    | TStill `elem` ts -> Nothing
+    | otherwise -> Just (MAnim i mv tg (old ++ ts))
+  _ -> Just m
+
+-- | @retargetLastMove@ on a line.
+retarget :: Ident -> Msg -> Maybe Msg
+retarget i m = case m of
+  MMove a mv _ ts -> Just (MMove a mv (TgtIdent i) ts)
+  MAnim a mv _ ts -> Just (MAnim a mv (TgtIdent i) ts)
+  _ -> Just m
 
 -- | The value of an @|t:|@ line, from the line's position in the log (0 for the first message). Pure: a constant for
 -- parity (@const 0@), or a function of the position.
@@ -109,4 +225,6 @@ stamp :: Clock -> [Msg] -> [Msg]
 stamp clock = go 0
   where
     go _ [] = []
-    go !i (m : ms) = (case m of MTime _ -> MTime (clock i); _ -> m) : go (i + 1) ms
+    go !i (m : ms)
+      | m == tombstone = go i ms
+      | otherwise = (case m of MTime _ -> MTime (clock i); _ -> m) : go (i + 1) ms

@@ -74,6 +74,14 @@ instance MonadLog m => MonadLog (Eng m) where
     emit msg
     pure ((), s))
   {-# INLINE emit #-}
+  attrLastMove ts = Eng (\s -> do
+    attrLastMove ts
+    pure ((), s))
+  {-# INLINE attrLastMove #-}
+  retargetLastMove i = Eng (\s -> do
+    retargetLastMove i
+    pure ((), s))
+  {-# INLINE retargetLastMove #-}
 
 -- | Run an engine computation from a state: the result and the final state.
 runEng :: Eng m a -> Battle -> m (a, Battle)
