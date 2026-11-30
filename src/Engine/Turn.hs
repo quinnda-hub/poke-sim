@@ -354,7 +354,10 @@ endTurn dx = do
                 | otherwise = tn {mtAttackedBy = SV.mapMaybe (\at -> if monActive (monOf bb (atSource at)) then Just at {atThisTurn = False} else Nothing) (mtAttackedBy tn)}
               -- view slice. battle.ts 1743: `pokemon.trapped = pokemon.maybeTrapped = false` (the trap is cleared with 'monTrapped'; 'clearReqFlags' says what stays)
               kept = mtHidden attacked .&. complement ((reqMaybeTrapped .|. reqTrapHidden .|. reqUpdateBits) `shiftL` 8)
-           in m1 {monTurn = if kept == mtHidden attacked then attacked else attacked {mtHidden = kept}, monTrapped = False}) bb
+              -- slice 7c: `pokemon.activeTurns++` (battle.ts 1782) for a Pokemon that has not fainted, in this update and not in one of its own: neither event below reads it or
+              -- faints the Pokemon (they only trap it), so the state they see differs in nothing they read
+              turns = if monFainted m1 then monActiveTurns m1 else monActiveTurns m1 + 1
+           in m1 {monTurn = if kept == mtHidden attacked then attacked else attacked {mtHidden = kept}, monTrapped = False, monActiveTurns = turns}) bb
         void (runEvent dx EvTrapPokemon a Nothing Nothing RNone)
         void (runEvent dx EvMaybeTrapPokemon a Nothing Nothing RNone)
         m <- gets (`monOf` a)
@@ -365,8 +368,7 @@ endTurn dx = do
         if monFainted m
           then pure (True, StaleNone)
           else do
-            -- slice 7c: `pokemon.activeTurns++` (battle.ts 1782), after the trapping checks and the staleness
-            modify' (modifyMon a (\x -> x {monActiveTurns = monActiveTurns x + 1}))
+            -- (slice 7c: `pokemon.activeTurns++`, battle.ts 1782, is made above, with the trap fields)
             -- `const staleness = pokemon.volatileStaleness || pokemon.staleness; if (staleness) sideStaleness = ...` (one Pokemon in singles)
             pure (monTrapped m, if monVolatileStaleness m then StaleExternal else monStaleness m)
   -- slice 10 base. battle.ts 1786-1787, at the end of each side's pass: `side.faintedLastTurn = side.faintedThisTurn; side.faintedThisTurn = null`
