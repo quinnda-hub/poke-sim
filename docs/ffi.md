@@ -15,7 +15,8 @@ cabal list-bin flib:pokesim         # where it is (libpokesim.so.0.0.0, with the
 nm -D --defined-only $(cabal list-bin flib:pokesim) | grep ' T ps_'   # the exports
 ```
 
-The library depends on GHC's shared libraries (found through the rpath GHC writes). Run it from the same machine and GHC
+Cabal builds `libpokesim.so.0.0.0` (soname `libpokesim.so.0`) without the symlinks: to link a C program against it, make `libpokesim.so` and
+`libpokesim.so.0` point at it. The library depends on GHC's shared libraries (found through the rpath GHC writes). Run it from the same machine and GHC
 installation that built it; it is not packaged as a wheel.
 
 Layout:
@@ -26,7 +27,7 @@ Layout:
 | `ffi/PokeSim/FFI.hs` | the library `poke-sim:ffi` (public): the API as plain Haskell functions over handles |
 | `ffi/PokeSim/FFI/Wire.hs` | the binary log encoding and its schema, derived from `GHC.Generics` |
 | `ffi-export/PokeSim/Export.hs` | the `foreign-library pokesim`'s one module: only `foreign export` declarations, each a call into `PokeSim.FFI` |
-| `cbits/init.c` | `ps_init` and `ps_exit`, in C, because the runtime must be running before any Haskell runs |
+| `cbits/init.c` | `ps_abi_version`, `ps_init` and `ps_exit`, in C, because the runtime must be running before any Haskell runs |
 | `python/pokesim/` | the Python package (cffi in ABI mode: `ffi.dlopen`, no compiler step) |
 
 The exports are in a `foreign-library` of their own, not in the library, because a static archive drops object files that nothing
@@ -67,7 +68,7 @@ battle, its generator, its log mode, its pending messages, and the dex it was ma
 a no-op. A `ps_battle` keeps what it needs of the dex and teams, so they may be freed first. (`ps_step`'s `dex` argument is only checked
 for NULL: a battle always steps, renders and reads with the dex it was created with.)
 
-* `ps_init`, `ps_exit`, `ps_abi_version` (returns `PS_ABI_VERSION`, 1), `ps_last_error`.
+* `ps_abi_version` (returns `PS_ABI_VERSION`, 1; plain C, so it can be asked before the runtime starts), `ps_init`, `ps_exit` (also C), `ps_last_error`.
 * `ps_dex_load(dir, &dex)` loads `data/gen9`. `ps_team_parse(dex, json, len, &team)` reads a Showdown PokemonSet JSON array.
 * `ps_battle_new(dex, p1, p2, seed, name1, name2, &battle)` makes a battle at team preview. The roster (player names, nicknames from the
   teams) is fixed here; NULL names are `P1` and `P2`, avatars and ratings are empty (as the recorder writes them). The randomness is the

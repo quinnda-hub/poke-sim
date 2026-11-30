@@ -16,7 +16,6 @@ module PokeSim.FFI
   ( -- * Status codes and the action space
     psOk, psRejectedP1, psRejectedP2
   , psErrIllegal, psErrFinished, psErrMissing, psErrUnexpected, psErrArg, psErrParse, psErrInternal
-  , psAbiVersion
   , numActions
   , actionChoice
   , choiceAction
@@ -41,7 +40,6 @@ module PokeSim.FFI
   , logBinary
   , rejectionLine
     -- * The C ABI
-  , psAbiVersionIO
   , psLastError
   , psDexLoad
   , psTeamParse
@@ -110,10 +108,6 @@ psErrUnexpected = -4
 psErrArg = -5
 psErrParse = -6
 psErrInternal = -100
-
--- | @PS_ABI_VERSION@.
-psAbiVersion :: Int32
-psAbiVersion = 1
 
 -- | @PS_NUM_ACTIONS@: moves 1-4 (0-3), the same with Terastallization (4-7), switches 1-6 (8-13).
 numActions :: Int
@@ -339,10 +333,6 @@ withCell sp f = withHandle "battle" sp $ \ref -> do
 -- | Read a cell.
 readCell :: StablePtr BattleRef -> (Cell -> IO Int32) -> IO Int32
 readCell sp f = withHandle "battle" sp (\ref -> readIORef ref >>= f)
-
--- | @ps_abi_version@.
-psAbiVersionIO :: IO Int32
-psAbiVersionIO = pure psAbiVersion
 
 -- | @ps_last_error@: the last message, NUL-terminated and truncated to fit.
 psLastError :: Ptr Word8 -> CSize -> IO Int32

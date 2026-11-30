@@ -77,7 +77,7 @@ typedef struct ps_battle ps_battle;
 
 /* ---- The runtime ---- */
 
-/* The ABI version this library implements (PS_ABI_VERSION). */
+/* The ABI version this library implements (PS_ABI_VERSION). Needs no runtime: ask it before ps_init. */
 int32_t ps_abi_version(void);
 
 /* Start the Haskell runtime, once per process, before any other call. `rts_opts` are GHC RTS options as in `+RTS ... -RTS`

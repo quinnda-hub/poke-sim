@@ -1,4 +1,4 @@
-/* ps_init and ps_exit: the two functions of libpokesim.so that are C, because the Haskell runtime must be running before any
+/* ps_abi_version, ps_init and ps_exit: the three functions of libpokesim.so that are C, because the Haskell runtime must be running before any
  * Haskell export can be called. See include/pokesim.h. */
 #include <stdint.h>
 #include <stdio.h>
@@ -9,12 +9,17 @@
 #include "HsFFI.h"
 #include "Rts.h"
 
-#define PS_OK 0
-#define PS_ERR_INTERNAL (-100)
+#include "pokesim.h"
 
 /* 0: not started, 1: running, 2: shut down (GHC cannot start the runtime again in the same process) */
 static int ps_state = 0;
 static pthread_mutex_t ps_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* Needs no runtime: a host can check the version before it starts one. */
+int32_t ps_abi_version(void)
+{
+    return PS_ABI_VERSION;
+}
 
 int32_t ps_init(const char *rts_opts)
 {

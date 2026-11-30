@@ -1,6 +1,6 @@
 {-# LANGUAGE ForeignFunctionInterface #-}
 -- | The exports of libpokesim.so, and nothing else: each is a call into "PokeSim.FFI". The signatures are the contract of
--- include/pokesim.h. (@ps_init@, @ps_exit@ are C, in cbits/init.c: the runtime must be up before any Haskell runs.)
+-- include/pokesim.h. (@ps_init@, @ps_exit@ and @ps_abi_version@ are C, in cbits/init.c: the runtime must be up before any Haskell runs, and the version can be asked before it is.)
 module PokeSim.Export () where
 
 import Data.Int (Int32, Int64)
@@ -13,7 +13,6 @@ import Foreign.StablePtr (StablePtr)
 import Engine (Dex, Team)
 import PokeSim.FFI
 
-foreign export ccall "ps_abi_version" psAbiVersionIO :: IO Int32
 foreign export ccall "ps_last_error" psLastError :: Ptr Word8 -> CSize -> IO Int32
 foreign export ccall "ps_dex_load" psDexLoad :: CString -> Ptr (StablePtr Dex) -> IO Int32
 foreign export ccall "ps_team_parse" psTeamParse :: StablePtr Dex -> CString -> CSize -> Ptr (StablePtr Team) -> IO Int32
