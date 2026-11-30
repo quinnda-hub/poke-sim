@@ -235,9 +235,9 @@ The trace has no battle log, so a wrong order of events (for example several
 hazards on one switch-in) fails only the traces where it changes HP, a side
 condition or a later draw.
 
-Traces live under `local/` and are not committed. The packed corpus of 92,370 battles takes
-about 1.2 GB on disk (`du -L`, with the pool files): 575 MB of `.trace` files and about 340 MB of
-`teams.json` files, one per set. It is reproducible from the seeds and pools.
+Traces live under `local/` and are not committed. The packed corpus of 92,370 battles is 575 MB of `.trace` files and about 340 MB
+of `teams.json` files, one per set: 917 MB by file size, and about 1.2 GB on disk by `du -L` (which counts whole blocks
+and the pool files). It is reproducible from the seeds and pools.
 
 To isolate one behaviour, write a scenario by hand and give it explicit choices:
 

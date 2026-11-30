@@ -23,6 +23,9 @@
 //   - Dancer holding a recharge move (Hydro Cannon, Hyper Beam, ...) against the dance moves: the copy runs BeforeMove first and ends the recharge, so the Pokemon's own
 //     recharge action pays no PP and says `cant nopp recharge` (a thirtieth of the set; the other four groups are drawn as before).
 //
+// Debugging switch: VIEWZ_GROUP=<index> makes every themed seed draw that one group (and the Dancer group's seeds too), to try a group out. It is never for the recorded
+// set, and the script refuses it when the output directory is under local/record.
+//
 // Usage: node gen-viewz.js <outDir> <count> <poolFile> [firstSeed=1]
 //   Build the pool with `cabal run -v0 engine-pool > local/traces/viewz-pool.json`. The set is seeds 30001 to 40000 (not the seeds of the other sets, whose random
 //   teams the campaign's seeds also draw), recorded in shards of 1,000 (`firstSeed` 30001 + 1000 k), which
@@ -44,6 +47,8 @@ const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const NATURES = dex.natures.all().map(n => n.name);
 const TYPES = ['Normal', 'Fire', 'Water', 'Electric', 'Grass', 'Ice', 'Fighting', 'Poison', 'Ground', 'Flying', 'Psychic', 'Bug', 'Rock',
 	'Ghost', 'Dragon', 'Dark', 'Steel', 'Fairy'];
+
+if (process.env.VIEWZ_GROUP && /local[\\/]record/.test(path.resolve(process.argv[2] || '.'))) throw new Error('VIEWZ_GROUP is a debugging switch: not for the recorded set under local/record');
 
 // the pool file: the engine's accepted ids (campaign.main reads the same file; the generator needs it to choose its targets)
 const poolFile = process.argv[4];

@@ -160,6 +160,11 @@ little-endian:
 * `Int` is an `i64`, `Bool` a `u8`, `Text` a `u32` byte length and its UTF-8; a list is a `u32` count and its elements; `Maybe` is a `u8`
   tag (0 for `Nothing`, 1 for `Just`) and the value.
 
+An index into a table of names (a move, species, ability or item) is a dex index and is not negative, with one exception: the move of a
+`MMove` message can be **-1**, `rechargeMoveIx`, the placeholder move of a recharge turn that a Dancer ended (Showdown writes it
+`recharge`; `renderMsg` and the text of `ps_log_text` do the same). A reader that looks a move up by index must check for it. Python's
+decoded `Msg` classes carry the integer unchanged.
+
 `ps_msg_schema` returns, as JSON, `{"root": "Msg", "types": [{"name": ..., "constructors": [{"name": ..., "fields": [{"name":
 <record selector or null>, "type": T}]}]}]}`, where `T` is `"int"`, `"bool"`, `"text"`, `{"list": T}`, `{"maybe": T}` or `{"named": <type
 name>}`. It is built from the same `Generic` instances as the encoder, so a decoder written once from the schema (the Python one is) can
