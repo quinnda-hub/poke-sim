@@ -1,5 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Packs v1 JSON traces into trace format v2 (see "Trace.V2" and docs/oracle-testing.md, "Trace format v2").
+-- | Packs v1-shaped JSON traces (with or without the optional log, requests, rejected and endLog fields) into trace format
+-- v2, or v3 when they have those fields (see "Trace.V2" and docs/oracle-testing.md, "Trace format v2" and "Trace format v3").
 --
 -- > trace-pack pack SRC_SET_DIR DST_SET_DIR [--jobs N]
 -- > trace-pack unpack FILE.trace [OUT.json]

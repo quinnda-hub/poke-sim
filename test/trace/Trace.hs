@@ -1,5 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | A typed model of a v1 trace (the JSON that @tools/oracle/record.js@ writes), and the two total conversions
+-- | A typed model of a trace as JSON (the v1 shape that @tools/oracle/record.js@ writes, which trace format v3 extends
+-- with optional keys: the per-step @log@, @requests@ and @rejected@, and the trace's @endLog@), and the two total conversions
 -- between it and aeson's 'Value'.
 --
 -- 'fromV1' rejects every deviation from record.js's schema, with the path of the offending value. 'toV1' rebuilds
@@ -11,6 +12,7 @@
 module Trace
   ( Trace (..)
   , Step (..)
+  , Rejected (..)
   , TDraw (..)
   , Snap (..)
   , FieldSnap (..)
@@ -59,6 +61,8 @@ data Trace = Trace
   , trSteps :: [Step]
   , trFinalDraws :: [TDraw]
   , trFinal :: !Snap
+  , trEndLog :: !(Maybe [Text])
+  -- ^ The @endLog@ key (trace format v3): the omniscient log lines after the last decision point. Absent in a v1 trace.
   }
   deriving (Eq, Show)
 
@@ -69,6 +73,25 @@ data Step = Step
   , stState :: !Snap
   , stLegal :: !([Text], [Text])
   , stChosen :: !(Maybe Text, Maybe Text)
+  , stLog :: !(Maybe [Text])
+  -- ^ The @log@ key (trace format v3): the omniscient log lines added since the previous decision point, @|split|@
+  -- markers included (see "Trace.Channel" for the lines a channel sees). Absent in a v1 trace.
+  , stRequests :: !(Maybe (Value, Value))
+  -- ^ The @requests@ key: each side's request as Showdown sent it, 'Null' for a side that has none.
+  , stRejected :: !(Maybe [Rejected])
+  -- ^ The @rejected@ key: the choices Showdown rejected at this decision point, in the order they were submitted.
+  }
+  deriving (Eq, Show)
+
+-- | A choice the recorder submitted that Showdown rejected, with what it sent the side in answer.
+data Rejected = Rejected
+  { rjPlayer :: !Text
+  -- ^ @p1@ or @p2@.
+  , rjChoice :: !Text
+  , rjError :: !(Maybe Text)
+  -- ^ The @|error|...@ line Showdown sent the side; 'Nothing' for @testfight@, which is answered with the request alone.
+  , rjRequest :: !Value
+  -- ^ The side's request after the rejection (the updated one).
   }
   deriving (Eq, Show)
 
@@ -305,24 +328,55 @@ snapFromV1 p v = do
 
 stepFromV1 :: String -> Value -> P Step
 stepFromV1 p v = do
-  o <- object p ["draws", "state", "legal", "chosen"] [] v
+  o <- object p ["draws", "state", "legal", "chosen"] ["log", "requests", "rejected"] v
   ds <- list (sub p "draws") draw (at o "draws")
   st <- snapFromV1 (sub p "state") (at o "state")
   legal <- list (sub p "legal") (list' text) (at o "legal")
   chosen <- list (sub p "chosen") (\q x -> case x of Null -> Right Nothing; _ -> Just <$> text q x) (at o "chosen")
+  lg <- optKey o "log" (list (sub p "log") text)
+  reqs <- optKey o "requests" (\x -> do
+    vs <- list (sub p "requests") request x
+    case vs of
+      [a, b] -> Right (a, b)
+      _ -> Left (sub p "requests" ++ ": expected exactly two entries"))
+  rej <- optKey o "rejected" (list (sub p "rejected") rejected)
   case (legal, chosen) of
-    ([a, b], [c, d]) -> Right (Step ds st (a, b) (c, d))
+    ([a, b], [c, d]) -> Right (Step ds st (a, b) (c, d) lg reqs rej)
     ([_, _], _) -> Left (sub p "chosen" ++ ": expected exactly two entries")
     _ -> Left (sub p "legal" ++ ": expected exactly two entries")
   where
     list' f q x = list q f x
+
+-- | An optional key: absent, or decoded by @f@.
+optKey :: KM.KeyMap Value -> K.Key -> (Value -> P a) -> P (Maybe a)
+optKey o k f = maybe (Right Nothing) (fmap Just . f) (KM.lookup k o)
+
+-- | A side's request: an object, or null for a side that is not asked.
+request :: String -> Value -> P Value
+request path v = case v of
+  Object _ -> Right v
+  Null -> Right v
+  _ -> Left (path ++ ": expected a request object or null")
+
+rejected :: String -> Value -> P Rejected
+rejected p v = do
+  o <- object p ["player", "choice", "error", "request"] [] v
+  player <- gett p o "player"
+  if player `elem` ["p1", "p2"] then Right () else Left (sub p "player" ++ ": expected p1 or p2, got " ++ show player)
+  err <- case at o "error" of
+    Null -> Right Nothing
+    e -> Just <$> text (sub p "error") e
+  Rejected player <$> gett p o "choice" <*> pure err <*> (case at o "request" of
+    r@(Object _) -> Right r
+    _ -> Left (sub p "request" ++ ": expected a request object"))
 
 -- | Decode a v1 trace. Total: every deviation from the schema is a @Left@ naming the path.
 fromV1 :: Value -> Either String Trace
 fromV1 v = do
   o <- object "trace"
     [ "traceVersion", "showdownVersion", "format", "seed", "policySeed", "teams", "steps", "truncated", "finalDraws", "final" ]
-    ["tera"] v
+    ["tera", "endLog"] v
+  endLog <- optKey o "endLog" (list "trace.endLog" text)
   tera <- case KM.lookup "tera" o of
     Nothing -> Right Nothing
     Just x -> Just <$> bool "trace.tera" x
@@ -331,7 +385,7 @@ fromV1 v = do
   final <- snapFromV1 "trace.final" (at o "final")
   Trace <$> geti "trace" o "traceVersion" <*> gett "trace" o "showdownVersion" <*> gett "trace" o "format" <*> gett "trace" o "seed"
     <*> geti "trace" o "policySeed" <*> pure tera <*> getb "trace" o "truncated" <*> pure (at o "teams")
-    <*> pure steps <*> pure fdraws <*> pure final
+    <*> pure steps <*> pure fdraws <*> pure final <*> pure endLog
 
 -- ---------------------------------------------------------------------------
 -- Trace -> JSON
@@ -406,12 +460,20 @@ drawToV1 :: TDraw -> Value
 drawToV1 (TDraw lo hi r) = Array (V.fromList [num lo, num hi, num r])
 
 stepToV1 :: Step -> Value
-stepToV1 s = obj
+stepToV1 s = obj $
   [ ("draws", Array (V.fromList (map drawToV1 (stDraws s)))), ("state", snapToV1 (stState s))
   , ("legal", Array (V.fromList [strs (fst (stLegal s)), strs (snd (stLegal s))]))
   , ("chosen", Array (V.fromList [maybe Null str (fst (stChosen s)), maybe Null str (snd (stChosen s))])) ]
+    ++ [("log", strs ls) | Just ls <- [stLog s]]
+    ++ [("requests", Array (V.fromList [a, b])) | Just (a, b) <- [stRequests s]]
+    ++ [("rejected", Array (V.fromList (map rejectedToV1 rs))) | Just rs <- [stRejected s]]
   where
     strs = Array . V.fromList . map str
+
+rejectedToV1 :: Rejected -> Value
+rejectedToV1 r = obj
+  [ ("player", str (rjPlayer r)), ("choice", str (rjChoice r))
+  , ("error", maybe Null str (rjError r)), ("request", rjRequest r) ]
 
 -- | Rebuild the v1 JSON.
 toV1 :: Trace -> Value
@@ -421,3 +483,4 @@ toV1 t = obj $
     ++ [("tera", Bool b) | Just b <- [trTera t]]
     ++ [ ("teams", trTeams t), ("steps", Array (V.fromList (map stepToV1 (trSteps t)))), ("truncated", Bool (trTruncated t))
        , ("finalDraws", Array (V.fromList (map drawToV1 (trFinalDraws t)))), ("final", snapToV1 (trFinal t)) ]
+    ++ [("endLog", Array (V.fromList (map str ls))) | Just ls <- [trEndLog t]]
