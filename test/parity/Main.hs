@@ -17,7 +17,7 @@ import qualified Data.Aeson.KeyMap as KM
 import Data.Char (isDigit)
 import Data.IORef
 import Data.List (isSuffixOf, nub, sort)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Set as Set
 import qualified Data.Text as T
 import qualified Data.Vector as V
@@ -36,6 +36,7 @@ import Engine.State
 import Compare
 import Trace
 import Trace.V2
+import ViewCheck
 -- | A parity failure: where it happened, turn, draw index, message.
 data Failure = Failure String (Maybe Int) Int String
 
@@ -130,6 +131,10 @@ main = do
     putStrLn $
       "parity: set " ++ set ++ ": " ++ show (length oks) ++ "/" ++ show (length rs) ++ " traces passed, "
         ++ show (sum (map fst oks)) ++ " decision points, " ++ show (sum (map snd oks)) ++ " draws checked"
+    -- the view fields are decoded and counted; the log and request comparison is staged (see ViewCheck)
+    forM_ (showViewCount (mconcat [usedView u | (s, _, u) <- results, s == set])) $ \c ->
+      putStrLn ("parity: set " ++ set ++ " view fields: " ++ c ++ "; claimed kinds compared: "
+        ++ show (Set.toList claimedKinds))
   cs <- reverse <$> readIORef counts
   let oks = [x | (_, Right x, _) <- results]
       bad = length [() | (_, Left _, _) <- results]
@@ -240,6 +245,8 @@ data Used = Used
   , usedSpeciesOf :: !(Set.Set T.Text)
   , usedAbilitiesOf :: !(Set.Set T.Text)
   , usedItemsOf :: !(Set.Set T.Text)
+  , usedView :: !ViewCount
+  -- ^ What the trace's view fields (log, requests, rejected choices) hold, for the summary.
   }
 
 -- | Load a trace, as v1 JSON or as a v2 file by its extension.
@@ -253,14 +260,14 @@ runFile :: Dex -> FilePath -> IO (Either Failure (Int, Int), Used)
 runFile dex f = do
   r <- loadTrace f
   case r of
-    Left e -> pure (Left (Failure "load" Nothing 0 e), Used Set.empty Set.empty Set.empty Set.empty)
+    Left e -> pure (Left (Failure "load" Nothing 0 e), Used Set.empty Set.empty Set.empty Set.empty mempty)
     Right t -> do
-      res <- checkTrace dex t
+      res <- checkTrace dex (takeFileName f) t
       let sets' = concatMap arr (arr (trTeams t))
           ids k = Set.fromList [toId x | s <- sets', String x <- [s .: k]]
           moveIds = Set.fromList [toId x | s <- sets', String x <- arr (s .: "moves")]
       let forced xs = Set.foldr' seq () xs `seq` xs
-      u <- evaluate (Used (forced moveIds) (forced (ids "species")) (forced (ids "ability")) (forced (ids "item")))
+      u <- evaluate (Used (forced moveIds) (forced (ids "species")) (forced (ids "ability")) (forced (ids "item")) (countView t))
       res' <- evaluate (case res of Right (a, b) -> a `seq` b `seq` res; Left _ -> res)
       pure (res', u)
 
@@ -281,13 +288,20 @@ arr _ = []
 -- | Structural requirements on a trace beyond the schema 'fromV1' and 'decodeV2' enforce.
 checkShape :: Trace -> Either Failure ()
 checkShape tr = do
-  expect "traceVersion" (trVersion tr == 1) "traceVersion must be 1"
+  expect "traceVersion" (trVersion tr == if hasView then 2 else 1)
+    "traceVersion must be 2 for a trace with log, requests, rejected or endLog fields (trace format v3), and 1 for one without"
   expect "format" (trFormat tr == "gen9ou") "format must be gen9ou"
   where
     expect w ok msg = if ok then Right () else Left (Failure ("trace shape (" ++ w ++ ")") Nothing 0 msg)
+    hasView = isJust (trEndLog tr) || any (\s -> isJust (stLog s) || isJust (stRequests s) || isJust (stRejected s)) (trSteps tr)
 
-checkTrace :: Dex -> Trace -> IO (Either Failure (Int, Int))
-checkTrace dex tr = case prepare of
+-- | What the engine says at a decision point (the lines of each channel since the previous one, and the requests). The
+-- engine emits no messages yet, so this is 'noView'; the engine's emission replaces it.
+engineView :: Battle -> ViewActual
+engineView _ = noView
+
+checkTrace :: Dex -> String -> Trace -> IO (Either Failure (Int, Int))
+checkTrace dex traceName tr = case prepare of
   Left e -> pure (Left e)
   Right (steps, teams, allDraws, cumulative) -> do
     ref <- newIORef ("setup" :: String)
@@ -342,6 +356,9 @@ checkTrace dex tr = case prepare of
               offered c = teraOffered || not (isTera c)
           when (legalExpected /= legalActual) $
             failWith ("legal choices differ: expected " ++ show legalExpected ++ ", engine " ++ show legalActual)
+          -- the log and the requests: derived from the recording, compared by kind (nothing yet, see ViewCheck)
+          when (isJust (stLog s) || isJust (stRequests s)) $
+            either failWith Right (compareView claimedKinds (traceName ++ ", " ++ here) (expectedView (fromMaybe [] (stLog s)) (stRequests s)) (engineView b))
           chosen <- case [parseChoice (fst (stChosen s)), parseChoice (snd (stChosen s))] of
             [Right c1, Right c2] -> Right (c1, c2)
             parsed -> failWith ("cannot parse chosen " ++ show [e | Left e <- parsed])
@@ -366,6 +383,9 @@ checkTrace dex tr = case prepare of
                 case diffState dex bEnd (trFinal tr) ++ unmodelled (trFinal tr) of
                   (d : _) -> endFail ("final state differs at " ++ showDiff d)
                   [] -> pure ()
+                -- the lines after the last decision point
+                when (isJust (trEndLog tr)) $
+                  either endFail Right (compareView claimedKinds (traceName ++ ", final") (expectedView (fromMaybe [] (trEndLog tr)) Nothing) (engineView bEnd))
                 when (rsConsumed rsEnd /= total) $
                   endFail ("draws consumed at the end: expected " ++ show total ++ ", engine made " ++ show (rsConsumed rsEnd))
                 -- A trace the recorder cut off at its turn limit ends at a decision point (record.js stops at the top of

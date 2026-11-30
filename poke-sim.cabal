@@ -226,7 +226,8 @@ test-suite parity
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test/parity
     main-is:          Main.hs
-    other-modules:    Compare
+    other-modules:    Compare,
+                      ViewCheck
     ghc-options:      -O1 -threaded -rtsopts "-with-rtsopts=-A128m"
     build-depends:
         base ^>=4.20.1.0,
