@@ -1269,6 +1269,8 @@ data NativeId
   | NFlashFireBoost
   -- ^ flashfire @condition.onModifyAtk@ and @onModifySpA@.
   | NSupremeOverlordStart
+  | NSupremeOverlordEnd
+  -- ^ supremeoverlord @onEnd@ (data/abilities.ts 4740-4743): the `-end fallen<n>` line, unless the Pokemon is being called back or has none fallen.
   | NSupremeOverlordPower
   | NVesselOfRuinSpA
   | NUnawareModifyBoost
@@ -2086,6 +2088,8 @@ data NativeId
   -- ^ perishsong @onHitField@ (data/moves.ts 13238): the volatile on every Pokemon in play that the song reaches.
   | NPerishSongEnd
   -- ^ the @perishsong@ volatile's @onEnd@: `target.faint()`.
+  | NPerishSongResidual
+  -- ^ the @perishsong@ volatile's @onResidual@ (data/moves.ts 13276-13279): only the `-start perish<duration>` line.
   | NYawnTryHit
   -- ^ yawn @onTryHit@ (data/moves.ts 21144): fails for a target with a status or immune to sleep.
   | NYawnStart
@@ -2241,6 +2245,8 @@ data NativeId
   -- ^ flowerveil @onAllyTryAddVolatile@: a Grass-type target does not get Yawn.
   | NShedSkinResidual
   -- ^ shedskin @onResidual@ (order 5, subOrder 3): a status is cured on a 33 in 100 draw.
+  | NSlowStartEnd
+  -- ^ slowstart @onEnd@ (data/abilities.ts 4339-4342): the `[silent]` `-end` line, unless the Pokemon is being called back or the counter is out.
   | NSlowStartStart
   -- ^ slowstart @onStart@: @counter = 5@ ('esA').
   | NSlowStartResidual
@@ -2675,7 +2681,7 @@ nativeBody c POwn e = BNative <$> case (c, e) of
   (CTrapped, EvTrapPokemon) -> Just NTrappedTrap
   (CNoRetreat, EvStart) -> Just NNoRetreatStart
   (CPerishSong, EvEnd) -> Just NPerishSongEnd
-  (CPerishSong, EvResidual) -> Just NLogOnly
+  (CPerishSong, EvResidual) -> Just NPerishSongResidual
   (CYawn, EvStart) -> Just NYawnStart
   (CYawn, EvEnd) -> Just NYawnEnd
   (CTorment, EvStart) -> Just NLogOnly

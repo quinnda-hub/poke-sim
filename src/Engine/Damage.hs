@@ -59,7 +59,7 @@ import Engine.Event (Body (..), CondId (..), EventId (..), HandlerSpec (..), Nat
 import Engine.Format (Format, trunc, truncBits)
 import Engine.Modifier (modify)
 import Engine.Rule (Hits (..), MoveRule (..), StatusId (..))
-import Engine.State (Actor (..), Battle (..), CondEntry (..), EffectState (..), Field (..), Mon (..), MonStatus (..), MoveInUse (..), Player (..), Side (..), Volatile (..), activeOrig, monOf, monTransformed, noItem, sideOf)
+import Engine.State (monStellarBoosted, Actor (..), Battle (..), CondEntry (..), EffectState (..), Field (..), Mon (..), MonStatus (..), MoveInUse (..), Player (..), Side (..), Volatile (..), activeOrig, monOf, monTransformed, noItem, sideOf)
 
 -- | Denominator of the crit chance for a crit stage, or 'Nothing' when the move cannot crit
 -- (gen 7+ table @[0, 24, 8, 2, 1]@ indexed by the clamped @critRatio@).

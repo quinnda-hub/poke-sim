@@ -330,6 +330,9 @@ one message method and whose other two, `attrLastMove :: [Tag] -> m ()` and
 `retargetLastMove :: Ident -> m ()`, are the edits Showdown makes to the last
 `|move|` line (battle.ts 3182-3205: a later event marks the line `[still]`,
 `[miss]`, `[notarget]` or `[anim]`, blanks its target, or drops a `|-anim|` line).
+`emitMsgs :: [Msg] -> m ()` (lane v-c) is `mapM_ emit` for a list that a function of the state
+computes (the lines of a volatile's start and end): `Sample` and `Replay` drop the list
+unevaluated, where `mapM_ emit` would build it to find nothing to do with it.
 `MonadChance` keeps its one method. Engine functions take both through the
 synonym `type MonadEngine m = (MonadChance m, MonadLog m)`, which replaced
 `MonadChance m =>` in every engine signature (`newBattle` and `step` included).

@@ -206,7 +206,7 @@ abilityBodies ty wx name = case name of
   "flashfire" -> Just [(POwn, EvTryHit, BNative NFlashFireTryHit), (POwn, EvEnd, BNative NFlashFireEnd)]
   -- supremeoverlord: onStart records the fallen count, onBasePower scales by it, onEnd only logs
   "supremeoverlord" ->
-    Just [(POwn, EvStart, BNative NSupremeOverlordStart), (POwn, EvBasePower, BNative NSupremeOverlordPower), (POwn, EvEnd, BNative NLogOnly)]
+    Just [(POwn, EvStart, BNative NSupremeOverlordStart), (POwn, EvBasePower, BNative NSupremeOverlordPower), (POwn, EvEnd, BNative NSupremeOverlordEnd)]
   -- vesselofruin: onStart only logs; onAnyModifySpA lowers the special attack of every Pokemon but a Vessel of Ruin holder
   "vesselofruin" -> Just [(POwn, EvStart, BNative NLogOnly), (PAny, EvModifySpA, BNative NVesselOfRuinSpA)]
   -- unaware: onAnyModifyBoost
@@ -569,7 +569,7 @@ abilityBodies ty wx name = case name of
   -- slowstart (4312): onStart, onResidual (order 28, subOrder 2), onModifyAtk (priority 5), onModifySpe, onEnd (a log)
   "slowstart" ->
     Just [ (POwn, EvStart, BNative NSlowStartStart), (POwn, EvResidual, BNative NSlowStartResidual), (POwn, EvModifyAtk, BNative NSlowStartModify)
-         , (POwn, EvModifySpe, BNative NSlowStartModify), (POwn, EvEnd, BNative NLogOnly) ]
+         , (POwn, EvModifySpe, BNative NSlowStartModify), (POwn, EvEnd, BNative NSlowStartEnd) ]
   -- stall (4497): `onFractionalPriority: -0.1`, a constant (in tenths of a bracket: -1; 'Engine.Dex.constBody' gives the same); the ability's subOrder is 9 ('abilitySubOrder')
   "stall" -> Just [(POwn, EvFractionalPriority, BConst (RInt (-1)))]
   -- truant (5183): onStart and onBeforeMove (priority 9), and the empty @truant@ volatile
