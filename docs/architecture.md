@@ -380,8 +380,11 @@ request offers a client, a function of the request alone (so the same function
 serves a request parsed from a live server): the moves it shows enabled, each with a
 Tera variant while `canTerastallize` holds, the switches unless `trapped`, and the
 probe `TestFight` while `maybeLocked`. `legalChoices` stays what Showdown accepts;
-it is a subset of the offered ones except for the probe, and a property checks the
-difference is exactly the three kinds of rejection below.
+it is a subset of the offered ones except for the probe and for the moves of a Pokemon
+that must Struggle (Showdown then takes every `move N` as Struggle, whatever the request
+shows: say a visibly disabled slot and the rest hidden-disabled by Imprison, so that the
+request offers only the hidden ones), and a property checks the difference is exactly
+the three kinds of rejection below.
 
 The state the request needs beyond the battle's own: request bits of a Pokemon's
 `mtHidden` (from bit 8, `reqOf`; they sit beside the hidden-disabled slots because one
@@ -406,8 +409,11 @@ else sets it in Gen 9.
 Showdown puts in that player's request, which is the player's own side, the public
 facts that `endTurn` reads before the request is made (a visible Imprison; the foe's
 *displayed* species, an Illusion mask included, for `maybeTrapped`), and nothing of the
-foe's moves, item, ability, stats, Tera type or bench. `requestView` reads the foe not
-at all: the flags above are computed at `endTurn` by Showdown's own rules. One
+foe's moves, item, ability, stats, Tera type or bench. `requestView` reads the foe only
+for its displayed species and Illusion (public, for the species loop of `maybeTrapped`,
+`speciesMaybeTrap`, which Showdown runs after Shed Shell's handler so that it is
+OR-ed with the bit the event set, and whose inputs do not change between `endTurn` and
+the request); the other flags are computed at `endTurn` by Showdown's own rules. One
 Showdown quirk is mirrored, not hidden: gen9ou bans Arena Trap and Shadow Tag, and the
 loop over the foe species' abilities skips banned abilities, so a banned trapper that
 is across shows itself through `maybeTrapped` (no format-legal team holds one; Magnet

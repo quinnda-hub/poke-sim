@@ -7,8 +7,8 @@
 -- 'requestView' reads the player's own Pokemon, the fields of the active one that @endTurn@ computed for the request ('Engine.State.reqOf':
 -- @maybeDisabled@, @maybeTrapped@, whether the trap is hidden), and what rejected choices have changed in the request already
 -- ('Engine.State.reqUpdated'). The foe's hidden facts (its moves, item, ability, exact HP) never enter: the one place Showdown lets the foe
--- shape a request is @maybeTrapped@ and @maybeDisabled@, which @endTurn@ writes from public facts (the foe's displayed species and a
--- visible Imprison) before the request is made. A property checks that ("Engine.Request" is not given the foe).
+-- shape a request is @maybeTrapped@ and @maybeDisabled@, which come from public facts (a visible Imprison, written by @endTurn@; the foe's
+-- displayed species, read here by 'speciesMaybeTrap'). Properties check that nothing else of the foe reaches the view.
 --
 -- Like a 'Engine.View.Msg.Msg', the view holds no names: a Pokemon is its team index (the roster gives its nickname), a move its dex
 -- index, an ability, item or type its index. 'renderRequest' needs the roster and the dex; 'parseRequest' needs them to give the names
@@ -51,7 +51,7 @@ import Engine.Chance (runSample)
 import Engine.Choice
 import Engine.Damage (hasTypeId)
 import Engine.Dex
-import Engine.Dispatch (getLockedMove)
+import Engine.Dispatch (getLockedMove, speciesMaybeTrap)
 import Engine.Emit (healthOf)
 import Engine.Event (CondId (..))
 import Engine.Monad (evalEng)
@@ -218,7 +218,7 @@ activeView :: Dex -> Battle -> Player -> ActiveView
 activeView dx b p = ActiveView
   { avMoves = if isJust locked then [lockedEntry] else if usable then map slotEntry (zip [0 ..] slots) else [RmStruggle]
   , avTrapped = trapped
-  , avMaybeTrapped = not trapped && switchable && monMaybeTrapped am && not hard
+  , avMaybeTrapped = not trapped && switchable && (monMaybeTrapped am || speciesMaybeTrap dx b actor) && not hard
   , avMaybeDisabled = not hard && monMaybeDisabled am
   , avMaybeLocked = not hard && monMaybeDisabled am && not (hasReq reqLockedGone am)
   , avCanTerastallize = if isJust locked || not usable || sTeraUsed s || monNoTera am then Nothing else Just (monTeraType am)

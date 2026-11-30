@@ -49,6 +49,7 @@ module Engine.State
   , reqUpdateBits
   , hasReq
   , setReqFlag
+  , setTrapState
   , knowType
   , clearReqFlags
   , disableSlots
@@ -599,7 +600,21 @@ monTypeUnknown m = testBit (reqOf m) 3
 
 -- | Set a request field (@setReqFlag reqMaybeTrapped True@) or clear it.
 setReqFlag :: Int -> Bool -> Mon -> Mon
-setReqFlag bit on m = modTurn (modReq (\r -> if on then r .|. bit else r .&. complement bit)) m
+setReqFlag bit on m
+  | on' == r = m -- (a test first, as 'knowType': the usual write changes nothing and then copies nothing)
+  | otherwise = modTurn (modReq (const on')) m
+  where
+    r = reqOf m
+    on' = if on then r .|. bit else r .&. complement bit
+
+-- | Write @pokemon.trapped@ (its truthiness, 'monTrapped') and the request fields in one copy of the Pokemon, and none when both are as they were.
+setTrapState :: Bool -> (Int -> Int) -> Mon -> Mon
+setTrapState trapped f m
+  | monTrapped m == trapped && r' == r = m
+  | otherwise = m {monTrapped = trapped, monTurn = if r' == r then monTurn m else modReq (const r') (monTurn m)}
+  where
+    r = reqOf m
+    r' = f r
 
 -- | @pokemon.knownType = true@: every @setSpecies@, @setType@, Terastallization and hit taken (the writes are in 'Engine.Dispatch' and 'Engine.Turn'). A test first, so the usual case
 -- (the flag is clear) allocates nothing.

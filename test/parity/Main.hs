@@ -298,6 +298,9 @@ checkShape tr = do
   -- a trace with view fields compares its logs at every decision point and at the end: a missing one would silently skip a comparison
   expect "log" (not hasView || (all (isJust . stLog) (trSteps tr) && isJust (trEndLog tr)))
     "a trace with view fields (trace format v3) must have a log on every step and an endLog"
+  -- likewise the requests: a step without them would silently skip the request comparison and the rejected-choice replay's request check
+  expect "requests" (not hasView || all (isJust . stRequests) (trSteps tr))
+    "a trace with view fields (trace format v3) must have the requests on every step"
   where
     expect w ok msg = if ok then Right () else Left (Failure ("trace shape (" ++ w ++ ")") Nothing 0 msg)
     hasView = isJust (trEndLog tr) || any (\s -> isJust (stLog s) || isJust (stRequests s) || isJust (stRejected s) || isJust (stLateEdits s)) (trSteps tr)
@@ -391,8 +394,8 @@ checkTrace dex traceName tr = case prepare of
             parsed -> failWith ("cannot parse chosen " ++ show [e | Left e <- parsed])
           -- the requests parse back to the engine's own (lane v-f): each recorded request, read with the roster, is the 'RequestView' the engine builds
           forM_ (stRequests s) $ \(e1, e2) -> do
-            parsedBack "p1" P1 e1 b
-            parsedBack "p2" P2 e2 b
+            either failWith Right (parsedBack "p1" P1 e1 b)
+            either failWith Right (parsedBack "p2" P2 e2 b)
           -- the rejected choices (lane v-f): each is submitted to 'step' on the battle the previous rejection left, and must be answered with a rejection of that player's
           -- choice that drew nothing, emitted nothing and changed no state, with the recorded |error| line (none for testfight) and the recorded updated request
           bRej <- rejections b rs turn here chosen (fromMaybe [] (stRejected s)) (stState s)
@@ -440,10 +443,10 @@ checkTrace dex traceName tr = case prepare of
                 res -> failWith (what ++ ": expected a rejection, got " ++ showStepResult res)
         -- (the requests of both players at this decision point read back)
         parsedBack who p e b = case parseRequest roster dex e of
-          Left err -> Left (Failure ("request of " ++ who) Nothing 0 ("cannot read the recorded request: " ++ err))
+          Left err -> Left ("request of " ++ who ++ ": cannot read the recorded request: " ++ err)
           Right got
             | normalise got == normalise (requestView dex b p) -> Right ()
-            | otherwise -> Left (Failure ("request of " ++ who) Nothing 0 ("the recorded request reads as " ++ show got ++ ", the engine's is " ++ show (requestView dex b p)))
+            | otherwise -> Left ("request of " ++ who ++ ": the recorded request reads as " ++ show got ++ ", the engine's is " ++ show (requestView dex b p))
           where
             -- a team with two members of one nickname cannot say which is which ('parseRequest'): the comparison then ignores the team indices
             duplicated = let ns = [miName mi | mi <- V.toList (srMons (Ro.sideOf p roster))] in length (nub ns) /= length ns

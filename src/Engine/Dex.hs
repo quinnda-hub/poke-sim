@@ -102,8 +102,8 @@ data SpeciesData = SpeciesData
   , spAbilitySlots :: ![(T.Text, T.Text)]
   -- ^ @species.abilities@ (sim/dex-species.ts): the slot key (@0@, @1@, @H@, @S@) and the ability's id, in the export's order. The request's @maybeTrapped@ reads it for the
   -- foe's displayed species (battle.ts 1751-1773, 'Engine.Turn.endTurn'; that loop also skips an @H@ slot of an @unreleasedHidden@ species, and no gen9 species has the flag).
-  , spTrapAbilities :: ![T.Text]
-  -- ^ The ids among 'spAbilitySlots' that have an @onFoeMaybeTrapPokemon@ (Arena Trap, Magnet Pull, Shadow Tag): empty for nearly every species, so the loop of @endTurn@ is a test of one list.
+  , spTrapAbilities :: ![Int]
+  -- ^ The dex ability indices among 'spAbilitySlots' that have an @onFoeMaybeTrapPokemon@ (Arena Trap, Magnet Pull, Shadow Tag): empty for nearly every species, so the loop of @endTurn@ is a test of one list.
   }
   deriving (Show)
 
@@ -409,6 +409,8 @@ data Dex = Dex
   , dxAbQuickfeet :: !Int
   , dxAbRipen :: !Int
   , dxAbShadowtag :: !Int
+  , dxAbArenatrap :: !Int
+  , dxAbMagnetpull :: !Int
   , dxAbSheerforce :: !Int
   , dxAbShielddust :: !Int
   , dxAbSimple :: !Int
@@ -751,7 +753,7 @@ loadDex dir = do
     itemL <- traverse (\(k, v) -> effectFor k 8 POwn True v (itemBodies tyOf fieldIdOf k)) itemEntries
     -- slice 9a: a forme's @requiredItem@ must be a supported item (the gate in 'speciesOf')
     let itemOk = \n -> any (\c -> cnId c == n && cnSupported c) itemL
-    speciesL <- objectEntries speciesV >>= traverse (speciesOf itemOk tix . snd)
+    speciesL <- objectEntries speciesV >>= traverse (speciesOf itemOk tix (M.fromList (zip (map fst abilityEntries) [0 ..])) . snd)
     movesL <- traverse (moveOf tix condLookup (V.fromList conds) . snd) moveEntries
     struggleV <- maybe (Left "moves.json has no struggle") Right (lookup "struggle" moveEntries)
     -- Struggle's onModifyMove makes 'moveRule' reject it, so 'moveOf' gives it 'plainRule'. Its flags still apply:
@@ -941,6 +943,8 @@ loadDex dir = do
       , dxAbQuickfeet = idIn (abilityIxM) "quickfeet"
       , dxAbRipen = idIn (abilityIxM) "ripen"
       , dxAbShadowtag = idIn (abilityIxM) "shadowtag"
+      , dxAbArenatrap = idIn (abilityIxM) "arenatrap"
+      , dxAbMagnetpull = idIn (abilityIxM) "magnetpull"
       , dxAbSheerforce = idIn (abilityIxM) "sheerforce"
       , dxAbShielddust = idIn (abilityIxM) "shielddust"
       , dxAbSimple = idIn (abilityIxM) "simple"
@@ -1386,8 +1390,8 @@ constBody e val = BConst $ case val of
            | otherwise -> RInt (round n)
   _ -> RNone
 
-speciesOf :: (T.Text -> Bool) -> M.Map T.Text Int -> Value -> Either String SpeciesData
-speciesOf itemOk tix v = do
+speciesOf :: (T.Text -> Bool) -> M.Map T.Text Int -> M.Map T.Text Int -> Value -> Either String SpeciesData
+speciesOf itemOk tix abIx v = do
   ident <- field "id" v >>= asText
   ts <- field "types" v >>= asArray
   -- placeholder types of fakemon (e.g. "Bird") are not in the chart and are dropped
@@ -1436,7 +1440,7 @@ speciesOf itemOk tix v = do
       abilitySlots = case v of
         Object o | Just (Object ab) <- KM.lookup "abilities" o -> [(K.toText k, T.filter isAlphaNum (T.toLower a)) | (k, String a) <- KM.toList ab]
         _ -> []
-  pure (SpeciesData ident t1 t2 (U.fromList base) gender maxHp supported weight paradox baseSp ability0 battleOnly (truthyField "nfe" v) abilitySlots [a | (_, a) <- abilitySlots, a `elem` ["arenatrap", "magnetpull", "shadowtag"]])
+  pure (SpeciesData ident t1 t2 (U.fromList base) gender maxHp supported weight paradox baseSp ability0 battleOnly (truthyField "nfe" v) abilitySlots [i | (_, a) <- abilitySlots, a `elem` ["arenatrap", "magnetpull", "shadowtag"], Just i <- [M.lookup a abIx]])
 
 typeIx :: M.Map T.Text Int -> T.Text -> Either String Int
 typeIx tix t = maybe (Left ("unknown type " ++ T.unpack t)) Right (M.lookup t tix)

@@ -340,7 +340,7 @@ endTurn dx = do
         -- ('reqMaybeTrapped', view slice). The typechart has no `trapped` key, so
         -- `getImmunity('trapped', pokemon)` is true for every Pokemon (a Ghost's immunity is `runTrappingImmunity`, inside `tryTrap`): the event always runs, and a handler that traps hidden
         -- calls `tryTrapWith` as 'TrapPokemon''s do. `MaybeTrapPokemon` is an event point (Shadow Tag, Arena Trap and Magnet Pull listen). The `FoeMaybeTrapPokemon` loop over the foes' possible
-        -- abilities (1751-1773) is 'speciesMaybeTrap', below the event.
+        -- abilities (1751-1773) is 'speciesMaybeTrap', which 'Engine.Request.requestView' runs when the request is read: its inputs do not change between here and the request.
         -- One update does the slots' disabling above, the attackedBy pass and `pokemon.trapped = false` (nothing runs between them, after the DisableMove event), and leaves
         -- each of them alone when it would change nothing.
         modify' $ \bb -> modifyMon a (\m0 ->
@@ -357,13 +357,9 @@ endTurn dx = do
            in m1 {monTurn = if kept == mtHidden attacked then attacked else attacked {mtHidden = kept}, monTrapped = False}) bb
         void (runEvent dx EvTrapPokemon a Nothing Nothing RNone)
         void (runEvent dx EvMaybeTrapPokemon a Nothing Nothing RNone)
-        -- view slice. battle.ts 1751-1773 (`if (this.gen > 2)`): the foe's displayed species' own abilities may set `maybeTrapped` too ('speciesMaybeTrap')
-        bTrap <- get
-        let m = monOf bTrap a
-        -- (`m` is read before the flag is set: nothing below reads the flag)
-        when (speciesMaybeTrap dx bTrap a) (modify' (modifyMon a (setReqFlag reqMaybeTrapped True)))
+        m <- gets (`monOf` a)
         -- battle.ts 1730-1740, between the `attackedBy` pass and the trapping events in Showdown (which add no line): the players are told the real types when they differ from the
-        -- apparent ones. The test that something can differ is made here, on the Pokemon already read (the request flag set above is not read), so that no call is made for the Pokemon that cannot ('apparentTypeLines').
+        -- apparent ones. The test that something can differ is made here, on the Pokemon already read, so that no call is made for the Pokemon that cannot ('apparentTypeLines').
         when (monApparentType m >= 0 || monIllusion m >= 0 || monAbility m == dxMultitype dx) (apparentTypeLines dx a)
         -- `if (pokemon.fainted) continue;`
         if monFainted m
@@ -390,7 +386,7 @@ endTurn dx = do
         let a = activeActor p b
         lock <- getLockedMove dx a
         -- (view slice: `this.trapped = true` is visible, and a hard lock clears `maybeDisabled`, `maybeLocked` and `maybeTrapped`, 1134-1138)
-        when (isJust lock) (modify' (modifyMon a (\m -> (setReqFlag (reqMaybeDisabled .|. reqMaybeTrapped .|. reqTrapHidden) False m) {monTrapped = True})))
+        when (isJust lock) (modify' (modifyMon a (setTrapState True (.&. complement (reqMaybeDisabled .|. reqMaybeTrapped .|. reqTrapHidden)))))
 
 -- | @battle.maybeTriggerEndlessBattleClause(trappedBySide, stalenessBySide)@ (battle.ts 1820-1918) for gen9ou, whose @Standard AG@ has
 -- @Endless Battle Clause@ (rulesets.ts 16) and which is not a free-for-all. Returns whether the battle ended (Showdown's @true@).

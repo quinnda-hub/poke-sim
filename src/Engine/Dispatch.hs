@@ -785,18 +785,19 @@ tryTrapWith hidden dx a = do
   if hasTypeId dx (dxTyGhost dx) m
     then pure False
     else do
-      unless (hidden && monTrapped m) (modify' (modifyMon a (setReqFlag reqTrapHidden hidden . (\x -> x {monTrapped = True}))))
+      unless (hidden && monTrapped m) (modify' (modifyMon a (setTrapState True (\r -> if hidden then r .|. reqTrapHidden else r .&. complement reqTrapHidden))))
       pure True
 
 -- | The condition under which one of the three trapping abilities' @onFoeMaybeTrapPokemon@ sets @pokemon.maybeTrapped@ for the victim, once the adjacency test has passed (abilities.ts
 -- 4163-4174, 202-209, 2522-2528; the foe is alive in singles, so adjacency is the victim's own @fainted@ test, made by the caller): Shadow Tag when the victim does not have Shadow Tag,
 -- Arena Trap when `pokemon.isGrounded(!pokemon.knownType)` (the Flying immunity ignored while the type is unknown), Magnet Pull when the type is unknown or Steel. Any other ability: no.
-maybeTrapGuard :: Dex -> Battle -> T.Text -> Actor -> Bool
-maybeTrapGuard dx b ability victim = not (monFainted vm) && case ability of
-  "shadowtag" -> not (hasAbility dx b victim (dxAbShadowtag dx))
-  "arenatrap" -> isGroundedWith unknown dx b victim
-  "magnetpull" -> unknown || hasTypeId dx (dxTySteel dx) vm
-  _ -> False
+maybeTrapGuard :: Dex -> Battle -> Int -> Actor -> Bool
+maybeTrapGuard dx b ability victim
+  | monFainted vm = False
+  | ability == dxAbShadowtag dx = not (hasAbility dx b victim (dxAbShadowtag dx))
+  | ability == dxAbArenatrap dx = isGroundedWith unknown dx b victim
+  | ability == dxAbMagnetpull dx = unknown || hasTypeId dx (dxTySteel dx) vm
+  | otherwise = False
   where
     vm = monOf b victim
     unknown = monTypeUnknown vm
@@ -804,21 +805,23 @@ maybeTrapGuard dx b ability victim = not (monFainted vm) && case ability of
 -- | The loop of @endTurn@ over the foes' possible abilities (battle.ts 1751-1773): for each foe in play, the abilities of its /displayed/ species (`(source.illusion || source).species`,
 -- so an Illusion shows the mask's), but not those the format bans (`ruleTable.has('-ability:...')`: gen9ou bans Arena Trap and Shadow Tag, config/formats.ts 77) and not the hidden slot of an
 -- @unreleasedHidden@ species (no gen9 species is), run @singleEvent('FoeMaybeTrapPokemon', ability, {}, pokemon, source)@, which stops at once while the victim's own ability is ignored
--- (battle.ts 619, a Pokemon that is not active included). The foe's actual ability is not consulted: the loop reads the species list only, which is why it is part of what the
--- request tells a player. Returns whether the victim got @maybeTrapped@ from it.
+-- (battle.ts 619, a Pokemon that is not active included). The foe's actual ability is not consulted: the loop's `if (abilityName === source.ability) continue;` (battle.ts 1756)
+-- compares a display name (@Magnet Pull@) with an id (@magnetpull@) and never fires, so even the foe's own ability is run again here, as the species list gives it. (A
+-- skip of the actual ability would break a Shed Shell holder against a real Magnet Pull: the event's @maybeTrapped@ is cleared by Shed Shell's later handler and only this
+-- loop, which runs after it, sets it again.) The loop reads the species list only, which is why it is part of what the request tells a player. Returns whether the victim
+-- got @maybeTrapped@ from it. 'Engine.Request.requestView' ORs it with the bit the event left, at the request.
 speciesMaybeTrap :: Dex -> Battle -> Actor -> Bool
 speciesMaybeTrap dx b victim@(Actor p _)
   | not (sHasActive foeSide) || monFainted f = False
   -- (the species lists the three trappers' holders only: for every other foe this is one test)
   | otherwise = case spTrapAbilities (speciesData dx shown) of
       [] -> False
-      traps -> not (ignoringAbility dx b victim) && any (\ab -> ab `notElem` bannedAbilities && maybeTrapGuard dx b ab victim) traps
+      traps -> not (ignoringAbility dx b victim) && any (\ab -> ab /= dxAbArenatrap dx && ab /= dxAbShadowtag dx && maybeTrapGuard dx b ab victim) traps
   where
     foeSide = sideOf (other p) b
     f = activeMon (other p) b
     ill = monIllusion f
     shown = if ill >= 0 then maybe (monSpecies f) monSpecies (sMons foeSide SV.!? ill) else monSpecies f
-    bannedAbilities = ["arenatrap", "shadowtag"]
 
 -- | @pokemon.setItem(item)@ (pokemon.ts 1890-1913) with no source or effect: false for a Pokemon with no HP or not in play.
 -- The item and a fresh state (@initEffectState({ id, target })@: the next @effectOrder@ for a real item, since the target is
@@ -4774,7 +4777,7 @@ runNative dx n !c relay = do
     NIronBallEffectiveness -> keep
     -- shedshell.onTrapPokemon(pokemon) (priority -10): `pokemon.trapped = false`. It runs after the trapping handlers (priority 0) of the same event. A trap that
     -- Showdown stores as @'hidden'@ (Shadow Tag) is cleared by it too; the engine's flag is a Bool, whose one value covers both
-    NShedShellTrap -> modify' (modifyMon holder (setReqFlag reqTrapHidden False . (\x -> x {monTrapped = False}))) >> keep
+    NShedShellTrap -> modify' (modifyMon holder (setTrapState False (.&. complement reqTrapHidden))) >> keep
     -- shedshell.onMaybeTrapPokemon(pokemon) (priority -10) (items.ts 5662-5665): `pokemon.maybeTrapped = false`
     NShedShellMaybeTrap -> modify' (modifyMon holder (setReqFlag reqMaybeTrapped False)) >> keep
     -- abilityshield.onSetAbility(ability, target, source, effect): logs (not kept) and returns null. The dispatcher's item gate exempts SetAbility from 'ignoringItem'
@@ -8528,7 +8531,7 @@ runNative10g dx n !c relay = do
     -- Trap: `pokemon.isGrounded(!pokemon.knownType)`; Magnet Pull: `!pokemon.knownType || pokemon.hasType('Steel')`) ('maybeTrapGuard')
     NFoeMaybeTrapPokemon -> do
       let victim = cTarget c
-          ability = case key of EffectKey _ i -> abilityId dx i
+          ability = case key of EffectKey _ i -> i
       when (not (monFainted m) && maybeTrapGuard dx b ability victim) (modify' (modifyMon victim (setReqFlag reqMaybeTrapped True)))
       keep
     -- windpower.onDamagingHit(damage, target, source, move) (data/abilities.ts 5512-5517), order 1: `if (move.flags['wind']) target.addVolatile('charge')` (the event's source, the ability
