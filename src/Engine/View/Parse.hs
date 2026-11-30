@@ -21,7 +21,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Read as TR
 import qualified Data.Vector as V
 
-import Engine.Dex (Dex)
+import Engine.Dex (Dex, SpeciesData (..), speciesData)
 import Engine.Format (FormatLines (..), formatLines)
 import Engine.Rule (BoostStat, StatusId)
 import Engine.State (Gender (..), Player (..))
@@ -60,12 +60,19 @@ setActive :: Player -> Int -> ParseState -> ParseState
 setActive P1 i st = st {psActive = (Just i, snd (psActive st))}
 setActive P2 i st = st {psActive = (fst (psActive st), Just i)}
 
+-- | The reason 'resolve' gives for a Pokemon of a side learned from the log that was named before it appeared and has nothing to bind to: 'parse' reads
+-- the line as 'MUnknown' (the roster is as it was), so that a live stream never stops on it.
+unseenPokemon :: String
+unseenPokemon = "a Pokemon named before it appeared"
+
 -- | Parse one line.
 parse :: Dex -> ParseState -> T.Text -> Either ParseError (Msg, ParseState)
 parse dx st line = case T.uncons line of
   Just ('|', rest) ->
     case T.splitOn "|" rest of
-      (kind : args) -> either (Left . ParseError line) Right (parseKind dx st line kind args)
+      (kind : args) -> case parseKind dx st line kind args of
+        Left e | e == unseenPokemon -> Right (MUnknown line, st)
+        r -> either (Left . ParseError line) Right r
       [] -> Right (MUnknown line, st)
   _ -> Right (MUnknown line, st)
 
@@ -93,7 +100,9 @@ rawIdent t = case T.breakOn ": " t of
 resolve :: Dex -> ParseState -> Maybe Int -> RawIdent -> R (Ident, ParseState)
 resolve dx st mdet (RawIdent p act nm) =
   case choice of
-    Nothing -> Left ("unknown Pokemon " ++ T.unpack nm ++ " of " ++ show p)
+    Nothing
+      | Nothing <- mdet, not (srKnown (sideOf p (psRoster st))) -> Left unseenPokemon
+      | otherwise -> Left ("unknown Pokemon " ++ T.unpack nm ++ " of " ++ show p)
     Just i ->
       let st' = case mons V.!? i of
             Just mi | isNothing (miName mi) -> st {psRoster = modifySide p (\s -> s {srMons = srMons s V.// [(i, mi {miName = Just nm})]}) (psRoster st)}
@@ -116,8 +125,22 @@ resolve dx st mdet (RawIdent p act nm) =
       (i : _) -> Just i
       [] -> Nothing
     choice = case mdet of
+      Nothing | null named, not (srKnown (sideOf p (psRoster st))) -> unseen
       Nothing -> if act then preferActive named else firstOf named
       Just _ -> firstJust [preferActive (filter spOk named), firstOf (filter spOk unbound), preferActive named, firstOf unbound]
+    -- A Pokemon of a side learned from the log, named before it appeared (the line gives no species to bind by). Showdown does this when an Illusion
+    -- user faints disguised: the illusion ends with no @|replace|@ line (data/abilities.ts, illusion.onFaint), and the next line that names the Pokemon
+    -- names the user (@|move|...|p1: Zorua|[notarget]@). Resolved (on each such line: the roster is not changed, 'identOf' drops the state) to the one unbound entry whose species can have Illusion, else to the one unbound entry whose
+    -- species is the name; otherwise there is nothing to bind to ('unseenPokemon').
+    unseen = case [i | i <- unbound, canIllusion i] of
+      [i] -> Just i
+      _ -> case [i | i <- unbound, Just (miSpecies (mons V.! i)) == speciesIx dx nm] of
+        [i] -> Just i
+        -- (a set without a nickname is named by its base species: Zorua-Hisui's is "Zorua")
+        _ -> case [i | i <- unbound, baseSpeciesName dx (miSpecies (mons V.! i)) == nm] of
+          [i] -> Just i
+          _ -> Nothing
+    canIllusion i = any ((== "illusion") . T.toLower . snd) (spAbilitySlots (speciesData dx (miSpecies (mons V.! i))))
     firstJust xs = case [i | Just i <- xs] of
       (i : _) -> Just i
       [] -> Nothing

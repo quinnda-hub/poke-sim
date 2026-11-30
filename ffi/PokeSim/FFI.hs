@@ -42,6 +42,11 @@ module PokeSim.FFI
   , logText
   , logBinary
   , rejectionLine
+    -- * The protocol parser
+  , ParserCell (..)
+  , ParserRef
+  , newParserCell
+  , parserFeed
     -- * The C ABI
   , psLastError
   , psDexLoad
@@ -67,6 +72,10 @@ module PokeSim.FFI
   , psLogClear
   , psMsgSchema
   , psBattleDebug
+  , psParserNew
+  , psParserFeed
+  , psParserFork
+  , psParserFree
   , psDexFree
   , psTeamFree
   , psBattleFree
@@ -84,6 +93,7 @@ import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Encoding.Error as TE
+import Data.Maybe (fromMaybe)
 import Data.Word (Word64, Word8)
 import Foreign.C.String (CString)
 import Foreign.C.Types (CSize (..))
@@ -316,6 +326,38 @@ logText c ch = TE.encodeUtf8 (T.intercalate "\n" (map (renderMsg (cRoster c) (cD
 -- | The same messages in the binary encoding of "PokeSim.FFI.Wire".
 logBinary :: Cell -> Channel -> BS.ByteString
 logBinary c ch = BL.toStrict (encodeMsgs (visibleMsgs c ch))
+
+-- ---------------------------------------------------------------------------
+-- The protocol parser
+
+-- | What a parser handle holds: the dex and the state after the lines fed so far. Immutable: forking a handle copies it.
+data ParserCell = ParserCell
+  { pcDex :: !Dex
+  , pcState :: !ParseState
+  }
+
+-- | A parser handle.
+type ParserRef = IORef ParserCell
+
+-- | A parser of one channel's lines. A side whose team is given has the roster 'mkSideRoster' builds (its player info empty until a
+-- @|player|@ line gives it); a side without one is learned from the lines (team preview's @|poke|@ lines, then nicknames at the first switch-in).
+newParserCell :: Dex -> Channel -> Maybe Team -> Maybe Team -> ParserCell
+newParserCell dx ch t1 t2 = ParserCell dx (newParseState ch (Roster gen9ou (side t1) (side t2)))
+  where
+    side = maybe (rP1 emptyRoster) (mkSideRoster dx (PlayerInfo "" "" ""))
+
+-- | Parse the lines of a text (UTF-8, separated by @\\n@; a trailing @\\r@ and the empty lines are ignored): the messages and the state after them.
+-- A line of a known kind that does not parse is a 'Left' with its 1-based line number (counting the empty lines), the line and the reason.
+parserFeed :: ParserCell -> BS.ByteString -> Either String ([Msg], ParserCell)
+parserFeed pc bs = go (pcState pc) (1 :: Int) [] (T.splitOn "\n" (TE.decodeUtf8With TE.lenientDecode bs))
+  where
+    go st _ acc [] = Right (reverse acc, pc {pcState = st})
+    go st n acc (raw : rest)
+      | T.null line = go st (n + 1) acc rest
+      | otherwise = case parseMsg (pcDex pc) st line of
+          Left e -> Left ("line " ++ show n ++ ": " ++ peReason e ++ ": " ++ T.unpack (peLine e))
+          Right (m, st') -> go st' (n + 1) (m : acc) rest
+      where line = fromMaybe raw (T.stripSuffix "\r" raw)
 
 -- ---------------------------------------------------------------------------
 -- The C ABI: errors
@@ -556,6 +598,54 @@ psBattleDebug sp buf len needed = guarded $ readCell sp $ \c -> do
   putBytes True bs buf len needed
 
 -- ---------------------------------------------------------------------------
+-- The C ABI: the parser
+
+-- | @ps_parser_new@: a team handle that is NULL is a side learned from the log.
+psParserNew :: StablePtr Dex -> Int32 -> StablePtr Team -> StablePtr Team -> Ptr (StablePtr ParserRef) -> IO Int32
+psParserNew sdx channel st1 st2 out
+  | out == nullPtr = failWith psErrArg "ps_parser_new: NULL out"
+  | otherwise = guarded $ withHandle "dex" sdx $ \dx -> case channelOf channel of
+      Nothing -> failWith psErrArg ("channel must be 0 to 3, got " ++ show channel)
+      Just ch -> do
+        t1 <- optional st1
+        t2 <- optional st2
+        ref <- newIORef =<< evaluate (newParserCell dx ch t1 t2)
+        sp <- newStablePtr ref
+        poke out sp
+        pure psOk
+  where
+    optional sp
+      | castStablePtrToPtr sp == nullPtr = pure Nothing
+      | otherwise = Just <$> deRefStablePtr sp
+
+-- | @ps_parser_feed@: the parser's state is written only when the messages are (a parse error, or a buffer too small, leaves it as it was).
+psParserFeed :: StablePtr ParserRef -> Ptr Word8 -> CSize -> Ptr Word8 -> CSize -> Ptr CSize -> IO Int32
+psParserFeed sp text tlen buf len needed
+  | text == nullPtr && tlen > 0 = failWith psErrArg "ps_parser_feed: NULL text"
+  | not (fitsInt tlen) = failWith psErrArg "ps_parser_feed: length too large"
+  | otherwise = guarded $ withHandle "parser" sp $ \ref -> do
+      pc <- readIORef ref
+      bs <- if tlen == 0 then pure BS.empty else BS.packCStringLen (castPtr text, fromIntegral tlen)
+      case parserFeed pc bs of
+        Left e -> failWith psErrParse ("ps_parser_feed: " ++ e)
+        Right (msgs, pc') -> do
+          out <- evaluate (BL.toStrict (encodeMsgs msgs))
+          pc'' <- evaluate pc'
+          r <- putBytes False out buf len needed
+          when (r == psOk) (writeIORef ref pc'')
+          pure r
+
+psParserFork :: StablePtr ParserRef -> Ptr (StablePtr ParserRef) -> IO Int32
+psParserFork sp out
+  | out == nullPtr = failWith psErrArg "ps_parser_fork: NULL out"
+  | otherwise = guarded $ withHandle "parser" sp $ \ref -> do
+      pc <- readIORef ref
+      ref' <- newIORef pc
+      sp' <- newStablePtr ref'
+      poke out sp'
+      pure psOk
+
+-- ---------------------------------------------------------------------------
 -- The C ABI: stepping
 
 -- | The dex argument of a step is only checked for NULL, and is not dereferenced (so a freed dex does no harm): the battle steps with the dex
@@ -636,3 +726,6 @@ psTeamFree = freeHandle
 
 psBattleFree :: StablePtr BattleRef -> IO ()
 psBattleFree = freeHandle
+
+psParserFree :: StablePtr ParserRef -> IO ()
+psParserFree = freeHandle

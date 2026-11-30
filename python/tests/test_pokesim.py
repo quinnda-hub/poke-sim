@@ -272,6 +272,94 @@ class Logs(unittest.TestCase):
         self.assertEqual(b.request(), pokesim.Request("move", True, True, 0))
 
 
+class ProtocolParser(unittest.TestCase):
+    @staticmethod
+    def played(i=0, seed=3):
+        b = make(i, seed=seed, log=True)
+        support.play(b, random.Random(seed))
+        return b
+
+    def test_abi_version(self):
+        self.assertEqual(pokesim.PS_ABI_VERSION, 3)
+
+    def test_a_channel_text_parses_to_the_channel_messages(self):
+        for i in range(3):
+            b = self.played(i, seed=i + 1)
+            a, c = PAIRS[i]
+            t1, t2 = Team(DEX, a), Team(DEX, c)
+            for ch, known in (("p1", (t1, None)), ("p2", (None, t2)), ("p1", (t1, t2)), ("omniscient", (None, None)), ("spectator", (t1, t2))):
+                text = "\n".join(b.log_text(ch))
+                p = pokesim.Parser(DEX, ch, *known)
+                self.assertEqual(p.feed(text), b.messages(ch), (i, ch))
+                p.close()
+
+    def test_chunks_bytes_and_line_endings(self):
+        b = self.played()
+        lines = b.log_text("p1")
+        want = b.messages("p1")
+        t1 = Team(DEX, PAIRS[0][0])
+        p = pokesim.Parser(DEX, 2, t1)
+        got = []
+        for k in range(0, len(lines), 7):
+            got += p.feed(("\r\n".join(lines[k:k + 7]) + "\r\n\n").encode("utf-8"))
+        self.assertEqual(got, want)
+        self.assertEqual(p.feed(""), [])
+
+    def test_malformed_line_raises_and_changes_nothing(self):
+        b = self.played()
+        lines = b.log_text("p1")
+        t1 = Team(DEX, PAIRS[0][0])
+        j = next(i for i, l in enumerate(lines) if l.startswith("|turn|"))
+        bad = lines[:j] + ["|turn|x"] + lines[j + 1:]
+        p = pokesim.Parser(DEX, "p1", t1)
+        ref = p.fork()
+        with self.assertRaises(EngineError) as cm:
+            p.feed("\n".join(bad))
+        self.assertEqual(cm.exception.code, pokesim.PS_ERR_PARSE)
+        self.assertIn("line %d: " % (j + 1), cm.exception.message)
+        self.assertIn("|turn|x", cm.exception.message)
+        self.assertEqual(p.feed("\n".join(lines)), ref.feed("\n".join(lines)))
+        # an unknown kind is a message, not an error
+        unk = p.feed("|nosuchkind|1|2")
+        self.assertEqual(len(unk), 1)
+        self.assertEqual(type(unk[0]).__name__, "MUnknown")
+
+    def test_fork_is_independent(self):
+        b = self.played()
+        lines = b.log_text("omniscient")
+        half = len(lines) // 2
+        p = pokesim.Parser(DEX, "omniscient")
+        p.feed("\n".join(lines[:half]))
+        f = p.fork()
+        # the fork is fed another text first; the original still gives what a parser that never had a fork gives
+        other = self.played(1, seed=2).log_text("omniscient")
+        try:
+            f.feed("\n".join(other[len(other) // 2:]))
+        except EngineError:
+            pass  # a text of another battle may not parse after this one's lines; the fork must stay unchanged either way
+        f.feed("\n".join(lines[half:]))
+        ref = pokesim.Parser(DEX, "omniscient")
+        ref.feed("\n".join(lines[:half]))
+        rest = p.feed("\n".join(lines[half:]))
+        self.assertEqual(rest, ref.feed("\n".join(lines[half:])))
+        self.assertEqual(rest, b.messages("omniscient")[half:])
+        p.close()
+        self.assertEqual(f.feed(""), [])
+
+    def test_bad_arguments(self):
+        with self.assertRaises(ValueError):
+            pokesim.Parser(DEX, "nobody")
+        with self.assertRaises(EngineError) as cm:
+            pokesim.Parser(DEX, 4)
+        self.assertEqual(cm.exception.code, pokesim.PS_ERR_ARG)
+        p = pokesim.Parser(DEX, 0)
+        p.close()
+        with self.assertRaises(ValueError):
+            p.feed("|turn|1")
+        with self.assertRaises(ValueError):
+            p.fork()
+
+
 class Freeing(unittest.TestCase):
     @staticmethod
     def rss_mb():

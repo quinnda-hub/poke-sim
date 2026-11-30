@@ -10,6 +10,13 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 ## Unreleased
 
+### The protocol parser export
+
+`parseMsg` is exported through the C ABI and Python, so that a program can turn Showdown's text lines (a live battle stream, a saved log) into the typed messages the
+engine's own log gives. The C ABI gains `ps_parser_new`, `ps_parser_feed`, `ps_parser_fork` and `ps_parser_free` (`PS_ABI_VERSION` is 3), Python `pokesim.Parser`, and
+`Engine` exports `mkSideRoster` (the roster of one side whose team is known, which `mkRoster` now builds both sides from). A side's team is given or learned from the log; a feed is
+all or nothing (`docs/ffi.md`, "The protocol parser").
+
 ### Damage query
 
 `damageQuery` (`Engine`; `Engine.DamageQuery`) answers what a move slot of a player's active Pokemon would deal to the foe's at a decision point, for all 16
