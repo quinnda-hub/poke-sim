@@ -13,6 +13,7 @@ module Trace
   ( Trace (..)
   , Step (..)
   , Rejected (..)
+  , LateEdit (..)
   , TDraw (..)
   , Snap (..)
   , FieldSnap (..)
@@ -80,6 +81,20 @@ data Step = Step
   -- ^ The @requests@ key: each side's request as Showdown sent it, 'Null' for a side that has none.
   , stRejected :: !(Maybe [Rejected])
   -- ^ The @rejected@ key: the choices Showdown rejected at this decision point, in the order they were submitted.
+  , stLateEdits :: !(Maybe [LateEdit])
+  -- ^ The @lateEdits@ key: the edits Showdown made, while this step was played, to lines it had already sent (see 'LateEdit'). The recorder omits it when
+  -- there are none. The parity test does not compare it: the lines as sent are the contract.
+  }
+  deriving (Eq, Show)
+
+-- | An edit Showdown made to a @|move|@ or @|-anim|@ line after it had streamed it (@attrLastMove@ and @retargetLastMove@ act on the last move line
+-- whatever has been sent since, sim/battle.ts 3176-3205). The line as streamed is in an earlier step's (or the end's) @log@; this is what @battle.log@ holds
+-- for it afterwards.
+data LateEdit = LateEdit
+  { leLine :: !Int
+  -- ^ The line's index in the whole omniscient stream: the @log@ lines of every step in order, then the @endLog@ (which is @battle.log@'s own index).
+  , leText :: !Text
+  -- ^ The edited line.
   }
   deriving (Eq, Show)
 
@@ -328,7 +343,7 @@ snapFromV1 p v = do
 
 stepFromV1 :: String -> Value -> P Step
 stepFromV1 p v = do
-  o <- object p ["draws", "state", "legal", "chosen"] ["log", "requests", "rejected"] v
+  o <- object p ["draws", "state", "legal", "chosen"] ["log", "requests", "rejected", "lateEdits"] v
   ds <- list (sub p "draws") draw (at o "draws")
   st <- snapFromV1 (sub p "state") (at o "state")
   legal <- list (sub p "legal") (list' text) (at o "legal")
@@ -340,8 +355,9 @@ stepFromV1 p v = do
       [a, b] -> Right (a, b)
       _ -> Left (sub p "requests" ++ ": expected exactly two entries"))
   rej <- optKey o "rejected" (list (sub p "rejected") rejected)
+  late <- optKey o "lateEdits" (list (sub p "lateEdits") lateEdit)
   case (legal, chosen) of
-    ([a, b], [c, d]) -> Right (Step ds st (a, b) (c, d) lg reqs rej)
+    ([a, b], [c, d]) -> Right (Step ds st (a, b) (c, d) lg reqs rej late)
     ([_, _], _) -> Left (sub p "chosen" ++ ": expected exactly two entries")
     _ -> Left (sub p "legal" ++ ": expected exactly two entries")
   where
@@ -357,6 +373,11 @@ request path v = case v of
   Object _ -> Right v
   Null -> Right v
   _ -> Left (path ++ ": expected a request object or null")
+
+lateEdit :: String -> Value -> P LateEdit
+lateEdit p v = do
+  o <- object p ["line", "text"] [] v
+  LateEdit <$> geti p o "line" <*> gett p o "text"
 
 rejected :: String -> Value -> P Rejected
 rejected p v = do
@@ -467,6 +488,7 @@ stepToV1 s = obj $
     ++ [("log", strs ls) | Just ls <- [stLog s]]
     ++ [("requests", Array (V.fromList [a, b])) | Just (a, b) <- [stRequests s]]
     ++ [("rejected", Array (V.fromList (map rejectedToV1 rs))) | Just rs <- [stRejected s]]
+    ++ [("lateEdits", Array (V.fromList [obj [("line", num (leLine e)), ("text", str (leText e))] | e <- es])) | Just es <- [stLateEdits s]]
   where
     strs = Array . V.fromList . map str
 

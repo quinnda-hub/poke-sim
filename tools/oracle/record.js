@@ -24,9 +24,18 @@
 // takes over.
 //
 // Per decision point the trace also holds what the protocol tells the players (trace format v3, traceVersion 2):
-// `log`, the omniscient battle.log lines added since the previous decision point (with the `|split|` markers; the
+// `log`, the omniscient lines Showdown streamed since the previous decision point (with the `|split|` markers; the
 // first point's starts at the battle's first line), and `requests`, each side's activeRequest as JSON (null for a side
-// with none). The trace's `endLog` holds the lines after the last decision point. `Date.now` is stubbed to a constant
+// with none). The trace's `endLog` holds the lines streamed after the last decision point.
+//
+// The log is the stream, not battle.log: a server sends `battle.log.slice(sentLogPos)` after each batch of input and never
+// resends (sim/battle.ts sendUpdates 3326-3333, which also flushes by itself when more than 500 lines are unsent, 3088), and
+// attrLastMove and retargetLastMove edit the last `|move|` or `|-anim|` line in place whenever it was sent (3176-3205, which
+// never resets `lastMoveLine`). The recorder collects the `update` chunks that `send` receives, calling sendUpdates at each
+// decision point as the stream does. A line streamed before the point and edited since (tags appended, the target
+// blanked for `[still]`, or retargeted; anything else throws) is a late edit: the step lists it in `lateEdits`, as
+// {line, text} (the line's index in the whole omniscient stream, the edited text), omitted when there is none. The parity
+// test does not compare `lateEdits`: the lines as sent are the contract. `Date.now` is stubbed to a constant
 // while a battle is recorded, so the `|t:|` lines (sim/battle.ts 194, 2999, the only readers of the clock in sim/) are
 // deterministic.
 //
@@ -308,8 +317,18 @@ function recordBattle(scenario, hooks) {
 	const draws = [];
 	const prng = new RecordingPRNG(scenario.seed, draws);
 	// `send` receives what a server would pass on: `sideupdate` carries a side's requests and errors (side.ts 523-539)
+	// and `update` the log lines it streams (battle.ts sendUpdates), which are what the trace's logs hold
 	const sent = [];
-	const battle = new Battle({ formatid: scenario.format, prng, send: (type, data) => { if (type === 'sideupdate') sent.push(data); } });
+	const known = [];
+	let pending = [];
+	const battle = new Battle({
+		formatid: scenario.format,
+		prng,
+		send: (type, data) => {
+			if (type === 'sideupdate') sent.push(data);
+			else if (type === 'update') for (const line of data) { known.push(line); pending.push(line); }
+		},
+	});
 	const policy = mulberry32(scenario.policySeed ?? 1);
 	// tera: offer `move N terastallize` choices. teraChance (optional, with tera): the policy picks among the other choices
 	// uniformly, then takes a move's Tera variant with this probability, so a side terastallizes at varied turns rather than
@@ -351,20 +370,40 @@ function recordBattle(scenario, hooks) {
 		return list.includes(tera) && policy() < opts.teraChance ? tera : c;
 	};
 
-	// The omniscient log, a line at a time. `logCursor` lines have been recorded; attrLastMove and retargetLastMove edit
-	// the log in place (battle.ts 3181-3205), so the recorded prefix is checked to still be the log's prefix.
-	let logCursor = 0;
-	let loggedPrefix = [];
+	// The omniscient stream. `known[i]` is what line i last was to the recorder: as streamed, then as late-edited (battle.log[i] now).
+	/** Whether `now` is the streamed line `prev` after attrLastMove or retargetLastMove (battle.ts 3182-3205). */
+	const isMoveLineEdit = (prev, now) => {
+		const p = prev.split('|');
+		const n = now.split('|');
+		if (p[1] !== n[1] || (p[1] !== 'move' && p[1] !== '-anim') || p[2] !== n[2] || p[3] !== n[3]) return false;
+		if (now.startsWith(prev + '|')) return true;
+		const ptags = p.slice(5);
+		const ntags = n.slice(5);
+		return n.length >= 5 && ptags.length <= ntags.length && ptags.every((t, i) => t === ntags[i]);
+	};
+	/** The stream since the previous call: the lines, and the late edits (edits made since then to lines sent before). */
 	const takeLog = () => {
-		for (let i = 0; i < logCursor; i++) {
-			if (battle.log[i] !== loggedPrefix[i]) {
-				throw new Error(`the battle log changed behind the last decision point (line ${i}: ${JSON.stringify(loggedPrefix[i])} -> ${JSON.stringify(battle.log[i])})`);
+		const late = [];
+		if (battle.log.length < known.length) throw new Error(`the battle log lost lines behind the last decision point (${known.length} streamed, ${battle.log.length} now)`);
+		for (let i = 0; i < known.length; i++) {
+			if (battle.log[i] === known[i]) continue;
+			if (!isMoveLineEdit(known[i], battle.log[i])) {
+				throw new Error(`the battle log changed behind the last decision point (line ${i}: ${JSON.stringify(known[i])} -> ${JSON.stringify(battle.log[i])})`);
 			}
+			late.push({ line: i, text: battle.log[i] });
+			known[i] = battle.log[i];
 		}
-		const lines = battle.log.slice(logCursor);
-		loggedPrefix = loggedPrefix.concat(lines);
-		logCursor = battle.log.length;
-		return lines;
+		battle.sendUpdates(); // what a server does after each batch of input (battle-stream.ts 46)
+		if (known.length !== battle.log.length) throw new Error(`streamed ${known.length} lines of ${battle.log.length}`);
+		const lines = pending;
+		pending = [];
+		return { lines, late };
+	};
+	/** Attach the late edits of a takeLog to the step that was being played. */
+	const attachLate = (late) => {
+		if (late.length === 0) return;
+		if (steps.length === 0) throw new Error(`a late edit before the first decision point: ${JSON.stringify(late)}`);
+		steps[steps.length - 1].lateEdits = late;
 	};
 
 	/** Submit a choice Showdown rejects; the entry for the step's `rejected` list. */
@@ -395,7 +434,8 @@ function recordBattle(scenario, hooks) {
 		const newDraws = draws.slice(drawCursor);
 		drawCursor = draws.length;
 		const state = snapshot(battle, origOf);
-		const log = takeLog();
+		const { lines: log, late } = takeLog();
+		attachLate(late);
 		const requests = battle.sides.map(s => clone(s.activeRequest));
 		const legal = battle.sides.map(s => legalChoices(s, opts));
 		const script = scripted.shift();
@@ -426,7 +466,8 @@ function recordBattle(scenario, hooks) {
 		});
 		if (rejected.length > 0) step.rejected = rejected;
 	}
-	const endLog = takeLog();
+	const { lines: endLog, late: endLate } = takeLog();
+	attachLate(endLate);
 
 	if (hooks && hooks.onEnd) hooks.onEnd(battle);
 

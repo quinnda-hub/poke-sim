@@ -155,6 +155,9 @@ genRequestObject = Object . KM.fromList <$> Gen.list (Range.linear 0 5) ((,) . K
 genRequest :: Gen Value
 genRequest = Gen.frequency [(1, pure Null), (5, genRequestObject)]
 
+genLateEdit :: Gen LateEdit
+genLateEdit = LateEdit <$> Gen.int (Range.linear 0 200) <*> genLogLine
+
 genRejected :: Gen Rejected
 genRejected = Rejected <$> Gen.element ["p1", "p2"] <*> genSmallText <*> Gen.maybe genSmallText <*> genRequestObject
 
@@ -193,7 +196,8 @@ genStep withView = do
   lg <- if withView then Gen.maybe genLog else pure Nothing
   rq <- if withView then Gen.maybe ((,) <$> genRequest <*> genRequest) else pure Nothing
   rj <- if withView then Gen.maybe (Gen.list (Range.linear 0 3) genRejected) else pure Nothing
-  pure (Step draws st legal chosen lg rq rj)
+  le <- if withView then Gen.maybe (Gen.list (Range.linear 0 3) genLateEdit) else pure Nothing
+  pure (Step draws st legal chosen lg rq rj le)
 
 genTrace :: Bool -> Gen Trace
 genTrace withView = do
@@ -209,7 +213,7 @@ genTrace withView = do
     , trEndLog = endLog }
 
 hasView :: Trace -> Bool
-hasView t = trEndLog t /= Nothing || any (\s -> stLog s /= Nothing || stRequests s /= Nothing || stRejected s /= Nothing) (trSteps t)
+hasView t = trEndLog t /= Nothing || any (\s -> stLog s /= Nothing || stRequests s /= Nothing || stRejected s /= Nothing || stLateEdits s /= Nothing) (trSteps t)
 
 -- | The version byte of a packed file.
 versionByte :: BL.ByteString -> Int
@@ -238,7 +242,7 @@ v2RoundTrip = property $ do
 -- | A minimal trace as JSON, to damage.
 refusals :: Property
 refusals = property $ do
-  base <- forAll (Gen.constant (toV1 (Trace 2 "v" "gen9ou" "s" 1 Nothing False (Object KM.empty) [Step [] emptySnap ([], []) (Nothing, Nothing) (Just []) (Just (Null, Null)) (Just [])] [] emptySnap (Just []))))
+  base <- forAll (Gen.constant (toV1 (Trace 2 "v" "gen9ou" "s" 1 Nothing False (Object KM.empty) [Step [] emptySnap ([], []) (Nothing, Nothing) (Just []) (Just (Null, Null)) (Just []) (Just [])] [] emptySnap (Just []))))
   fmap toV1 (fromV1 base) === Right base
   let withStep k v = case base of
         Object o | Just (Array ss) <- KM.lookup "steps" o, [Object s] <- V.toList ss ->
@@ -253,5 +257,6 @@ refusals = property $ do
   refused (withStep "requests" (Array (V.fromList [Null, String "x"]))) "trace.steps[0].requests[1]"
   refused (withStep "rejected" (Array (V.fromList [Object KM.empty]))) "trace.steps[0].rejected[0].player: missing key"
   refused (withStep "rejected" (Array (V.fromList [Object (KM.fromList [("player", String "p3"), ("choice", String "x"), ("error", Null), ("request", Object KM.empty)])]))) "p1 or p2"
+  refused (withStep "lateEdits" (Array (V.fromList [Object KM.empty]))) "trace.steps[0].lateEdits[0].line: missing key"
   refused (withStep "logs" (Array V.empty)) "unexpected key"
   refused (case base of Object o -> Object (KM.insert "endlog" (Array V.empty) o); _ -> base) "unexpected key"

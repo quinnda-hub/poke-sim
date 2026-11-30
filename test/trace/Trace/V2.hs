@@ -62,7 +62,7 @@ supportedVersions = [2, 3]
 -- | The version a trace is written as: 3 when it has any of the optional fields, else 2.
 versionOf :: Trace -> Word8
 versionOf t
-  | isJust (trEndLog t) || any (\s -> isJust (stLog s) || isJust (stRequests s) || isJust (stRejected s)) (trSteps t) = 3
+  | isJust (trEndLog t) || any (\s -> isJust (stLog s) || isJust (stRequests s) || isJust (stRejected s) || isJust (stLateEdits s)) (trSteps t) = 3
   | otherwise = 2
 
 -- ---------------------------------------------------------------------------
@@ -129,10 +129,11 @@ putRejected r = do
 -- | A step's optional fields (version 3).
 putStepExtras :: Step -> Enc ()
 putStepExtras s = do
-  byte (maybe 0 (const 1) (stLog s) .|. maybe 0 (const 2) (stRequests s) .|. maybe 0 (const 4) (stRejected s))
+  byte (maybe 0 (const 1) (stLog s) .|. maybe 0 (const 2) (stRequests s) .|. maybe 0 (const 4) (stRejected s) .|. maybe 0 (const 8) (stLateEdits s))
   mapM_ (listOf str) (stLog s)
   mapM_ (\(a, b) -> putValue a >> putValue b) (stRequests s)
   mapM_ (listOf putRejected) (stRejected s)
+  mapM_ (listOf (\e -> var (leLine e) >> str (leText e))) (stLateEdits s)
 
 putDraw :: TDraw -> Enc ()
 putDraw (TDraw lo hi r) = var lo >> var hi >> var r
@@ -290,15 +291,16 @@ getRejected tbl = do
     _ -> fail ("bad player byte " ++ show p)
   Rejected player <$> getStr tbl <*> getMaybe (getStr tbl) <*> getValue tbl
 
--- | A step's optional fields (version 3): the log, the requests and the rejected choices.
-getStepExtras :: Strs -> Get (Maybe [Text], Maybe (Value, Value), Maybe [Rejected])
+-- | A step's optional fields (version 3): the log, the requests, the rejected choices and the late edits.
+getStepExtras :: Strs -> Get (Maybe [Text], Maybe (Value, Value), Maybe [Rejected], Maybe [LateEdit])
 getStepExtras tbl = do
   fl <- getWord8
-  when (fl > 7) (fail "bad step flags")
+  when (fl > 15) (fail "bad step flags")
   lg <- if fl .&. 1 /= 0 then Just <$> getList (getStr tbl) else pure Nothing
   rq <- if fl .&. 2 /= 0 then Just <$> ((,) <$> getValue tbl <*> getValue tbl) else pure Nothing
   rj <- if fl .&. 4 /= 0 then Just <$> getList (getRejected tbl) else pure Nothing
-  pure (lg, rq, rj)
+  le <- if fl .&. 8 /= 0 then Just <$> getList (LateEdit <$> getVar <*> getStr tbl) else pure Nothing
+  pure (lg, rq, rj, le)
 
 getDraw :: Get TDraw
 getDraw = do
@@ -415,8 +417,8 @@ getBody ver = do
         st <- getSnap tbl prev
         legal <- (,) <$> getList (getStr tbl) <*> getList (getStr tbl)
         chosen <- (,) <$> getMaybe (getStr tbl) <*> getMaybe (getStr tbl)
-        (lg, rq, rj) <- if ver >= 3 then getStepExtras tbl else pure (Nothing, Nothing, Nothing)
-        go st (k - 1) (Step ds st legal chosen lg rq rj : acc)
+        (lg, rq, rj, le) <- if ver >= 3 then getStepExtras tbl else pure (Nothing, Nothing, Nothing, Nothing)
+        go st (k - 1) (Step ds st legal chosen lg rq rj le : acc)
   (steps, lastSnap) <- go emptySnap nsteps []
   fdraws <- getList getDraw
   final <- getSnap tbl lastSnap
