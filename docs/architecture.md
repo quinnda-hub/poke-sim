@@ -4,10 +4,10 @@ This describes the engine core under `src/Engine/` and the decisions behind
 it.
 
 Status: slices 0 to 10 are built. The engine accepts
-everything legal in Gen 9 singles and replays 75,669 recorded Showdown battles
+everything legal in Gen 9 singles and replays 92,370 recorded Showdown battles
 with identical draws and state (decision 8). Every decision below is implemented
-except the Enumerate interpreter (decision 2) and the per-player view (decision
-5), which wait for search. See [roadmap.md](roadmap.md).
+except the Enumerate interpreter (decision 2), which waits for search; the per-player
+view (decision 5) is built (the log and the request, below). See [roadmap.md](roadmap.md).
 
 ## Goals, in order
 
@@ -487,6 +487,25 @@ The LLVM build of `Engine.Turn` compiles the engine once per specialisation and
 is at the edge of an 8 GB memory cap with two (main: it finished at the cap);
 with three or four it was killed at 8 GB on banana, so that build needs a higher
 cap from here on (16 GB).
+
+*The view slice, as it stands (lane v-g, 2026-11-30).* For each player the engine produces what
+Showdown's protocol tells that player: the typed lines of the player's channel (`Msg`, emitted once with
+full information and projected with `projectChannel`; `renderMsg` and `parseMsg` are inverses on the
+engine's own messages) and the request that player is sent (`requestView`, `offeredChoices`, the
+`ChoiceRejected` outcome of `step`). The parity test checks both on every decision point of every
+trace that has a log, for all four channels (omniscient, spectator, player 1, player 2): every line of
+every kind is compared with what Showdown streamed, every request as a JSON value, every rejected choice
+with its `|error|` line and updated request (`docs/oracle-testing.md`, "The parity test and the view
+fields"). That is 16,301 traces, 1,314,334 decision points and 47,183,760 lines; the logged coverage
+check requires them to put every move, species, ability and item the engine accepts in their teams. The
+log costs plain `Sample` playouts nothing measurable (`emit` and its siblings are no-ops there, and the
+dead emission arguments are not built): the fixed-work benchmark of the stack's top is +0.09% in
+instructions and -1.92% in allocation against main at 12a5cb3, with the same 244,446 steps; `Logged Sample`,
+which builds every message, costs +4.3% instructions and +7.1% allocation over that plain run.
+Messages are a closed vocabulary with no names in them; the room's lines (timer, chat) are in it, parsed and
+rendered, and never emitted. The turn loop's event points are unchanged; the behaviour the slice changed is where
+Showdown's own code differed from what the engine did, listed in the oracle document ("What the
+integration found").
 
 ## Data
 

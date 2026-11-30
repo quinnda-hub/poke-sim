@@ -2529,11 +2529,12 @@ runNative dx n !c relay = do
     -- TryHeal or Heal event. It needs HP, truncates the amount and does nothing at full HP ('healMon'). It stays direct (slice 9 base).
     NRegeneratorSwitchOut -> modify' (healMon holder (monMaxHp m `quot` 3)) >> keep
     -- naturalcure.onSwitchOut(pokemon): `if (!pokemon.status) return; ... pokemon.clearStatus()` (pokemon.ts 1777: needs HP and a
-    -- status; setStatus('') runs no End event, and the sleep's Nightmare is not supported)
+    -- status; setStatus('') runs no End event, and the sleep's Nightmare is not supported). With no status it returns before anything is cleared: a
+    -- Pokemon that Rest put to sleep and a Lum Berry woke keeps the `time` and `startTime` that Rest wrote after the cure (moves.ts 14988-14994).
     -- (abilities.ts 2878-2884: in singles `showCure` is true: `-curestatus` with the ability and `[silent]`, then `clearStatus()`)
     NNaturalCureSwitchOut -> do
       forM_ ((,) <$> statusIdOf (monStatus m) <*> effectNameOf (cKey c)) (\(st, ab) -> emit (MCureStatus (identOf b0 holder) st [TFrom ab, TSilent]))
-      when (monHp m > 0) (modify' (modifyMon holder (clearStatus dx)))
+      when (monHp m > 0 && monStatus m /= StatusNone) (modify' (modifyMon holder (clearStatus dx)))
       keep
     -- ejectbutton.onAfterMoveSecondary(target, source, move) (items.ts 1692-1716)
     -- slice 9e: `!move.flags['futuremove']`: the hit of a Future Sight does not eject its target (the delayed hit runs this event too)
@@ -3995,7 +3996,7 @@ runNative dx n !c relay = do
                   base = truncBits fmt 16 (baseDamage fmt (monLevel m) 40 attack defense + 2)
                   dmg = max 1 (trunc fmt (trunc fmt (base * (100 - r)) `quot` 100))
                   -- `{ id: 'confused', effectType: 'Move', type: '???' }`: a typeless one-hit Move for the Damage handlers (Berserk reads `multihit`)
-                  confused = (dxStruggle dx) {mvId = "confused", mvIx = -1 {- no dex move: the Map lookup of "confused" gave -1 -}, mvType = noType, mvStruggleRecoil = False}
+                  confused = (dxStruggle dx) {mvId = "confused", mvIx = -1 {- no dex move: the Map lookup of "confused" gave -1; the same -1 as 'Engine.View.Msg.rechargeMoveIx', but this pseudo-move is only an effect of the damage and is never the move of a message -}, mvType = noType, mvStruggleRecoil = False}
               void (damageMon dx holder (Just holder) (Just confused) moveCause dmg)
               returning stop
     -- attract.condition.onStart(pokemon, source, effect) (data/moves.ts 718-733): fails (false) unless one is a man and the other a woman;

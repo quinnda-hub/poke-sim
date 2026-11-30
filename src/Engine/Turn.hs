@@ -472,8 +472,8 @@ runAction dx ac = do
     KPriorityChargeMove -> do
       b <- get
       case acActor ac of
-        Just a | monActive (monOf b a), not (monFainted (monOf b a)), Just ms <- monMoves (monOf b a) SV.!? acArg ac -> do
-          movePriorityCharge dx a (moveData dx (msMove ms))
+        Just a | monActive (monOf b a), not (monFainted (monOf b a)), Just mix <- actionMoveAt (monOf b a) (acArg ac) -> do
+          movePriorityCharge dx a (moveData dx mix)
           afterAction dx ac
         _ -> pure ()
     -- slice 9f. battle.ts 2784-2791: `case 'beforeTurnMove'`: `if (!pokemon.isActive) return false; if (pokemon.fainted) return false;` (no tail), `target =
@@ -482,8 +482,8 @@ runAction dx ac = do
     KBeforeTurnMove -> do
       b <- get
       case acActor ac of
-        Just a | monActive (monOf b a), not (monFainted (monOf b a)), Just ms <- monMoves (monOf b a) SV.!? acArg ac -> do
-          moveBeforeTurn dx a (moveData dx (msMove ms))
+        Just a | monActive (monOf b a), not (monFainted (monOf b a)), Just mix <- actionMoveAt (monOf b a) (acArg ac) -> do
+          moveBeforeTurn dx a (moveData dx mix)
           afterAction dx ac
         _ -> pure ()
     KRunSwitch -> do
@@ -622,6 +622,14 @@ switchAction dx ac = case acActor ac of
   -- (slice 10z: `this.actions.switchIn(action.target, action.pokemon.position, action.sourceEffect)`, battle.ts 2754-2757)
   Just (Actor p _) -> switchInWith dx (if acKind ac == KSwitch then HowSwitch else HowInsta) (acSource ac) p (acArg ac)
   Nothing -> pure ()
+
+-- | The move index an action names by its argument: the move in that slot, or, for a move in no slot, the -(3 + index) of 'HitInstruct' and Sleep Talk's lock
+-- ('Nothing' for the placeholders -1 and -2: Struggle and a recharge).
+actionMoveAt :: Mon -> Int -> Maybe Int
+actionMoveAt m arg
+  | arg >= 0 = msMove <$> monMoves m SV.!? arg
+  | arg <= -3 = Just (negate arg - 3)
+  | otherwise = Nothing
 
 -- | The part of @runAction@ after the action's own work.
 {-# INLINABLE afterAction #-}
@@ -1014,8 +1022,9 @@ runMoveFull fmt dx user@(Actor p _) slot qprio src ext = do
         -- slice 10 base. pokemon.ts 913: `deductPP` sets `ppData.used = true` before it tests the PP, so a slot with none left is marked too
         unless (locked || ext) $ forM_ mslot $ \i ->
           modify' (modifyMon user (\m -> m {monMoves = SV.imap (\j x -> if j == i then x {msUsed = True} else x) (monMoves m)}))
-        -- (battle-actions.ts 340: `this.battle.add('cant', pokemon, 'nopp', move)`)
-        unless (locked || ext || struggling || hasPP) (emitB (\bF -> MCant (identOf bF user) [Literal LNoPp, moveBareIx dx (mvIx mv)] []) >> clearActiveMoveFailed >> setMoveResult user MoveFalse)
+        -- (battle-actions.ts 340: `this.battle.add('cant', pokemon, 'nopp', move)`; the recharge placeholder move, which has no dex index, is named `recharge`: a Dancer's
+        -- copied dance move runs BeforeMove first and ends the Pokemon's recharge, so its own recharge action then finds the volatile gone, runs on and has no PP to pay)
+        unless (locked || ext || struggling || hasPP) (emitB (\bF -> MCant (identOf bF user) [Literal LNoPp, if mvIx mv < 0 then Literal LRecharge else moveBareIx dx (mvIx mv)] []) >> clearActiveMoveFailed >> setMoveResult user MoveFalse)
         when (locked || ext || struggling || hasPP) $ do
           unless (locked || ext) $ forM_ mslot $ \i ->
             modify' (modifyMon user (\m -> m {monMoves = SV.imap (\j x -> if j == i then x {msPP = msPP x - 1} else x) (monMoves m)}))
@@ -1719,10 +1728,10 @@ statusMoveHit dx user tgt mv0 = do
       -- (slice 9j: Sleep Talk never calls a charge move, `flags['charge']` in its filter; it can call a locked or recharge move: the called move sets the lock or the recharge itself)
       case r of
         -- slice 10x. ESCAPE HATCH: instruct. `this.queue.prioritizeAction(this.queue.resolveAction({choice: 'move', pokemon: target, moveid: target.lastMove.id, targetLoc:
-        -- target.lastMoveTargetLoc}))` (data/moves.ts 9668-9673): the target's move action is made as the queue makes one (the Terastallization and charge
-        -- actions it would unshift do not apply: Instruct refuses charge moves; `FractionalPriority` runs, Quick Claw draws), its slot the target's first slot of the move (a
-        -- move in no slot, which a Transform leaves as the last move, is named by -(3 + index): 'runMovePrio' deducts no PP and fails it), and `prioritizeAction` makes it order 3
-        -- at the queue's head, ahead of every other action.
+        -- target.lastMoveTargetLoc})[0])` (data/moves.ts 9668-9673): the target's move action is made as the queue makes one (no Terastallization action: the choice has none;
+        -- `FractionalPriority` runs, Quick Claw draws), its slot the target's first slot of the move (a move in no slot, which a Transform leaves as the last move, is
+        -- named by -(3 + index): 'runMovePrio' deducts no PP and fails it), and `prioritizeAction` makes it order 3 at the queue's head, ahead of every other action. Which
+        -- action that is depends on the move, see below: for most moves the move action itself.
         HitInstruct ix -> do
           bNow <- get
           emit (MSingleTurn (identOf bNow tgt) [moveFull dx "instruct"] [TOf (identOf bNow user)]) -- (data/moves.ts 9667: `-singleturn`, the target, `move: Instruct`, `[of]` the user)
@@ -1730,7 +1739,18 @@ statusMoveHit dx user tgt mv0 = do
               slot = maybe (negate (3 + ix)) id (SV.findIndex ((== ix) . msMove) (monMoves instructed))
           ac <- resolveAction dx Action
             { acKind = KMove, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just tgt, acArg = slot, acPranksterBoosted = False, acFractional = 0, acSource = -1}
-          modify' (\bb -> bb {bQueue = SV.cons ac {acOrder = 3} (bQueue bb)})
+          -- `resolveAction(...)[0]` is the first of the actions it returns, and it is called with `midTurn` unset (battle-queue.ts 160, 206-245): a move with a
+          -- `priorityChargeCallback` has its 'priorityChargeMove' action unshifted last, so it comes first, and a move with a `beforeTurnCallback` its 'beforeTurnMove'
+          -- action, ahead of the move. It is that action which `prioritizeAction` queues, so the instructed Pokemon runs the callback and not the move (no `|move|` line,
+          -- no PP). Instruct's own filter (`failinstruct`, data/moves.ts 9660) already refuses Focus Punch, Beak Blast and Shell Trap, so of the accepted moves only Chilly
+          -- Reception reaches the priority-charge branch and only Counter and Mirror Coat the before-turn one (Pursuit's callback would be the same, if it were accepted).
+          -- The move action's own `FractionalPriority` event ran above (261: it is run when the 'move' action is resolved, whichever element the caller takes).
+          let lmv = moveData dx ix
+              kind
+                | isJust (moveSpec lmv POwn EvPriorityChargeCallback) = KPriorityChargeMove
+                | isJust (moveSpec lmv POwn EvBeforeTurnCallback) = KBeforeTurnMove
+                | otherwise = KMove
+          modify' (\bb -> bb {bQueue = SV.cons ac {acKind = kind, acOrder = 3} (bQueue bb)})
         HitCallMove ix -> do
           bNow <- get
           let foe = activeActor (other (playerOfActor user)) bNow
@@ -2445,7 +2465,7 @@ getDamageRest fmt dx user target b bp0 mv = do
   when (typeModNow > 0) (emit (MSuperEffective targetId))
   when (typeModNow < 0) (emit (MResisted targetId))
   when crit (emit (MCrit targetId))
-  let pre = modifyDamage fmt dx um (hitTypeMod dx bNow target mv) mv crit (hasAbility dx b user (dxAbGuts dx)) stabMod r weathered
+  let pre = modifyDamage fmt dx um typeModNow mv crit (hasAbility dx b user (dxAbGuts dx)) stabMod r weathered
   dmg <- finalDamage fmt . fromRelay pre <$> runEventCrit dx crit EvModifyDamage user (Just target) (Just mv) (RInt pre)
   -- modifyDamage's STAB step (1835-1841): a Stellar user's boost marks the move in use and pushes its type onto
   -- @stellarBoostedTypes@ (never cleared: pokemon.ts 504 is the constructor). The marker is set where the state is written, the
@@ -2453,7 +2473,7 @@ getDamageRest fmt dx user target b bp0 mv = do
   -- (slice 10i: Terapagos-Stellar does not push (1839: `pokemon.species.name !== 'Terapagos-Stellar'`), so every hit of it is a boosted one)
   -- (slice 9j: the hit data's typeMod stays on the copy of the move for the readers after the damage: 'mvHitTypeMod')
   -- (slice 10i: and the hit's crit, `target.getMoveHitData(move).crit`, for Anger Point's @Hit@: 'mvHitCrit')
-  let mvT = (fromMaybe mv mvMarked) {mvHitTypeMod = hitTypeMod dx bNow target mv, mvHitCrit = crit}
+  let mvT = (fromMaybe mv mvMarked) {mvHitTypeMod = typeModNow, mvHitCrit = crit}
   if stellarBoosts dx um mv
     then do
       unless (monSpecies um == dxSpTerapagosstellar dx) $

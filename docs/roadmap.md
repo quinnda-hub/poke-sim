@@ -4,22 +4,24 @@ The goal is an agent that plays Smogon 6v6 Gen 9 OU at the highest level. The
 order of work is fixed: an exactly correct, fast simulator first, and no bot
 work until it exists.
 
-Last updated 2026-11-29.
+Last updated 2026-11-30.
 
 ## Status
 
 Slices 0 to 9 are merged (PRs #1 to #47), and slice 10 (#50 to #63 and #65) completes
 Gen 9 singles (below). The random-team campaign (#67) found no engine divergence, and
 Gen 9 singles parity is declared (2026-11-29), and released as `v0.1.0.0` (#68).
-The speed pass (#70 to #78) followed. The engine accepts 912 species, 688 moves,
+The speed pass (#70 to #78) and the per-player view (#83 to #90 and its integration) followed.
+The engine accepts 912 species, 688 moves,
 274 abilities and 250 items, everything legal in Gen 9 singles. Everything on
 the Gen 9 OU usage whitelist is among them: species 102/102, moves 300/300,
 abilities 85/85, items 71/71, Tera types 19/19.
 
-- **Corpus:** 75,669 recorded battles in 45 sets. The long tier checks 6,415,206
-  decision points and 12,180,179 draws, all identical to Showdown's. On `banana`
-  the long tier takes about 228 s and the fast tier about 81 s (8 parity
-  threads).
+- **Corpus:** 92,370 recorded battles in 55 sets, 16,301 of them with the battle log, requests and
+  rejected choices. The long tier checks 7,775,638 decision points and 14,732,155 draws, all identical
+  to Showdown's, and every line of every channel of the logged ones. On `banana`
+  the long tier takes about 260 to 310 s and the fast tier about 110 s (8 parity
+  threads, pinned to P-cores 0-7).
 - **Speed (after the speed pass):** about 1,470 battles/s and 99,800 decision
   steps/s on one P-core of `banana` (frozen set: campaign teams, 100 team pairs),
   and about 1,710 battles/s and 116,100 steps/s with the opt-in LLVM build. That
@@ -73,9 +75,9 @@ the speed pass (#70 to #78).
 
 Order of work: slice 10, then a broad random-team campaign (20,000 battles from
 random legal sets across the whole dex: Gen 9 singles parity is declared), then
-a speed pass. All three are done. Next is the bot, with its two simulator
-prerequisites, the per-player view and Showdown seed compatibility (items 6 and
-7 of "Next" below).
+a speed pass. All three are done, and so is the per-player view (item 6 of
+"Next" below). Next is the bot, with its remaining simulator prerequisite,
+Showdown seed compatibility (item 7).
 
 ## Done
 
@@ -520,6 +522,22 @@ ids at dex load (#72, -4%) and GHC 9.10.3 (#70). Measured and dropped: a sort ov
 ST array (-0.2%), per-prefix event masks (-0.6% for +4% allocation), larger nurseries
 (22-40% slower), every other build flag (under 3%), and a compact region for the dex.
 
+**The view slice** (2026-11-30, `banana`, P-core 3, same session; the frozen set with 3,600 fixed battles, 244,446
+steps, instructions are `perf stat` `cpu_core/instructions/u` of the whole run, two runs each agreeing within 0.01%).
+The gate: plain `Sample` within 1% of main at `12a5cb3` in instructions and allocation; `Logged Sample` is reported.
+
+| Build | Instructions | Allocated | Steps/s | Battles/s |
+|---|---|---|---|---|
+| main at `12a5cb3`, plain `Sample` | 54,374.5 M | 13,206,157,960 B | 99,700 | 1,469 |
+| view stack and speed lane (`e24e4a1`), plain `Sample` | 54,398.4 M (+0.04%) | 12,952,740,568 B (-1.92%) | | |
+| v-g (the stack's top), plain `Sample` | 54,424.0 M (+0.09%) | 12,952,589,320 B (-1.92%) | 98,500 | 1,451 |
+| v-g, `Logged Sample` | 56,716.7 M (+4.3%) | 14,142,667,368 B (+7.1%) | 86,700 | 1,277 |
+
+Each lane alone measured under +1% (A4 +0.26% instructions, v-f +0.83%); stacked they added to +0.78% / +0.84%, and the
+speed lane brought them back to +0.04% / -1.92%, with one change: `endTurn`'s `activeTurns++` joined the update
+before the trap events (one copy of the Pokemon less per side per turn), and `monShiny` became a bit of
+`monFormeFlags` (no new `Mon` word). The LLVM build of `bench:playouts` builds under a 16 GB cap (13 min 54 s wall, the largest process 8.4 GB resident).
+
 ## Known gaps in slice 0
 
 - **The 1000-turn tie is implemented but never exercised.** No recorded battle
@@ -709,6 +727,11 @@ cheaper. Steps 1 to 5 are done.
    | 2026-11-27 | Slices 9a-9j | Ahead: step 5 done (the whitelist accepted in full) the same day as steps 4 and the abilities, with nine phases built in parallel. Left of the original plan: the format clauses nobody has traced, Transform, Illusion and the test infrastructure (steps 6 and 7 follow). |
 
 6. **Per-player view** (bot prerequisite, after the order above). What each side can observe, as a first-class value.
+   Done (#83 to #90 and the integration lane, 2026-11-30): the typed protocol lines of each player's channel
+   (`Msg`, `renderMsg`, `parseMsg`, `projectChannel`, `MonadLog` and `Logged`), the request each player is sent
+   (`requestView`, `offeredChoices`) and the `ChoiceRejected` outcome, all checked by the parity test against
+   what Showdown streamed: every line of every channel, every request and every rejected choice of the 16,301
+   traces with logs (trace format v3). Plain `Sample` playouts pay nothing for it (benchmark log, "The view slice").
 7. **Showdown seed compatibility** (bot prerequisite). Implement Showdown's own generators so a
    battle can be reproduced from its seed alone.
 

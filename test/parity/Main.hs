@@ -32,7 +32,7 @@ import System.IO (hFlush, hPutStrLn, stderr)
 import Engine
 import Engine.Chance
 import Engine.Dex
-import Engine.Request (parseRequest, renderChoiceError, renderRequest)
+import Engine.Request (parseRequest)
 import Engine.State
 import qualified Engine.View.Roster as Ro
 import qualified Trace.Channel as TC
@@ -108,37 +108,41 @@ main = do
         hFlush stderr
       Right _ -> pure ()
     pure (set, r, used)
+  let coverage label usedBy = do
+        let used f = Set.unions [f u | (_, _, u) <- results, usedBy u]
+            usedMoves = used usedMovesOf
+            usedSpecies = used usedSpeciesOf
+            usedAbilities = used usedAbilitiesOf
+            usedItems = used usedItemsOf
+            unusedMoves = Set.toList (Set.fromList (supportedMoves dex) `Set.difference` usedMoves)
+            unusedSpecies = Set.toList (Set.fromList (supportedSpecies dex) `Set.difference` usedSpecies)
+            unusedAbilities = Set.toList (Set.fromList (supportedAbilities dex) `Set.difference` usedAbilities)
+            unusedItems = Set.toList (Set.fromList (supportedItems dex) `Set.difference` usedItems)
+        forM_ [("moves", unusedMoves), ("species", unusedSpecies), ("abilities", unusedAbilities), ("items", unusedItems)] $ \(w, xs) ->
+          when (not (null xs)) $
+            hPutStrLn stderr ("parity: the engine accepts " ++ w ++ " no " ++ label ++ "trace's teams use (untested): " ++ show xs)
+        putStrLn ("parity: " ++ label ++ "trace coverage: " ++ show (Set.size usedMoves) ++ " moves, " ++ show (Set.size usedSpecies)
+          ++ " species, " ++ show (Set.size usedAbilities) ++ " abilities and " ++ show (Set.size usedItems)
+          ++ " items used by the traces' teams")
+        pure (all null [unusedMoves, unusedSpecies, unusedAbilities, unusedItems])
   -- Long tier: every move, species, ability and item the engine accepts must appear in some trace's teams, not only in a
-  -- pool list. This is a check over the whole corpus, so the fast tier, which reads a sample, cannot make it.
+  -- pool list; and in some trace that carries a log (trace format v3), so that every line the engine emits for it is compared.
+  -- These are checks over the whole corpus, so the fast tier, which reads a sample, cannot make them.
   coverageOk <- if tier == "fast"
-    then putStrLn "parity: trace coverage of the pool is checked in the long tier only" >> pure True
-    else do
-      let used f = Set.unions [f u | (_, _, u) <- results]
-          usedMoves = used usedMovesOf
-          usedSpecies = used usedSpeciesOf
-          usedAbilities = used usedAbilitiesOf
-          usedItems = used usedItemsOf
-          unusedMoves = Set.toList (Set.fromList (supportedMoves dex) `Set.difference` usedMoves)
-          unusedSpecies = Set.toList (Set.fromList (supportedSpecies dex) `Set.difference` usedSpecies)
-          unusedAbilities = Set.toList (Set.fromList (supportedAbilities dex) `Set.difference` usedAbilities)
-          unusedItems = Set.toList (Set.fromList (supportedItems dex) `Set.difference` usedItems)
-      forM_ [("moves", unusedMoves), ("species", unusedSpecies), ("abilities", unusedAbilities), ("items", unusedItems)] $ \(w, xs) ->
-        when (not (null xs)) $
-          hPutStrLn stderr ("parity: the engine accepts " ++ w ++ " no trace's teams use (untested): " ++ show xs)
-      putStrLn ("parity: trace coverage: " ++ show (Set.size usedMoves) ++ " moves, " ++ show (Set.size usedSpecies)
-        ++ " species, " ++ show (Set.size usedAbilities) ++ " abilities and " ++ show (Set.size usedItems)
-        ++ " items used by the traces' teams")
-      pure (all null [unusedMoves, unusedSpecies, unusedAbilities, unusedItems])
+    then putStrLn "parity: trace coverage of the pool (all traces, and the traces with logs) is checked in the long tier only" >> pure True
+    else (&&) <$> coverage "" (const True) <*> coverage "logged " usedLogged
   forM_ sets $ \set -> do
     let rs = [r | (s, r, _) <- results, s == set]
         oks = [x | Right x <- rs]
     putStrLn $
       "parity: set " ++ set ++ ": " ++ show (length oks) ++ "/" ++ show (length rs) ++ " traces passed, "
         ++ show (sum (map fst oks)) ++ " decision points, " ++ show (sum (map snd oks)) ++ " draws checked"
-    -- the view fields are decoded and counted; the log and request comparison is staged (see ViewCheck)
+    -- the view fields are decoded and counted; their comparison is in 'checkTrace' (see ViewCheck)
     forM_ (showViewCount (mconcat [usedView u | (s, _, u) <- results, s == set])) $ \c ->
-      putStrLn ("parity: set " ++ set ++ " view fields: " ++ c ++ "; claimed kinds compared: "
-        ++ show (Set.toList claimedKinds))
+      putStrLn ("parity: set " ++ set ++ " view fields: " ++ c ++ "; every line of every channel compared")
+    forM_ [() | any (\(s, _, u) -> s == set && usedLogged u) results] $ \_ ->
+      putStrLn ("parity: set " ++ set ++ " lines per kind (omniscient): " ++ showKindCounts (vcKinds (mconcat [usedView u | (s, _, u) <- results, s == set])))
+  putStrLn ("parity: lines per kind over the logged sets (omniscient): " ++ showKindCounts (vcKinds (mconcat [usedView u | (_, _, u) <- results])))
   cs <- reverse <$> readIORef counts
   let oks = [x | (_, Right x, _) <- results]
       bad = length [() | (_, Left _, _) <- results]
@@ -251,6 +255,8 @@ data Used = Used
   , usedItemsOf :: !(Set.Set T.Text)
   , usedView :: !ViewCount
   -- ^ What the trace's view fields (log, requests, rejected choices) hold, for the summary.
+  , usedLogged :: !Bool
+  -- ^ Whether the trace carries a log (trace format v3), for the logged coverage check.
   }
 
 -- | Load a trace, as v1 JSON or as a v2 file by its extension.
@@ -264,14 +270,15 @@ runFile :: Dex -> FilePath -> IO (Either Failure (Int, Int), Used)
 runFile dex f = do
   r <- loadTrace f
   case r of
-    Left e -> pure (Left (Failure "load" Nothing 0 e), Used Set.empty Set.empty Set.empty Set.empty mempty)
+    Left e -> pure (Left (Failure "load" Nothing 0 e), Used Set.empty Set.empty Set.empty Set.empty mempty False)
     Right t -> do
       res <- checkTrace dex (takeFileName f) t
       let sets' = concatMap arr (arr (trTeams t))
           ids k = Set.fromList [toId x | s <- sets', String x <- [s .: k]]
           moveIds = Set.fromList [toId x | s <- sets', String x <- arr (s .: "moves")]
       let forced xs = Set.foldr' seq () xs `seq` xs
-      u <- evaluate (Used (forced moveIds) (forced (ids "species")) (forced (ids "ability")) (forced (ids "item")) (countView t))
+      let view = countView t
+      u <- evaluate (Used (forced moveIds) (forced (ids "species")) (forced (ids "ability")) (forced (ids "item")) view (vcSteps view > 0))
       res' <- evaluate (case res of Right (a, b) -> a `seq` b `seq` res; Left _ -> res)
       pure (res', u)
 
@@ -386,9 +393,9 @@ checkTrace dex traceName tr = case prepare of
               offered c = teraOffered || not (isTera c)
           when (legalExpected /= legalActual) $
             failWith ("legal choices differ: expected " ++ show legalExpected ++ ", engine " ++ show legalActual)
-          -- the log and the requests: derived from the recording, compared by kind (see ViewCheck)
+          -- the log and the requests: every line of every channel, derived from the recording (see ViewCheck)
           when (isJust (stLog s) || isJust (stRequests s)) $
-            either failWith Right (compareView claimedKinds (traceName ++ ", " ++ here) (expectedView (fromMaybe [] (stLog s)) (stRequests s)) (engineView roster dex b pending))
+            either failWith Right (compareView (traceName ++ ", " ++ here) (expectedView (fromMaybe [] (stLog s)) (stRequests s)) (engineView roster dex b pending))
           chosen <- case [parseChoice (fst (stChosen s)), parseChoice (snd (stChosen s))] of
             [Right c1, Right c2] -> Right (c1, c2)
             parsed -> failWith ("cannot parse chosen " ++ show [e | Left e <- parsed])
@@ -469,7 +476,7 @@ checkTrace dex traceName tr = case prepare of
                   [] -> pure ()
                 -- the lines after the last decision point
                 when (isJust (trEndLog tr)) $
-                  either endFail Right (compareView claimedKinds (traceName ++ ", final") (expectedView (fromMaybe [] (trEndLog tr)) Nothing) (engineView roster dex bEnd pending))
+                  either endFail Right (compareView (traceName ++ ", final") (expectedView (fromMaybe [] (trEndLog tr)) Nothing) (engineView roster dex bEnd pending))
                 when (rsConsumed rsEnd /= total) $
                   endFail ("draws consumed at the end: expected " ++ show total ++ ", engine made " ++ show (rsConsumed rsEnd))
                 -- A trace the recorder cut off at its turn limit ends at a decision point (record.js stops at the top of

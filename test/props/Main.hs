@@ -3029,7 +3029,7 @@ magicBounceHolds dex = property $ do
               -- (slice 10e: a bounced Attract makes the user fall for the holder, and the user's Destiny Knot (items.ts 1402-1410) attracts the holder back: the holder
               -- then carries the one volatile `attract`, and nothing else differs)
               knot = hasItemByName dex b0 "destinyknot" (monOf b0 user) && mvId (dxMoves dex V.! msMove ms) == "attract"
-              withoutAttract x = x {monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CAttract) (monVolatiles x)}
+              withoutAttract x = refreshMonHeard dex x {monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CAttract) (monVolatiles x)} -- (the stored mask is recomputed for the edit)
           if policyUsed
             then assert (bsSpe (monBoosts hAfter) /= bsSpe (monBoosts hBefore) || abs (bsSpe (monBoosts hBefore)) == 6)
             else if knot then bounced (withoutAttract hAfter) === bounced hBefore
@@ -3229,13 +3229,42 @@ healPath dex = property $ do
 -- | The Endless Battle Clause (slice 9 base; battle.ts 1820-1918). The test gives it a turn, the per-side staleness and trapped flags
 -- and a random staleness on the Pokemon of both sides, and holds it to the rule: through turn 100 nothing happens; past turn 1000 it
 -- is a tie; between, it ends the battle exactly when all sides are stale, one externally, and a side cannot switch (trapped, or with no
--- Pokemon that is neither fainted nor stale). A winner is only the foe of a side holding a restorative berry (none is accepted yet).
+-- Pokemon that is neither fainted nor stale). A winner is only the foe of the one side whose team started with the means to cycle a restorative berry: some
+-- Pokemon of it, in team order, has the berry as the set's item and itself or an earlier one has Harvest, Pickup or Recycle; both sides with the means, or neither, is a tie.
+-- A played battle's teams almost never have them, so the test writes them in: each side gets a plan (no means; berry and cycler on one Pokemon; cycler then berry; berry then
+-- cycler, which is no means; a berry alone; a cycler alone), and the covers say that every outcome is reached.
 endlessClause :: Dex -> Property
 endlessClause dex = property $ do
-  b0 <- someBattle dex
-  turn <- forAll (Gen.element [1, 100, 101, 300, 999, 1000, 1001])
+  b00 <- someBattle dex
+  plans <- forAll ((,) <$> Gen.element [0 .. 5 :: Int] <*> Gen.element [0 .. 5 :: Int])
+  let ixOf m n = fromMaybe 0 (M.lookup n (m dex))
+      berryIx = ixOf dxItemIx "sitrusberry"
+      cyclerIx = ixOf dxAbilityIx "harvest"
+      plainIx = ixOf dxAbilityIx "pressure"
+      -- (berry position, cycler position) in the team order; Nothing for none
+      positions plan = case plan of
+        1 -> (Just 0, Just 0)
+        2 -> (Just 1, Just 0)
+        3 -> (Just 0, Just 1)
+        4 -> (Just 0, Nothing)
+        5 -> (Nothing, Just 0)
+        _ -> (Nothing, Nothing)
+      plant bb (p, plan) =
+        let side = sideOf p bb
+            slots = U.toList (sSlots side)
+            at k = case drop k slots of o : _ -> Just o; [] -> Nothing
+            (berryAt, cyclerAt) = positions plan
+            berryOrig = berryAt >>= at
+            cyclerOrig = cyclerAt >>= at
+            items = U.imap (\o _ -> if Just o == berryOrig then berryIx else noItem) (sSetItems side)
+            withItems = modifySide p (\sd -> sd {sSetItems = items}) bb
+        in foldl (\acc o -> modifyMon (Actor p o) (\m -> m {monSetAbility = if Just o == cyclerOrig then cyclerIx else plainIx}) acc) withItems slots
+      b0 = foldl plant b00 [(P1, fst plans), (P2, snd plans)]
+  -- (the turns on either side of each rule of the warnings, battle.ts 1863-1870: every 100 from 500, every 10 from 900, every turn from 990; and of the limit)
+  turn <- forAll (Gen.element [1, 100, 101, 300, 499, 500, 501, 600, 899, 900, 901, 910, 989, 990, 999, 1000, 1001])
   trapped <- forAll (Gen.list (Range.singleton 2) Gen.bool)
-  stale <- forAll (Gen.list (Range.singleton 2) (Gen.element [StaleNone, StaleInternal, StaleExternal]))
+  -- (the stalest sides are the likeliest, so that the clause triggers in a good share of the cases)
+  stale <- forAll (Gen.list (Range.singleton 2) (Gen.frequency [(1, pure StaleNone), (2, pure StaleInternal), (3, pure StaleExternal)]))
   marks <- forAll (Gen.list (Range.linear 0 12) (Gen.element [StaleNone, StaleInternal, StaleExternal]))
   let withMarks = foldl (\bb (p, o, st) -> modifyMon (Actor p o) (modTurn (\t -> t {mtStaleness = st})) bb) b0
         [(p, o, st) | ((p, o), st) <- zip [(p', o') | o' <- [0 .. 5], p' <- [P1, P2], o' < SV.length (sMons (sideOf p' b0))] marks]
@@ -3259,13 +3288,28 @@ endlessClause dex = property $ do
       limit = [() | MServer "message" _ <- msgs]
       cycles = [p | MBerryCycling p <- msgs]
       warnTurn = turn > 100 && turn <= 1000 && ((turn >= 500 && turn `mod` 100 == 0) || (turn >= 900 && turn `mod` 10 == 0) || turn >= 990)
+      losers = losersOf b
   length warns === (if warnTurn then 1 else 0)
   length limit === (if turn > 1000 then 1 else 0)
+  let clauseEnd = triggers
+      thatLoses p = p `elem` losers
+      planOf p = if p == P1 then fst plans else snd plans
+  cover 5 "the clause ended a battle with a win for the foe of the one side that had the means" (clauseEnd && (case losers of [l] -> bResult b' == Won (other l); _ -> False))
+  cover 5 "the clause tied a battle in which neither side had the means" (clauseEnd && null losers && bResult b' == Tied)
+  cover 1 "the clause tied a battle in which both sides had the means" (clauseEnd && length losers == 2 && bResult b' == Tied)
+  cover 1 "a side whose berry comes before its cycler did not lose" (clauseEnd && or [planOf p == 3 && not (thatLoses p) && SV.length (sMons (sideOf p b)) > 1 | p <- [P1, P2]])
   case bResult b' of
-    Won w | turn <= 1000 -> cycles === [Just (other w)]
-    Tied | turn <= 1000 -> assert (all (== Nothing) cycles && length cycles <= 1)
+    Won w | turn <= 1000 -> cycles === [Just (other w)] >> losers === [other w]
+    -- a tie by the clause has the shared `-message` exactly when both sides' teams have the means (battle.ts 1912-1914), and none when neither has (a win has one loser)
+    Tied | turn <= 1000 -> cycles === [Nothing | length losers == 2]
     _ -> cycles === []
   where
+    -- the sides whose teams started with the means to cycle a restorative berry (battle.ts 1888-1903): some Pokemon of the team, in order, has the berry as its set's
+    -- item and itself or an earlier one has Harvest, Pickup or Recycle
+    losersOf b = [p | p <- [P1, P2], let team = [(itemId dex (sSetItems (sideOf p b) U.! o), monOf b (Actor p o)) | o <- U.toList (sSlots (sideOf p b))]
+                    , or [hasBerry' it | (k, (it, _)) <- zip [0 :: Int ..] team, any (cycling . snd) (take (k + 1) team)]]
+    cycling m = abilityId dex (monSetAbility m) `elem` ["harvest", "pickup"] || any ((== "recycle") . mvId . moveData dex . msMove) (SV.toList (monMoves m))
+    hasBerry' n = n `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry"]
     hasBerry i = itemId dex i `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry"]
 
 -- | Sucker Punch and Thunderclap (slice 7d). The move's @onTry@ reads only the target's queued @move@ actions (@queue.willMove@), so the

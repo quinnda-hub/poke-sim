@@ -24,7 +24,7 @@ import System.Random.SplitMix (mkSMGen)
 
 import Engine
 import Engine.Dex (Dex (..), SpeciesData (..), speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
-import Engine.Request (parseRequest, renderChoiceError, renderRequest)
+import Engine.Request (parseRequest)
 import Engine.State
 import Engine.Team (SetSpec (ssName), teamSets)
 
@@ -319,7 +319,9 @@ data Mutation = Mutation
 genMutation :: Dex -> Gen Mutation
 genMutation dx = Mutation
   <$> Gen.int (Range.linear (-1) (V.length (dxItems dx) - 1))
-  <*> Gen.int (Range.linear 0 (V.length (dxAbilities dx) - 1))
+  -- (not Neutralizing Gas: it announces itself when it comes in, so a holder that was never announced is a state no battle reaches; its gas would silence the foe species'
+  -- trapper in the player's `maybeTrapped` without any line telling the player)
+  <*> Gen.filter (/= dxAbNeutralizinggas dx) (Gen.int (Range.linear 0 (V.length (dxAbilities dx) - 1)))
   <*> Gen.list (Range.singleton 4) (Gen.int (Range.linear 0 (V.length (dxMoves dx) - 1)))
   <*> Gen.int (Range.linear 1 40)
   <*> Gen.int (Range.linear 1 400)
@@ -413,11 +415,9 @@ lockstep dex seed mine foeA foeB = go (0 :: Int) gA0 gB0 bA0 bB0 (project' mA0) 
     go i gA gB bA bB logA logB
       | i > 300 = []
       | logA /= logB = []
-      -- The engine's log does not yet carry every line Showdown writes (the other lanes of the view slice add them), so "told the same" also asks for the player's own side to be
-      -- the same in the two battles, but for the fields of the request that the foe's hidden facts reach ('maskRequestFields'): a lost item, a copied ability (Trace, Imposter,
-      -- Transform) or a change in HP that no line reports yet is then a difference the player has been told of in Showdown's log, and the comparison stops. When the log is
-      -- complete this clause is redundant, and goes.
-      | maskRequestFields (bP1 bA) /= maskRequestFields (bP1 bB) = []
+      -- The one thing a request tells that no log line does: a Pokemon's current ability, which Transform and Imposter copy from the foe (side.pokemon's `ability`, pokemon.ts
+      -- getSwitchRequestData). The player has been told it by the request itself, so the views may differ from there on and the comparison stops.
+      | ownAbilitiesIn bA /= ownAbilitiesIn bB = []
       | requestOf bA /= requestOf bB = [Left ("the two battles are at different requests: " ++ show (request bA) ++ " and " ++ show (request bB))]
       | otherwise =
           let rvA = requestView dex bA P1
@@ -439,6 +439,7 @@ lockstep dex seed mine foeA foeB = go (0 :: Int) gA0 gB0 bA0 bB0 (project' mA0) 
                           _ -> [here]
                    _ -> [here]
     requestOf = request
+    ownAbilitiesIn b = [monAbility m | m <- SV.toList (sMons (bP1 b))]
     -- a choice both battles accept, picked by a hash of the seed and the step; none when no choice is common (or the side is not asked)
     choice _ False _ _ _ = Just Nothing
     choice p True i bA bB = case [c | c <- legalChoices bA p, c `elem` legalChoices bB p] of
@@ -447,12 +448,6 @@ lockstep dex seed mine foeA foeB = go (0 :: Int) gA0 gB0 bA0 bB0 (project' mA0) 
     maybeTrappedIn rv = case rv of
       RqMove a _ _ -> avMaybeTrapped a
       _ -> False
-
--- | A side without what a request alone reads from the foe: the trap ('monTrapped' and its hidden bit) and the other request fields of 'Engine.State.reqOf', and the updates of rejected choices.
-maskRequestFields :: Side -> Side
-maskRequestFields s = s {sMons = SV.map mask (sMons s)}
-  where
-    mask m = (modTurn (modReq (const 0)) m) {monTrapped = False}
 
 -- | A cheap mixing of two words (splitmix's finaliser), for choices that must not depend on how many draws a battle made.
 mix :: Word64 -> Word64 -> Word64

@@ -10,6 +10,24 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 ## Unreleased
 
+### Per-player view: integration
+
+The view slice (#83 to #90) gave `Engine` the typed lines of each player's channel (`Msg`, `renderMsg`, `parseMsg`,
+`projectChannel`, `canonicalMsg`), the log effect (`MonadLog`, `Logged`, `runLogged`) and the request each player is sent
+(`requestView`, `offeredChoices`, `renderRequest`, `renderChoiceError`, and the `ChoiceRejected` outcome of `step` for an offered
+choice that Showdown refuses). This integration lane checks all of it on every line: the parity test compares every line of
+every channel of every trace with a log, whatever its kind (the list of kinds the lanes claimed one by one is gone), and a
+long-tier check requires the logged traces' teams to cover every move, species, ability and item the engine accepts. The new set
+`viewz` (10,000 battles, `gen-viewz.js`) does that alone and adds the pairs no set held: the `cantusetwice` hint, Pickup, Hyperspace
+Fury, Shaymin-Sky's thaw and Dancer on a recharge turn. The corpus is now 92,370 traces, 7,775,638 decision points and
+14,732,155 draws in the long tier, 16,301 traces with logs.
+
+Three engine differences found on the way, fixed: Instruct on a Pokemon whose last move is Counter, Mirror Coat or a
+priority-charge move queues the move's callback and not the move (also on main); Natural Cure's switch-out with no status
+clears nothing; and the recharge placeholder move is named `recharge` in `cant nopp` and `|move|` lines. The plain `Sample`
+benchmark of the stack's top is +0.09% instructions and -1.92% allocation against main at `12a5cb3`; `Logged Sample` is +4.3%
+and +7.1%.
+
 ### C ABI v0 and Python bindings
 
 `libpokesim.so` (`foreign-library pokesim`, over the public `poke-sim:ffi` library, whose `PokeSim.FFI` is the API as plain Haskell

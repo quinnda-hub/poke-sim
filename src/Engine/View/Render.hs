@@ -145,7 +145,8 @@ renderFields r dx m = case m of
   MFormeChange i s msg ts -> ["-formechange", ident i, speciesName dx s, if msg then "[msg]" else ""] ++ tags ts
   MTransform a b ts -> ["-transform", ident a, ident b] ++ tags ts
   MTerastallize i t -> ["-terastallize", ident i, typeName dx t]
-  MMove i mv tg ts -> ["move", ident i, moveName dx mv, target tg] ++ tags ts
+  -- (the recharge placeholder move of a recharge turn that Dancer ended has no dex index, -1: Showdown names it `recharge`, battle-actions.ts 322 `|move|` of the active move)
+  MMove i mv tg ts -> ["move", ident i, if mv == rechargeMoveIx then "recharge" else moveName dx mv, target tg] ++ tags ts
   MAnim i mv tg ts -> ["-anim", ident i, moveName dx mv, target tg] ++ tags ts
   MCant i es ts -> ("cant" : ident i : effs es) ++ tags ts
   MPrepare i es ts -> ("-prepare" : ident i : effs es) ++ tags ts

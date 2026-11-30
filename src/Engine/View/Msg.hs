@@ -34,6 +34,7 @@
 --   tags with values ('TWisher', 'TAbility', 'TMove' as an index) and the flags the fixtures show.
 module Engine.View.Msg
   ( Msg (..)
+  , rechargeMoveIx
   , Channel (..)
   , Ident (..)
   , Details (..)
@@ -196,6 +197,12 @@ data MoveTarget
   | TgtNull -- ^ the word @null@ (a move with no target)
   deriving (Eq, Show, Generic)
 
+-- | The move index of the recharge placeholder (Showdown's @recharge@, which no dex entry holds): the engine runs it on a recharge turn, and a Dancer that ended the
+-- recharge makes it a @|move|@ line. It renders as @recharge@ and parses back to this. It is the only negative move index of a message. (The engine's own pseudo-move
+-- @confused@, the typeless hit of a confused Pokemon, has the same -1 as its index, but it is never the move of a message: the damage line says @[from] confusion@.)
+rechargeMoveIx :: Int
+rechargeMoveIx = -1
+
 -- | One protocol line. Constructor names follow the line kind; arguments are positional as in Showdown.
 data Msg
   = -- header, preview and frame (sim/battle.ts)
@@ -225,7 +232,7 @@ data Msg
   | MTransform !Ident !Ident ![Tag]
   | MTerastallize !Ident !Int -- ^ type index
   | -- moves
-    MMove !Ident !Int !MoveTarget ![Tag] -- ^ the move's index
+    MMove !Ident !Int !MoveTarget ![Tag] -- ^ the move's index: a dex index, or 'rechargeMoveIx' (-1), the recharge placeholder of a recharge turn that a Dancer ended; a reader must not index a name table with it unchecked
   | MAnim !Ident !Int !MoveTarget ![Tag]
   | MCant !Ident ![EffectName] ![Tag] -- ^ the reason, then the move it stops, if any
   | MPrepare !Ident ![EffectName] ![Tag]

@@ -20,12 +20,12 @@ correct, fast simulator first, and no bot work until it exists.
   weaker run. Parity checks traces on several threads, by default half the
   processors and at most 8; set `POKESIM_JOBS` to change that (each thread
   takes about 150 MB).
-- Test timings, wall clock after a build (measured 2026-11-29 for banana, on GHC 9.10.3). Check
+- Test timings, wall clock after a build (measured 2026-11-30 for banana, on GHC 9.10.3). Check
   `hostname` before you compare a run against them:
 
   | Machine | CPU | Traces | Parity threads | Fast | Long |
   | --- | --- | --- | --- | --- | --- |
-  | `banana` (workstation) | Core Ultra 7 265K, pinned to P-cores 0-7 under `nice` | 75,669 packed | 8 | about 81 s (the coverage checks stop when decided) | about 228 s |
+  | `banana` (workstation) | Core Ultra 7 265K, pinned to P-cores 0-7 under `nice` | 92,370 packed | 8 | about 110 s (the coverage checks stop when decided) | about 260 to 310 s |
   | `blueberry` (laptop) | i7-10710U, 12 threads | 9,000 JSON (before trace format v2) | 6 | about 10 s | about 190 s |
 
   The `blueberry` row was measured on GHC 9.4.8, before the move to 9.10.3; the laptop needs GHC 9.10.3 installed
@@ -49,7 +49,7 @@ correct, fast simulator first, and no bot work until it exists.
   `local/record/<set>`, each from a fresh pool (`cabal run -v0 engine-pool >
   local/traces/<set>-pool.json`). A phase set of a slice (7a, 8b, 9c, ...) is
   recorded from the pool of its own branch, with phases built in parallel; the
-  slice's integration set (7f, 8g, 9j, 10z) is recorded from the stacked engine and
+  slice's integration set (7f, 8g, 9j, 10z, viewz) is recorded from the stacked engine and
   covers the interactions. The parity test can read a JSON set directly
   (`POKESIM_TRACES=local/record`) while it is being debugged. Once it passes,
   pack it: `cabal run -v0 trace-pack -- pack local/record/<set> local/traces/<set>`
@@ -104,8 +104,8 @@ by nothing else.
   a trace or property, the fast tier never skips a check that the long tier
   makes, it only runs fewer cases. The one exception is a check over the whole
   corpus, which a sample cannot make. That check runs in the long tier only.
-  Today that is the requirement that every accepted move and species appears
-  in some trace's teams.
+  Today that is the requirement that every accepted move, species, ability and
+  item appears in some trace's teams, and in the teams of some trace with a log.
 - `cabal.project` sets `tests: True`. Without it the solver cannot fit hedgehog
   into the plan.
 
@@ -117,7 +117,7 @@ by nothing else.
   `tools/usage/gen-whitelist.js`; regenerate it, never edit it by hand.
 - `local/` is gitignored. It holds the Showdown checkout (`local/showdown`,
   read-only), the packed trace corpus and the pool files (`local/traces`,
-  about 830 MB on disk (`du -L`) for the current 75,669 battles), and JSON sets being recorded
+  about 1.2 GB on disk (`du -L`) for the current 92,370 battles), and JSON sets being recorded
   (`local/record`). Write throwaway scripts elsewhere.
 - Scope is everything legal in Gen 9 (Showdown's gen9 dex, Ubers and OU bans
   included). Do not implement mechanics for other generations or build a

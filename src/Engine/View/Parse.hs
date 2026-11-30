@@ -476,7 +476,7 @@ parseKind dx st line kind args = case (kind, args) of
       ok (MFormeChange x sp msg ts)
     moveLine c i mv tg tgs = do
       x <- ident i
-      m <- maybe (Left ("unknown move " ++ T.unpack mv)) Right (moveIx dx mv)
+      m <- maybe (Left ("unknown move " ++ T.unpack mv)) Right (if mv == "recharge" then Just rechargeMoveIx else moveIx dx mv)
       target <- case tg of
         "" -> Right TgtNone
         "null" -> Right TgtNull
