@@ -17,8 +17,8 @@ The engine accepts 912 species, 688 moves,
 the Gen 9 OU usage whitelist is among them: species 102/102, moves 300/300,
 abilities 85/85, items 71/71, Tera types 19/19.
 
-- **Corpus:** 92,370 recorded battles in 55 sets, 16,301 of them with the battle log, requests and
-  rejected choices. The long tier checks 7,775,638 decision points and 14,732,155 draws, all identical
+- **Corpus:** 92,570 recorded battles in 56 sets, 16,301 of them with the battle log, requests and
+  rejected choices. The long tier checks 7,795,075 decision points and 14,763,841 draws, all identical
   to Showdown's, and every line of every channel of the logged ones. On `banana`
   the long tier takes about 260 to 310 s and the fast tier about 110 s (8 parity
   threads, pinned to P-cores 0-7).

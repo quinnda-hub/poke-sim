@@ -20,10 +20,10 @@ engine divergence.
   included), and every ability a legal Pokémon can have. That includes the whole
   Gen 9 OU usage whitelist (102 species, 300 moves, 85 abilities, 71 items, 19
   Tera types).
-- **Correctness:** the engine replays 92,370 recorded Showdown battles in 55
+- **Correctness:** the engine replays 92,570 recorded Showdown battles in 56
   trace sets, among them the random-team campaign's 20,000 (validated random
   sets, Showdown's Random Battle and Battle Factory teams). The long test tier
-  checks 7,775,638 decision points and 14,732,155 random draws, all identical
+  checks 7,795,075 decision points and 14,763,841 random draws, all identical
   to Showdown's. Released as `v0.1.0.0`.
 - **Per-player view:** for each player the engine produces the typed lines of
   that player's channel and the request that player is sent (`Msg`, `renderMsg`,

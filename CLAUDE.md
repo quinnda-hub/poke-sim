@@ -25,7 +25,7 @@ correct, fast simulator first, and no bot work until it exists.
 
   | Machine | CPU | Traces | Parity threads | Fast | Long |
   | --- | --- | --- | --- | --- | --- |
-  | `banana` (workstation) | Core Ultra 7 265K, pinned to P-cores 0-7 under `nice` | 92,370 packed | 8 | about 110 s (the coverage checks stop when decided) | about 260 to 310 s |
+  | `banana` (workstation) | Core Ultra 7 265K, pinned to P-cores 0-7 under `nice` | 92,570 packed | 8 | about 110 s (the coverage checks stop when decided) | about 260 to 310 s |
   | `blueberry` (laptop) | i7-10710U, 12 threads | 9,000 JSON (before trace format v2) | 6 | about 10 s | about 190 s |
 
   The `blueberry` row was measured on GHC 9.4.8, before the move to 9.10.3; the laptop needs GHC 9.10.3 installed
@@ -117,7 +117,7 @@ by nothing else.
   `tools/usage/gen-whitelist.js`; regenerate it, never edit it by hand.
 - `local/` is gitignored. It holds the Showdown checkout (`local/showdown`,
   read-only), the packed trace corpus and the pool files (`local/traces`,
-  about 1.2 GB on disk (`du -L`) for the current 92,370 battles), and JSON sets being recorded
+  about 1.2 GB on disk (`du -L`) for the current 92,570 battles), and JSON sets being recorded
   (`local/record`). Write throwaway scripts elsewhere.
 - Scope is everything legal in Gen 9 (Showdown's gen9 dex, Ubers and OU bans
   included). Do not implement mechanics for other generations or build a
