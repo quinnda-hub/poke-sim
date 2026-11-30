@@ -44,6 +44,8 @@ module Engine
   , ReqTarget (..)
   , requestView
   , offeredChoices
+  , renderRequest
+  , renderChoiceError
     -- * Chance
   , MonadChance (..)
   , Sample
@@ -87,7 +89,7 @@ import Engine.Chance (MonadChance (..), Sample, runSample)
 import Engine.Choice
 import Engine.Dex (Dex, loadDex)
 import Engine.Format (Format, gen9ou)
-import Engine.Request (ActiveView (..), MonView (..), ReqDisabled (..), ReqMove (..), ReqTarget (..), RequestView (..), SideView (..), offeredChoices, requestView)
+import Engine.Request (ActiveView (..), MonView (..), ReqDisabled (..), ReqMove (..), ReqTarget (..), RequestView (..), SideView (..), offeredChoices, renderChoiceError, renderRequest, requestView)
 import Engine.Log (Clock, Logged, MonadEngine, MonadLog (..), runLogged)
 import Engine.State (Battle, Gender (..), Player (..))
 import Engine.Team (Team, parseTeam)

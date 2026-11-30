@@ -14,6 +14,7 @@ module Engine.Team
   ) where
 
 import Data.Aeson (Value (..))
+import Data.Bits (bit)
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.Map.Strict as M
@@ -259,7 +260,6 @@ buildMon fmt dx s = do
     { monSpecies = ssSpecies s
     , monLevel = level
     , monGender = gender
-    , monShiny = ssShiny s
     , monMaxHp = maxHp
     , monHp = maxHp
     , monStats = stats
@@ -302,7 +302,7 @@ buildMon fmt dx s = do
     , monBondTriggered = False
     , monSyrupTriggered = False
     , monSwordBoost = False
-    , monFormeFlags = 0
+    , monFormeFlags = if ssShiny s then bit 2 else 0
     , monHeard = EvMask 0 0 -- speed pass 2: refreshed from the ability and item by 'refreshMonHeard'
     , monTurn = freshTurn
     }

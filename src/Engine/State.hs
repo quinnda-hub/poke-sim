@@ -18,6 +18,7 @@ module Engine.State
   , SetSpread (..)
   , monHurtThisTurn
   , monFormeRegression
+  , monShiny
   , monHeroShown
   , setFormeRegression
   , setHeroShown
@@ -321,8 +322,6 @@ data Mon = Mon
   { monSpecies :: !Int
   , monLevel :: !Int
   , monGender :: !Gender
-  , monShiny :: !Bool
-  -- ^ @pokemon.set.shiny@: the set's shiny flag, which the protocol's details string shows ('Engine.View.Msg.Details'). View slice, Showdown-mirroring (lead-approved state layout).
   , monMaxHp :: !Int
   , monHp :: !Int
   , monStats :: !Stats
@@ -417,7 +416,7 @@ data Mon = Mon
   , monSwordBoost :: !Bool
   -- ^ @pokemon.swordBoost@ (pokemon.ts 282, 501): Intrepid Sword has boosted this Pokemon. Set once and never reset.
   , monFormeFlags :: !Int
-  -- ^ Two of Showdown's forme flags in one word (every Pokemon update copies the whole record, so a word is paid by every step): bit 0 is 'monFormeRegression', bit 1 'monHeroShown'.
+  -- ^ Two of Showdown's forme flags and the set's shiny flag in one word (every Pokemon update copies the whole record, so a word is paid by every step): bit 0 is 'monFormeRegression', bit 1 'monHeroShown', bit 2 'monShiny'.
   , monHeard :: {-# UNPACK #-} !EvMask
   -- ^ Derived (speed pass, work package 2): the union of 'Engine.Dex.cnEvents' over the Pokemon's status condition, volatiles, ability and item (not the slot conditions, which
   -- 'sSlotHeard' holds). 'Engine.Heard.eventHeard' reads it. Every write of 'monStatus', 'monVolatiles', 'monAbility' or 'monItem' refreshes it ('Engine.Heard.refreshMonHeard');
@@ -952,6 +951,10 @@ monFormeRegression m = testBit (monFormeFlags m) 0
 -- Hero's switch-out sets it false again as it changes the forme (abilities.ts 5632), its switch-in sets it once the line is added. No faint or switch resets it.
 monHeroShown :: Mon -> Bool
 monHeroShown m = testBit (monFormeFlags m) 1
+
+-- | @pokemon.set.shiny@ (bit 2 of 'monFormeFlags'): the set's shiny flag, which the protocol's details string shows ('Engine.View.Msg.Details'). Never changes after the Pokemon is built.
+monShiny :: Mon -> Bool
+monShiny m = testBit (monFormeFlags m) 2
 
 setFormeRegression :: Bool -> Mon -> Mon
 setFormeRegression v m = m {monFormeFlags = (if v then setBit else clearBit) (monFormeFlags m) 0}
