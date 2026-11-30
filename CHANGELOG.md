@@ -10,6 +10,16 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 ## Unreleased
 
+### C ABI v0 and Python bindings
+
+`libpokesim.so` (`foreign-library pokesim`, over the public `poke-sim:ffi` library, whose `PokeSim.FFI` is the API as plain Haskell
+functions) and the Python package `python/pokesim` (cffi in ABI mode). Create, step, fork, reseed and batch battles; a fixed action space
+of 14 (`Move 1..4`, `MoveTera 1..4`, `Switch 1..6`) with two masks, what the player's request offers and what the engine accepts; a step
+that the request offers but Showdown rejects returns `PS_REJECTED_P1` or `PS_REJECTED_P2`; per-handle logging, with the player's
+channel as Showdown's text and as a generic binary encoding of `Msg` derived with `GHC.Generics`, described by `ps_msg_schema`; the
+request as Showdown's JSON. The only engine-side change is `deriving Generic` on `Msg` and the types it uses. Engine behaviour and
+the plain `Sample` benchmark are unchanged. See [docs/ffi.md](docs/ffi.md).
+
 ### Public API boundary (version 0.2.0.0)
 
 Only `Engine` is the public library now. Every other module (`Engine.Chance`, `Engine.Choice`, `Engine.Damage`,

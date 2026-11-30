@@ -59,6 +59,11 @@ correct, fast simulator first, and no bot work until it exists.
   pools are still accepted, and the long tier's coverage check needs every
   accepted move, species, ability and item in some trace's teams, which the
   newest set supplies.
+- C ABI and Python (`docs/ffi.md`): build `cabal build flib:pokesim` (the library is then at `cabal list-bin flib:pokesim`; check its
+  exports with `nm -D --defined-only $(cabal list-bin flib:pokesim) | grep ' T ps_'`). Python tests:
+  `POKESIM_LIB=$(cabal list-bin flib:pokesim) python3 -m unittest discover python/tests`. Python benchmark, beside `cabal bench`:
+  `POKESIM_LIB=$(cabal list-bin flib:pokesim) taskset -c 1 python3 python/bench_random.py` (Battle and BattleBatch of 64, logging
+  off and on, on the campaign teams). Wrap runs in `systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0`.
 - Re-export game data: `node tools/oracle/export-dex.js`
 - Regenerate the usage whitelist: `node tools/usage/gen-whitelist.js YYYY-MM`.
   It caches the stats under `local/usage/`.
