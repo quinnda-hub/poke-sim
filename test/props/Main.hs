@@ -1550,6 +1550,9 @@ isolatedUse dex kit b = case request b of
                                                  , not (any (\(Volatile i _) -> i `elem` map fromEnum [CLeechSeed, CSaltCure, CCurse, CPartiallyTrapped, CConfusion, CAttract, CAquaRing, CIngrain {- slice 10z: their Residual heals a sixteenth of the max HP, data/moves.ts 478-482, 9626-9630 -}, CYawn {- slice 10z: its second Residual puts the holder to sleep, moves.ts yawn onEnd -}]) (SV.toList (monVolatiles m)))
                                                  , SV.null (sSlotConds (sideOf q b)), abilityId dex (monAbility m) /= "speedboost"
                                                  , not (any (\x -> abilityId dex (monAbility x) `elem` ["intimidate", "neutralizinggas"]) (SV.toList (sMons (sideOf foe b))))
+                                                 -- (a berry that Unnerve or As One holds back is eaten at the Update after the holder switches out, which the foe's switch here can be:
+                                                 -- abilities.ts unnerve onFoeTryEatItem, asoneglastrier 249-272; items.ts figyberry onUpdate)
+                                                 , not ("berry" `T.isSuffixOf` itemId dex (monItem m) && any (\x -> abilityId dex (monAbility x) `elem` ["unnerve", "asoneglastrier", "asonespectrier"]) (SV.toList (sMons (sideOf foe b))))
                                                  , fWeather (bField b) == noCond, fTerrain (bField b) == noCond
                                                  , sw'@(Switch _) <- take 1 [x | x@(Switch _) <- legalChoices b foe]]
     -> Just (p, c, sw, mid)
