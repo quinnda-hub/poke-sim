@@ -7,19 +7,26 @@
 -- while the Pokemon is below max HP; a fainted Pokemon is @0 fnt@ in both forms. The status is in both.
 module Engine.View.Project
   ( project
+  , sentTo
   , projectMsg
   , sharedHealth
   ) where
 
 import Engine.View.Msg
 
--- | The messages a channel is sent, in order, from the omniscient messages.
+-- | The messages a channel is sent, in order, from the omniscient messages. A message for one side (a private hint) is no line on the channels of the others.
 project :: Channel -> [Msg] -> [Msg]
-project Omniscient = id
-project ch = map (projectMsg ch)
+project ch = concatMap (\m -> if sentTo ch m then [projectMsg ch m] else [])
 
--- | One message as a channel sees it.
+-- | Whether a channel is sent the message at all ('MHintTo': the side's channel and the omniscient one).
+sentTo :: Channel -> Msg -> Bool
+sentTo ch m = case m of
+  MHintTo p _ -> ch == Omniscient || ch == ForPlayer p
+  _ -> True
+
+-- | One message as a channel sees it (a private hint, to the channels it reaches, is the plain @-hint@ line they parse it as).
 projectMsg :: Channel -> Msg -> Msg
+projectMsg _ (MHintTo _ t) = MHint t
 projectMsg Omniscient m = m
 projectMsg ch m = case m of
   MSwitch i d h ts -> MSwitch i d (health i h) ts

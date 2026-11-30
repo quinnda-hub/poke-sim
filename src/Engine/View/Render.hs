@@ -195,7 +195,10 @@ renderFields r dx m = case m of
   MAbility i es ts -> ("-ability" : ident i : effs es) ++ tags ts
   MEndAbility i ts -> ["-endability", ident i] ++ tags ts
   MHint t -> ["-hint", t]
+  MHintTo _ t -> ["-hint", t]
   MMessage t -> ["-message", t]
+  MBerryCycling (Just p) -> ["-message", piName (srInfo (sideOf p r)) <> berryLoses]
+  MBerryCycling Nothing -> ["-message", berryBoth]
   MInactive t -> ["inactive", t]
   MInactiveOff t -> ["inactiveoff", t]
   MServer k fs -> k : fs

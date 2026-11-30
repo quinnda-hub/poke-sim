@@ -345,7 +345,7 @@ abilityBodies ty wx name = case name of
   "commander" -> Just [(POwn, EvStart, BNative NSinglesNoOp), (POwn, EvUpdate, BNative NSinglesNoOp), (PAny, EvSwitchIn, BNative NSinglesNoOp)]
   "minus" -> Just [(POwn, EvModifySpA, BNative NSinglesNoOp)]
   "plus" -> Just [(POwn, EvModifySpA, BNative NSinglesNoOp)]
-  "powerspot" -> Just [(PAlly, EvBasePower, BNative NSinglesNoOp)]
+  "powerspot" -> Just [(PAlly, EvBasePower, BNative NPowerSpotBasePower)]
   "propellertail" -> Just [(POwn, EvModifyMove, BNative NSinglesNoOp)]
   "stalwart" -> Just [(POwn, EvModifyMove, BNative NSinglesNoOp)]
   "symbiosis" -> Just [(PAlly, EvAfterUseItem, BNative NSinglesNoOp)]
@@ -437,9 +437,9 @@ abilityBodies ty wx name = case name of
          , (POwn, EvTryEatItem, BNative NBerserkTryEatItem) ]
   -- The doubles-only handlers still run in singles and enter the speed sort (battle.ts 795-801), so they are real bodies that do nothing there:
   -- battery (342) `onAllyBasePower`: collected for the attacker's allies and itself (`alliesAndSelf`), and `attacker !== this.effectState.target`
-  -- fails for the holder; friendguard (1534) `onAnyModifyDamage`: `target !== holder && target.isAlly(holder)` needs a second ally;
+  -- fails for the holder (it holds for the active Pokemon of a benched attacker's side: the hit of a Future Sight whose user has left, 'NBatteryBasePower'); friendguard (1534) `onAnyModifyDamage`: `target !== holder && target.isAlly(holder)` needs a second ally;
   -- healer (1818) `onResidual` (order 5, subOrder 3): `adjacentAllies()` is empty, so `randomChance(3, 10)` is never drawn
-  "battery" -> Just [(PAlly, EvBasePower, BNative NLogOnly)]
+  "battery" -> Just [(PAlly, EvBasePower, BNative NBatteryBasePower)]
   "friendguard" -> Just [(PAny, EvModifyDamage, BNative NLogOnly)]
   "healer" -> Just [(POwn, EvResidual, BNative NLogOnly)]
   -- slice 10d (data/abilities.ts). Status and volatile guards, on-hit reactions, absorbs and residual abilities.
@@ -602,7 +602,7 @@ abilityBodies ty wx name = case name of
   _ -> Nothing
   where
     -- slice 10g
-    weatherSuppressor = Just [(POwn, EvSwitchIn, BNative NWeatherSuppressStart), (POwn, EvStart, BNative NWeatherSuppressStart), (POwn, EvEnd, BNative NWeatherSuppressEnd)]
+    weatherSuppressor = Just [(POwn, EvSwitchIn, BNative NWeatherSuppressSwitchIn), (POwn, EvStart, BNative NWeatherSuppressStart), (POwn, EvEnd, BNative NWeatherSuppressEnd)]
     foeTrapper = Just [(PFoe, EvTrapPokemon, BNative NFoeTrapPokemon), (PFoe, EvMaybeTrapPokemon, BNative NFoeMaybeTrapPokemon)]
     speed ws = do
       ids <- traverse wx ws
@@ -1380,7 +1380,7 @@ moveBodies name = case name of
   "shadowforce" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
   "skyattack" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
   -- shellsidearm (16218): onModifyMove; onPrepareHit, onHit and onAfterSubDamage only hint (`!source.isAlly(target)`: log lines)
-  "shellsidearm" -> Just [(POwn, EvModifyMove, BNative NShellSideArmModifyMove), (POwn, EvPrepareHit, BNative NLogOnly), (POwn, EvHit, BNative NLogOnly), (POwn, EvAfterSubDamage, BNative NLogOnly)]
+  "shellsidearm" -> Just [(POwn, EvModifyMove, BNative NShellSideArmModifyMove), (POwn, EvPrepareHit, BNative NLogOnly), (POwn, EvHit, BNative NShellSideArmHint), (POwn, EvAfterSubDamage, BNative NShellSideArmHint)]
   -- snore (17156): onTry is sleeptalk's
   "snore" -> Just [(POwn, EvTry, BNative NSleepTalkTry)]
   -- spitup (17669): basePowerCallback, onTry, onAfterMove; swallow (18580): onTry (the same test), onHit

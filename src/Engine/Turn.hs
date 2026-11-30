@@ -419,16 +419,25 @@ endlessBattleClause dx trappedBySide stalenessBySide = do
     then pure False
     else
       if t > 1000
-        then win Nothing >> pure True
-        else
+        then do
+          -- (battle.ts 1857-1859: `this.add('message', ...)`, then the tie)
+          emit (MServer "message" ["It is turn 1000. You have hit the turn limit!"])
+          win Nothing >> pure True
+        else do
+          -- (battle.ts 1863-1870: the warnings of the turns near the limit, `bigerror`, before the clause itself is looked at)
+          when ((t >= 500 && t `mod` 100 == 0) || (t >= 900 && t `mod` 10 == 0) || t >= 990) $ do
+            let left = 1000 - t
+            emit (MServer "bigerror" ["You will auto-tie if the battle doesn't end in " <> (if left == 1 then "1 turn" else T.pack (show left) <> " turns") <> " (on turn 1000)."])
           if not (all (/= StaleNone) stalenessBySide) || StaleExternal `notElem` stalenessBySide
             then pure False
             else
               if all canSwitchTo (zip [P1, P2] trappedBySide)
                 then pure False
                 else do
+                  -- (battle.ts 1910-1917: one loser gets `-message` naming its team and the foe wins; both sides with the means get the other `-message` and a tie; neither, a tie)
                   case losers of
-                    [loser] -> win (Just (other loser))
+                    [loser] -> emit (MBerryCycling (Just loser)) >> win (Just (other loser))
+                    [_, _] -> emit (MBerryCycling Nothing) >> win Nothing
                     _ -> win Nothing
                   pure True
 
@@ -535,10 +544,16 @@ terastallize dx a@(Actor p _) = do
       illusionBase = maybe "" (spBaseSpecies . speciesData dx . monSpecies) illusionMon
   -- battle-actions.ts 1991-1993: `pokemon.species.baseSpecies === 'Ogerpon' && !['Fire', 'Grass', 'Rock', 'Water'].includes(teraType) && (!pokemon.illusion ||
   -- pokemon.illusion.species.baseSpecies === 'Ogerpon')` returns (slice 10x: the Illusion clause)
-  unless (ogerpon && teraName `notElem` ["Fire", "Grass", "Rock", "Water"] && (isNothing illusionMon || illusionBase == "Ogerpon")) $ do
+  let crashes = ogerpon && teraName `notElem` ["Fire", "Grass", "Rock", "Water"] && (isNothing illusionMon || illusionBase == "Ogerpon")
+  -- (1992-1993: `this.battle.hint("If Ogerpon Terastallizes ...", false, pokemon.side)`, a hint for the Pokemon's own side, before the return)
+  when crashes (emit (MHintTo p "If Ogerpon Terastallizes into a type other than Fire, Grass, Rock, or Water, the game crashes."))
+  unless crashes $ do
     -- battle-actions.ts 1997-1999 (slice 10x): `if (pokemon.illusion && ['Ogerpon', 'Terapagos'].includes(pokemon.illusion.species.baseSpecies)) singleEvent('End', Illusion, ...)`
     when (illusionBase `elem` ["Ogerpon", "Terapagos"]) $
       void (singleEvent dx EvEnd (EffectKey EffAbility (monAbility m)) (OwnMon a) Nothing Nothing RNone)
+    -- battle-actions.ts 2002: `this.battle.add('-terastallize', pokemon, type)`, once the disguise (an Ogerpon's or a Terapagos's breaks) is gone
+    bTera <- get
+    emit (MTerastallize (identOf bTera a) (monTeraType m))
     modify' (modifySide p (\s -> s {sTeraUsed = True}) . modifyMon a (\x -> setApparentType (apparentCode (monTeraType x, noType)) {- 2009: `pokemon.apparentType = type` -} (knowType x) {monTerastallized = True, monAddedType = noType {- battle-actions.ts 2007-2008: `pokemon.addedType = ''`, `pokemon.knownType = true` -}}))
     when ogerpon (formeChangeTera dx a)
     -- slice 10i. battle-actions.ts 2015-2023: `if (pokemon.species.name === 'Terapagos-Terastal') pokemon.formeChange('Terapagos-Stellar', null, true)` (permanent, no
@@ -985,6 +1000,11 @@ runMoveFull fmt dx user@(Actor p _) slot qprio src ext = do
             hasPP = case mslot of
               Just i -> maybe False ((> 0) . msPP) (monMoves um SV.!? i)
               Nothing -> False
+            -- battle-actions.ts 323-326, after BeforeMove: `if (move.flags['cantusetwice'] && pokemon.lastMove?.id === move.id) pokemon.addVolatile(move.id)`, a volatile
+            -- "used exclusively for a hint later" (370-372). Encore's override or Instruct makes Blood Moon or Gigaton Hammer run twice in a row. The volatile itself is
+            -- not kept: its `addVolatile` has no listener that draws or acts on these ids (`TryAddVolatile` has at most one handler per order class in singles), and
+            -- AfterMove removes it within the same action. LATENT: a run stopped between the two (no PP left, 340-342) leaves Showdown's volatile on the Pokemon.
+            twice = mrCantUseTwice (mvRule mv) && monLastMove um == mix
         -- pokemon.deductPP (battle-actions.ts 339), after BeforeMove: `if (!pokemon.deductPP(baseMove, null, target) && move.id !== 'struggle')`
         -- the move fails (`cant nopp`) and returns. deductPP returns 0 for a move with no slot or no PP left. (A chosen move always has PP
         -- at the request, but BeforeMove can no longer hide that: Encore's override can name a move whose PP ran out this turn.)
@@ -1032,6 +1052,11 @@ runMoveFull fmt dx user@(Actor p _) slot qprio src ext = do
           -- (slice 9g: the move's own onAfterMove has a body to run: Sparkling Aria's volatile and burn cure)
           moveAfterMove dx user target lastMv
           void (runEvent dx EvAfterMove user (Just target) (Just lastMv) RNone)
+          -- battle-actions.ts 370-372: `if (move.flags['cantusetwice'] && pokemon.removeVolatile(move.id)) this.battle.add('-hint', ...)` (`removeVolatile` is false
+          -- without HP, pokemon.ts 2058, and for any id but the volatile's)
+          when (twice && mvIx lastMv == mix) $ do
+            alive <- gets (\bb -> monHp (monOf bb user) > 0)
+            when alive (emit (MHint ("Some effects can force a Pokemon to use " <> moveName dx mix <> " again in a row.")))
           -- slice 10z. battle-actions.ts 374-401: Dancer's re-entrant `runMove`, after the AfterMove events and before the faints are resolved
           when (didSomething && moveHasFlag FlDance (mvRule lastMv) && not (mvExternal lastMv)) (dancers fmt dx user lastMv)
           -- battle-actions.ts 402: `if (noLock && pokemon.volatiles['lockedmove']) delete pokemon.volatiles['lockedmove']` (a plain delete: no End event)
@@ -1353,6 +1378,12 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
         -- (battle-actions.ts 740: a falsy `onTryImmunity` is `-immune`; 745-749: the Prankster case is `-hint` (when the target is not just immune to the move's status) and `-immune`)
         pranksterImmune <- gets (\bP -> mvPranksterBoosted mv && hasAbility dx bP user (dxAbPrankster dx) && typeImmuneTo dx "prankster" tm)
         let tryImm = tryImm0 && not pranksterImmune
+        -- (battle-actions.ts 746-748: the Prankster case adds `-hint` first, `Since gen 7, Dark is immune to Prankster moves.`, unless the move has a status that the target is immune
+        -- to by its type and shows no Illusion: `target.illusion || !(move.status && !this.dex.getImmunity(move.status, target))`, where `getImmunity` is true for a target that is not immune)
+        let moveStatusImmune = case [st | EStatus st <- mrOnHit rule] of
+              (st : _) -> typeImmuneTo dx (statusKey st) tm
+              [] -> False
+        when (tryImm0 && pranksterImmune && (monIllusion tm >= 0 || not moveStatusImmune)) (emit (MHint "Since gen 7, Dark is immune to Prankster moves."))
         unless tryImm (emitB (\bF -> MImmune (identOf bF target) [] []))
         if not tryImm then pure False else do
          -- hitStepAccuracy

@@ -32,6 +32,9 @@ module Engine.View.Names
   , detailsSpecies
   , previewSpecies
   , baseSpeciesName
+    -- * Free text lines
+  , berryLoses
+  , berryBoth
   ) where
 
 import Data.Char (isDigit)
@@ -262,3 +265,8 @@ previewSpecies dx i0 = fromMaybe i (family >>= speciesIx dx)
       | nm == "Zacian" || nm == "Zamazenta" = Just nm
       | otherwise = listToMaybe [f | f <- families, nm == f || (f <> "-") `T.isPrefixOf` nm]
     families = ["Greninja", "Gourgeist", "Pumpkaboo", "Xerneas", "Silvally", "Urshifu", "Dudunsparce"]
+
+-- | The Endless Battle Clause's berry-cycling messages (sim/battle.ts 1912, 1916): the part after the loser's name, and the whole line when both sides had the means.
+berryLoses, berryBoth :: T.Text
+berryLoses = "'s team started with the rudimentary means to perform restorative berry-cycling and thus loses."
+berryBoth = "Each side's team started with the rudimentary means to perform restorative berry-cycling."

@@ -464,6 +464,25 @@ beat the lazy cons of the first version (same engine, the figures of an earlier
 commit of the lane): lazy 58,903 M and 57.2 kB with 10% of the time in the
 collector, forced to the head 56,377 M and 56.9 kB (3.9% GC), forced through the
 tags 55,983 M and 56.9 kB (2.5% GC).
+*Items, abilities, formes and text (lane v-e).* `-item` and `-enditem` come from
+`eatItem` (`[eat]`) and `useItem` (`[of]` for Red Card, `[from] gem` and `[move]` for a gem),
+from the items' own handlers (the resist berries' `[weaken]`, Air Balloon, Micle Berry) and from the moves
+and abilities that move items (Trick and Switcheroo, Thief and Covet, Knock Off, Fling,
+Bug Bite and Pluck, Incinerate, Corrosive Gas, Recycle, Harvest, Pickup, Magician,
+Pickpocket, Frisk, Cud Chew). `-ability` is the announcement of an ability that names
+itself when it starts (`announceMsgs`, from the `NLogOnly` start handlers, and the natives with
+more to do), the first boost line of an ability's stat change (`boostMonFlags`), and the
+change of one ability for another (`setAbilityR`, with Ability Shield's line before its
+`-block`); `-endability` is Gastro Acid's. `formeChange` says `-formechange` or
+`detailschange` (and the `-formechange` of Shaymin's thaw), `transformInto` says `-transform`
+after the volatiles it copies, Illusion's end says `replace` then `-end`, and `terastallize` says
+`-terastallize`. Hints and the turn limit's `message` and `bigerror` lines, and the Endless Battle
+Clause's berry-cycling `-message`, are emitted where Showdown adds them. The vocabulary gained
+two constructors: `MHintTo` (`battle.hint(text, false, side)`: a line of that side's channel and
+the omniscient one only, which `project` drops elsewhere) and `MBerryCycling` (the clause's line
+names a team by its player's name). One engine difference found on the way: the hit of a Future Sight whose
+user has left the field is boosted by an active Power Spot or Battery holder of that side
+(`alliesAndSelf` of a benched attacker, abilities.ts 3415, 344); main ran those handlers as no-ops.
 The LLVM build of `Engine.Turn` compiles the engine once per specialisation and
 is at the edge of an 8 GB memory cap with two (main: it finished at the cap);
 with three or four it was killed at 8 GB on banana, so that build needs a higher

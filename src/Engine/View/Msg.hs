@@ -276,8 +276,10 @@ data Msg
   | MEndAbility !Ident ![Tag]
   | -- text
     MHint !T.Text
+  | MHintTo !Player !T.Text -- ^ a hint for one side (@battle.hint(text, false, side)@, sim/battle.ts 3132-3134: @addSplit(side, ['-hint', hint])@ with no shared form): the side's channel and the omniscient one read it as @|-hint|@, the others no line. Never parsed: a channel's @|-hint|@ is an 'MHint' (so a parsed omniscient log has 'MHint' where the engine had 'MHintTo', and projecting that log to another channel keeps the line; project the engine's own messages)
   | MMessage !T.Text
-  | -- server and room lines: parsed and rendered, never emitted by the engine
+  | MBerryCycling !(Maybe Player) -- ^ the Endless Battle Clause's berry-cycling @-message@ (sim/battle.ts 1912, 1916): the loser's team (named by the roster), or each side's
+  | -- server and room lines: parsed and rendered; the engine emits only the turn limit's @|message|@ and @|bigerror|@ lines (as 'MServer', sim/battle.ts 1857, 1863-1870)
     MInactive !T.Text
   | MInactiveOff !T.Text
   | MServer !T.Text ![T.Text] -- ^ another server or room line (@|c|@, @|j|@, @|l|@, @|raw|@, @|html|@, ...): kind and fields

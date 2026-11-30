@@ -1,3 +1,4 @@
+{-# LANGUAGE OverloadedStrings #-}
 -- | What the engine's emission sites share (view slice): the protocol's references to a Pokemon, its health and details, and the
 -- text-free names of the effects a line cites. Each is pure and reads the battle state; the sites that emit call them inside
 -- @emit@, so under the plain interpreters (@emit _ = pure ()@) none of this runs.
@@ -22,6 +23,13 @@ module Engine.Emit
     -- field and activations (lane v-d)
   , effNamed
   , fieldNamed
+    -- items, abilities, formes and text (lane v-e)
+  , abilityBare
+  , updatedDetails
+  , detailsChangeOf
+  , causeFull
+  , announceMsgs
+  , foesOfEmit
   ) where
 
 import qualified Data.Map.Strict as M
@@ -29,15 +37,15 @@ import Data.Maybe (fromMaybe)
 import qualified Data.Text as T
 import qualified Data.Vector.Strict as SV
 
-import Engine.Damage (groundedNull, hasAbility)
+import Engine.Damage (groundedNull, hasAbility, ignoringItem, monTypes, slotEffect, suppressingAbility, typeMod)
 import Engine.Dex
 import Engine.Event (CondId (..), EffectKey (..), EffectKind (..))
 import Engine.Log (MonadEngine, MonadLog (..))
 import Engine.Monad (Eng, get)
-import Engine.Rule (StatusId (..))
+import Engine.Rule (MoveRule (..), Ohko (..), StatusId (..))
 import Engine.State
 import Engine.View.Msg
-import Engine.View.Names (detailsSpecies, fieldName, lookupBare, moveName, parseEffect)
+import Engine.View.Names (abilityName, detailsSpecies, fieldName, lookupBare, moveName, parseEffect)
 
 -- | @pokemon.toString()@ (pokemon.ts 552-554): a Pokemon as a line names it. Under Illusion the line shows the disguise
 -- (@this.illusion.fullname@): the team index is the disguise's, and whether the Pokemon is active is the wearer's own (@this.isActive@).
@@ -166,3 +174,77 @@ effNamed dx t = fromMaybe (Literal LEmpty) (parseEffect dx t)
 -- | The display name of a field condition (a side condition, weather, terrain or pseudo-weather) by its index, written bare.
 fieldNamed :: Dex -> Int -> EffectName
 fieldNamed dx i = effNamed dx (fieldName dx i)
+
+-- ---------------------------------------------------------------------------
+-- Emission helpers of the items, abilities, formes and text (lane v-e)
+
+-- | An ability named bare, as a line writes the name of the ability it announces (@-ability|X|Pressure@), in the canonical reading of that text.
+abilityBare :: Dex -> Int -> EffectName
+abilityBare dx ix = effNamed dx (abilityName dx ix)
+
+-- | A cause with its kind prefix (@effect.fullname@: @move: Worry Seed@, @ability: Trace@, @item: Red Card@): the move in use for a move cause. 'Nothing' for a cause that has no such name.
+causeFull :: Battle -> EffectKey -> Maybe EffectName
+causeFull b (EffectKey k i) = case k of
+  EffMove -> case bActiveMove b of
+    Just mu | muMove mu >= 0 -> Just (Full (EMove (muMove mu)))
+    _ -> Nothing
+  EffAbility -> Just (Full (EAbility i))
+  EffItem -> Just (Full (EItem i))
+  _ -> Nothing
+
+-- | @pokemon.getUpdatedDetails()@ (pokemon.ts 557-563): the details of the species the Pokemon is now (not its @details@, the base species'), with no Tera type: Illusion's
+-- @replace@ line (abilities.ts 2082).
+updatedDetails :: Dex -> Mon -> Details
+updatedDetails dx m = Details
+  { dSpecies = detailsSpecies dx (monSpecies m)
+  , dLevel = monLevel m
+  , dGender = monGender m
+  , dShiny = monShiny m
+  , dTera = Nothing
+  }
+
+-- | The details of a @detailschange@ line (pokemon.ts 1465-1468): `(this.illusion || this).details`, which is the details of the disguise's own species and level
+-- under Illusion, then `, tera:<type>` once the Pokemon itself is Terastallized.
+detailsChangeOf :: Dex -> Battle -> Actor -> Details
+detailsChangeOf dx b a@(Actor p _) = Details
+  { dSpecies = detailsSpecies dx (monBaseSpecies shown)
+  , dLevel = monLevel shown
+  , dGender = monGender shown
+  , dShiny = monShiny shown
+  , dTera = if monTerastallized m then Just (monTeraType m) else Nothing
+  }
+  where
+    m = monOf b a
+    shown = if monIllusion m >= 0 then monOf b (Actor p (monIllusion m)) else m
+
+-- | @pokemon.foes()@ in singles: the foe's active Pokemon when it is in play with HP.
+foesOfEmit :: Battle -> Actor -> [Actor]
+foesOfEmit b (Actor p _) =
+  [ f | let q = other p, sHasActive (sideOf q b), let f = activeActor q b, monHp (monOf b f) > 0 ]
+
+-- | The lines of an ability's @onStart@ that only announce it (data/abilities.ts: @this.add('-ability', pokemon, 'Pressure')@), for the effect the running @Start@ is of:
+-- Pressure, Mold Breaker, Teravolt, Turboblaze and Comatose always; the four Ruin abilities unless the holder's ability is being ignored by the move in use
+-- (@if (this.suppressingAbility(pokemon)) return@, 386, 4823, 4876, 5289); Anticipation (175-193) when a foe's move of the damaging kind is super effective on the
+-- holder or is an OHKO move (once, whatever the number of moves); Frisk (1546-1554) for the foe's item, with the foe's item named, the ability and the holder as the source.
+announceMsgs :: Dex -> Battle -> Actor -> EffectKey -> [Msg]
+announceMsgs dx b holder (EffectKey EffAbility ix) = case abilityId dx ix of
+  nm
+    | nm `elem` ["pressure", "moldbreaker", "teravolt", "turboblaze", "comatose"] -> [line]
+    | nm `elem` ["swordofruin", "tabletsofruin", "beadsofruin", "vesselofruin"] -> [line | not (suppressingAbility dx b holder)]
+    | nm == "anticipation" -> [line | anticipates]
+    | nm == "frisk" ->
+        [ MItem (identOf b f) it [TFrom (abilityFull dx "frisk"), TOf (identOf b holder)]
+        | f <- foesOfEmit b holder, let it = monItem (monOf b f), it /= noItem ]
+    | otherwise -> []
+  where
+    line = MAbility (identOf b holder) [abilityBare dx ix] []
+    hm = monOf b holder
+    anticipates = or
+      [ not (mvStatus mv) && ((not (immune (mvType mv)) && typeMod dx (mvType mv) hm > 0) || mrOhko (mvRule mv) /= NoOhko)
+      | f <- foesOfEmit b holder, ms <- SV.toList (monMoves (monOf b f)), let mv = moveData dx (msMove ms) ]
+    immune t = let (t1, t2, t3) = monTypes dx hm in any (\x -> slotEffect dx x t == 3) [t1, t2, t3]
+announceMsgs dx b holder (EffectKey EffItem ix)
+  -- items.ts 192-194: Air Balloon's `onStart` names it unless the holder ignores its item or Gravity is up
+  | ix == dxItAirballoon dx, not (ignoringItem dx b (monOf b holder)), not (SV.any (\(CondEntry i _) -> i == dxFcGravity dx) (fPseudo (bField b))) =
+      [MItem (identOf b holder) ix []]
+announceMsgs _ _ _ _ = []
