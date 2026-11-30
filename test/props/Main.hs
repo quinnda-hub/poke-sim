@@ -544,9 +544,9 @@ editsStopAtDecisionPoint = property $ do
       moveLine = Gen.choice
         [ (\i m -> MMove i m TgtNone []) <$> ident <*> Gen.int (Range.linear 0 50)
         , (\i m -> MAnim i m TgtNone []) <$> ident <*> Gen.int (Range.linear 0 50) ]
-      other = Gen.choice [MFaint <$> ident, pure MBlank, pure MUpkeep]
-  before <- forAll (Gen.list (Range.linear 0 8) (Gen.choice [moveLine, other]))
-  between <- forAll (Gen.list (Range.linear 0 4) other)
+      filler = Gen.choice [MFaint <$> ident, pure MBlank, pure MUpkeep]
+  before <- forAll (Gen.list (Range.linear 0 8) (Gen.choice [moveLine, filler]))
+  between <- forAll (Gen.list (Range.linear 0 4) filler)
   tgt <- forAll ident
   tags <- forAll (Gen.list (Range.linear 1 2) (Gen.element [TStill, TMiss, TNoTarget]))
   let run act = fst (runSample (mkSMGen 1) (fmap snd (runLogged (const 0) act)))
