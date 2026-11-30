@@ -102,6 +102,8 @@ const GROUPS = [
 		[m('recover', 'protect', 'toxic', 'wish'), m('futuresight', 'recover', 'protect', 'splash'), m('protect', 'recover', 'splash', 'wish')]],
 ];
 
+// the group of the Tera formes: Terastallization is chosen nearly whenever it is offered, so that an Ogerpon whose Tera type gives the hint, and a Terapagos, take it
+for (const g of GROUPS) if (/ogerpon/.test(JSON.stringify(g)) && /terapagos/.test(JSON.stringify(g)) && /zacian/.test(JSON.stringify(g))) g.teraChance = 0.9;
 // the groups whose lines need the pair to meet (what is taken against what takes it, a stalling pair) fill every slot of both teams
 for (const g of GROUPS) if (/skillswap|abilityshield|illusion|imposter|sitrus|airballoon|aurawheel|cramorant|ogerpon/.test(JSON.stringify(g))) g.full = true;
 // the stalling group runs long: more of them
@@ -216,8 +218,10 @@ function limitBattle(scenario) {
 function transform(scenario, seed) {
 	const rnd = campaign.mulberry32(seed * 2654435761 + 535353);
 	if (seed % 499 === 0) { themeTally.limitBattles++; limitBattle(scenario); return; }
-	const gi = Math.floor(rnd() * GROUPS.length);
+	// (VIEWE_GROUP=<index> draws that one group only, for trying a group out)
+	const gi = process.env.VIEWE_GROUP ? parseInt(process.env.VIEWE_GROUP, 10) : Math.floor(rnd() * GROUPS.length);
 	themeTally.groups[gi]++;
+	if (GROUPS[gi].teraChance) scenario.teraChance = GROUPS[gi].teraChance;
 	const flip = rnd() < 0.5;
 	const lists = flip ? [GROUPS[gi][1], GROUPS[gi][0]] : GROUPS[gi];
 	for (let side = 0; side < 2; side++) {

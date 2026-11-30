@@ -5750,8 +5750,6 @@ runNative10i dx n !c relay = do
       speciesIs x i = monSpecies x == i
       -- `pokemon.formeChange(name, this.effect, permanent)`: the effect is the running one
       changeForme name permanent = forM_ (M.lookup name (dxSpeciesIx dx)) (\ns -> formeChange dx holder ns (Just key) permanent)
-      -- `formeChange(forme, effect)` with the move as the effect (Gulp Missile, abilities.ts 1756, 1763: the line then has no `[from] ability:`)
-      changeFormeByMove name = forM_ (M.lookup name (dxSpeciesIx dx)) (\ns -> formeChange dx holder ns moveCause False)
       iceWeather = maybe False (`elem` knownIds [dxFcHail dx, dxFcSnowscape dx]) (effectiveWeather dx b)
       foes = foesOf b holder
       -- shieldsdown.onStart and onResidual (abilities.ts 4240-4284), the same body but for the residual's HP test
@@ -5912,7 +5910,7 @@ runNative10i dx n !c relay = do
     -- ('moveTryMove', slice 10z).
     NGulpMissileTryPrimaryHit -> case cMove c of
       Just mv | isMove mv (dxMvSurf dx), hasAbility dx b holder (dxAbGulpmissile dx), speciesIs m (dxSpCramorant dx) -> do
-        changeFormeByMove (if monHp m * 2 <= monMaxHp m then "cramorantgorging" else "cramorantgulping")
+        changeFormeByMove dx holder (if monHp m * 2 <= monMaxHp m then "cramorantgorging" else "cramorantgulping")
         keep
       _ -> keep
     -- gulpmissile.onDamagingHit(damage, target, source, move) (1746-1760): `!source.hp || !source.isActive || target.isSemiInvulnerable()` returns; a Gulping or Gorging
@@ -5927,7 +5925,7 @@ runNative10i dx n !c relay = do
             if gulping
               then void (boostMonFlags True False dx (Just holder) Nothing (Just key) src [(BDef, -1)])
               else void (trySetStatusFx dx src Par (Just holder) moveCause)
-            changeFormeByMove "cramorant"
+            changeFormeByMove dx holder "cramorant"
             keep
       _ -> keep
       where gulping = speciesIs m (dxSpCramorantgulping dx)
@@ -7968,9 +7966,10 @@ boostMonFlags isSecondary isSelf dx source active cause a@(Actor p _) changes = 
       let curNow = monBoosts (monOf b1 a)
           capped0 = [(s, clampStage (boostOf s curNow + d) - boostOf s curNow) | (s, d) <- changed, d /= 0]
       boost <- table <$> runEventEff dx cause EvTryBoost a source active (RBoosts capped0)
-      -- (`let boosted = isSecondary`, battle.ts 2056: the first change of an ability's boost names the ability, unless the call is a secondary effect's)
-      let visit success _ [] = pure success
-          visit success boosted ((s, v) : rest) = do
+      -- (`let boosted = isSecondary`, battle.ts 2056, set once an ability's change has been told: the first change of an ability's boost names the ability, unless the call is a
+      -- secondary effect's; `success` is true once a change has happened, so `boosted` is `isSecondary || (success && an ability's boost)`, with no state of its own)
+      let visit success [] = pure success
+          visit success ((s, v) : rest) = do
             bb <- get
             let cur = boostOf s (monBoosts (monOf bb a))
                 delta = clampStage (cur + v) - cur -- boostBy: getCappedBoost again, then apply
@@ -7991,15 +7990,15 @@ boostMonFlags isSecondary isSelf dx source active cause a@(Actor p _) changes = 
                   Just (EffectKey EffMove _) | Just mv <- active, mvId mv == "bellydrum" -> [MSetBoost (identOf bL a) BAtk stageNow [TFrom (Full (EMove (mvIx mv)))]]
                   Just (EffectKey EffAbility i)
                     | abilityId dx i == "angerpoint" -> [MSetBoost (identOf bL a) BAtk stageNow [TFrom (Full (EAbility i))]]
-                    | not boosted -> [MAbility (identOf bL a) [abilityBare dx i, Literal LBoost] [], line delta []]
+                    | not (isSecondary || success) -> [MAbility (identOf bL a) [abilityBare dx i, Literal LBoost] [], line delta []]
                   Just (EffectKey EffItem i) -> [line delta [TFrom (Full (EItem i))]]
                   _ -> [line delta []])
-                runEventEff dx cause EvAfterEachBoost a source active (RBoosts [(s, v)]) >> visit True (boosted || abilityNamed cause) rest
+                runEventEff dx cause EvAfterEachBoost a source active (RBoosts [(s, v)]) >> visit True rest
               else do
                 let abilityCause = case cause of Just (EffectKey EffAbility _) -> True; _ -> False
                 when (if abilityCause then isSecondary || isSelf else not (isSecondary || isSelf)) (emit (line 0 []))
-                visit success boosted rest
-      success <- visit False isSecondary boost
+                visit success rest
+      success <- visit False boost
       void (runEventEff dx cause EvAfterBoost a source active (RBoosts boost))
       -- slice 9 base. battle.ts 2100-2103: `if (success) { if (Object.values(boost).some(x => x > 0)) target.statsRaisedThisTurn = true; if
       -- (Object.values(boost).some(x => x < 0)) target.statsLoweredThisTurn = true }`, after AfterBoost, from the capped table that TryBoost left
@@ -8009,12 +8008,6 @@ boostMonFlags isSecondary isSelf dx source active cause a@(Actor p _) changes = 
         , mtStatsLoweredThisTurn = mtStatsLoweredThisTurn x || any ((< 0) . snd) boost
         }
       pure success
-
--- | Whether an effect is an ability: its first boost line is the one that names it ('boostMonFlags').
-abilityNamed :: Maybe EffectKey -> Bool
-abilityNamed cause = case cause of
-  Just (EffectKey EffAbility _) -> True
-  _ -> False
 
 -- | Apply the edits a holder's @ModifyType@ or @ModifyMove@ handlers made to the move in use ('MoveEdit'), in order.
 applyMoveEdits :: [MoveEdit] -> MoveData -> MoveData
@@ -8136,6 +8129,11 @@ endAbilityAndItem dx a calledBack = do
 -- the dex, so no handler takes it for one.
 calledBackKey :: EffectKey
 calledBackKey = EffectKey EffRecoil (-1)
+
+-- | @formeChange(forme, effect)@ with the move as the effect (Gulp Missile, abilities.ts 1756, 1763: the line then has no @[from] ability:@), the forme by its species id.
+-- (A function of its own: a binding in the head of 'runNative10i' would be built at every call.)
+changeFormeByMove :: MonadEngine m => Dex -> Actor -> T.Text -> Eng m ()
+changeFormeByMove dx holder name = forM_ (M.lookup name (dxSpeciesIx dx)) (\ns -> formeChange dx holder ns moveCause False)
 
 -- | @pokemon.setSpecies(rawSpecies, source)@ (pokemon.ts 1409-1445, @isTransform@ false) as a function of the Pokemon: the species, @setType(species.types, true)@
 -- (the stored types, and @addedType@ cleared: 1416, 2146), @weighthg@ (read from the species, whose weight 'Engine.Dex.spWeight' is), the stats from the new base
