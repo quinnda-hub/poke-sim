@@ -34,6 +34,12 @@ module Engine
   , MonadChance (..)
   , Sample
   , runSample
+    -- * Log
+  , MonadLog (..)
+  , MonadEngine
+  , Logged
+  , Clock
+  , runLogged
     -- * Protocol view (typed battle log lines)
   , Msg (..)
   , Channel (..)
@@ -67,6 +73,7 @@ import Engine.Chance (MonadChance (..), Sample, runSample)
 import Engine.Choice
 import Engine.Dex (Dex, loadDex)
 import Engine.Format (Format, gen9ou)
+import Engine.Log (Clock, Logged, MonadEngine, MonadLog (..), runLogged)
 import Engine.State (Battle, Gender (..), Player (..))
 import Engine.Team (Team, parseTeam)
 import Engine.Turn (newBattle, step)

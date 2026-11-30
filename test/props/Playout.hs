@@ -3406,6 +3406,9 @@ newtype Counter a = Counter (State Int a)
 instance MonadChance Counter where
   roll lo _ = Counter (modify' (+ 1) >> pure lo)
 
+instance MonadLog Counter where
+  emit _ = pure ()
+
 -- | Run, returning the result and the number of draws made.
 runCounter :: Counter a -> (a, Int)
 runCounter (Counter m) = runState m 0

@@ -26,6 +26,7 @@ import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
 import Engine.Chance (MonadChance (..))
+import Engine.Log (MonadEngine)
 import Engine.Dex
 import Engine.Format (Format)
 import Engine.Heard (refreshMonHeard)
@@ -210,7 +211,7 @@ lookupIx what m k = maybe (Left ("unknown " ++ what ++ " " ++ T.unpack k)) Right
 -- | Construct one side's Pokemon (Showdown @new Side@ / @new Pokemon@), drawing genders where unset.
 -- The side starts with every Pokemon in original order and nobody active.
 {-# INLINABLE buildSide #-}
-buildSide :: MonadChance m => Format -> Dex -> Team -> m Side
+buildSide :: MonadEngine m => Format -> Dex -> Team -> m Side
 buildSide fmt dx (Team team) = do
   mons <- traverse (buildMon fmt dx) team
   pure Side
@@ -236,7 +237,7 @@ buildSide fmt dx (Team team) = do
     }
 
 {-# INLINABLE buildMon #-}
-buildMon :: MonadChance m => Format -> Dex -> SetSpec -> m Mon
+buildMon :: MonadEngine m => Format -> Dex -> SetSpec -> m Mon
 buildMon fmt dx s = do
   let sp = speciesData dx (ssSpecies s)
   gender <- case ssGender s of

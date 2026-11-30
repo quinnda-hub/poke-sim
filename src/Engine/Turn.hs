@@ -35,6 +35,7 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 
 import Engine.Chance
+import Engine.Log (Logged, MonadEngine)
 import Engine.Choice
 import Engine.Damage
 import Engine.Dex
@@ -57,7 +58,9 @@ import Engine.Team
 {-# INLINABLE newBattle #-}
 {-# SPECIALIZE newBattle :: Dex -> Format -> Team -> Team -> Sample Battle #-}
 {-# SPECIALIZE newBattle :: Dex -> Format -> Team -> Team -> Replay Battle #-}
-newBattle :: MonadChance m => Dex -> Format -> Team -> Team -> m Battle
+{-# SPECIALIZE newBattle :: Dex -> Format -> Team -> Team -> Logged Sample Battle #-}
+{-# SPECIALIZE newBattle :: Dex -> Format -> Team -> Team -> Logged Replay Battle #-}
+newBattle :: MonadEngine m => Dex -> Format -> Team -> Team -> m Battle
 newBattle dx fmt t1 t2 = do
   s1 <- buildSide fmt dx t1
   s2 <- buildSide fmt dx t2
@@ -95,7 +98,7 @@ newBattle dx fmt t1 t2 = do
 -- Bad input is reported without drawing or changing anything: a finished battle, a missing choice,
 -- an illegal choice (not in 'legalChoices'; at team preview any permutation of 1..n) or a choice
 -- from a side that is not being asked.
-step :: MonadChance m => Dex -> Battle -> (Maybe Choice, Maybe Choice) -> m (Either StepError Battle)
+step :: MonadEngine m => Dex -> Battle -> (Maybe Choice, Maybe Choice) -> m (Either StepError Battle)
 step dx b (c1, c2) = case request b of
   Finished _ -> pure (Left BattleFinished)
   Awaiting kind a1 a2 ->
@@ -126,6 +129,8 @@ step dx b (c1, c2) = case request b of
 {-# INLINABLE step #-}
 {-# SPECIALIZE step :: Dex -> Battle -> (Maybe Choice, Maybe Choice) -> Sample (Either StepError Battle) #-}
 {-# SPECIALIZE step :: Dex -> Battle -> (Maybe Choice, Maybe Choice) -> Replay (Either StepError Battle) #-}
+{-# SPECIALIZE step :: Dex -> Battle -> (Maybe Choice, Maybe Choice) -> Logged Sample (Either StepError Battle) #-}
+{-# SPECIALIZE step :: Dex -> Battle -> (Maybe Choice, Maybe Choice) -> Logged Replay (Either StepError Battle) #-}
 
 -- | Build the actions of a legal choice (Showdown @side.choose@ -> @choice.actions@). @lock@ is the active Pokemon's @getLockedMove()@ for a move
 -- request.
@@ -192,7 +197,7 @@ choiceActions dx b kind lock p c = case (kind, c) of
 
 -- | @battle.commitChoices@ (battle.ts): refresh speeds, queue the sorted choice actions in front of any
 -- saved mid-turn queue, then run the turn loop.
-commitChoices :: MonadChance m => Dex -> [Action] -> Eng m ()
+commitChoices :: MonadEngine m => Dex -> [Action] -> Eng m ()
 commitChoices dx choices = do
   updateSpeedAll dx
   old <- gets bQueue
@@ -204,7 +209,7 @@ commitChoices dx choices = do
 
 -- | @battle.turnLoop@ (battle.ts): run queued actions until a request is made, the battle ends, or the
 -- queue empties (then @endTurn@).
-turnLoop :: MonadChance m => Dex -> Eng m ()
+turnLoop :: MonadEngine m => Dex -> Eng m ()
 turnLoop dx = do
   mid <- gets bMidTurn
   unless mid $ do
@@ -245,7 +250,7 @@ clearActiveMoveFailed = modify' (\b -> case bActiveMove b of Nothing -> b; Just 
 -- | @battle.endTurn@ (battle.ts 1640-1818): advance the turn counter, reset and recompute each active Pokemon's per-turn state, run the Endless
 -- Battle Clause and request moves.
 {-# INLINABLE endTurn #-}
-endTurn :: MonadChance m => Dex -> Eng m ()
+endTurn :: MonadEngine m => Dex -> Eng m ()
 endTurn dx = do
   -- slice 10 base. battle.ts 1642: `this.lastSuccessfulMoveThisTurn = null`
   modify' (\b -> b {bTurn = bTurn b + 1, bLastSuccessfulMoveThisTurn = -1})
@@ -376,7 +381,7 @@ endlessBattleClause dx trappedBySide stalenessBySide = do
 
 -- | @battle.runAction@ (battle.ts): perform one queued action, then the shared tail that resolves
 -- faints, runs the @Update@ event, raises switch requests and re-sorts the remaining queue.
-runAction :: MonadChance m => Dex -> Action -> Eng m ()
+runAction :: MonadEngine m => Dex -> Action -> Eng m ()
 runAction dx ac = do
   fmt <- gets bFormat
   case acKind ac of
@@ -439,7 +444,7 @@ runAction dx ac = do
 -- status and half its maximum HP (`hp = 1`, then `sethp(maxhp / 2)`: the truncated half, at least 1); the slot condition goes. The `instaswitch` of 2824-2829 is queued
 -- for a target whose position is below the number of active slots, that is the user's own slot in singles; a fainted target is never there, so it is not run.
 -- The log lines (`-heal`) are not state.
-revivalBlessing :: MonadChance m => Dex -> Action -> Eng m ()
+revivalBlessing :: MonadEngine m => Dex -> Action -> Eng m ()
 revivalBlessing dx ac = case acActor ac of
   Just (Actor p _) -> do
     let target = Actor p (acArg ac)
@@ -456,7 +461,7 @@ revivalBlessing dx ac = case acActor ac of
 -- (@formeChange@: Ogerpon-Teal-Tera with Embody Aspect (Teal)); then @AfterTerastallization@ runs.
 -- (slice 10i: Terapagos-Terastal changes to Terapagos-Stellar, and a Hangry Morpeko keeps the forme.)
 {-# INLINABLE terastallize #-}
-terastallize :: MonadChance m => Dex -> Actor -> Eng m ()
+terastallize :: MonadEngine m => Dex -> Actor -> Eng m ()
 terastallize dx a@(Actor p _) = do
   m <- gets (`monOf` a)
   let sp = speciesData dx (monSpecies m)
@@ -489,7 +494,7 @@ terastallize dx a@(Actor p _) = do
 -- null, null, true)@: the old ability's @End@, the new ability and a fresh state (the next effect order), the new ability's
 -- @Start@ (Embody Aspect boosts a terastallized Ogerpon-Teal-Tera); @baseAbility@ is the new ability.
 -- It goes through 'formeChange', which recomputes the stats and applies `source || !getAbility().flags['cantsuppress']` (1509).
-formeChangeTera :: MonadChance m => Dex -> Actor -> Eng m ()
+formeChangeTera :: MonadEngine m => Dex -> Actor -> Eng m ()
 formeChangeTera dx a = do
   m <- gets (`monOf` a)
   let sp = speciesData dx (monSpecies m)
@@ -507,7 +512,7 @@ teamAction ac = case acActor ac of
 
 -- | @case 'start'@: set @pokemonLeft@ and switch in each side's lead.
 {-# INLINABLE startAction #-}
-startAction :: MonadChance m => Dex -> Eng m ()
+startAction :: MonadEngine m => Dex -> Eng m ()
 startAction dx = do
   forM_ [P1, P2] $ \p ->
     modify' (modifySide p (\s -> if sLeft s > 0 then s {sLeft = SV.length (sMons s)} else s))
@@ -528,7 +533,7 @@ startAction dx = do
 -- ('switchRequests'), setting @skipPursuit@: its @switchIn@ skips it (battle-actions.ts 97-98 and 62-63, battle.ts 2954). A plain @switch@ runs it
 -- there.
 {-# INLINABLE switchAction #-}
-switchAction :: MonadChance m => Dex -> Action -> Eng m ()
+switchAction :: MonadEngine m => Dex -> Action -> Eng m ()
 switchAction dx ac = case acActor ac of
   -- (slice 10z: `this.actions.switchIn(action.target, action.pokemon.position, action.sourceEffect)`, battle.ts 2754-2757)
   Just (Actor p _) -> switchInWith dx (if acKind ac == KSwitch then HowSwitch else HowInsta) (acSource ac) p (acArg ac)
@@ -536,7 +541,7 @@ switchAction dx ac = case acActor ac of
 
 -- | The part of @runAction@ after the action's own work.
 {-# INLINABLE afterAction #-}
-afterAction :: MonadChance m => Dex -> Action -> Eng m ()
+afterAction :: MonadEngine m => Dex -> Action -> Eng m ()
 afterAction dx ac = do
   -- phazing (battle.ts 2866-2873): after the action and before the faints are resolved, whether or not the battle has ended
   phazing dx
@@ -570,7 +575,7 @@ afterAction dx ac = do
 -- out when it still has HP, and the flag is cleared either way. It follows the action's own work (the residual branch included) and
 -- precedes @resolveFaints@, and Showdown does not test @ended@ first: a battle that a Rocky Helmet has just ended still drags.
 {-# INLINABLE phazing #-}
-phazing :: MonadChance m => Dex -> Eng m ()
+phazing :: MonadEngine m => Dex -> Eng m ()
 phazing dx = forM_ [P1, P2] $ \p -> do
   b <- get
   let s = sideOf p b
@@ -586,7 +591,7 @@ phazing dx = forM_ [P1, P2] $ \p -> do
 -- Only then the HP check (`!oldActive.hp`; the phazing step has already tested it, so the order is not observable), the second
 -- @DragOut@ event with no source or move, and the drag-mode 'switchIn'.
 {-# INLINABLE dragIn #-}
-dragIn :: MonadChance m => Dex -> Player -> Eng m ()
+dragIn :: MonadEngine m => Dex -> Player -> Eng m ()
 dragIn dx p = do
   b <- get
   let cands = switchCandidates b p
@@ -606,7 +611,7 @@ dragIn dx p = do
 -- draws on a tie, before the request is made; the @BeforeSwitchOut@ event has no handlers. It sets @skipPursuit@ so the switch-out
 -- itself does not run it again ('switchAction'). A fainted flagged Pokemon (@checkFainted@) has no HP and skips it.
 {-# INLINABLE switchRequests #-}
-switchRequests :: MonadChance m => Dex -> Eng m [Bool]
+switchRequests :: MonadEngine m => Dex -> Eng m [Bool]
 switchRequests dx = mapM one [P1, P2]
   where
     one p = do
@@ -659,13 +664,13 @@ data SwitchHow = HowSwitch | HowInsta | HowDrag
 --
 -- @isStarted@ (battle-actions.ts ~241) is not modelled: nothing in data/*.ts or sim/ reads it.
 {-# INLINABLE switchIn #-}
-switchIn :: MonadChance m => Dex -> SwitchHow -> Player -> Int -> Eng m ()
+switchIn :: MonadEngine m => Dex -> SwitchHow -> Player -> Int -> Eng m ()
 switchIn dx how = switchInWith dx how (-1)
 
 -- | 'switchIn' with the switch's source effect (battle-actions.ts 79: @sourceEffect@): the 'Engine.Dex' index of the move whose id was the replaced Pokemon's @switchFlag@
 -- ('Engine.State.acSource'), or -1. Baton Pass and Shed Tail have a string @selfSwitch@, so their switch copies volatiles at once (battle-actions.ts 93-95, 129-131).
 {-# INLINABLE switchInWith #-}
-switchInWith :: MonadChance m => Dex -> SwitchHow -> Int -> Player -> Int -> Eng m ()
+switchInWith :: MonadEngine m => Dex -> SwitchHow -> Int -> Player -> Int -> Eng m ()
 switchInWith dx how src p target = do
   b0 <- get
   let s0 = sideOf p b0
@@ -751,7 +756,7 @@ switchInWith dx how src p target = do
 -- `linkedPokemon` branch, pokemon.ts 1275-1282, is never reached.) The old Pokemon's own `clearVolatile()` (1284) and the second one in @switchIn@ follow in 'switchInWith'.
 -- Then each copied condition's @Copy@ event, in order: Power Trick swaps the new Pokemon's stored Attack and Defense again (its stats are the base's now), and Gastro Acid ends
 -- when the new Pokemon's ability cannot be suppressed.
-copyVolatileFrom :: MonadChance m => Dex -> Bool -> Actor -> Actor -> Eng m ()
+copyVolatileFrom :: MonadEngine m => Dex -> Bool -> Actor -> Actor -> Eng m ()
 copyVolatileFrom dx shed old new = do
   b <- get
   let om = monOf b old
@@ -783,7 +788,7 @@ nextEffectOrder True = do
 -- A Pokemon's own handlers and the hazards of its side tie on everything but @effectOrder@ (the order the states were
 -- created, 'bEffectOrder'), which is therefore what orders two hazards on one side.
 {-# INLINABLE runSwitch #-}
-runSwitch :: MonadChance m => Dex -> Actor -> Eng m ()
+runSwitch :: MonadEngine m => Dex -> Actor -> Eng m ()
 runSwitch dx first = do
   -- while (queue.peek()?.choice === 'runSwitch') switchersIn.push(queue.shift().pokemon)
   q <- gets bQueue
@@ -804,7 +809,7 @@ runSwitch dx first = do
 -- | @actions.runMove@ + @useMove@ + @trySpreadMoveHit@ (battle-actions.ts) for a supported move or
 -- Struggle (slot -1: no PP is deducted and the move is typeless with recoil).
 {-# INLINABLE runMove #-}
-runMove :: MonadChance m => Format -> Dex -> Actor -> Int -> Eng m ()
+runMove :: MonadEngine m => Format -> Dex -> Actor -> Int -> Eng m ()
 runMove fmt dx user slot = runMovePrio fmt dx user slot Nothing
 
 -- | 'runMove' with the priority of the queued action (slice 8e). Showdown's @getActionSpeed@ writes the priority that the
@@ -813,14 +818,14 @@ runMove fmt dx user slot = runMovePrio fmt dx user slot Nothing
 -- 1). @pranksterBoosted@ is set on the same object by Prankster's handler: 'Engine.Queue.actionSpeedOf' records it in the action
 -- ('acPranksterBoosted') and it is carried here. 'Nothing' is the dex priority and no flag.
 {-# INLINABLE runMovePrio #-}
-runMovePrio :: MonadChance m => Format -> Dex -> Actor -> Int -> Maybe (Int, Bool) -> Eng m ()
+runMovePrio :: MonadEngine m => Format -> Dex -> Actor -> Int -> Maybe (Int, Bool) -> Eng m ()
 runMovePrio fmt dx user slot qprio = runMoveFull fmt dx user slot qprio (-1) False
 
 -- | 'runMovePrio' with the options of @runMove@ that a caller may pass (battle-actions.ts 266-273): @sourceEffect@ (@src@: the 'Engine.Dex' index of the move that is the source
 -- effect, -1 for none; slice 10z: Round's prioritized action) and @externalMove@ (@ext@: Dancer's re-entrant @runMove@, which skips the Encore override, the lock and the PP and
 -- never sets @lastMove@; its source effect is the Dancer ability, which has no @pp@).
 {-# INLINABLE runMoveFull #-}
-runMoveFull :: MonadChance m => Format -> Dex -> Actor -> Int -> Maybe (Int, Bool) -> Int -> Bool -> Eng m ()
+runMoveFull :: MonadEngine m => Format -> Dex -> Actor -> Int -> Maybe (Int, Bool) -> Int -> Bool -> Eng m ()
 runMoveFull fmt dx user@(Actor p _) slot qprio src ext = do
   -- battle-actions.ts 274: `pokemon.activeMoveActions++`, first thing in runMove
   modify' (modifyMon user (modTurn (\tn -> tn {mtActiveMoveActions = mtActiveMoveActions tn + 1})))
@@ -967,7 +972,7 @@ runMoveFull fmt dx user@(Actor p _) slot qprio src ext = do
 -- `runMove(move.id, dancer, dancersTargetLoc, { sourceEffect: dancer, externalMove: true })`: the dancer's target is the user (`!targetOf1stDance.isAlly(dancer) && pokemon.isAlly(dancer)`
 -- is false for a foe). The move is found by id (it need not be in the dancer's slots): the index-coded slot of 'runMoveFull'.
 {-# INLINABLE dancers #-}
-dancers :: MonadChance m => Format -> Dex -> Actor -> MoveData -> Eng m ()
+dancers :: MonadEngine m => Format -> Dex -> Actor -> MoveData -> Eng m ()
 dancers fmt dx (Actor p _) mv = do
   b <- get
   let q = other p
@@ -990,7 +995,7 @@ dancers fmt dx (Actor p _) mv = do
 -- hit loop. Spread targets and @randomNormal@ reach the one foe in singles ('TargetFoe'); a move on the
 -- user ('TargetSelf') skips immunity and accuracy (@hitStepAccuracy@: a self-targeted status move).
 {-# INLINABLE useMove #-}
-useMove :: MonadChance m => Format -> Dex -> PPSource -> Actor -> Actor -> MoveData -> Eng m Bool
+useMove :: MonadEngine m => Format -> Dex -> PPSource -> Actor -> Actor -> MoveData -> Eng m Bool
 useMove fmt dx fromPPless user target mv0 = do
   -- battle-actions.ts 434-438 (@useMove@): `pokemon.moveThisTurnResult = undefined; const oldMoveResult = pokemon.moveThisTurnResult; const moveResult =
   -- this.useMoveInner(...); if (oldMoveResult === pokemon.moveThisTurnResult) pokemon.moveThisTurnResult = moveResult`: a use that wrote null
@@ -1013,7 +1018,7 @@ setMoveResult a r = modify' (modifyMon a (modTurn (\tn -> tn {mtMoveThisTurnResu
 
 -- | @useMoveInner@ (battle-actions.ts 445-640): the result is @moveResult@, whether the move did something.
 {-# INLINABLE useMoveInner #-}
-useMoveInner :: MonadChance m => Format -> Dex -> PPSource -> Actor -> Actor -> MoveData -> Eng m Bool
+useMoveInner :: MonadEngine m => Format -> Dex -> PPSource -> Actor -> Actor -> MoveData -> Eng m Bool
 useMoveInner fmt dx fromPPless user target mv0 = do
   -- slice 10 base. battle-actions.ts 455: `pokemon.lastMoveUsed = move` (after the `instruct` / `custapberry` source reset, before anything reads the move)
   modify' (modifyMon user (\m -> m {monLastMoveUsed = mvIx mv0, monLastMoveUsedType = mvType mv0}))
@@ -1051,7 +1056,7 @@ useMoveInner fmt dx fromPPless user target mv0 = do
 
 -- | The rest of 'useMoveInner' once the move is settled (slice 9c: split off so that a falsy @ModifyMove@ result can end the use).
 {-# INLINABLE useMovePressure #-}
-useMovePressure :: MonadChance m => Format -> Dex -> PPSource -> Actor -> Actor -> MoveData -> Eng m Bool
+useMovePressure :: MonadEngine m => Format -> Dex -> PPSource -> Actor -> Actor -> MoveData -> Eng m Bool
 useMovePressure fmt dx fromPPless user target mv = do
   -- useMoveInner (battle-actions.ts 540-551): the Pressure targets of the move pay for it, after the move is announced and before
   -- its `TryMove` and the hit steps. `runEvent('DeductPP', source, pokemon, move)` runs once per Pressure target and its numbers are
@@ -1109,7 +1114,7 @@ useMovePressure fmt dx fromPPless user target mv = do
 -- move in use. The result is @useMoveInner@'s @moveResult@ (false where a step failed, as @trySpreadMoveHit@'s @moveResult@ is
 -- `!!targets.length`); a move that was blocked with NOT_FAIL (Protect) writes `moveThisTurnResult = null` itself.
 {-# INLINABLE useMoveWith #-}
-useMoveWith :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m Bool
+useMoveWith :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m Bool
 useMoveWith fmt dx user target mv
   -- slice 9e: Future Sight's @onTry@ ends the move before any hit step ('futureSightMove')
   | Just (BNative NFutureSightTry) <- moveSpec mv POwn EvTry >>= hsBody = futureSightMove dx user target mv
@@ -1121,20 +1126,20 @@ useMoveWith fmt dx user target mv
 -- future move fails the move (`return false`). There is no @monFainted@ test: `getMoveTargets` keeps a fainted target for a @futuremove@ move (pokemon.ts
 -- 859), so Future Sight can be set on a slot whose Pokemon has just fainted; the Pressure targets then have none in play ('useMoveInner').
 {-# INLINABLE futureSightMove #-}
-futureSightMove :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
+futureSightMove :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
 futureSightMove = futureSightTry
 
 -- | slice 9e. The delayed hit of a future move: @this.actions.trySpreadMoveHit([target], data.source, hitMove, true)@ (data/conditions.ts 411): `notActive` makes it
 -- @setActiveMove(move, pokemon, targets[0])@ first; the move has no @onTry@ ('bareEffect'). Its result is not used.
 {-# INLINABLE futureHit #-}
-futureHit :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m ()
+futureHit :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m ()
 futureHit fmt dx source target mv = do
   setActiveMove dx source mv
   void (useMoveWith' fmt dx source target mv)
 
 -- | 'useMoveWith' for a move that is not Future Sight's setup: Fling's @PrepareHit@ (slice 9h), then the hit steps.
 {-# INLINABLE useMoveWith' #-}
-useMoveWith' :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m Bool
+useMoveWith' :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m Bool
 useMoveWith' fmt dx user target mv = case moveSpec mv POwn EvPrepareHit >>= hsBody of
   -- slice 9h. Fling's @onPrepareHit@ (data/moves.ts 5738-5773) edits the move in use (its power, its @onHit@ or secondaries) and can fail it, so it runs
   -- here, at the place of `singleEvent('PrepareHit', move, {}, targets[0], pokemon, move)` (battle-actions.ts 657: after the move's @onTry@, which
@@ -1151,7 +1156,7 @@ useMoveWith' fmt dx user target mv = case moveSpec mv POwn EvPrepareHit >>= hsBo
 
 -- | 'useMoveWith'' for the move as the @PrepareHit@ step left it: the hit steps by the move's target.
 {-# INLINABLE useMoveHit #-}
-useMoveHit :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m Bool
+useMoveHit :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m Bool
 useMoveHit fmt dx user target mv = case mrTarget rule of
   -- trySpreadMoveHit (battle-actions.ts 656): the move's own onTry first, on the user (Teleport fails when the side cannot switch)
   -- (slice 7a: then `singleEvent('PrepareHit', move, {}, targets[0], pokemon, move) && runEvent('PrepareHit', pokemon, targets[0], move)`
@@ -1361,7 +1366,7 @@ breakProtect dx target@(Actor tp _) = do
 --   use finishes with the bounced move active ('runMove' reads @activeMove@ for @AfterMove@).
 --   'runMove' passes the bounced use's move to @AfterMove@ (the active move, with its type: 10z); no AfterMove handler reads `hasBounced`.
 -- - The move can bounce only once (@hasBounced@), so a second Magic Bounce on the original user lets it through.
-bounceMove :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
+bounceMove :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
 bounceMove dx bouncer source mv = do
   fmt <- gets bFormat
   forM_ (knownId (mvIx mv)) $ \ix ->
@@ -1378,7 +1383,7 @@ bounceMove dx bouncer source mv = do
 -- Pokemon-targeted status path: its only listener, Life Orb, is gated on @move.category !== 'Status'@, so no
 -- supported handler can act. Unlike a Pokemon-targeted status move there are no @Update@ events inside: @hitStepMoveHitLoop@ is not used.
 {-# INLINABLE sideMove #-}
-sideMove :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
+sideMove :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
 sideMove dx user target mv = do
   -- tryMoveHit (battle-actions.ts 887): `this.battle.setActiveMove(move, pokemon, targets[0])`
   setActiveMove dx user mv
@@ -1410,7 +1415,7 @@ sideMove dx user target mv = do
 -- (Court Change, Haze) runs after its field effects, and its @onHitSide@ (none supported) would run beside it.
 -- A failed effect (the condition is already there and cannot restart) fails the move; nothing else follows.
 {-# INLINABLE moveHitSide #-}
-moveHitSide :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m HitResult
+moveHitSide :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m HitResult
 moveHitSide dx user (Actor tp _) mv = do
   -- `target.side.addSideCondition(moveData.sideCondition, source, move)`
   r1 <- forM (mrSideCondition rule) $ \ci -> DBool <$> addSideCondition dx tp ci user
@@ -1482,7 +1487,7 @@ stagedAccuracy fmt acc user tgt
 -- @hitStepMoveHitLoop@ stops before its first @Update@. On success the one hit runs the same two @Update@
 -- events as a damaging hit, with no damage dealt.
 {-# INLINABLE statusMove #-}
-statusMove :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
+statusMove :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
 statusMove dx user tgt mv0 = do
   -- spreadMoveHit's first step (battle-actions.ts 1102): singleEvent('TryHit', moveData, {}, target, pokemon, move), the move's own
   -- onTryHit; a falsy result ends the move with no other effect (Substitute's fail cases, slice 7b)
@@ -1493,7 +1498,7 @@ statusMove dx user tgt mv0 = do
 
 -- | The rest of 'statusMove', once the move's own @onTryHit@ passed.
 {-# INLINABLE statusMoveHit #-}
-statusMoveHit :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
+statusMoveHit :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
 statusMoveHit dx user tgt mv0 = do
   b <- get
   let tm = monOf b tgt
@@ -1668,7 +1673,7 @@ playerOfActor (Actor p _) = p
 -- | @hitStepMoveHitLoop@ (battle-actions.ts): the hit count, then one @spreadMoveHit@ per hit with an
 -- @Update@ event after each, then the faint resolution, recoil and the closing @Update@.
 {-# INLINABLE hitLoop #-}
-hitLoop :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Bool, Int)
+hitLoop :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Bool, Int)
 hitLoop fmt dx user target mv = do
   let rule = mvRule mv
   -- targetHits: multihit n is fixed; [2, 5] is battle.sample([2 x7, 3 x7, 4 x3, 5 x3]), one random(20) draw
@@ -1745,7 +1750,7 @@ hitLoop fmt dx user target mv = do
 -- Each stage is read through @ModifyBoost@ (the user's, then the target's unless the move ignores evasion), as @hitStepAccuracy@ does.
 -- slice 9j: @ModifyAccuracy@ runs here as it does for the first hit (Wide Lens); @Accuracy@ has no listener on the whitelist.
 {-# INLINABLE multiAccuracy #-}
-multiAccuracy :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
+multiAccuracy :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
 multiAccuracy dx user target mv
   | mvAccuracy mv == neverMisses = pure True
   | otherwise = do
@@ -1786,7 +1791,7 @@ multiAccuracy dx user target mv
 -- | The part of 'hitLoop' after the hits (battle-actions.ts @hitStepMoveHitLoop@ 1018-1060): faint resolution, recoil, the closing @Update@
 -- and @AfterMoveSecondary@. @total@ is @move.totalDamage@, @lastSub@ whether the last hit went to a Substitute and @lastDealt@ the last hit's damage.
 {-# INLINABLE afterHits #-}
-afterHits :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Int -> Bool -> Int -> Int -> Eng m ()
+afterHits :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Int -> Bool -> Int -> Int -> Eng m ()
 afterHits dx user target mv total lastSub lastDealt hitCount = do
   let rule = mvRule mv
   b <- get
@@ -1841,7 +1846,7 @@ afterHits dx user target mv total lastSub lastDealt hitCount = do
 -- the @DamagingHit@ event. They run even when the hit fainted the target (its faint is only queued), so the
 -- secondary rolls are drawn but a status or flinch cannot be applied to it.
 {-# INLINABLE hitEffects #-}
-hitEffects :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Bool -> Int -> Eng m ()
+hitEffects :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Bool -> Int -> Eng m ()
 hitEffects dx user target mv onSub dealt = do
   let rule = mvRule mv
   -- selfDrops: `self.boosts` always draws random(100) (the chance, when absent, always passes) and applies
@@ -1904,7 +1909,7 @@ hitEffects dx user target mv onSub dealt = do
 -- bring in.
 -- A @false@ result fails a Status move (`-fail`, damage false); the only @DragOut@ handlers that return false are commanding's and commanded's (LATENT, unreachable in singles:
 -- doubles); Suction Cups, Guard Dog, Ingrain and Dynamax return null.
-forceSwitchStep :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
+forceSwitchStep :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
 forceSwitchStep dx user target mv = when (mrForceSwitch (mvRule mv)) $ do
   b <- get
   when (monHp (monOf b target) > 0 && monHp (monOf b user) > 0 && canSwitch b (playerOfActor target) > 0) $ do
@@ -1912,7 +1917,7 @@ forceSwitchStep dx user target mv = when (mrForceSwitch (mvRule mv)) $ do
     when (relayTruthy r) (modify' (modifyMon target (\m -> m {monForceSwitchFlag = True})))
 
 -- | One effect of a secondary on a Pokemon (@moveHit@ with @isSecondary@ -> @runMoveEffects@), of the move @mv@ used by @user@.
-applyEffect :: MonadChance m => Dex -> Actor -> MoveData -> Actor -> Effect -> Eng m ()
+applyEffect :: MonadEngine m => Dex -> Actor -> MoveData -> Actor -> Effect -> Eng m ()
 applyEffect dx user mv a e = case e of
   EBoost bs -> void (boostMon dx (Just user) (Just mv) moveCause a bs)
   -- (slice 8d: a secondary's status: `target.trySetStatus(moveData.status, source, move)`)
@@ -1939,7 +1944,7 @@ applyEffect dx user mv a e = case e of
 -- | One @spreadMoveHit@ of a damaging move: crit roll, random factor, damage, drain. Returns the damage
 -- actually dealt (@move.totalDamage@ accumulates it).
 {-# INLINABLE hitMove #-}
-hitMove :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Maybe Int, MoveData, Bool)
+hitMove :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Maybe Int, MoveData, Bool)
 hitMove fmt dx user target mv = do
   -- spreadMoveHit (battle-actions.ts 1101-1105): singleEvent('TryHit', moveData, {}, target, pokemon, move) opens every hit
   -- (lowkick, grassknot and heavyslam fail against a Dynamaxed target: never here). The hit steps' runEvent('TryHit') already ran.
@@ -1960,7 +1965,7 @@ noDamageHit = -1
 -- | The damage of one hit (@getDamage@, battle-actions.ts 1650-1779) of a move on a Pokemon: the damage callback or a fixed damage, which
 -- draw nothing, or the full formula.
 {-# INLINABLE hitDamage #-}
-hitDamage :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Int, MoveData)
+hitDamage :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Int, MoveData)
 hitDamage fmt dx user target mv = do
   b <- get
   -- getDamage (battle-actions.ts 1665): `if (move.damageCallback) return move.damageCallback.call(...)`: the damage, with no
@@ -1991,7 +1996,7 @@ hitDamage fmt dx user target mv = do
 -- the secondaries still run ('hitEffects'); the force switch, @DamagingHit@, @AfterHit@ and @EmergencyExit@ do not.
 -- Protect-like moves block before this (their volatile's `TryHit`, priority 3, runs in the hit steps before the first spreadMoveHit).
 {-# INLINABLE hitSubstitute #-}
-hitSubstitute :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Maybe Int, MoveData, Bool)
+hitSubstitute :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Maybe Int, MoveData, Bool)
 hitSubstitute fmt dx user target mv = do
   (dmg, mv') <- hitDamage fmt dx user target mv
   -- slice 10b. substitute.condition.onTryPrimaryHit: `if (!damage && damage !== 0) { this.add('-fail', source); return null }` for an undefined damage (a base power of 0):
@@ -2000,7 +2005,7 @@ hitSubstitute fmt dx user target mv = do
 
 -- | The rest of 'hitSubstitute' once the damage is a number.
 {-# INLINABLE hitSubstituteDamage #-}
-hitSubstituteDamage :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> MoveData -> Int -> Eng m (Maybe Int, MoveData, Bool)
+hitSubstituteDamage :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> MoveData -> Int -> Eng m (Maybe Int, MoveData, Bool)
 hitSubstituteDamage dx user target mv mv' dmg = do
   b <- get
   let rule = mvRule mv
@@ -2032,7 +2037,7 @@ hitSubstituteDamage dx user target mv mv' dmg = do
 
 -- | The rest of 'hitMove' for a hit on the Pokemon itself.
 {-# INLINABLE hitTarget #-}
-hitTarget :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Maybe Int, MoveData, Bool)
+hitTarget :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Maybe Int, MoveData, Bool)
 hitTarget fmt dx user target mv = do
   (dmg, mv') <- hitDamage fmt dx user target mv
   -- slice 10b. `getDamage` returned undefined (a base power of 0: Fling with Flower Sweet, battle-actions.ts 1678): `damage[i]` stays undefined through
@@ -2041,7 +2046,7 @@ hitTarget fmt dx user target mv = do
 
 -- | The part of 'hitTarget' that deals the damage (a number): @spreadDamage@, then the rest.
 {-# INLINABLE hitTargetDamage #-}
-hitTargetDamage :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> MoveData -> Int -> Eng m (Maybe Int, MoveData, Bool)
+hitTargetDamage :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> MoveData -> Int -> Eng m (Maybe Int, MoveData, Bool)
 hitTargetDamage dx user target mv mv' dmg = do
   -- spreadDamage (battle.ts 2107-2154) through 'damageMon': the clamp to at least 1 (unless 0), `runEvent('Damage', target, source,
   -- effect, targetDamage, true)` with the move as the effect (Endure's onDamage leaves the target 1 HP), the second clamp and
@@ -2059,7 +2064,7 @@ hitTargetDamage dx user target mv mv' dmg = do
 
 -- | The rest of 'hitTarget' once the damage was dealt (@dealt@: at most the target's HP; 0 counts).
 {-# INLINABLE hitTargetRest #-}
-hitTargetRest :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> MoveData -> Int -> Eng m (Maybe Int, MoveData, Bool)
+hitTargetRest :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> MoveData -> Int -> Eng m (Maybe Int, MoveData, Bool)
 hitTargetRest dx user target mv mv' dealt = do
   -- slice 10z. runMoveEffects' `moveData.heal` step (battle-actions.ts 1260-1281), the first after the damage, for a move that has a heal and no @heal@ key of its own: Present's
   -- `move.heal = [1, 4]` (a hit with no damage number). A target that is full, or whose heal a handler stops (Heal Block), makes the hit `false`: `damage[i] = combineResults(damage[i], false)`
@@ -2075,7 +2080,7 @@ hitTargetRest dx user target mv mv' dealt = do
 
 -- | The rest of 'hitTargetRest' once its heal step (if any) went through.
 {-# INLINABLE hitTargetRest' #-}
-hitTargetRest' :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> MoveData -> Int -> Eng m (Maybe Int, MoveData, Bool)
+hitTargetRest' :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> MoveData -> Int -> Eng m (Maybe Int, MoveData, Bool)
 hitTargetRest' dx user target mv mv' dealt = do
   -- spreadDamage, effect.drain (battle.ts ~2187): heal the user round(dealt * n / d); battle.heal turns a
   -- positive amount below 1 into 1 and does nothing for 0, at full HP or when the user is down
@@ -2107,7 +2112,7 @@ hitTargetRest' dx user target mv mv' dealt = do
 -- the crit roll, @BasePower@), the stats (with the overrides of Body Press, Psyshock, Foul Play and the ignored defensive stage of
 -- Sacred Sword), the base damage, then @modifyDamage@.
 {-# INLINABLE getDamage #-}
-getDamage :: MonadChance m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Int, MoveData)
+getDamage :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Int, MoveData)
 getDamage fmt dx user target mv0 = do
   b <- get
   -- getDamage: `basePower = move.basePowerCallback.call(this.battle, source, target, move)` (1675-1677, before the crit
@@ -2125,7 +2130,7 @@ getDamage fmt dx user target mv0 = do
 
 -- | The rest of 'getDamage' once the base power is known and is not 0 (@b@ is the state 'getDamage' began from).
 {-# INLINABLE getDamageRest #-}
-getDamageRest :: MonadChance m => Format -> Dex -> Actor -> Actor -> Battle -> Int -> MoveData -> Eng m (Int, MoveData)
+getDamageRest :: MonadEngine m => Format -> Dex -> Actor -> Actor -> Battle -> Int -> MoveData -> Eng m (Int, MoveData)
 getDamageRest fmt dx user target b bp0 mv = do
   let um = monOf b user
       tm = monOf b target

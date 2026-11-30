@@ -140,6 +140,7 @@ import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
 import Engine.Chance
+import Engine.Log (MonadEngine)
 import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeId, hasTypeNamed, hitTypeMod, iceFaceGuards, ignoringAbility, ignoringItem, ignoringItemFling, isGrounded, isImmuneNeg, isSemiInvulnerable, isStellar, monTypes, monTypesBase, monTypesStored, suppressingAbility, suppressingSecondaries, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod, unknownType)
 import Engine.Dex
 import Engine.Event
@@ -234,12 +235,12 @@ cureStatus dx a = modifyMon a (\x -> if monHp x > 0 && monStatus x /= StatusNone
 -- status)@ (Misty Terrain's confusion block, Electric Terrain's and Leaf Guard's yawn block; a secondary's volatile
 -- reaches it too), either falsy failing it. The state gets the condition's duration; the @Start@ event runs (and,
 -- returning false, cancels it).
-addVolatile :: MonadChance m => Dex -> Actor -> CondId -> Eng m Bool
+addVolatile :: MonadEngine m => Dex -> Actor -> CondId -> Eng m Bool
 addVolatile dx a c = addVolatileFx dx a c Nothing
 
 -- | 'addVolatile' with the effect that adds it (@sourceEffect@: `effect?.name === 'Booster Energy'` in the Paradox
 -- volatiles' @onStart@).
-addVolatileFx :: MonadChance m => Dex -> Actor -> CondId -> Maybe EffectKey -> Eng m Bool
+addVolatileFx :: MonadEngine m => Dex -> Actor -> CondId -> Maybe EffectKey -> Eng m Bool
 addVolatileFx dx a c eff = addVolatileSrc dx a c Nothing Nothing eff
 
 -- | slice 9c. 'addVolatileFx' with the source Pokemon and the move that add the volatile (@addVolatile(status, source, sourceEffect)@): the handlers
@@ -247,7 +248,7 @@ addVolatileFx dx a c eff = addVolatileSrc dx a c Nothing Nothing eff
 -- source, Leech Seed's slot). The state is made as pokemon.ts 2021-2031 makes it: the duration of the condition, then its @durationCallback@ (which may draw:
 -- partiallytrapped's `random(5, 7)`), then @Start@. A callback that does not use them gets the same result as before. A call with no source passes
 -- 'Nothing', where Showdown makes the Pokemon its own source: the handlers that read it ask for the holder then ('NHealBlockStart').
-addVolatileSrc :: MonadChance m => Dex -> Actor -> CondId -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Eng m Bool
+addVolatileSrc :: MonadEngine m => Dex -> Actor -> CondId -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Eng m Bool
 addVolatileSrc dx a c msrc mmv eff = do
   m <- gets (`monOf` a)
   -- pokemon.ts 1996: `!this.hp && !status.affectsFainted` (slice 10e: the gem volatile is the one that has it)
@@ -287,7 +288,7 @@ addVolatileSrc dx a c msrc mmv eff = do
 -- go through here ('Engine.Dispatch.runNative', and the @Residual@ end of 'fieldEvent').
 -- @linkedPokemon@ is not handled here: the only linked volatiles of Gen 9 are @trapped@ and @trapper@ (their links are removed by 'addVolatileLinked''s partner code and by the
 -- switch-out and faint clears), and neither is ever removed through this function.
-removeVolatileEnd :: MonadChance m => Dex -> Actor -> CondId -> Eng m Bool
+removeVolatileEnd :: MonadEngine m => Dex -> Actor -> CondId -> Eng m Bool
 removeVolatileEnd dx a c = do
   m <- gets (`monOf` a)
   if monHp m <= 0 || isNothing (effectState m key)
@@ -303,28 +304,28 @@ removeVolatileEnd dx a c = do
 -- ability or field effect: fails with no HP, off the field, with any status already (including the same
 -- one) or when the type is immune; otherwise sets the status and its fresh @statusState@ (toxic's @onStart@
 -- sets the stage to 0). @SetStatus@ and @AfterSetStatus@ run with the Pokemon itself as source and no effect (slice 8d: see 'trySetStatusFx').
-trySetStatus :: MonadChance m => Dex -> Actor -> StatusId -> Eng m Bool
+trySetStatus :: MonadEngine m => Dex -> Actor -> StatusId -> Eng m Bool
 trySetStatus dx a st = trySetStatusFx dx a st Nothing Nothing
 
 -- | slice 8d. 'trySetStatus' with the source and the effect of @setStatus(status, source, sourceEffect)@ (pokemon.ts 1708-1771): the Pokemon
 -- that inflicts it and the effect it comes from (a move: 'moveCause'; an ability, item or condition: its key), which @SetStatus@ and
 -- @AfterSetStatus@ hand to their handlers. With no source @setStatus@ takes the Pokemon itself (pokemon.ts 1713: `if (!source) source = this`).
-trySetStatusFx :: MonadChance m => Dex -> Actor -> StatusId -> Maybe Actor -> Maybe EffectKey -> Eng m Bool
+trySetStatusFx :: MonadEngine m => Dex -> Actor -> StatusId -> Maybe Actor -> Maybe EffectKey -> Eng m Bool
 trySetStatusFx dx a st msrc eff = setStatusFxMv dx a st msrc eff Nothing True
 
 -- | slice 10g. 'trySetStatusFx' with the move that inflicts the status, for the @SetStatus@ handlers that read the move's flags through the effect
 -- (Safeguard: `effect.effectType === 'Move' && effect.infiltrates`).
-trySetStatusFxMv :: MonadChance m => Dex -> Actor -> StatusId -> Maybe Actor -> Maybe EffectKey -> Maybe MoveData -> Eng m Bool
+trySetStatusFxMv :: MonadEngine m => Dex -> Actor -> StatusId -> Maybe Actor -> Maybe EffectKey -> Maybe MoveData -> Eng m Bool
 trySetStatusFxMv dx a st msrc eff mmv = setStatusFxMv dx a st msrc eff mmv True
 
 -- | slice 9b. @pokemon.setStatus(status, source, sourceEffect)@ (pokemon.ts 1708-1771). With @tryOnly@ it is @trySetStatus@, which calls
 -- @setStatus(this.status || status)@ and so fails whenever the Pokemon has a status. Without it (Rest's @onHit@ calls @target.setStatus@
 -- directly) only the same status fails (`this.status === status.id`), and any other status is replaced by the new one with a fresh state.
-setStatusFx :: MonadChance m => Dex -> Actor -> StatusId -> Maybe Actor -> Maybe EffectKey -> Bool -> Eng m Bool
+setStatusFx :: MonadEngine m => Dex -> Actor -> StatusId -> Maybe Actor -> Maybe EffectKey -> Bool -> Eng m Bool
 setStatusFx dx a st msrc eff tryOnly = setStatusFxMv dx a st msrc eff Nothing tryOnly
 
 -- | 'setStatusFx' with the move that inflicts the status (slice 10g).
-setStatusFxMv :: MonadChance m => Dex -> Actor -> StatusId -> Maybe Actor -> Maybe EffectKey -> Maybe MoveData -> Bool -> Eng m Bool
+setStatusFxMv :: MonadEngine m => Dex -> Actor -> StatusId -> Maybe Actor -> Maybe EffectKey -> Maybe MoveData -> Bool -> Eng m Bool
 setStatusFxMv dx a st msrc eff mmv tryOnly = do
   b <- get
   let m = monOf b a
@@ -388,7 +389,7 @@ monStatusOf s = case s of
 -- | @pokemon.runStatusImmunity(type)@ (pokemon.ts 2299): false for a fainted Pokemon, when a type of it is immune to the
 -- key (@dex.getImmunity@: types.json @otherDamageTaken@), or when the @Immunity@ event returns false (the
 -- handlers: Sunny Day's @frz@, Sand Rush's @sandstorm@). The relay value is the key.
-runStatusImmunity :: MonadChance m => Dex -> Actor -> T.Text -> Eng m Bool
+runStatusImmunity :: MonadEngine m => Dex -> Actor -> T.Text -> Eng m Bool
 runStatusImmunity dx a key = do
   b <- get
   let m = monOf b a
@@ -459,7 +460,7 @@ moveOwnDisable dx m mv = case moveSpec mv POwn EvDisableMove >>= hsBody of
 -- cleared, @usedItemThisTurn@ and @ateBerry@ are set and @runEvent('AfterUseItem')@ runs (Unburden). It draws nothing itself.
 -- Returns whether the berry was eaten.
 -- No log line (@-enditem [eat]@) is kept, as nowhere in the engine.
-eatItem :: MonadChance m => Dex -> Actor -> Bool -> Maybe Actor -> Maybe EffectKey -> Eng m Bool
+eatItem :: MonadEngine m => Dex -> Actor -> Bool -> Maybe Actor -> Maybe EffectKey -> Eng m Bool
 eatItem dx a force msource msourceEffect = do
   b <- get
   let m = monOf b a
@@ -524,7 +525,7 @@ clearNegativeBoosts bs = bs {bsAtk = max 0 (bsAtk bs), bsDef = max 0 (bsDef bs),
 -- It sets @usedItemThisTurn@ (pokemon.ts 1866; slice 9 base: 'monUsedItemThisTurn') when the item goes.
 -- Gems work at 0 HP (the Normal Gem of an Explosion's user, below); @usedItemThisBattle@ is not in the state: no handler reads it. @red card@'s log differs. @lastItem@ is set
 -- here (slice 9h: Recycle reads it).
-useItem :: MonadChance m => Dex -> Actor -> Maybe EffectKey -> Eng m Bool
+useItem :: MonadEngine m => Dex -> Actor -> Maybe EffectKey -> Eng m Bool
 useItem dx a sourceEffect = do
   b <- get
   let m = monOf b a
@@ -559,7 +560,7 @@ useItem dx a sourceEffect = do
 -- Switcheroo, Thief): the item's own @onTakeItem@ and no other effect's. Its @target@ argument is the Pokemon the handler
 -- reads as @source@ (Booster Energy asks whether it is a Paradox). The item is not gated by @ignoringItem@ for @TakeItem@
 -- (battle.ts 614). True when the item has no handler.
-itemTakeEvent :: MonadChance m => Dex -> Actor -> Actor -> Actor -> Int -> Maybe MoveData -> Eng m Bool
+itemTakeEvent :: MonadEngine m => Dex -> Actor -> Actor -> Actor -> Int -> Maybe MoveData -> Eng m Bool
 itemTakeEvent dx owner target source ix mv =
   case effectOf dx key >>= \cn -> condSpec cn POwn EvTakeItem >>= hsBody of
     Nothing -> pure True
@@ -585,7 +586,7 @@ data TakeResult = TookNone | TookRefused | Took !Int
 -- @gen === 4@'s @itemKnockedOff@ check is not reached in gen 9; @lastItem@ is not set by takeItem (only @useItem@ and
 -- @eatItem@ set it). It clears @pendingStaleness@ (1882: the Endless Battle Clause's bookkeeping, 'monPendingStaleness').
 -- @AfterTakeItem@ has no handler in data/*.ts, so it is not run (a run with no handlers draws nothing).
-takeItem :: MonadChance m => Dex -> Actor -> Maybe Actor -> Eng m TakeResult
+takeItem :: MonadEngine m => Dex -> Actor -> Maybe Actor -> Eng m TakeResult
 takeItem dx a msource = do
   m <- gets (`monOf` a)
   let ix = monItem m
@@ -614,7 +615,7 @@ restoreItem dx a r = case r of
 -- deducts PP (battle-actions.ts 338). @SemiLockMove@ (@getSemiLockedMove@) has no Gen 9 listener, so it is not run.
 -- 'EvLockMove' is a priority event: the first handler that returns a value ends it ('Engine.Event.eventFastExit'), and its handlers sort with
 -- @compareRedirectOrder@ ('Engine.Event.eventSort'). There is no listener in the base.
-getLockedMove :: MonadChance m => Dex -> Actor -> Eng m (Maybe T.Text)
+getLockedMove :: MonadEngine m => Dex -> Actor -> Eng m (Maybe T.Text)
 getLockedMove dx a = do
   m <- gets (`monOf` a)
   -- exact without the event: only the volatiles of 'lockVolatiles' have a LockMove handler (a property checks the dex), and the event draws
@@ -643,7 +644,7 @@ takeItemSpecies =
 -- | slice 10 base. @singleEvent('BattleStart', conditions.getByID(pokemon.species.id), pokemon.speciesState, pokemon)@ (battle.ts 2733) for one Pokemon at the @start@
 -- action ('Engine.Turn.startAction'). The species conditions of conditions.json (@zacian@, @zamazenta@, @arceus@, @silvally@) are not effects the engine holds (a Pokemon's
 -- forme is decided by 'Engine.Dex.spBattleOnly' and the set), and no @onBattleStart@ has a body: the call site is here for 10b's Rusted Sword and Rusted Shield.
-battleStartSpecies :: MonadChance m => Dex -> Actor -> Eng m ()
+battleStartSpecies :: MonadEngine m => Dex -> Actor -> Eng m ()
 battleStartSpecies dx a = do
   m <- gets (`monOf` a)
   -- the condition is looked up by the id of the Pokemon's current species: the base formes, not the crowned ones (which have none). `pokemon.item` is the raw item.
@@ -705,7 +706,7 @@ tryTrap dx a = do
 -- (Trick and Switcheroo call `target.setItem(myItem)` bare, data/moves.ts 18681, 19902), so it is always @'internal'@ here: a caller that does
 -- must pass it on.
 -- The @Start@ event's source and effect are only read by handlers that use them (no item's @onStart@ does).
-setItem :: MonadChance m => Dex -> Actor -> Int -> Eng m Bool
+setItem :: MonadEngine m => Dex -> Actor -> Int -> Eng m Bool
 setItem dx a ix = do
   m <- gets (`monOf` a)
   if monHp m <= 0 || not (monActive m)
@@ -724,7 +725,7 @@ setItem dx a ix = do
 -- ability and a fresh state (the next @effectOrder@: the Pokemon is active), and the new ability's @Start@ (not for a transform that keeps the ability). True is
 -- the old ability's id, which is never empty. @baseAbility@ is not touched: a switch-out or a faint puts the old ability back ('clearVolatile').
 -- The log lines are not modelled.
-setAbility :: MonadChance m => Dex -> Actor -> Int -> Maybe Actor -> Maybe EffectKey -> Bool -> Bool -> Eng m Bool
+setAbility :: MonadEngine m => Dex -> Actor -> Int -> Maybe Actor -> Maybe EffectKey -> Bool -> Bool -> Eng m Bool
 setAbility dx a newIx msource meff isFromFormeChange isTransform = do
   m <- gets (`monOf` a)
   let old = monAbility m
@@ -748,7 +749,7 @@ setAbility dx a newIx msource meff isFromFormeChange isTransform = do
 -- skillswap, sourceAbility)` then `runEvent('SetAbility', source, source, skillswap, targetAbility)` (a falsy result fails it; the effect is the @skillswap@ condition,
 -- which no handler reads); then both @End@ events, the two abilities exchanged with fresh states (the user's first), `source.volatileStaleness` cleared and, against a foe,
 -- `target.volatileStaleness = 'external'` (the Endless Battle Clause), and the @Start@ events (the ability the user had, on the target; then the target's, on the user).
-skillSwap :: MonadChance m => Dex -> Actor -> Actor -> Eng m Bool
+skillSwap :: MonadEngine m => Dex -> Actor -> Actor -> Eng m Bool
 skillSwap dx source target = do
   b <- get
   let sm = monOf b source
@@ -810,7 +811,7 @@ effectiveWeatherOf dx b a = case effectiveWeather dx b of
 -- the source (no handler) and a falsy result fails. The state is created with no target (so no @effectOrder@: field.ts
 -- 70) and the duration of the condition, then the @durationCallback@ (the rock); @FieldStart@ runs and a falsy result
 -- restores the previous weather. @eachEvent('WeatherChange')@ follows (no handler yet, but it sorts).
-setWeather :: MonadChance m => Dex -> Int -> Actor -> Bool -> Eng m Bool
+setWeather :: MonadEngine m => Dex -> Int -> Actor -> Bool -> Eng m Bool
 setWeather dx ci source isAbility = do
   b <- get
   let f = bField b
@@ -852,7 +853,7 @@ stateOrderFor a = do
 -- (@initEffectState@ with the side as target, so the counter advances) with the condition's duration, and
 -- @SideStart@ runs; a falsy result deletes it again.
 -- slice 10 base: @runEvent('SideConditionStart', side, source, status)@ (side.ts 443) runs once the condition is in place ('runEventSide').
-addSideCondition :: MonadChance m => Dex -> Player -> Int -> Actor -> Eng m Bool
+addSideCondition :: MonadEngine m => Dex -> Player -> Int -> Actor -> Eng m Bool
 addSideCondition dx p ci source = do
   b <- get
   let key = EffectKey EffSideCond ci
@@ -879,7 +880,7 @@ addSideCondition dx p ci source = do
 
 -- | @side.removeSideCondition@ (side.ts 458-464): a condition the side has ends (@singleEvent('SideEnd')@, with the side's
 -- state) and goes. Returns whether the side had it.
-removeSideCondition :: MonadChance m => Dex -> Player -> Int -> Eng m Bool
+removeSideCondition :: MonadEngine m => Dex -> Player -> Int -> Eng m Bool
 removeSideCondition dx p ci = do
   b <- get
   let key = EffectKey EffSideCond ci
@@ -892,7 +893,7 @@ removeSideCondition dx p ci = do
 
 -- | 'removeSideCondition' of the condition with this key (@removeSideCondition('spikes')@); a key the engine has no
 -- condition for is never in place.
-removeNamedSide :: MonadChance m => Dex -> Player -> T.Text -> Eng m Bool
+removeNamedSide :: MonadEngine m => Dex -> Player -> T.Text -> Eng m Bool
 removeNamedSide dx p name = or <$> mapM (removeSideCondition dx p) (fieldIds dx [name])
 
 -- | @side.addSlotCondition(target, status, source, sourceEffect)@ (side.ts 466-488) of a field-condition id on a side's slot 0 (singles) by a source Pokemon. A
@@ -900,7 +901,7 @@ removeNamedSide dx p name = or <$> mapM (removeSideCondition dx p) (fieldIds dx 
 -- (@initEffectState@ with the side as target, so the counter advances) with the condition's duration (none), @durationCallback@ (none) is skipped, and
 -- @Start@ runs on the Pokemon in the slot (`this.active[target]`); a falsy result deletes it again. The state's @id@, @source@, @sourceSlot@ and
 -- @isSlotCondition@ are implied (the condition's key, the side, and the side in singles); the keys a condition keeps are named at its native body.
-addSlotCondition :: MonadChance m => Dex -> Player -> Int -> Actor -> Eng m Bool
+addSlotCondition :: MonadEngine m => Dex -> Player -> Int -> Actor -> Eng m Bool
 addSlotCondition dx p ci source = do
   b <- get
   let key = EffectKey EffSlotCond ci
@@ -922,11 +923,11 @@ addSlotCondition dx p ci source = do
 
 -- | @side.removeSlotCondition(target, status)@ (side.ts 503-510): a condition the slot has ends (@singleEvent('End')@ on the Pokemon in the slot, with the
 -- condition's state) and goes. Returns whether the slot had it.
-removeSlotCondition :: MonadChance m => Dex -> Player -> Int -> Eng m Bool
+removeSlotCondition :: MonadEngine m => Dex -> Player -> Int -> Eng m Bool
 removeSlotCondition dx = removeSlotConditionWith Nothing dx
 
 -- | 'removeSlotCondition' with the future move's hit, for @futuremove@'s @onEnd@ (see 'futureMoveEnd').
-removeSlotConditionWith :: MonadChance m => Maybe (FutureHit m) -> Dex -> Player -> Int -> Eng m Bool
+removeSlotConditionWith :: MonadEngine m => Maybe (FutureHit m) -> Dex -> Player -> Int -> Eng m Bool
 removeSlotConditionWith futureHit dx p ci = do
   b <- get
   let key = EffectKey EffSlotCond ci
@@ -951,7 +952,7 @@ removeSlotConditionWith futureHit dx p ci = do
 -- Destiny Bond's @onFaint@ and Grudge's skip a @futuremove@ move (data/moves.ts 3505, 7906): a Pokemon that this hit knocks out takes the user with it in neither case
 -- (the hit's damage cause is 'futureMoveCause'; found by the slice 9j set). Counter and Mirror Coat answer the last hit taken, which this one is (the user may be benched
 -- or fainted). Air Balloon, Focus Sash and Disguise meet the hit as they meet any other. All of these are in the slice 9j set.
-futureMoveEnd :: MonadChance m => FutureHit m -> Dex -> Player -> EffectState -> Eng m ()
+futureMoveEnd :: MonadEngine m => FutureHit m -> Dex -> Player -> EffectState -> Eng m ()
 futureMoveEnd hit dx p st = do
   b <- get
   let target = activeActor p b
@@ -980,7 +981,7 @@ futureMoveEnd hit dx p st = do
 -- | @futuresight.onTry(source, target)@ (data/moves.ts 6405-6422), run where @trySpreadMoveHit@ runs the move's Try event: @target.side.addSlotCondition(target,
 -- 'futuremove')@ for the user (the event's target is the @source@ it defaults to), false when the slot has one already; then the user is stored in the new state
 -- ('esB'). Returns whether it was added: the caller's move then ends with NOT_FAIL, a success that does nothing else.
-futureSightTry :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
+futureSightTry :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m Bool
 futureSightTry dx user (Actor tp _) mv = case knownIds [dxFcFuturemove dx] of
   ci : _ -> do
     added <- addSlotCondition dx tp ci user
@@ -993,7 +994,7 @@ futureSightTry dx user (Actor tp _) mv = case knownIds [dxFcFuturemove dx] of
 
 -- | @field.removePseudoWeather@ (field.ts 223): a pseudo-weather the field has ends (@singleEvent('FieldEnd')@) and goes.
 -- It removes by id, and does nothing when it is absent.
-removePseudoWeather :: MonadChance m => Dex -> EffectKey -> Eng m ()
+removePseudoWeather :: MonadEngine m => Dex -> EffectKey -> Eng m ()
 removePseudoWeather dx key@(EffectKey _ i) = do
   b <- get
   case ownerState b OwnField key of
@@ -1006,7 +1007,7 @@ removePseudoWeather dx key@(EffectKey _ i) = do
 -- place fails (any source); the state is created with no target (no @effectOrder@) and the condition's duration, then
 -- the @durationCallback@ (Terrain Extender); @FieldStart@ runs and a falsy result restores the previous terrain.
 -- @eachEvent('TerrainChange')@ follows (no handler until phase 3e, but it sorts). There is no @SetTerrain@ event.
-setTerrain :: MonadChance m => Dex -> Int -> Actor -> Eng m Bool
+setTerrain :: MonadEngine m => Dex -> Int -> Actor -> Eng m Bool
 setTerrain dx ci source = do
   b <- get
   let f = bField b
@@ -1025,7 +1026,7 @@ setTerrain dx ci source = do
 
 -- | @field.clearTerrain@ (field.ts 167): like 'clearWeather', whatever terrain is in place ends, its state is reset
 -- keeping its target, and @eachEvent('TerrainChange')@ runs.
-clearTerrain :: MonadChance m => Dex -> Eng m ()
+clearTerrain :: MonadEngine m => Dex -> Eng m ()
 clearTerrain dx = do
   b <- get
   let f = bField b
@@ -1038,7 +1039,7 @@ clearTerrain dx = do
 -- holder and the effect id, but @clearWeather@ takes no argument): whatever weather is in place ends
 -- (@singleEvent('FieldEnd')@), the weather and its state are reset (@clearEffectState@: no id, no duration, effectOrder 0,
 -- but the target stays) and @eachEvent('WeatherChange')@ runs. Nothing happens with no weather.
-clearWeather :: MonadChance m => Dex -> Eng m ()
+clearWeather :: MonadEngine m => Dex -> Eng m ()
 clearWeather dx = do
   b <- get
   let f = bField b
@@ -1052,7 +1053,7 @@ clearWeather dx = do
 -- target, so no @effectOrder@ and no counter), the @durationCallback@ sets its duration, and @FieldStart@ runs; a
 -- falsy result deletes it again.
 -- slice 10 base: @runEvent('PseudoWeatherChange', source, source, status)@ (field.ts 214) runs once the pseudo-weather is in place (Room Service listens).
-addPseudoWeather :: MonadChance m => Dex -> Int -> Actor -> Eng m Bool
+addPseudoWeather :: MonadEngine m => Dex -> Int -> Actor -> Eng m Bool
 addPseudoWeather dx ci source = do
   b <- get
   let key = EffectKey EffPseudoWeather ci
@@ -1076,7 +1077,7 @@ addPseudoWeather dx ci source = do
 -- | The condition's @durationCallback@ (the handler @(POwn, EvDurationCallback)@), if it has one: its result is the
 -- state's duration. @source@ is the Pokemon that sets the condition.
 -- LATENT, unreachable in singles: Tailwind's and Trick Room's callbacks read @source.hasAbility('persistent')@ (6 and 7 turns); Persistent is isNonstandard CAP.
-setDurationFromCallback :: MonadChance m => Dex -> EffectKey -> Owner -> Actor -> Eng m ()
+setDurationFromCallback :: MonadEngine m => Dex -> EffectKey -> Owner -> Actor -> Eng m ()
 setDurationFromCallback dx key owner source = do
   b <- get
   case effectOf dx key >>= \cn -> condSpec cn POwn EvDurationCallback >>= hsBody of
@@ -1350,7 +1351,7 @@ activeHandlersOnto dx b ev pfx p acc
 -- 'eventHeard' (is anything in reach listening to the event) is 'Engine.Heard.eventHeard': it reads the masks stored on the Pokemon, sides and field.
 
 -- | Sort handlers by the event's sort kind (battle.ts 797-803). A @speedSort@ draws only for tie runs.
-sortHandlers :: MonadChance m => EventId -> [Handler] -> m [Handler]
+sortHandlers :: MonadEngine m => EventId -> [Handler] -> m [Handler]
 sortHandlers ev hs = case eventSort ev of
   SpeedSort -> speedSortWith (\x y -> compareKey (hSortKey x) (hSortKey y)) hs
   LeftToRight -> pure (sortBy (\x y -> compareLeftToRight (hSortKey x) (hSortKey y)) hs)
@@ -1411,12 +1412,12 @@ data Ctx = Ctx
 -- Gas; Gastro Acid is not supported). The Air Lock gate joins with weather.
 -- The move's own callback (@onEffect@, 785-795) is 'runEventOnEffect'.
 -- Array targets (@AfterMoveSecondary@ and @DamagingHit@ pass the target as a one-element array) are not modelled: in singles that is the same as the single target.
-runEvent :: MonadChance m => Dex -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m Relay
+runEvent :: MonadEngine m => Dex -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m Relay
 runEvent dx = runEventCrit dx False
 
 -- | 'runEvent' for an event of a hit whose critical-hit result is known (@ModifyDamage@): the handlers can read it as
 -- 'cCrit'.
-runEventCrit :: MonadChance m => Dex -> Bool -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m Relay
+runEventCrit :: MonadEngine m => Dex -> Bool -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m Relay
 runEventCrit dx crit = runEventFull dx crit False Nothing
 
 -- | @runEvent@ with @onEffect@ (battle.ts 785-795): the source effect's own @on<Event>@ callback joins the collected handlers
@@ -1427,16 +1428,16 @@ runEventCrit dx crit = runEventFull dx crit False Nothing
 -- target (the effect holder), and @effectOrder@ 0 (an @initEffectState({})@ has no id and does not advance the counter,
 -- 3381-3391). Its state has no duration. The callbacks that pass @onEffect@: @BasePower@ (battle-actions.ts 1708, here),
 -- @ModifyTarget@ (480) and @Damage@ (battle.ts 2138); only @BasePower@ has a supported handler of a move.
-runEventOnEffect :: MonadChance m => Dex -> EventId -> Actor -> Maybe Actor -> MoveData -> Relay -> Eng m Relay
+runEventOnEffect :: MonadEngine m => Dex -> EventId -> Actor -> Maybe Actor -> MoveData -> Relay -> Eng m Relay
 runEventOnEffect dx ev target source mv = runEventFull dx False True Nothing ev target source (Just mv)
 
 -- | @runEvent@ with the effect that caused it, as Showdown's @sourceEffect@ argument: the handlers read it as 'cEffect'. It is
 -- what the boost events carry ('boostMon').
-runEventEff :: MonadChance m => Dex -> Maybe EffectKey -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m Relay
+runEventEff :: MonadEngine m => Dex -> Maybe EffectKey -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m Relay
 runEventEff dx = runEventFull dx False False
 
 -- | 'runEventCrit' with the @onEffect@ flag and the source effect.
-runEventFull :: MonadChance m => Dex -> Bool -> Bool -> Maybe EffectKey -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m Relay
+runEventFull :: MonadEngine m => Dex -> Bool -> Bool -> Maybe EffectKey -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m Relay
 runEventFull dx crit onEffect eff ev target source mv relay0 = do
   b <- get
   case ownHandlers b onEffect ev target mv of
@@ -1452,10 +1453,10 @@ runEventFull dx crit onEffect eff ev target source mv relay0 = do
 
 -- | 'runEvent' that also returns the move in use as the handlers left it: Showdown's handlers write to the one @ActiveMove@ object (@move.ruinedSpA@),
 -- here a handler returns 'KeepMarked' and the move with the mark is passed on. @getDamage@ keeps it for the rest of the use.
-runEventMove :: MonadChance m => Dex -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m (Relay, Maybe MoveData)
+runEventMove :: MonadEngine m => Dex -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m (Relay, Maybe MoveData)
 runEventMove dx = runEventFullMove dx False False Nothing
 
-runEventFullMove :: MonadChance m => Dex -> Bool -> Bool -> Maybe EffectKey -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m (Relay, Maybe MoveData)
+runEventFullMove :: MonadEngine m => Dex -> Bool -> Bool -> Maybe EffectKey -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m (Relay, Maybe MoveData)
 runEventFullMove dx crit onEffect eff ev target source mv relay0 = do
   b <- get
   case ownHandlers b onEffect ev target mv of
@@ -1478,7 +1479,7 @@ ownHandlers b onEffect ev target mv
 
 -- | The sort and the run of 'runEventFullMove' (battle.ts 797-925) over the handlers collected for the event: shared with 'runEventSide', whose target is a
 -- Side (the target actor is then the placeholder 'Ctx' documents). Returns the move as the handlers left it ('KeepMarked').
-runSorted :: MonadChance m => Dex -> Bool -> Maybe EffectKey -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> [Handler] -> Eng m (Relay, Maybe MoveData)
+runSorted :: MonadEngine m => Dex -> Bool -> Maybe EffectKey -> EventId -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> [Handler] -> Eng m (Relay, Maybe MoveData)
 runSorted dx crit eff !ev target source mv relay0 !handlers = do
   fmt <- gets bFormat
   -- `speedSort` returns at once for fewer than two handlers (battle.ts 435: `if (list.length < 2) return`), and sorting one element with the other two
@@ -1527,7 +1528,7 @@ finishRelay fmt r md = case r of
 
 -- | slice 10 base. @runEvent@ with a Side as its target (battle.ts 765-925 over @findEventHandlers@ 1049-1116, the @target instanceof Side@ branch): 'SideConditionStart'.
 -- The handlers are 'findSideEventHandlers'; the handler context's target Pokemon is the target side's active Pokemon, a placeholder (Showdown passes the side).
-runEventSide :: MonadChance m => Dex -> Maybe EffectKey -> EventId -> Player -> Maybe Actor -> Relay -> Eng m Relay
+runEventSide :: MonadEngine m => Dex -> Maybe EffectKey -> EventId -> Player -> Maybe Actor -> Relay -> Eng m Relay
 runEventSide dx eff ev side source relay0 = do
   b <- get
   fst <$> runSorted dx False eff ev (activeActor side b) source Nothing relay0 (findSideEventHandlers dx b ev side source)
@@ -1579,11 +1580,11 @@ skipped dx ev b h = case (hKey h, hOwner h) of
 -- the relay value, which a handler may replace. Gates (601-628): the status is no longer the holder's; an item of a
 -- holder that is not active, except for @Start@ and @TakeItem@; an ability of an inactive holder,
 -- except for @End@. The weather gate joins with weather.
-singleEvent :: MonadChance m => Dex -> EventId -> EffectKey -> Owner -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m Relay
+singleEvent :: MonadEngine m => Dex -> EventId -> EffectKey -> Owner -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m Relay
 singleEvent dx ev key owner source mv = singleEventFx dx ev key owner source mv Nothing
 
 -- | 'singleEvent' with the effect that caused it (an item, when it is not a move).
-singleEventFx :: MonadChance m => Dex -> EventId -> EffectKey -> Owner -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Relay -> Eng m Relay
+singleEventFx :: MonadEngine m => Dex -> EventId -> EffectKey -> Owner -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Relay -> Eng m Relay
 singleEventFx dx ev key@(EffectKey kind _) owner source mv eff relay = case effectOf dx key >>= \cn -> condSpec cn (ownPrefix kind) ev >>= hsBody of
   Nothing -> pure relay
   Just body -> do
@@ -1601,10 +1602,10 @@ holderOf b owner = case owner of
 
 -- | The part of @singleEvent@ after finding the callback. @holder@ is the target the callback is called with: the
 -- owner for a Pokemon's effect, the Pokemon a side's condition is collected for in @fieldEvent@.
-singleBody :: MonadChance m => Dex -> EventId -> Body -> EffectKey -> Owner -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m Relay
+singleBody :: MonadEngine m => Dex -> EventId -> Body -> EffectKey -> Owner -> Actor -> Maybe Actor -> Maybe MoveData -> Relay -> Eng m Relay
 singleBody dx ev body key owner holder source mv = singleBodyFx dx ev body key owner holder source mv Nothing
 
-singleBodyFx :: MonadChance m => Dex -> EventId -> Body -> EffectKey -> Owner -> Actor -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Relay -> Eng m Relay
+singleBodyFx :: MonadEngine m => Dex -> EventId -> Body -> EffectKey -> Owner -> Actor -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Relay -> Eng m Relay
 singleBodyFx dx ev body key owner holder source mv eff relay = do
   b0 <- get
   let m = monOf b0 holder
@@ -1630,12 +1631,12 @@ singleBodyFx dx ev body key owner holder source mv eff relay = do
 
 -- | @battle.eachEvent@ (battle.ts 470), for @Update@, @BeforeTurn@, @Weather@ and @WeatherChange@: speed-sort the active Pokemon by their cached
 -- @speed@ (ties are shuffled) and run the event on each.
-eachEvent :: MonadChance m => Dex -> EventId -> Eng m ()
+eachEvent :: MonadEngine m => Dex -> EventId -> Eng m ()
 eachEvent dx = eachEventFx dx Nothing
 
 -- | slice 10d. 'eachEvent' with the effect it passes on: `if (!effect && this.effect) effect = this.effect` (battle.ts 472), then `runEvent(eventid, pokemon, null,
 -- effect, relayVar)` for each Pokemon. The weather's @onFieldResidual@ is the running effect for @Weather@, which Rain Dish and Ice Body read as @effect.id@.
-eachEventFx :: MonadChance m => Dex -> Maybe EffectKey -> EventId -> Eng m ()
+eachEventFx :: MonadEngine m => Dex -> Maybe EffectKey -> EventId -> Eng m ()
 eachEventFx dx eff ev = do
   b <- get
   let speedOf a = monSpeed (monOf b a)
@@ -1664,7 +1665,7 @@ eachEventFx dx eff ev = do
 -- effect removed and re-added within one fieldEvent would run here and not in Showdown; no handler of Gen 9 removes and re-adds an effect during Residual or SwitchIn.
 -- @targets@ restricts the Pokemon whose own handlers run (@SwitchIn@: the switchers); @onAnySwitchIn@ handlers
 -- of every Pokemon in play are collected regardless.
-fieldEvent :: MonadChance m => Dex -> EventId -> Maybe [Actor] -> Eng m ()
+fieldEvent :: MonadEngine m => Dex -> EventId -> Maybe [Actor] -> Eng m ()
 fieldEvent dx = fieldEventWith dx Nothing
 
 -- | slice 9e. The hit of a future move's @onEnd@ (@trySpreadMoveHit@ of the stored move from the stored source on the Pokemon in the slot), which the turn
@@ -1674,7 +1675,7 @@ type FutureHit m = Actor -> Actor -> MoveData -> Eng m ()
 -- | 'fieldEvent' with the future move's hit. Slot conditions are collected with the Pokemon in the slot (@findPokemonEventHandlers@) and, as battle.ts 518-520 has it,
 -- a fainted holder's handlers are skipped unless the state is a slot condition's. A slot condition's state is not checked to be in place (537-560 test a
 -- Side target only when it is no slot condition), and it has no duration to count down.
-fieldEventWith :: MonadChance m => Dex -> Maybe (FutureHit m) -> EventId -> Maybe [Actor] -> Eng m ()
+fieldEventWith :: MonadEngine m => Dex -> Maybe (FutureHit m) -> EventId -> Maybe [Actor] -> Eng m ()
 fieldEventWith dx futureHit ev targets = do
   b <- get
   let byDuration = ev == EvResidual
@@ -1831,7 +1832,7 @@ mirrorStatOf i = case i of
 -- ---------------------------------------------------------------------------
 -- Handler bodies
 
-runBody :: MonadChance m => Dex -> Body -> Ctx -> Relay -> Eng m Res
+runBody :: MonadEngine m => Dex -> Body -> Ctx -> Relay -> Eng m Res
 runBody dx body !c relay = case body of
   -- pokemon.useItem() when every condition holds (the seeds)
   BRule (RUseItem conds) -> do
@@ -1862,7 +1863,7 @@ runBody dx body !c relay = case body of
 
 -- | The named handlers (data/conditions.ts). Damage is @battle.damage(n)@: @clampIntRange(n, 1)@ of the floored
 -- amount, with the Pokemon as its own target and no source.
-runNative :: MonadChance m => Dex -> NativeId -> Ctx -> Relay -> Eng m Res
+runNative :: MonadEngine m => Dex -> NativeId -> Ctx -> Relay -> Eng m Res
 runNative dx n !c relay = do
   let holder = cHolder c
       keep = pure (Res Keep (cMod c))
@@ -4841,7 +4842,7 @@ setVolatileState a cid f b = let key = EffectKey EffVolatile (fromEnum cid) in
   maybe b (\st -> setOwnerState (OwnMon a) key (f st) b) (ownerState b (OwnMon a) key)
 
 -- | The handler bodies of the slice 10f volatiles, pseudo-weathers and abilities (data/moves.ts @condition@ blocks, data/abilities.ts).
-runNative10f :: MonadChance m => Dex -> NativeId -> Ctx -> Relay -> Eng m Res
+runNative10f :: MonadEngine m => Dex -> NativeId -> Ctx -> Relay -> Eng m Res
 runNative10f dx n !c relay = do
   b <- get
   let holder = cHolder c
@@ -5017,7 +5018,7 @@ hasVolatileId c m = SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
 
 -- | The handler bodies of the volatiles of slice 9c (data/moves.ts @condition@ blocks and data/conditions.ts @partiallytrapped@). The move bodies that run
 -- at a call site ('moveTry', 'moveTryImmunity', 'movePrepareHit', 'moveStatusTryHit', 'moveOwnHitResult', 'singleMoveEvent') are not here.
-runNative9c :: MonadChance m => Dex -> NativeId -> Ctx -> Relay -> Eng m Res
+runNative9c :: MonadEngine m => Dex -> NativeId -> Ctx -> Relay -> Eng m Res
 runNative9c dx n !c relay = do
   b <- get
   let holder = cHolder c
@@ -5213,7 +5214,7 @@ foesOf b a =
 
 -- | The bodies of slice 10i's abilities (data/abilities.ts; the line of each is in "Engine.Effects"). Where Showdown's handler does nothing in singles it still has a body here
 -- ('NLogOnly' or a @keep@): it is collected and sorted with the others.
-runNative10i :: MonadChance m => Dex -> NativeId -> Ctx -> Relay -> Eng m Res
+runNative10i :: MonadEngine m => Dex -> NativeId -> Ctx -> Relay -> Eng m Res
 runNative10i dx n !c relay = do
   b <- get
   let holder = cHolder c
@@ -5477,7 +5478,7 @@ weatherIs dx b a ids = maybe False (`elem` ids) (effectiveWeatherOf dx b a)
 -- base: @negateImmunity = !this.battle.runEvent('NegateImmunity', this, type)@ (2271) runs first. Showdown passes the type as the event's @source@ argument and
 -- no relay value, which an engine event cannot carry, so the type name is the relay ('RText', truthy): a handler returns @false@ (Ring Target's constant) to negate, and
 -- the verdict is read from the result. The event is not run for the typeless move (`if (!type || type === '???') return true`).
-isImmuneEv :: MonadChance m => Dex -> Actor -> Int -> Eng m Bool
+isImmuneEv :: MonadEngine m => Dex -> Actor -> Int -> Eng m Bool
 isImmuneEv dx a atkType
   -- (slice 10z: a Revelation Dance of a Burn Up or Double Shock user has the type `???` ('unknownType'): `type === '???'` returns too)
   | atkType == noType || atkType == unknownType = pure False
@@ -5489,7 +5490,7 @@ isImmuneEv dx a atkType
 -- | @pokemon.getWeight()@ (pokemon.ts 706-709): @max(1, runEvent('ModifyWeight', this, null, null, this.weighthg))@. Slice 10 base: the event runs (Heavy Metal, Light
 -- Metal and Float Stone listen); @weighthg@ is the species' own ('spWeight'; the Mon holds no weight of its own).
 -- (A forme change's weight, @setSpecies@'s @weighthg@, is the species' own here: the Mon holds none, and Transform's copy sets @weighthg@ from the target: 'Engine.Dispatch.transformInto'.)
-getWeight :: MonadChance m => Dex -> Actor -> Eng m Int
+getWeight :: MonadEngine m => Dex -> Actor -> Eng m Int
 getWeight dx a = do
   m <- gets (`monOf` a)
   let w0 = spWeight (speciesData dx (monSpecies m))
@@ -5500,7 +5501,7 @@ getWeight dx a = do
 -- 1675-1677), called directly by @getDamage@ for the user and the target, or the move's own base power when it has none.
 -- The callbacks read the move in use (@move.basePower@). The result is the power and the move in use afterwards: Beat Up's callback
 -- shifts @move.allies@ (slice 9f).
-basePowerCallback :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m (Int, MoveData)
+basePowerCallback :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m (Int, MoveData)
 basePowerCallback dx user target mv = case moveSpec mv POwn EvBasePowerCallback >>= hsBody of
   -- slice 9f. electroball (data/moves.ts 4594): `Math.floor(pokemon.getStat('spe') / target.getStat('spe'))`, the user's first. Each @getStat@ runs
   -- ModifyBoost and ModifySpe ('getStatSpe'), whose handler sort can draw. `!isFinite(ratio)` (a target Speed of 0) is 0.
@@ -5619,7 +5620,7 @@ basePowerCallback dx user target mv = case moveSpec mv POwn EvBasePowerCallback 
 
 -- | @pokemon.getStat('spe')@ (pokemon.ts 639-657): the Speed stat with its stage after @ModifyBoost@ and through the @ModifySpe@ event, capped at 10000. Not
 -- 'getActionSpeed': no Trick Room, no 13-bit truncation. Electro Ball's callback reads it.
-getStatSpe :: MonadChance m => Dex -> Actor -> Eng m Int
+getStatSpe :: MonadEngine m => Dex -> Actor -> Eng m Int
 getStatSpe dx a = do
   b <- get
   let m = monOf b a
@@ -5687,7 +5688,7 @@ counterKey mv = EffectKey EffVolatile (fromEnum (if mvId mv == "mirrorcoat" then
 -- Showdown's handler changes the @ActiveMove@. @user@ is the Pokemon the event's target argument names and @target@ its
 -- source argument, as the callbacks `(move, pokemon, target)` read them.
 -- A handler that can fail (a falsy return) is not modelled: no move-level @onModifyType@, @onModifyMove@ or @onAfterMove@ of a Gen 9 move returns one (the falsy ones are @onTryMove@ and @onPrepareHit@, run elsewhere).
-singleMoveEvent :: MonadChance m => Dex -> EventId -> Actor -> Maybe Actor -> MoveData -> Eng m MoveData
+singleMoveEvent :: MonadEngine m => Dex -> EventId -> Actor -> Maybe Actor -> MoveData -> Eng m MoveData
 singleMoveEvent dx ev user target mv = case moveSpec mv POwn ev >>= hsBody of
   -- slice 10g. rollout.onModifyMove(move, pokemon, target) (data/moves.ts 15398-15402): `if (pokemon.volatiles['rollout'] || pokemon.status === 'slp' || !target) return;
   -- pokemon.addVolatile('rollout')`: the event's source (the foe) and the move are its source and effect (`this.battle.event.source`, `this.battle.effect`)
@@ -5858,7 +5859,7 @@ data HitResult
 -- Returns whether the call was truthy (Showdown returns the amount healed, at least 1, then): the callers read only that. A @TryHeal@ result of
 -- exactly 0 returns 0, which @runMoveEffects@ (battle-actions.ts 1272) counts as a success and the engine counts as false: no handler returns 0.
 -- Sites that call @pokemon.heal@ or @sethp@ directly stay direct: Regenerator (@pokemon.heal@), Pain Split (@sethp@), Healing Wish and Lunar Dance (9e: @target.heal(target.maxhp)@).
-battleHeal :: MonadChance m => Dex -> Actor -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Int -> Eng m Bool
+battleHeal :: MonadEngine m => Dex -> Actor -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Int -> Eng m Bool
 battleHeal dx target source mv cause amount = do
   r <- runEventEff dx cause EvTryHeal target source mv (RInt amount)
   case r of
@@ -5885,7 +5886,7 @@ battleHeal dx target source mv cause amount = do
 --
 -- It also returns the move in use, which a body may change (Showdown's handlers mutate the ActiveMove): Parting Shot deletes its
 -- @selfSwitch@ (see 'NPartingShotHit').
-moveOwnHit :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m (HitResult, MoveData)
+moveOwnHit :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m (HitResult, MoveData)
 moveOwnHit dx user target mv
   -- slice 9h. A flung berry's `move.onHit = function (foe) { if (this.singleEvent('Eat', item, source.itemState, foe, source, move)) {
   -- this.runEvent('EatItem', foe, source, move, item); ...} if (item.onEat) foe.ateBerry = true; }` (data/moves.ts 5758-5766): the target eats the
@@ -5909,7 +5910,7 @@ moveOwnHit dx user target mv
   | otherwise = moveOwnHitOwn dx user target mv
 
 -- | 'moveOwnHit' for a move whose own @onHit@ is a handler of the move.
-moveOwnHitOwn :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m (HitResult, MoveData)
+moveOwnHitOwn :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m (HitResult, MoveData)
 moveOwnHitOwn dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
   -- partingshot.onHit(target, source, move): `const success = this.boost({atk: -1, spa: -1}, target, source)`; `if (!success &&
   -- !target.hasAbility('mirrorarmor')) delete move.selfSwitch` (data/moves.ts 13179-13184). It returns nothing, so the hit did
@@ -5995,7 +5996,7 @@ moveOwnHitOwn dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
   _ -> (\r -> (r, mv)) <$> moveOwnHitResult dx user target mv
 
 -- | The result of a move's @onHit@ body, for every body that changes nothing in the move in use.
-moveOwnHitResult :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m HitResult
+moveOwnHitResult :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m HitResult
 moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
   Just (BNative n) -> do
     b <- get
@@ -6301,7 +6302,7 @@ playerOf (Actor p _) = p
 -- | slice 9b. The @onHit@ of a move's secondary (@singleEvent('Hit', secondary, {}, target, source, move)@ when the secondary's chance passes,
 -- battle-actions.ts 1338): its result changes nothing, as no secondary's @onHit@ returns one. Alluring Voice
 -- (data/moves.ts 289-295): `if (target?.statsRaisedThisTurn) target.addVolatile('confusion', source, move)`.
-moveSecondaryHit :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
+moveSecondaryHit :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
 moveSecondaryHit dx user target mv = case moveSpec mv POwn EvSecondaryHit >>= hsBody of
   Just (BNative NAlluringVoiceSecondaryHit) -> do
     raised <- gets (monStatsRaisedThisTurn . (`monOf` target))
@@ -6343,7 +6344,7 @@ moveSecondaryHit dx user target mv = case moveSpec mv POwn EvSecondaryHit >>= hs
 -- | @battle.singleEvent('Eat', item, state, target, source, move)@ of a berry that Bug Bite or Fling feeds to a Pokemon: the berry's own @onEat@, with the
 -- state of its former holder (@owner@) and the Pokemon that eats it (@eater@) as the event's target. The move is the source effect. True when the berry
 -- has no @onEat@ body (Showdown's @singleEvent@ gives the relay value back).
-eatEvent :: MonadChance m => Dex -> EffectKey -> Actor -> Actor -> Maybe Actor -> MoveData -> Eng m Relay
+eatEvent :: MonadEngine m => Dex -> EffectKey -> Actor -> Actor -> Maybe Actor -> MoveData -> Eng m Relay
 eatEvent dx key owner eater source mv = case effectOf dx key >>= \cn -> condSpec cn POwn EvEat >>= hsBody of
   Nothing -> pure RNone
   Just body -> singleBodyFx dx EvEat body key (OwnMon owner) eater source (Just mv) moveCause RNone
@@ -6391,7 +6392,7 @@ flingOf dx ix = do
 -- it still draws @random(100)@ and always applies); and `source.addVolatile('fling')`, whose @onUpdate@ takes the item at the next @Update@ (the
 -- hit loop's), after the hit.
 -- The move in use is returned changed.
-flingPrepare :: MonadChance m => Dex -> Actor -> MoveData -> Eng m (Maybe MoveData)
+flingPrepare :: MonadEngine m => Dex -> Actor -> MoveData -> Eng m (Maybe MoveData)
 flingPrepare dx user mv = do
   b <- get
   let ix = monItem (monOf b user)
@@ -6580,7 +6581,7 @@ moveTry dx user target mv = case moveSpec mv POwn EvTry >>= hsBody of
 -- under sun or desolate land go on to hit at once (`attrLastMove`, `addMove('-anim')`: logs, and no @ChargeMove@ event, so no Power Herb),
 -- and `runEvent('ChargeMove', attacker, defender, move)` lets Power Herb skip the charge by returning false (the move then hits the same turn);
 -- else `attacker.addVolatile('twoturnmove', defender)` and `return null`. No @-prepare@ log is kept (the engine has no log).
-moveTryMove :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m Relay
+moveTryMove :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m Relay
 moveTryMove dx user target mv = do
   own <- case moveSpec mv POwn EvTryMove >>= hsBody of
     Just (BNative n) | n `elem` [NSolarTryMove, NMeteorBeamTryMove, NPhantomForceTryMove, NElectroShotTryMove] -> chargeTurn n
@@ -6629,7 +6630,7 @@ moveTryMove dx user target mv = do
 -- fail the move: the result is its truthiness. Protect, Spiky Shield, Baneful Bunker and Endure: `!!this.queue.willAct() &&
 -- this.runEvent('StallMove', pokemon)`. Nothing queued after the running action means the user moves last and the move fails with no
 -- draw; otherwise the @stall@ volatile (if the user has one) draws `randomChance(1, counter)`.
-movePrepareHit :: MonadChance m => Dex -> Actor -> MoveData -> Eng m Bool
+movePrepareHit :: MonadEngine m => Dex -> Actor -> MoveData -> Eng m Bool
 movePrepareHit dx user mv = case moveSpec mv POwn EvPrepareHit >>= hsBody of
   Just (BNative NStallPrepareHit) -> do
     b <- get
@@ -6646,7 +6647,7 @@ movePrepareHit dx user mv = case moveSpec mv POwn EvPrepareHit >>= hsBody of
 
 -- | The @priorityChargeMove@ action (battle.ts 2793-2798): `action.move.priorityChargeCallback.call(this, action.pokemon)`, a direct
 -- call. Chilly Reception: `source.addVolatile('chillyreception')`.
-movePriorityCharge :: MonadChance m => Dex -> Actor -> MoveData -> Eng m ()
+movePriorityCharge :: MonadEngine m => Dex -> Actor -> MoveData -> Eng m ()
 movePriorityCharge dx user mv = case moveSpec mv POwn EvPriorityChargeCallback >>= hsBody of
   Just (BNative NChillyReceptionCharge) -> void (addVolatile dx user CChillyReception)
   -- slice 10f. focuspunch.priorityChargeCallback (data/moves.ts 5968-5970), beakblast's (1127-1129): `pokemon.addVolatile('focuspunch')` / `('beakblast')`
@@ -6666,7 +6667,7 @@ moveBeforeMoveCallback _ user mv = case moveSpec mv POwn EvBeforeMoveCallback >>
 -- Counter, Mirror Coat: `pokemon.addVolatile('counter')` (or 'mirrorcoat'): the volatile (duration 1) records the next hit.
 -- `onRedirectTarget` of the volatile is never run: `priorityEvent('RedirectTarget')` needs `activePerHalf > 1` (pokemon.ts 850).
 -- Sleep Talk can call Counter or Mirror Coat (no `nosleeptalk` flag); this action does not run then, so the volatile is missing and `onTry` fails (slice 9j set).
-moveBeforeTurn :: MonadChance m => Dex -> Actor -> MoveData -> Eng m ()
+moveBeforeTurn :: MonadEngine m => Dex -> Actor -> MoveData -> Eng m ()
 moveBeforeTurn dx user mv = case moveSpec mv POwn EvBeforeTurnCallback >>= hsBody of
   Just (BNative NCounterBeforeTurn) -> void (addVolatile dx user (if isMove mv (dxMvMirrorcoat dx) then CMirrorCoat else CCounter))
   _ -> pure ()
@@ -6738,7 +6739,7 @@ moveTryImmunity dx user target mv = case moveSpec mv POwn EvTryImmunity >>= hsBo
 -- Dynamax check) change nothing here.
 -- The comment says "through sub": this event runs before the Substitute's @TryPrimaryHit@ (slice 7b), so the screens go even when the
 -- hit lands on a Substitute.
-moveTryHit :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
+moveTryHit :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
 moveTryHit dx user target mv = do
   void (singleMoveEvent dx EvTryHit target (Just user) mv)
   case moveSpec mv POwn EvTryHit >>= hsBody of
@@ -6757,7 +6758,7 @@ monSubstituteHp m = esA <$> effectState m (EffectKey EffVolatile (fromEnum CSubs
 -- | @singleEvent('TryHit', moveData, {}, target, pokemon, move)@ (battle-actions.ts 1102) of a status move's hit: the move's own
 -- @onTryHit@, whose falsy result ends the move (`return [[false], targets]`). Substitute's (data/moves.ts 18321-18330): a user with a
 -- Substitute already, or with `hp <= maxhp / 4` (exact: `4 * hp <= maxhp`), or a maximum of 1 (Shedinja), fails (NOT_FAIL, and `-fail`).
-moveStatusTryHit :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m (Bool, MoveData)
+moveStatusTryHit :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m (Bool, MoveData)
 moveStatusTryHit dx user target mv = case moveSpec mv POwn EvTryHit >>= hsBody of
   Just (BNative NSubstituteTryHit) ->
     gets (\b -> let m = monOf b user in (not (isJust (monSubstituteHp m)) && 4 * monHp m > monMaxHp m && monMaxHp m /= 1, mv))
@@ -6817,7 +6818,7 @@ moveStatusTryHit dx user target mv = case moveSpec mv POwn EvTryHit >>= hsBody o
 -- Spin, Ice Spinner, Ceaseless Edge and Stone Axe is its @onAfterHit@ behind a guard on the user's HP (`source.hp`, each time), so the
 -- bodies are the same ('moveAfterHit'). No supported item or ability listens to the event (Air Balloon does not exist here); it runs for
 -- its sort, which draws nothing.
-moveAfterSubDamage :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Int -> Eng m ()
+moveAfterSubDamage :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Int -> Eng m ()
 moveAfterSubDamage dx user target mv dmg = do
   case moveSpec mv POwn EvAfterSubDamage >>= hsBody of
     Just (BNative NAfterSubDamage) -> do
@@ -6833,7 +6834,7 @@ moveAfterSubDamage dx user target mv dmg = do
 -- its target and the user as its source, so a side condition added without a source takes the target as its source (side.ts 418).
 -- @hasSheerForce@ (slice 10 base): Ceaseless Edge, Stone Axe, Rapid Spin and Mortal Spin do nothing for a move whose secondaries Sheer Force removed.
 -- (LATENT, unreachable: G-Max Steelsurge, a fifth hazard, is isNonstandard Gmax.) (Slice 9c: Rapid Spin and Mortal Spin remove Leech Seed and partial trapping from the user.)
-moveAfterHit :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
+moveAfterHit :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
 moveAfterHit dx user target mv = case moveSpec mv POwn EvAfterHit >>= hsBody of
   Just (BNative n) -> case n of
     -- rapidspin, mortalspin: Leech Seed, then `pokemon.side.removeSideCondition(c)` for each hazard in order, then partial trapping
@@ -6877,7 +6878,7 @@ moveAfterHit dx user target mv = case moveSpec mv POwn EvAfterHit >>= hsBody of
 -- | @singleEvent('HitField', moveData, {}, target, source, move)@ (battle-actions.ts 1328-1331) of a move on @all@, in
 -- @runMoveEffects@ after the move's own side, weather, terrain and pseudo-weather effects. Its result is the move's: Court
 -- Change fails when no side has a condition to swap.
-moveFieldHit :: MonadChance m => Dex -> Actor -> MoveData -> Eng m HitResult
+moveFieldHit :: MonadEngine m => Dex -> Actor -> MoveData -> Eng m HitResult
 moveFieldHit dx user mv = case moveSpec mv POwn EvHitField >>= hsBody of
   -- haze.onHitField: `pokemon.clearBoosts()` for each Pokemon in play (getAllActive leaves out the fainted)
   Just (BNative NHazeHitField) -> do
@@ -6941,7 +6942,7 @@ moveFieldHit dx user mv = case moveSpec mv POwn EvHitField >>= hsBody of
 -- | slice 10 base. @singleEvent('HitSide', moveData, {}, target.side, source, move)@ (battle-actions.ts 1333) of a move on a side, in @runMoveEffects@ after the move's own side,
 -- weather, terrain and pseudo-weather effects. Its result is the move's: a handler that fails (Magnetic Flux with no Plus or Minus user) fails the move.
 -- slice 10g: Quick Guard, Wide Guard and Magnetic Flux. (Crafty Shield and Mat Block are Past moves: not accepted, no legal Gen 9 Pokemon has them.)
-moveSideHit :: MonadChance m => Dex -> Actor -> MoveData -> Eng m HitResult
+moveSideHit :: MonadEngine m => Dex -> Actor -> MoveData -> Eng m HitResult
 moveSideHit dx user mv = case moveSpec mv POwn EvHitSide >>= hsBody of
   -- quickguard.onHitSide(side, source), wideguard.onHitSide (data/moves.ts 14501-14503, 20822-20824): `source.addVolatile('stall')`; it returns nothing
   Just (BNative NSideGuardHitSide) -> addVolatile dx user CStall >> pure HitOk
@@ -6970,7 +6971,7 @@ courtChangeConditions =
 -- terrain, and whether the user is grounded). The fractional priority is the caller's.
 -- For gen > 5 Showdown stores the result in @action.move.priority@ (2702), which is the priority of the move when it is used (@getActiveMove@ returns the same object);
 -- 'Engine.Turn.runMovePrio' gives the move in use the priority of its queued action (slice 8e), which Prankster raises. Whoever adds another reader of @move.priority@ relies on that.
-movePriorityEvent :: MonadChance m => Dex -> Actor -> Maybe Actor -> MoveData -> Eng m Int
+movePriorityEvent :: MonadEngine m => Dex -> Actor -> Maybe Actor -> MoveData -> Eng m Int
 movePriorityEvent dx user target mv = do
   b <- get
   let single = case moveSpec mv POwn EvModifyPriority >>= hsBody of
@@ -6988,7 +6989,7 @@ movePriorityEvent dx user target mv = do
 -- | @pokemon.getActionSpeed()@ (pokemon.ts 662): the Spe stat with its stage, through the @ModifySpe@ event
 -- (@getStat('spe')@ first runs @ModifyBoost@ on the stage: Unaware's handler never zeroes Speed, but the event sorts its handlers, which
 -- can draw), capped and truncated to 13 bits.
-getActionSpeed :: MonadChance m => Dex -> Actor -> Eng m Int
+getActionSpeed :: MonadEngine m => Dex -> Actor -> Eng m Int
 getActionSpeed dx a = do
   b <- get
   let !m = monOf b a
@@ -7006,7 +7007,7 @@ getActionSpeed dx a = do
 -- | slice 8b. @runEvent('ModifyBoost', statUser, null, null, boosts)@ of @calculateStat@ (pokemon.ts 602), @getStat@ (639) and @hitStepAccuracy@ (battle-actions.ts
 -- 782, 786), for the one stage the caller reads: the stage a handler leaves. Showdown's table holds every stage (@getStat@, accuracy) or only that
 -- one (@calculateStat@: `boosts[boostName] = boost`); a handler's writes to the other keys are never read.
-modifyBoost :: MonadChance m => Dex -> Actor -> BoostStat -> Int -> Eng m Int
+modifyBoost :: MonadEngine m => Dex -> Actor -> BoostStat -> Int -> Eng m Int
 modifyBoost dx statUser s !stage = do
   b <- get
   -- nothing listens: the event returns the table it was given, so the stage is read back as it went in (no table is built)
@@ -7019,7 +7020,7 @@ modifyBoost dx statUser s !stage = do
         _ -> stage)
 
 -- | @battle.updateSpeed()@: refresh the cached speed of every Pokemon in play.
-updateSpeedAll :: MonadChance m => Dex -> Eng m ()
+updateSpeedAll :: MonadEngine m => Dex -> Eng m ()
 updateSpeedAll dx = do
   b <- get
   forM_ (getAllActive False b) $ \a -> do
@@ -7053,7 +7054,7 @@ clampStage = max (-6) . min 6
 -- resolved by the caller: Intimidate passes the ability. @isSecondary@ and @isSelf@ only choose log lines, and are not passed.
 -- On success it sets @target.statsRaisedThisTurn@ / @statsLoweredThisTurn@ (battle.ts 2100-2103; slice 9 base: 'monStatsRaisedThisTurn').
 {-# INLINABLE boostMon #-}
-boostMon :: MonadChance m => Dex -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Actor -> [(BoostStat, Int)] -> Eng m Bool
+boostMon :: MonadEngine m => Dex -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Actor -> [(BoostStat, Int)] -> Eng m Bool
 boostMon dx source active cause a@(Actor p _) changes = do
   b <- get
   let m = monOf b a
@@ -7136,7 +7137,7 @@ faintMon a src eff b = applyDamage a src eff (monHp (monOf b a)) b
 -- source, source, this.dex.conditions.get(<the move>))`: the amount is not an integer, and 'damageMon''s clamp floors it (`clampIntRange(damage, 1)`,
 -- battle.ts 2124), so an odd maximum loses the half and a maximum of 1 still takes 1. Steel Beam's is `Math.round(source.maxhp / 2)`, and none for a
 -- multi-hit move. The effect is no Move, so Magic Guard blocks it ('EffCrash').
-moveFail :: MonadChance m => Dex -> Actor -> MoveData -> Eng m ()
+moveFail :: MonadEngine m => Dex -> Actor -> MoveData -> Eng m ()
 moveFail dx user mv = case moveSpec mv POwn EvMoveFail >>= hsBody of
   Just (BNative NCrashMoveFail) -> do
     m <- gets (`monOf` user)
@@ -7151,7 +7152,7 @@ moveFail dx user mv = case moveSpec mv POwn EvMoveFail >>= hsBody of
 -- target that is still active and held the volatile (the secondary applied: Shield Dust drops it) loses it, and its burn is cured. With one target
 -- `numberTargets > 1` is false, so the volatile decides; a target the move did not hit never got it. @hitTargets@ is the target when the move succeeded:
 -- the volatile is added only inside a hit, so holding it implies the target is in the list.
-moveAfterMove :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
+moveAfterMove :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
 moveAfterMove dx user target mv = case moveSpec mv POwn EvAfterMove >>= hsBody of
   -- slice 10f. beakblast.onAfterMove(pokemon) (data/moves.ts 1141-1143): `pokemon.removeVolatile('beakblast')`
   Just (BNative NBeakBlastAfterMove) -> void (removeVolatileEnd dx user CBeakBlast)
@@ -7174,7 +7175,7 @@ moveAfterMove dx user target mv = case moveSpec mv POwn EvAfterMove >>= hsBody o
 -- !pokemon.transformed` -> `pokemon.formeChange(species.id === 'meloettapirouette' ? 'Meloetta' : 'Meloetta-Pirouette', this.effect, false, '0',
 -- '[msg]')`: not permanent, so the forme goes back at the switch-out. The event has no @hp@ test: a user that fainted of recoil changes forme as well. Fell Stinger's
 -- (data/moves.ts 5208): `if (!target || target.fainted || target.hp <= 0) this.boost({ atk: 3 }, pokemon, pokemon, move)`.
-moveAfterSecondarySelf :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
+moveAfterSecondarySelf :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m ()
 moveAfterSecondarySelf dx user target mv = case moveSpec mv POwn EvAfterMoveSecondarySelf >>= hsBody of
   Just (BNative NRelicSongAfterMoveSecondarySelf) -> do
     b <- get
@@ -7194,7 +7195,7 @@ drainCause = Just (EffectKey EffDrain 0)
 -- | @singleEvent('End', pokemon.getAbility(), pokemon.abilityState, pokemon)@ and the same for the item: run when a
 -- Pokemon switches out (battle-actions.ts 142-143) and when it faints (battle.ts 2605-2606), before @clearVolatile@.
 -- Protosynthesis, Quark Drive and Unburden remove their volatile here (which @clearVolatile@ then removes anyway).
-endAbilityAndItem :: MonadChance m => Dex -> Actor -> Eng m ()
+endAbilityAndItem :: MonadEngine m => Dex -> Actor -> Eng m ()
 endAbilityAndItem dx a = do
   m <- gets (`monOf` a)
   void (singleEvent dx EvEnd (EffectKey EffAbility (monAbility m)) (OwnMon a) Nothing Nothing RNone)
@@ -7258,7 +7259,7 @@ revertForme fmt dx spread m
 -- (The ability change is 9c's @setAbility@ in its @isFromFormeChange@ case.)
 --
 -- Every forme changed to so far has its base species' stats, so the recomputation changes nothing on the corpus (parity checks it).
-formeChange :: MonadChance m => Dex -> Actor -> Int -> Maybe EffectKey -> Bool -> Eng m ()
+formeChange :: MonadEngine m => Dex -> Actor -> Int -> Maybe EffectKey -> Bool -> Eng m ()
 formeChange dx a ns source permanent = do
   b0 <- get
   let fmt = bFormat b0
@@ -7301,7 +7302,7 @@ formeChange dx a ns source permanent = do
 -- 6. an Ogerpon or Terapagos copy cannot Terastallize (@canTerastallize = false@, 1399) while it still could.
 --
 -- The `-transform` log is not state. Gens 1 to 4's branches are not run.
-transformInto :: MonadChance m => Dex -> Actor -> Actor -> Maybe EffectKey -> Eng m Bool
+transformInto :: MonadEngine m => Dex -> Actor -> Actor -> Maybe EffectKey -> Eng m Bool
 transformInto dx self tgt _eff = do
   b <- get
   let m = monOf b self
@@ -7376,7 +7377,7 @@ healMon a amount b
 -- and no other effect that deals damage has an @onDamage@.
 -- slice 10 base: @pokemon.hurtThisTurn@ (battle.ts 2155) is written. @source.lastDamage@ (2156) is not in the state: nothing in data/*.ts reads it.
 {-# INLINABLE damageMon #-}
-damageMon :: MonadChance m => Dex -> Actor -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Int -> Eng m (Maybe Int)
+damageMon :: MonadEngine m => Dex -> Actor -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Int -> Eng m (Maybe Int)
 damageMon dx target source mv cause amount0 = do
   b <- get
   let m = monOf b target
@@ -7428,7 +7429,7 @@ applyDamage a src eff d b
 -- `totalFainted++`), `runEvent('Faint', pokemon, faintData.source, faintData.effect)` runs (gen >= 5, before the @End@ events), then the ability and item @End@ events and
 -- @clearVolatile@; when the queue is no shorter than before the entry was taken, a faint was queued and the win check is forced (`checkWin = true`). The win check and
 -- @AfterFaint@ use the last entry taken (`faintData`), and @AfterFaint@'s length is the queue's when the call began.
-resolveFaints :: MonadChance m => Dex -> Bool -> Bool -> Eng m ()
+resolveFaints :: MonadEngine m => Dex -> Bool -> Bool -> Eng m ()
 resolveFaints dx checkWinIfNoFaints checkWin' = do
   b <- get
   when (bResult b == Ongoing) $
@@ -7552,7 +7553,7 @@ wonderRoomActive dx b = case knownId (dxFcWonderroom dx) of
 -- (Baton Pass's copy of volatiles, pokemon.ts 1269-1281, skips `trapped` and `trapper`: both are @noCopy@, so the linked-volatile branch is never reached: 'Engine.Turn.copyVolatileFrom'.)
 -- `source.volatiles[linkedStatus].linkedPokemon.push(this)` (the source already has the linked volatile) would make a list of two; singles has one foe in play at a
 -- time, and a foe that leaves, faints or is replaced takes its link away first ('removeLinkedVolatiles'), so the list never holds more than one.
-addVolatileLinked :: MonadChance m => Dex -> Actor -> CondId -> Actor -> Maybe MoveData -> CondId -> Eng m Bool
+addVolatileLinked :: MonadEngine m => Dex -> Actor -> CondId -> Actor -> Maybe MoveData -> CondId -> Eng m Bool
 addVolatileLinked dx a c src mv linked = do
   b <- get
   if monHp (monOf b a) <= 0 || monHp (monOf b src) <= 0
@@ -7594,7 +7595,7 @@ lockedMoveReset dx src = do
 
 -- | The handlers of slice 10g (data/abilities.ts and data/moves.ts; the line is given at each). The move bodies that run at a call site ('moveTry', 'moveTryImmunity',
 -- 'moveStatusTryHit', 'moveTryHit', 'moveFieldHit', 'moveSideHit', 'moveOwnHitResult', 'moveSecondaryHit', 'basePowerCallback', 'singleMoveEvent') are not here.
-runNative10g :: MonadChance m => Dex -> NativeId -> Ctx -> Relay -> Eng m Res
+runNative10g :: MonadEngine m => Dex -> NativeId -> Ctx -> Relay -> Eng m Res
 runNative10g dx n !c relay = do
   b <- get
   let holder = cHolder c
@@ -7870,7 +7871,7 @@ setStatsOf a f = modify' (modifyMon a (\x -> x {monStats = f (monStats x)}))
 
 -- | slice 10h. The @onHit@ bodies of the rewrite moves (data/moves.ts line in brackets), as 'moveOwnHitResult' runs them: @target@ is the Pokemon hit (the user for a move on
 -- itself) and @user@ its source. A false or null result is 'HitFail'; the doodle's @NOT_FAIL@ is 'HitNotFail'.
-moveOwnHit10h :: MonadChance m => Dex -> Actor -> Actor -> MoveData -> NativeId -> Eng m HitResult
+moveOwnHit10h :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> NativeId -> Eng m HitResult
 moveOwnHit10h dx user target mv n = do
   b <- get
   let u = monOf b user
@@ -8028,7 +8029,7 @@ moveOwnHit10h dx user target mv n = do
 -- | slice 10h. @doubleshock.self.onHit(pokemon)@ (data/moves.ts 3961-3965), the move's @self@ effect that @selfDrops@ runs through @moveHit(source, source, move, moveData.self,
 -- ...)@ after each hit that did damage (battle-actions.ts 1383-1395: it has no @boosts@, so no @random(100)@ draw): `pokemon.setType(pokemon.getTypes(true).map(type => type ===
 -- 'Electric' ? '???' : type))`. @setType@ refuses a Terastallized user, whose Tera type is not changed.
-moveSelfHit :: MonadChance m => Dex -> Actor -> MoveData -> Eng m ()
+moveSelfHit :: MonadEngine m => Dex -> Actor -> MoveData -> Eng m ()
 moveSelfHit dx user mv = case moveSpec mv POwn EvSelfHit >>= hsBody of
   Just (BNative NDoubleShockSelfHit) -> do
     m <- gets (`monOf` user)
@@ -8038,7 +8039,7 @@ moveSelfHit dx user mv = case moveSpec mv POwn EvSelfHit >>= hsBody of
   _ -> pure ()
 
 -- | slice 10h. The handlers of the volatiles and abilities of the rewrite moves ('runNative9c' passes on what it does not know). @c@ is the running effect's context, as there.
-runNative10h :: MonadChance m => Dex -> NativeId -> Ctx -> Relay -> Eng m Res
+runNative10h :: MonadEngine m => Dex -> NativeId -> Ctx -> Relay -> Eng m Res
 runNative10h dx n !c relay = do
   b <- get
   let holder = cHolder c

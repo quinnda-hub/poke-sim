@@ -33,7 +33,7 @@ import qualified Hedgehog.Range as Range
 import System.Environment (lookupEnv)
 import System.Exit (die)
 import System.FilePath ((</>))
-import System.Random.SplitMix (mkSMGen)
+import System.Random.SplitMix (SMGen, mkSMGen)
 
 import Engine
 import Engine.Chance (speedSortWith)
@@ -169,6 +169,9 @@ main = do
    groups =
     [ Group "engine" $ sel $
         [ ("random playouts keep the decision-point and state invariants", withTests (fromIntegral n) (playouts dex))
+        -- view slice: the logging class
+        , ("a playout under Logged Sample reaches the same battle at every step, with the same draws, as one under Sample, and logs nothing while the engine has no emission sites",
+            withTests (fromIntegral n) (loggedPlayouts dex))
         , ("random playouts over teams heavy in self-switch moves, Rocky Helmet, Shedinja, Regenerator, Natural Cure, Eject Button, Red Card and Eject Pack keep the invariants, switch flags and mid-turn requests included",
             stat (pivotPlayouts dex))
         -- slice 8a
@@ -472,6 +475,43 @@ playouts dex = property $ do
     Right (b, _) -> case request b of
       Finished _ -> success
       Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | View slice. The same random playout under 'Sample' and under 'Logged' 'Sample' from one seed: the battles after team preview and
+-- after every step are equal, and so is the generator at the end (the same draws in the same order). Nothing emits yet, so the
+-- log is empty.
+loggedPlayouts :: Dex -> Property
+loggedPlayouts dex = property $ do
+  (t1, t2) <- forAll (genTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  let g0 = mkSMGen seed
+      (plain, gPlain) = runSample g0 (tracePlayout dex t1 t2)
+      ((logged, msgs), gLogged) = runSample g0 (runLogged (const 0) (tracePlayout dex t1 t2))
+  assert (not (null plain))
+  annotate ("steps: " ++ show (length plain))
+  assert (plain == logged)
+  assert (show (gPlain :: SMGen) == show gLogged)
+  msgs === []
+
+-- | The battle after 'newBattle' and after each step of a random playout, whichever the monad.
+tracePlayout :: MonadEngine m => Dex -> Team -> Team -> m [Battle]
+tracePlayout dex t1 t2 = newBattle dex gen9ou t1 t2 >>= go 0
+  where
+    go n b
+      | n > stepCap = pure [b]
+      | otherwise = case request b of
+          Finished _ -> pure [b]
+          Awaiting _ a1 a2 -> do
+            cs <- (,) <$> pick b P1 a1 <*> pick b P2 a2
+            r <- step dex b cs
+            case r of
+              Left _ -> pure [b]
+              Right b' -> (b :) <$> go (n + 1 :: Int) b'
+    pick _ _ False = pure Nothing
+    pick b p True = do
+      let cs = legalChoices b p
+      i <- roll 0 (length cs)
+      pure (case drop i cs of (c : _) -> Just c; [] -> Nothing)
+{-# INLINE tracePlayout #-}
 
 -- | 'playouts' over 'genPivotTeams': the switch-flag invariants of 'checkBattle' and the mid-turn ones of 'checkStep' (slice 6a), the
 -- force-switch ones (slice 6b) and the switch-out ones (slice 6c: Regenerator, Natural Cure, Eject Button, Red Card) and Eject Pack (6d: a used pack leaves its holder flagged, benched or fainted; `eject` never survives to a decision point), are checked at every state and step, and these teams reach the requests and drags they are about at every
@@ -2448,6 +2488,9 @@ instance MonadChance Tape where
     state (\(seeds, seen) -> case seeds of
       (x : xs) -> (lo + x `mod` (hi - lo), (xs, seen))
       [] -> (lo, ([], seen)))
+
+instance MonadLog Tape where
+  emit _ = pure ()
 
 runTape :: [Int] -> Tape a -> (a, [(Int, Int)])
 runTape seeds (Tape m) = case runState m (seeds, []) of (a, (_, seen)) -> (a, reverse seen)

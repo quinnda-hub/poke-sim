@@ -26,6 +26,7 @@ module Engine.Monad
 import GHC.Exts (oneShot)
 
 import Engine.Chance (MonadChance (..))
+import Engine.Log (MonadLog (..))
 import Engine.State (Battle)
 
 -- | The engine monad: battle state over the chance monad @m@.
@@ -67,6 +68,12 @@ instance MonadChance m => MonadChance (Eng m) where
     r <- roll lo hi
     pure (r, s))
   {-# INLINE roll #-}
+
+instance MonadLog m => MonadLog (Eng m) where
+  emit msg = Eng (\s -> do
+    emit msg
+    pure ((), s))
+  {-# INLINE emit #-}
 
 -- | Run an engine computation from a state: the result and the final state.
 runEng :: Eng m a -> Battle -> m (a, Battle)

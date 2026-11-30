@@ -115,6 +115,7 @@ library internal
                       Engine.Event,
                       Engine.Format,
                       Engine.Heard,
+                      Engine.Log,
                       Engine.Modifier,
                       Engine.Monad,
                       Engine.Queue,
