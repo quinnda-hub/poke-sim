@@ -1000,6 +1000,11 @@ runMoveFull fmt dx user@(Actor p _) slot qprio src ext = do
             hasPP = case mslot of
               Just i -> maybe False ((> 0) . msPP) (monMoves um SV.!? i)
               Nothing -> False
+            -- battle-actions.ts 323-326, after BeforeMove: `if (move.flags['cantusetwice'] && pokemon.lastMove?.id === move.id) pokemon.addVolatile(move.id)`, a volatile
+            -- "used exclusively for a hint later" (370-372). Encore's override or Instruct makes Blood Moon or Gigaton Hammer run twice in a row. The volatile itself is
+            -- not kept: its `addVolatile` has no listener that draws or acts on these ids (`TryAddVolatile` has at most one handler per order class in singles), and
+            -- AfterMove removes it within the same action. LATENT: a run stopped between the two (no PP left, 340-342) leaves Showdown's volatile on the Pokemon.
+            twice = mrCantUseTwice (mvRule mv) && monLastMove um == mix
         -- pokemon.deductPP (battle-actions.ts 339), after BeforeMove: `if (!pokemon.deductPP(baseMove, null, target) && move.id !== 'struggle')`
         -- the move fails (`cant nopp`) and returns. deductPP returns 0 for a move with no slot or no PP left. (A chosen move always has PP
         -- at the request, but BeforeMove can no longer hide that: Encore's override can name a move whose PP ran out this turn.)
@@ -1047,6 +1052,11 @@ runMoveFull fmt dx user@(Actor p _) slot qprio src ext = do
           -- (slice 9g: the move's own onAfterMove has a body to run: Sparkling Aria's volatile and burn cure)
           moveAfterMove dx user target lastMv
           void (runEvent dx EvAfterMove user (Just target) (Just lastMv) RNone)
+          -- battle-actions.ts 370-372: `if (move.flags['cantusetwice'] && pokemon.removeVolatile(move.id)) this.battle.add('-hint', ...)` (`removeVolatile` is false
+          -- without HP, pokemon.ts 2058, and for any id but the volatile's)
+          when (twice && mvIx lastMv == mix) $ do
+            alive <- gets (\bb -> monHp (monOf bb user) > 0)
+            when alive (emit (MHint ("Some effects can force a Pokemon to use " <> moveName dx mix <> " again in a row.")))
           -- slice 10z. battle-actions.ts 374-401: Dancer's re-entrant `runMove`, after the AfterMove events and before the faints are resolved
           when (didSomething && moveHasFlag FlDance (mvRule lastMv) && not (mvExternal lastMv)) (dancers fmt dx user lastMv)
           -- battle-actions.ts 402: `if (noLock && pokemon.volatiles['lockedmove']) delete pokemon.volatiles['lockedmove']` (a plain delete: no End event)
