@@ -259,6 +259,7 @@ buildMon fmt dx s = do
     { monSpecies = ssSpecies s
     , monLevel = level
     , monGender = gender
+    , monShiny = ssShiny s
     , monMaxHp = maxHp
     , monHp = maxHp
     , monStats = stats
