@@ -1,12 +1,13 @@
 # Profiling and measuring the engine
 
-Recipes for the speed pass. All of them run the benchmark (`bench/Main.hs`) in
+Recipes written for the speed pass (done 2026-11-29), kept for measuring any
+later change. All of them run the benchmark (`bench/Main.hs`) in
 its fixed-work mode, so two runs do exactly the same work and instruction and
 allocation counts are exact. Check `hostname` and pin to one core. Other jobs
 make steps/s noisy; instructions and bytes per step are not.
 
 State the back end with every number: native code generator (the default) or LLVM (`cabal build -f llvm --builddir dist-llvm`,
-see `CLAUDE.md`). LLVM cuts instructions per step by about 12% and leaves bytes per step unchanged, so figures from the two
+see `CLAUDE.md`). LLVM cuts instructions per step by 12 to 14% and leaves bytes per step unchanged, so figures from the two
 are not comparable. Compare a change against a base built the same way.
 
 ## The fixed-work run
@@ -26,8 +27,9 @@ B=$(cabal list-bin bench:playouts)
 POKESIM_BENCH_BATTLES=3600 taskset -c 1 $B
 ```
 
-3600 battles (36 passes over the 100 teams, about 244,000 steps) take about 5 s
-on one core of banana. Output: the two lines every tool reads (`battles: ...`,
+3600 battles (36 passes over the 100 teams, 244,446 steps) take about 4.3 s of
+wall clock on one P-core of banana at main `475553e`, native build: about 1.8 s
+of start-up and 2.5 s of playouts. Output: the two lines every tool reads (`battles: ...`,
 `battles/s: ...`), then bytes allocated per step and the GC share of CPU time
 around the playout loop only (from `GHC.Stats`; the benchmark is built with
 `-T`), then an `exact:` line with battles, steps and allocated bytes, which two
@@ -36,7 +38,7 @@ runs with the same N must repeat to the digit.
 ### Instructions per step
 
 Start-up (loading the dex and teams) costs a fixed number of instructions
-(23.7 G on the frozen set). Run with N = 0 as well and subtract, or use two
+(23.7 G on the frozen set at `475553e`). Run with N = 0 as well and subtract, or use two
 values of N:
 
 ```
@@ -49,10 +51,12 @@ Instructions per step = (instructions at 3600 - instructions at 0) / steps at
 3600 (the `exact:` line). `cpu_core/` is the P-core PMU of the 265K; on another
 CPU use `perf list` for the name.
 
-Stability of the numbers on the frozen set (GHC 9.10.3, 2026-11-29): instructions
-per step were 217.3k for N = 1000 to 2000, 217.3k for 2000 to 4000, 217.4k for
-0 to 3600 (spread 0.3%, mostly the start-up difference); bytes per step 127.5k,
-127.5k and 127.1k; steps per battle 66.7 to 69.5 in blocks of 1000 battles.
+Stability of the numbers on the frozen set (main `475553e`, native, 2026-11-29):
+instructions per step were 125.5k for N = 1000 to 2000, 125.2k for 2000 to 4000,
+125.4k for 0 to 3600 (spread 0.3%, mostly the start-up difference); bytes per step
+54.0k all three times; steps per battle 66.7 to 69.5 in blocks of 1000 battles.
+(At #70, before the rest of the pass, the same runs gave 217.3k to 217.4k
+instructions and 127.1k to 127.5k bytes per step.)
 The steps per battle depend on N because the random seed is fixed and the draws
 continue; compare runs at the same N.
 
@@ -83,11 +87,11 @@ python3 -I tools/profile/agg.py /tmp/flat.txt
 `lines.py` maps instruction addresses to `file:line` through the DWARF info, and
 puts each line under the last `name ::` signature above it in `src/Engine/<file>`.
 Time spent in the runtime system and in code without line info is under `??`
-(about 37% on the frozen set, mostly `evacuate` and `scavenge_block`). The
+(about 37% on the frozen set at #70, mostly `evacuate` and `scavenge_block`). The
 start-up (dex load) is in the profile too, a few percent at N = 3600.
 
 Does `-g` change the work? Fixed-work mode answers it exactly. On the frozen set at
-N = 3600 the plain build runs 217,397 instructions per step and the build with
+N = 3600, at #70 (before the rest of the speed pass), the plain build runs 217,397 instructions per step and the build with
 `-g -fexpose-internal-symbols` 214,935, 1.1% fewer; allocated bytes are identical
 to within 0.003% (31,129,231,360 against 31,128,475,984). So the profile is of
 the same program, to about a percent, but compare instruction counts only

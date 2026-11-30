@@ -217,8 +217,9 @@ The trace has no battle log, so a wrong order of events (for example several
 hazards on one switch-in) fails only the traces where it changes HP, a side
 condition or a later draw.
 
-Traces live under `local/` and are not committed. The packed corpus takes about
-400 MB on disk (`du`; 190 MB of trace bytes). It is reproducible from the seeds and pools.
+Traces live under `local/` and are not committed. The packed corpus of 75,669 battles takes
+about 830 MB on disk (`du -L`): 380 MB of `.trace` files and about 290 MB of
+`teams.json` files, one per set. It is reproducible from the seeds and pools.
 
 To isolate one behaviour, write a scenario by hand and give it explicit choices:
 
@@ -381,7 +382,7 @@ Besides replaying each trace, it checks that:
 
 - every draw is three integers with a non-empty range, and every snapshot has
   two sides (both enforced when the trace loads);
-- the trace is version 1, format `gen9ou`;
+- the trace's `traceVersion` field is 1 (a packed v2 trace keeps it), and its format is `gen9ou`;
 - every snapshot field the engine does not model holds its default value, so a
   trace that uses a mechanic outside the current slice fails loudly;
 - each set's `<set>-moves.json`, `<set>-species.json`, `<set>-abilities.json` and

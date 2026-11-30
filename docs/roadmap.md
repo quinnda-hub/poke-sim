@@ -4,26 +4,32 @@ The goal is an agent that plays Smogon 6v6 Gen 9 OU at the highest level. The
 order of work is fixed: an exactly correct, fast simulator first, and no bot
 work until it exists.
 
-Last updated 2026-11-28.
+Last updated 2026-11-29.
 
 ## Status
 
 Slices 0 to 9 are merged (PRs #1 to #47), and slice 10 (#50 to #63 and #65) completes
 Gen 9 singles (below). The random-team campaign (#67) found no engine divergence, and
-Gen 9 singles parity is declared (2026-11-29). Everything on the Gen 9 OU usage
-whitelist is supported: species 102/102, moves 300/300, abilities 85/85, items
-71/71, Tera types 19/19. The engine accepts 507 moves, 876 species, 98 abilities
-and 80 items in all.
+Gen 9 singles parity is declared (2026-11-29), and released as `v0.1.0.0` (#68).
+The speed pass (#70 to #78) followed. The engine accepts 912 species, 688 moves,
+274 abilities and 250 items, everything legal in Gen 9 singles. Everything on
+the Gen 9 OU usage whitelist is among them: species 102/102, moves 300/300,
+abilities 85/85, items 71/71, Tera types 19/19.
 
-- **Corpus:** 37,200 recorded battles in 30 sets. The long tier checks 3,427,331
-  decision points and 6,145,760 draws, all identical to Showdown's. On `banana`
-  the long tier takes about 89 s and the fast tier 22 to 33 s (8 parity threads); with slice 10's sets, about 218 s and 76 s; with the campaign, about 194 s and 109 s.
-- **Speed:** about 615 battles/s and 48,000 decision steps/s on one core of
-  `banana` (`cabal bench`, `taskset -c 2`, slice 9 teams), about 20% slower than
-  before slice 9 because Showdown's event points now have listeners.
+- **Corpus:** 75,669 recorded battles in 45 sets. The long tier checks 6,415,206
+  decision points and 12,180,179 draws, all identical to Showdown's. On `banana`
+  the long tier takes about 228 s and the fast tier about 81 s (8 parity
+  threads).
+- **Speed (after the speed pass):** about 1,470 battles/s and 99,800 decision
+  steps/s on one P-core of `banana` (frozen set: campaign teams, 100 team pairs),
+  and about 1,710 battles/s and 116,100 steps/s with the opt-in LLVM build. That
+  is 2.1 times the speed at `v0.1.0.0` natively and 2.4 times with LLVM, with
+  draws and state unchanged. Eight processes on P-cores 0-7 run about 9,000
+  battles/s natively (benchmark log, "The speed pass").
 - **Scope (owner decision 2026-11-27):** full Gen 9 singles, meaning everything
   legal in Showdown's Gen 9 dex (`isNonstandard` empty), Ubers and OU bans
-  included. The usage whitelist was the first 80%. Gap at the end of slice 9: 20
+  included. The usage whitelist was the first 80%. Gap at the end of slice 9, which
+  slice 10 closed: 20
   species, 213 abilities (37 of them have no legal Gen 9 holder and stay
   rejected), 170 items and 178 moves. Doubles is out of scope.
 - **Slice 10 (#50 to #63 and #65):** the rest of the dex is built. The engine
@@ -60,12 +66,16 @@ and 80 items in all.
 | 10 | The rest of Gen 9 singles (10a to 10k, 10x, 10z, 10fix) | #50 to #63 and #65 | 18,469 |
 
 Outside the slices: the first speed pass (#12, #15), research notes (#17), retiring the legacy
-simulator (#25), compiler warnings (#26), trace format v2 (#27) and a property
-fix (#28).
+simulator (#25), compiler warnings (#26), trace format v2 (#27), a property
+fix (#28), the docs refresh (#64), the speed-pass plan (#66), the random-team
+campaign (#67), the `v0.1.0.0` changelog (#68), the recorder's EV cap (#69) and
+the speed pass (#70 to #78).
 
 Order of work: slice 10, then a broad random-team campaign (20,000 battles from
-random legal sets across the whole dex, done: Gen 9 singles parity is declared),
-then a speed pass, then the bot. See "Next" below.
+random legal sets across the whole dex: Gen 9 singles parity is declared), then
+a speed pass. All three are done. Next is the bot, with its two simulator
+prerequisites, the per-player view and Showdown seed compatibility (items 6 and
+7 of "Next" below).
 
 ## Done
 
@@ -530,7 +540,7 @@ ST array (-0.2%), per-prefix event masks (-0.6% for +4% allocation), larger nurs
 An independent review of slice 0 found places where the engine was correct for
 slice 0 but would be wrong once later mechanics arrived. Each is marked in the
 code with a `-- LATENT:` comment and was to be resolved in the slice that made it
-live. Status at slice 9:
+live. Status at slice 10:
 
 | Difference | Status |
 |---|---|
@@ -538,21 +548,22 @@ live. Status at slice 9:
 | Speeds through `ModifySpe` | Resolved: Tailwind and Trick Room in 3b, weather speed abilities in 3c, Choice Scarf in 7e. |
 | Residual handlers on the field and sides | Resolved in 3b and 3c. |
 | `BeforeMove` handlers beyond freeze, flinch and paralysis | Resolved: Protect in 7a, Taunt in 7c, sleep and confusion in 9b. |
-| Status immunity by type only | Partly resolved: Misty and Electric Terrain's blocks and Sweet Veil in 9b, Overcoat and Leaf Guard in 3d. Safeguard and the ability checks of `setStatus` (Corrosion) are not supported and stay LATENT (`Engine.Damage`). |
-| Multi-accuracy moves with a floating-point table | Resolved in 9f (Triple Axel, Population Bomb, `multiaccuracy`). Loaded Dice's `multiaccuracy` deletion and the ten-hit case of Population Bomb are still LATENT(9f). |
-| Types and grounding from the species' types | Types resolved in 4b (`getTypes`) and 5 (Tera). Grounding is partly resolved (Air Balloon in 9i); Gravity, Ingrain, Iron Ball and Telekinesis are not supported and stay LATENT. |
+| Status immunity by type only | Resolved: Misty and Electric Terrain's blocks and Sweet Veil in 9b, Overcoat and Leaf Guard in 3d, Safeguard and Corrosion's skip of the immunity step (`setStatusFx`) in slice 10. |
+| Multi-accuracy moves with a floating-point table | Resolved in 9f (Triple Axel, Population Bomb, `multiaccuracy`). Loaded Dice's ten-hit case of Population Bomb in 9j and its `multiaccuracy` deletion (`NLoadedDiceModifyMove`) later. |
+| Types and grounding from the species' types | Resolved. Types in 4b (`getTypes`) and 5 (Tera); grounding with Air Balloon in 9i, and Gravity, Ingrain, Iron Ball and Telekinesis in slice 10 (10f, `isGroundedWith`). |
 | Move priority is the base priority only | Resolved: `ModifyPriority` in 4a, Prankster in 8e, `FractionalPriority` in 9h. |
 | A move's own callbacks not run | Resolved in 4a. |
 | An ability's or item's `onStart` not run as `SwitchIn` | Resolved in 3c. |
 | `End` handlers of an inactive holder | Resolved: `End` events at switch-out and faint in 3e, and the inactive-holder checks in `Engine.Dispatch`. |
-| `fieldEvent` compares an effect by id, Showdown compares the state object | Not resolved. No supported effect is removed and re-added within one residual (`Engine.Dispatch`, LATENT). |
+| `fieldEvent` compares an effect by id, Showdown compares the state object | Not resolved for a Pokémon's effects and the field. No Gen 9 handler removes and re-adds an effect during `Residual` or `SwitchIn` (`Engine.Dispatch`, `fieldEventWith`). |
 | Forced switches skip a step voluntary switches run | Resolved in 6b. |
 | A faint that causes another faint while faints are resolved | Resolved: the faint queue in 8d, with Destiny Bond exercised by 9j's set. |
 | The battle state has no ordering or hash | Not resolved. The first search code needs it. |
 | Unverified implementation: the field-state target bit (`esHasTarget`) | Implemented, but no trace can observe it. |
 
 Slice 10 adds its own LATENT notes where it widens a mechanic (grep `LATENT` in
-`src/Engine/`). Further differences recorded in the code are listed in
+`src/Engine/`); all but the recorded Substitute exception are marked unreachable
+in singles. Further differences recorded in the code are listed in
 docs/handlers.md under each slice's "LATENT" paragraphs.
 
 ## Next: the simulator
@@ -701,7 +712,7 @@ cheaper. Steps 1 to 5 are done.
 7. **Showdown seed compatibility** (bot prerequisite). Implement Showdown's own generators so a
    battle can be reproduced from its seed alone.
 
-**The speed pass** (item 3 of the order of work). The event points cost speed
+**The speed pass** (item 3 of the order of work; done 2026-11-29, #70 to #78). The event points cost speed
 at every slice (slice 2b about 38% on the plain path, 3a about another 13%, slice
 9 about 20%; see the benchmark log). Optimise with draws and state unchanged,
 measured on the workstation.
@@ -733,11 +744,14 @@ on one laptop core.
   so that the engine's speed is also stated as a multiple of the
   reference's.
 
-At slice 9 the engine runs about 48,000 steps/s and 615 battles/s on
+At slice 9 the engine ran about 48,000 steps/s and 615 battles/s on
 `banana`, above the floor and the 600 battles/s target, a little below the
-50,000 steps/s target.
+50,000 steps/s target. After the speed pass it runs 99,800 steps/s and 1,469
+battles/s natively on the frozen set, and 116,100 steps/s with LLVM: the target
+is cleared, and the stretch is reached with LLVM.
 
-**Playout budget** (worked out by the lead on 2026-11-28). It asks how many
+**Playout budget** (worked out by the lead on 2026-11-28, at slice 9's speed; the
+speed pass about doubled what the engine supplies, and the conclusions stand). It asks how many
 engine steps the bot can use, for the candidate method of
 [research.md](research.md): a transformer trained by self-play, with
 network-guided search at test time. The reference scale is Jaxcalibur's
@@ -762,8 +776,9 @@ figure holds with every core busy. That is not measured.
   eight cores. Jaxcalibur took a week on an H100 because the network was the
   limit, and this project's card is slower. If it sustains a quarter of that
   rate, the same run takes four weeks and uses 7% of one core for simulation.
-- **Search with no network** is the one use the speed pass helps directly: 1.5
-  to 1.8 times more rollouts per move.
+- **Search with no network** is the one use the speed pass helps directly: the
+  estimate was 1.5 to 1.8 times more rollouts per move, and the pass measured 2.1
+  times (2.4 with LLVM).
 
 The engine becomes the limit in three cases, none of them the candidate
 method on this hardware:
@@ -787,7 +802,8 @@ Not known:
   decision, constructing sampled worlds, hashing states.
 - How many games OU needs. Ten times Random Battles' count still leaves the
   engine with room.
-- What slice 10 costs in steps/s.
+
+(What slice 10 cost in steps/s is now known: about 14% against slice 9.)
 
 What this means for the speed pass, recommended by the lead and agreed by the
 owner on 2026-11-28 (decision 5 of the plan below): do the compiler upgrade
@@ -795,7 +811,19 @@ and phase 1, which are cheap; treat phases 2 and 4 as optional; do not start
 phase 5 for the bot's sake.
 
 **Plan for the speed pass** (drafted by the lead and approved by the owner on
-2026-11-28). The gains below are the lead's estimates from first profiles at
+2026-11-28; done 2026-11-29). The plan is kept as written, with each phase's
+outcome in the table below and the measurements in the benchmark log, "The
+speed pass".
+
+*Outcome.* Phases 0, 0b and 1 were done, and so was the first step of the
+optional phase 2, under the owner's leave (2026-11-29) to finish the pass
+autonomously and to take up the optional phases if measurement favoured them. 1d (the sort over an `ST`
+array) and phase 2's second step (stored per-prefix masks) were measured and
+dropped. Against `v0.1.0.0` on the frozen set: 2.1 times the steps/s natively
+and 2.4 times with the opt-in LLVM build, against the estimate of 1.25 to 1.45
+times for the planned phases. Draws and state are unchanged.
+
+The gains below are the lead's estimates from first profiles at
 the top of slice 9 (by symbol, by source line and of allocation, taken on
 `banana` on 2026-11-28), one spike, and a research round on high-performance
 Haskell. Phase 0 measures again, properly, at the top of slice 10. The
@@ -806,7 +834,9 @@ profiles, the spike and the three research reports are in
 *The reference.* pikapro is a Rust engine with the same parity contract
 (`local/research/pikapro/REPORT.md`). It publishes about 9,780 Gen 9 singles
 battles/s on one Apple M4 Pro core and 1.58 M instructions per gen9ou battle.
-Those are its own figures; the clone here has never been built. The report put
+Those are its own figures; when this was written the clone here had never been
+built. It has since been measured on `banana` (`local/research/pikapro-bench/`,
+and "Known gaps in slice 0" above). The report put
 it at 7 to 10 times this engine per core per step at slice 6, after a hardware
 normalisation it marks unverified. Throughput on slice 6 teams has since fallen
 from 89,800 to 55,000 steps/s, so by the same estimate the gap is about 11 to
@@ -895,12 +925,12 @@ and phase 5 are not planned (decision 5).
 
 | Phase | Status | Work | Kind of change | Estimate for the phase alone |
 |---|---|---|---|---|
-| 0. Measure | Planned | Below. No change to engine behaviour | Benchmark and tools | |
-| 0b. GHC 9.10.3 | Planned, first | Owner's decision, 2026-11-28. The toolchain moves from 9.4.8 before anything else, and the profiles are taken again on it | Toolchain | 1.07 to 1.09 times, measured |
-| 1. Cheap wins | Planned | Below | Fits the current design | 1.03 times measured on 9.10.3 for part of the first item; 1.15 to 1.35 times for all of it |
-| 2. Stored event masks | Optional | Each Pokémon, side and the field stores the mask of events its effects listen to, kept up to date where effects are added and removed | State layout | Up to 1.15 times |
+| 0. Measure | Done: #71 (harness, frozen set, `docs/profiling.md`), #76 (opt-in LLVM build) | Below. No change to engine behaviour | Benchmark and tools | |
+| 0b. GHC 9.10.3 | Done first: #70 | Owner's decision, 2026-11-28. The toolchain moves from 9.4.8 before anything else, and the profiles are taken again on it | Toolchain | 1.07 to 1.09 times, measured |
+| 1. Cheap wins | Done: #72, #73, #74, #75; 1d dropped | Below | Fits the current design | 1.03 times measured on 9.10.3 for part of the first item; 1.15 to 1.35 times for all of it |
+| 2. Stored event masks | Step 1 done: #77 (-19% instructions); step 2 (per prefix) dropped | Each Pokémon, side and the field stores the mask of events its effects listen to, kept up to date where effects are added and removed | State layout | Up to 1.15 times |
 | 3. Volatile bitset | Not planned | A presence bitset beside the ordered volatile list, so a membership test is one bit test | State layout | Not measured |
-| 4. Handler lookup and collection | Optional | One pass per Pokémon instead of one per prefix, and no list walk to find a handler. Compiling rules at load is an option, to be weighed against the polymorphic monad | Localised redesign | About 1.08 times |
+| 4. Handler lookup and collection | Optional, not started (#75 made collection allocation-free) | One pass per Pokémon instead of one per prefix, and no list walk to find a handler. Compiling rules at load is an option, to be weighed against the polymorphic monad | Localised redesign | About 1.08 times |
 | 5. State representation | Not planned | A flat or mutable state inside one step. Copying the state is not the main cost today, and the bot does not need the speed | Deep rewrite | Not estimated |
 
 Phase 0, measurement:
@@ -917,14 +947,17 @@ Phase 0, measurement:
   anywhere on the hot path.
 - **pikapro on the workstation.** Build it and count its instructions per
   decision step on gen9ou, so that the reference is a figure from the same
-  machine and per step, not per battle.
+  machine and per step, not per battle. Done: on slice 9j teams pikapro runs 21,100
+  instructions per step against this engine's 230,000 at slice 9, 10.9 times
+  fewer (`local/research/pikapro-bench/`).
 - **Scaling across cores.** Eight pinned playout processes at once. At this
   allocation rate the per-core figure may fall when every core runs, and search
   will use every core.
 - **Build experiments**, measured and not adopted without a gain of 3%: a
   short list of optimisation flags, the nursery size, a GHC later than
   9.10.3, and `-fllvm` last (it needs an LLVM older than the workstation's,
-  or GHC 9.14.2).
+  or GHC 9.14.2). Done: GHC 9.10.3 accepts LLVM 22 with a warning, and
+  `-fllvm` became the opt-in `llvm` flag (#76); nothing else reached 3%.
 
 Phase 1, cheap wins, largest first:
 
