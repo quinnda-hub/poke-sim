@@ -1303,7 +1303,7 @@ useMoveHit fmt dx user target mv = case mrTarget rule of
     -- slice 10z. battle-actions.ts 777-801: `ModifyAccuracy` runs for every move that is not an OHKO one; only the `Accuracy` event is skipped, for a Status move whose target
     -- is literally `self` (796-801). This engine skips both for the moves on the user, except those whose target is no literal `self` ('dxMvAccuracyOnUser': Acupressure's
     -- `adjacentAllyOrSelf` (data/moves.ts 163), and the `allies` of Howl, Jungle Healing, Life Dew and Lunar Blessing, which `Engine.Rule` reads as a move on the user; found by
-    -- viewd-14001: the `micleberry` volatile's `onSourceAccuracy` ended at Jungle Healing): they run `ModifyAccuracy` and `Accuracy` on the user. LATENT, unreachable in singles: the skipped `ModifyAccuracy` of another self move could
+    -- viewd-14001 and the fixallyacc set: the `micleberry` volatile's `onSourceAccuracy` (data/items.ts 4107-4119) ended at Jungle Healing): they run `ModifyAccuracy` and `Accuracy` on the user. LATENT, unreachable in singles: the skipped `ModifyAccuracy` of another self move could
     -- draw only if two of its handlers tied: Victory Star is rejected (Victini is not in Gen 9), the user's ability and item handlers differ in priority (-1 and -2), and Gravity's is alone.
     -- Acupressure's: no handler changes the relay `true`, but the speed sort of tied handlers draws
     -- (No Guard on both Pokemon at one speed: `onAnyAccuracy`, abilities.ts 2971)
