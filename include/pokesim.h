@@ -82,7 +82,11 @@ int32_t ps_abi_version(void);
 
 /* Start the Haskell runtime, once per process, before any other call. `rts_opts` are GHC RTS options as in `+RTS ... -RTS`
  * (for example "-A64m"), or NULL. The runtime is told not to install signal handlers. A second call is PS_OK and does nothing
- * (its options are ignored). After ps_exit the runtime cannot be started again: ps_init then returns PS_ERR_INTERNAL. */
+ * (its options are ignored). After ps_exit the runtime cannot be started again: ps_init then returns PS_ERR_INTERNAL.
+ *
+ * Two ways the host process can still die, which no status reports: an invalid RTS option in `rts_opts` (or a bad `GHCRTS`
+ * environment variable) makes ps_init print the runtime's usage and exit the process; and heap exhaustion under a `-M` limit makes
+ * the runtime exit the process ("Heap exhausted"), it is not a Haskell exception. Pass options you have tried, and size `-M` with room. */
 int32_t ps_init(const char *rts_opts);
 
 /* Shut the runtime down. Free every handle first. Optional at process exit. */
@@ -141,7 +145,8 @@ int32_t ps_legal_mask(ps_battle *b, int32_t player, uint8_t mask[PS_NUM_ACTIONS]
 /* ---- Stepping ---- */
 
 /* One decision: the action of each side (-1 for a side that is not asked). Returns PS_OK, PS_REJECTED_P1 or PS_REJECTED_P2 (see
- * above), or an error that changes nothing. The battle steps with the dex it was created with; `dex` is only checked for NULL. */
+ * above), or an error that changes nothing. The battle steps with the dex it was created with; `dex` is only checked for NULL (it is
+ * not dereferenced, so a dex already freed does no harm). */
 int32_t ps_step(ps_dex *dex, ps_battle *b, int32_t a1, int32_t a2);
 
 /* The team preview decision: each side's order, 1-based and a permutation of 1..n (the first is the lead); n of 0 is no choice.

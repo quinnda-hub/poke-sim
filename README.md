@@ -123,8 +123,8 @@ the action space, the two masks (what the request offers, what the engine accept
 
 ```sh
 cabal build flib:pokesim
-POKESIM_LIB=$(cabal list-bin flib:pokesim) python3 -m unittest discover python/tests
-POKESIM_LIB=$(cabal list-bin flib:pokesim) taskset -c 1 python3 python/bench_random.py
+python3 -m unittest discover python/tests      # the library is found through `cabal list-bin`; or set POKESIM_LIB
+taskset -c 1 python3 python/bench_random.py
 ```
 
 ## Layout

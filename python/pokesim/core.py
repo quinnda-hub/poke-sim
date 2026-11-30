@@ -6,7 +6,7 @@ from collections import namedtuple
 
 import numpy as np
 
-from ._lib import CONSTS, ffi, lib
+from ._lib import CONSTS, ffi, lib as _raw_lib
 from .messages import Schema
 
 NUM_ACTIONS = CONSTS["PS_NUM_ACTIONS"]
@@ -34,13 +34,27 @@ _inited = False
 _shut = False
 
 
+def lib():
+    """The loaded library, with the runtime started (with the defaults if `init` was not called): every entry point goes through here,
+    since a Haskell export called before the runtime is up kills the process."""
+    if not _inited:
+        init()
+    return _raw_lib()
+
+
 def init(rts_opts="-A64m"):
-    """Start the Haskell runtime (once per process; later calls do nothing). Called with the defaults by the first Dex if not before.
-    The runtime is shut down when the interpreter exits (an `atexit` hook), after which no handle is freed: the process is ending."""
+    """Start the Haskell runtime (once per process; later calls do nothing, and ignore their options). Any other entry point calls it with
+    the defaults if you have not. The runtime is shut down when the interpreter exits (an `atexit` hook), after which no handle is freed.
+
+    Two ways the process can still die, which no exception reports: an invalid RTS option (or a bad GHCRTS environment variable) makes the
+    runtime print its usage and exit the process, and heap exhaustion under a `-M` limit makes it exit ("Heap exhausted"). Use options you
+    have tried, and give `-M` room."""
     global _inited
     if _inited:
         return
-    _check(lib().ps_init(rts_opts.encode() if rts_opts is not None else ffi.NULL))
+    code = _raw_lib().ps_init(rts_opts.encode() if rts_opts is not None else ffi.NULL)
+    if code < 0:  # the runtime is not up, so there is no last_error to read
+        raise EngineError(code, "ps_init failed")
     _inited = True
     atexit.register(_shutdown)
 
@@ -50,13 +64,13 @@ def _shutdown():
     global _shut
     if _inited and not _shut:
         _shut = True
-        lib().ps_exit()
+        _raw_lib().ps_exit()
 
 
 def _free(name, ptr):
     """Free a handle, unless the runtime is already shut down (finalizers that run during interpreter teardown)."""
     if not _shut:
-        getattr(lib(), name)(ptr)
+        getattr(_raw_lib(), name)(ptr)
 
 
 def last_error():
@@ -246,7 +260,8 @@ class Battle:
 
 
 class BattleBatch:
-    """A list of battles stepped and read with one C call each, over numpy arrays. The battles must not be closed while it is in use."""
+    """A list of battles stepped and read with one C call each, over numpy arrays (an empty batch gives empty arrays). A member that has been
+    closed makes every call raise ValueError, before anything reaches the library."""
 
     def __init__(self, battles):
         self.battles = list(battles)
@@ -254,8 +269,15 @@ class BattleBatch:
         self._dex = self.battles[0]._dex if self.battles else None
         self._ptrs = ffi.new("ps_battle *[]", [b._p for b in self.battles])
 
+    def _open(self):
+        for i, b in enumerate(self.battles):
+            if b._p == ffi.NULL:
+                raise ValueError("battle %d of the batch is closed" % i)
+
     def replace(self, i, battle):
         """Put another battle in slot i (a finished one's replacement)."""
+        if battle._p == ffi.NULL:
+            raise ValueError("the replacement battle is closed")
         self.battles[i] = battle
         self._ptrs[i] = battle._p
         if self._dex is None:
@@ -269,6 +291,9 @@ class BattleBatch:
         if x.shape != (self.n,) or y.shape != (self.n,):
             raise ValueError("actions must have shape (%d,)" % self.n)
         status = np.zeros(self.n, np.int32)
+        if self.n == 0:
+            return status
+        self._open()
         _check(lib().ps_step_many(self._dex._p, self._ptrs, ffi.from_buffer("int32_t[]", x), ffi.from_buffer("int32_t[]", y),
                                   ffi.from_buffer("int32_t[]", status), self.n))
         return status
@@ -276,17 +301,23 @@ class BattleBatch:
     def requests(self):
         """An (n, 4) int32 array: kind (0 preview, 1 move, 2 switch, 3 finished), p1 asked, p2 asked, winner."""
         out = np.zeros((self.n, 4), np.int32)
-        _check(lib().ps_request_many(self._ptrs, ffi.from_buffer("int32_t[]", out), self.n))
+        if self.n:
+            self._open()
+            _check(lib().ps_request_many(self._ptrs, ffi.from_buffer("int32_t[]", out), self.n))
         return out
 
     def offered_masks(self, player):
         """An (n, PS_NUM_ACTIONS) uint8 array of the offered actions of one player."""
         out = np.zeros((self.n, NUM_ACTIONS), np.uint8)
-        _check(lib().ps_offered_mask_many(self._ptrs, player, ffi.from_buffer("uint8_t[]", out), self.n))
+        if self.n:
+            self._open()
+            _check(lib().ps_offered_mask_many(self._ptrs, player, ffi.from_buffer("uint8_t[]", out), self.n))
         return out
 
     def legal_masks(self, player):
         """An (n, PS_NUM_ACTIONS) uint8 array of the actions the engine accepts for one player."""
         out = np.zeros((self.n, NUM_ACTIONS), np.uint8)
-        _check(lib().ps_legal_mask_many(self._ptrs, player, ffi.from_buffer("uint8_t[]", out), self.n))
+        if self.n:
+            self._open()
+            _check(lib().ps_legal_mask_many(self._ptrs, player, ffi.from_buffer("uint8_t[]", out), self.n))
         return out

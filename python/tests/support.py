@@ -35,8 +35,9 @@ def pick(mask, rng):
     return int(idx[rng.randrange(len(idx))]) if idx.size else None
 
 
-def preview_order(battle, rng):
-    n = len(battle.request_json(1)["side"]["pokemon"])
+def preview_order(battle, rng, player=1):
+    """A random order of the given player's own team (its size is what the player's request lists)."""
+    n = len(battle.request_json(player)["side"]["pokemon"])
     order = list(range(1, n + 1))
     rng.shuffle(order)
     return order
@@ -53,7 +54,7 @@ def play(battle, rng, max_steps=5000, on_step=None, stop_after=None):
         if steps >= max_steps:
             raise AssertionError("the battle did not end")
         if req.kind == "preview":
-            status = battle.step_team(preview_order(battle, rng), preview_order(battle, rng))
+            status = battle.step_team(preview_order(battle, rng, 1), preview_order(battle, rng, 2))
         else:
             a = [pick(battle.offered_mask(p), rng) if asked else None for p, asked in ((1, req.p1_asked), (2, req.p2_asked))]
             status = battle.step(a[0], a[1])

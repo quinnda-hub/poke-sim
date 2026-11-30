@@ -11,11 +11,13 @@ Nothing here changes the engine's behaviour. The ABI is built only on `Engine` (
 
 ```
 cabal build flib:pokesim            # the shared library
-cabal list-bin flib:pokesim         # where it is (libpokesim.so.0.0.0, with the symlinks)
-nm -D --defined-only $(cabal list-bin flib:pokesim) | grep ' T ps_'   # the exports
+# the library: libpokesim.so.0.0.0 in the directory `cabal list-bin flib:pokesim` names (that command prints the path of a
+# `libpokesim.so` that cabal does not create)
+LIB=$(dirname $(cabal list-bin flib:pokesim))/libpokesim.so.0.0.0
+nm -D --defined-only $LIB | grep ' T ps_'   # the exports
 ```
 
-Cabal builds `libpokesim.so.0.0.0` (soname `libpokesim.so.0`) without the symlinks: to link a C program against it, make `libpokesim.so` and
+Cabal builds only `libpokesim.so.0.0.0` (soname `libpokesim.so.0`), with no symlinks: to link a C program against it, make `libpokesim.so` and
 `libpokesim.so.0` point at it. The library depends on GHC's shared libraries (found through the rpath GHC writes). Run it from the same machine and GHC
 installation that built it; it is not packaged as a wheel.
 
@@ -39,6 +41,10 @@ shared object with exports of its own, and keep one Haskell runtime per process.
 * The `.so` carries one Haskell runtime (`-threaded`), started by `ps_init(rts_opts)` once per process (a second call does nothing).
   `rts_opts` are GHC RTS options such as `"-A64m"`; the runtime is told not to take the process's signal handlers (so Ctrl-C still
   reaches Python). After `ps_exit` it cannot be started again.
+* **Two ways the host process can still die**, which no status reports: an invalid RTS option in `rts_opts` (or a bad `GHCRTS` environment
+  variable) makes `ps_init` print the runtime's usage and exit the process; and heap exhaustion under a `-M` limit makes the runtime exit the
+  process ("Heap exhausted"): it is not a Haskell exception, so nothing catches it. Pass options you have tried, and size `-M` with room
+  (`pokesim.init("-A64m -M4g")`).
 * A handle is not thread-safe: one thread at a time per handle. Different handles may be used from different OS threads, but the
   runtime has one heap and one set of capabilities, so more threads do not make it faster by themselves. **Prefer one process per
   actor** (multiprocessing, one Haskell runtime in each) over threads in one process.
@@ -175,7 +181,8 @@ b.log_text("p1")                            # list of Showdown lines
 b.messages("p1")                            # typed: one frozen dataclass per Msg constructor
 ```
 
-Paths: the library is `POKESIM_LIB`, or the path `cabal list-bin flib:pokesim` prints (run from the source tree; Python builds nothing).
+Paths: the library is `POKESIM_LIB`, or the `libpokesim.so*` in the directory `cabal list-bin flib:pokesim` names (run from the source
+tree; Python builds nothing). Any entry point starts the runtime with the defaults if `init` was not called.
 `POKESIM_HEADER` overrides the header the declarations are read from.
 
 * `Dex(path)`, `Team(dex, json_or_list)`, `Battle(dex, team1, team2, seed, names=None, log=False)`.

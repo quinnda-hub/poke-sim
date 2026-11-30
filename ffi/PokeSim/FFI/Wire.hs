@@ -37,9 +37,11 @@ import Engine (Msg)
 
 -- | A field's type as the schema writes it.
 data Ty = TyInt | TyBool | TyText | TyList Ty | TyMaybe Ty | TyNamed String
+  deriving Eq
 
 -- | A constructor: its name and its fields (selector name or empty, type).
 data ConDesc = ConDesc String [(String, Ty)]
+  deriving Eq
 
 -- | The named types met so far, in the order met.
 type Acc = [(String, [ConDesc])]
@@ -80,10 +82,15 @@ instance Wire a => Wire (Maybe a) where
 instance {-# OVERLAPPABLE #-} (Generic a, GData (Rep a)) => Wire a where
   wEnc = gEnc . from
   wTy _ = TyNamed (gName (Proxy :: Proxy (Rep a)))
-  wCollect _ acc
-    | name `elem` map fst acc = acc
-    | otherwise = gCollect (Proxy :: Proxy (Rep a)) (acc ++ [(name, gCons (Proxy :: Proxy (Rep a)))])
-    where name = gName (Proxy :: Proxy (Rep a))
+  wCollect _ acc = case lookup name acc of
+    -- the schema names types by 'datatypeName' alone: two different types with one name would be one entry, and a decoder would read one as the other
+    Just cons
+      | cons /= here -> error ("PokeSim.FFI.Wire: two reachable types are named " ++ name ++ " and have different constructors")
+      | otherwise -> acc
+    Nothing -> gCollect (Proxy :: Proxy (Rep a)) (acc ++ [(name, here)])
+    where
+      name = gName (Proxy :: Proxy (Rep a))
+      here = gCons (Proxy :: Proxy (Rep a))
 
 -- | The datatype level of a representation.
 class GData f where

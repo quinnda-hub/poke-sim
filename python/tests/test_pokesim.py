@@ -42,7 +42,7 @@ class Playouts(unittest.TestCase):
         battles = [make(i, seed=100 + i) for i in range(64)]
         pyrng = random.Random(3)
         for b in battles:  # team preview is a call of its own
-            b.step_team(support.preview_order(b, pyrng), support.preview_order(b, pyrng))
+            b.step_team(support.preview_order(b, pyrng, 1), support.preview_order(b, pyrng, 2))
         batch = BattleBatch(battles)
         for _ in range(5000):
             req = batch.requests()
@@ -72,7 +72,7 @@ class Playouts(unittest.TestCase):
         battles = [make(i, seed=i) for i in range(16)]
         rng = random.Random(9)
         for b in battles:
-            b.step_team(support.preview_order(b, rng), support.preview_order(b, rng))
+            b.step_team(support.preview_order(b, rng, 1), support.preview_order(b, rng, 2))
         batch = BattleBatch(battles)
         for _ in range(6):
             for p in (1, 2):
@@ -125,7 +125,7 @@ class Actions(unittest.TestCase):
     def into_battle(self, i=2):
         b = make(i, seed=i)
         rng = random.Random(i)
-        b.step_team(support.preview_order(b, rng), support.preview_order(b, rng))
+        b.step_team(support.preview_order(b, rng, 1), support.preview_order(b, rng, 2))
         return b
 
     def test_unoffered_action_raises_and_changes_nothing(self):
@@ -203,7 +203,7 @@ class Logs(unittest.TestCase):
         self.assertEqual(make(0, log=False).log_text(0), [])
         # off steps log nothing; on logs from the next step; clear drops
         rng = random.Random(1)
-        off.step_team(support.preview_order(off, rng), support.preview_order(off, rng))
+        off.step_team(support.preview_order(off, rng, 1), support.preview_order(off, rng, 2))
         self.assertEqual(off.log_text(0), [])
         off.set_logging(True)
         off.set_time(1234)
@@ -264,7 +264,7 @@ class Logs(unittest.TestCase):
         b = make(0)
         self.assertTrue(b.request_json(1)["teamPreview"])
         rng = random.Random(0)
-        b.step_team(support.preview_order(b, rng), support.preview_order(b, rng))
+        b.step_team(support.preview_order(b, rng, 1), support.preview_order(b, rng, 2))
         rq = b.request_json(1)
         self.assertIn("active", rq)
         self.assertEqual(rq["side"]["id"], "p1")
@@ -281,7 +281,7 @@ class Freeing(unittest.TestCase):
         import gc
         rng = random.Random(0)
         for i in range(300):  # warm up the runtime's heap
-            make(i).step_team(support.preview_order(make(i), rng), [1, 2, 3, 4, 5, 6][:len(PAIRS[i % 100][1])])
+            make(i).step_team(list(range(1, len(PAIRS[i % 100][0]) + 1)), list(range(1, len(PAIRS[i % 100][1]) + 1)))
         gc.collect()
         before = self.rss_mb()
         for i in range(3000):
@@ -308,6 +308,33 @@ class Freeing(unittest.TestCase):
         self.assertEqual(cm.exception.code, pokesim.PS_ERR_PARSE)
         with self.assertRaises(EngineError):
             make(0).offered_mask(3)
+
+
+class Boundaries(unittest.TestCase):
+    def test_entry_points_before_init_start_the_runtime(self):
+        # a Haskell export called before the runtime is up kills the process: in a fresh process, ask for the schema and the last error first
+        import subprocess
+        pydir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for code in ("import pokesim; print(repr(pokesim.last_error()))",
+                     "import pokesim; print(len(pokesim.schema().types))",
+                     "import pokesim; pokesim.schema(); pokesim.last_error()"):
+            done = subprocess.run([sys.executable, "-c", code], env=dict(os.environ, PYTHONPATH=pydir), capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, 0, "%s: %s" % (code, done.stderr))
+
+    def test_batch_edges(self):
+        empty = BattleBatch([])
+        self.assertEqual(empty.step([], []).shape, (0,))
+        self.assertEqual(empty.requests().shape, (0, 4))
+        self.assertEqual(empty.offered_masks(1).shape, (0, pokesim.NUM_ACTIONS))
+        self.assertEqual(empty.legal_masks(2).shape, (0, pokesim.NUM_ACTIONS))
+        battles = [make(i, seed=i) for i in range(3)]
+        batch = BattleBatch(battles)
+        battles[1].close()
+        for call in (lambda: batch.requests(), lambda: batch.step([-1] * 3, [-1] * 3), lambda: batch.legal_masks(1)):
+            with self.assertRaises(ValueError):
+                call()
+        batch.replace(1, make(1, seed=1))
+        self.assertEqual(batch.requests().shape, (3, 4))
 
 
 if __name__ == "__main__":

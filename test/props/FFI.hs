@@ -25,9 +25,11 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Vector as V
 import Data.Word (Word64, Word8)
+import Foreign.C.String (withCString)
 import Foreign.C.Types (CSize)
 import Foreign.Marshal.Alloc (alloca, allocaBytes)
 import Foreign.Marshal.Array (peekArray, withArray)
+import Foreign.Marshal.Utils (fillBytes)
 import Foreign.Ptr (Ptr, castPtr, nullPtr)
 import Foreign.StablePtr (StablePtr, deRefStablePtr, newStablePtr)
 import Foreign.Storable (peek, pokeByteOff)
@@ -311,10 +313,29 @@ stepsAndMasks dex = property $ do
   rejected <- evalIO (newIORef (0 :: Int))
   verdict (withWorld dex teams $ \w -> do
     sp <- newBattleH w seed
+    edges w
     play w sp (mkSMGen pickSeed) rejected)
   rs <- evalIO (readIORef rejected)
   cover 10 "some step was rejected" (rs > 0)
   where
+    -- sizes that do not fit an Int are bad arguments (not wrapped into a negative length), and the last error is readable, truncated, and NUL-ended
+    edges w = do
+      r <- withCString "[]" $ \json -> alloca $ \out -> psTeamParse (wSDex w) json maxBound out
+      expect (r == psErrArg) ("ps_team_parse with a length above maxBound :: Int returned " ++ show r)
+      msg <- allocaBytes 256 $ \buf -> do
+        fillBytes buf 0xAA 256
+        rc <- psLastError buf 256
+        expect (rc == psOk) "ps_last_error failed"
+        BS.packCString (castPtr buf)
+      expect (not (BS.null msg)) "the last error is empty after an error"
+      short <- allocaBytes 4 $ \buf -> do
+        rc <- psLastError buf 4
+        expect (rc == psOk) "ps_last_error into a small buffer failed"
+        BS.packCString (castPtr buf)
+      expect (short == BS.take 3 msg) "ps_last_error does not truncate to len - 1 bytes"
+      z <- psLastError nullPtr 0
+      expect (z == psErrArg) "ps_last_error with no room did not return PS_ERR_ARG"
+
     play :: World -> StablePtr BattleRef -> SMGen -> IORef Int -> IO ()
     play w sp g0 rejected = go g0 (0 :: Int)
       where

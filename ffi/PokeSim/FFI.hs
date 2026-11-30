@@ -295,18 +295,29 @@ logBinary c ch = BL.toStrict (encodeMsgs (visibleMsgs c ch))
 -- The C ABI: errors
 
 -- | The message of the last error in this process (one for the whole process, not per thread or handle).
-lastErrorVar :: MVar String
+lastErrorVar :: MVar T.Text
 lastErrorVar = unsafePerformIO (newMVar "")
 {-# NOINLINE lastErrorVar #-}
 
+-- | Keep a message for 'psLastError', forced here: a message that is itself a bottom (a @show@ of a broken value) must not escape later, from
+-- the read or from the handler that stores it.
 setLastError :: String -> IO ()
-setLastError msg = modifyMVar_ lastErrorVar (const (pure msg))
+setLastError msg = do
+  t <- try (evaluate (T.pack msg))
+  let kept = case t of
+        Right x -> x
+        Left (_ :: SomeException) -> "(the error message could not be built)"
+  modifyMVar_ lastErrorVar (const (pure kept))
 
 -- | Run an action that returns a status; an exception becomes 'psErrInternal' and the message for 'psLastError'.
 guarded :: IO Int32 -> IO Int32
 guarded act = (act >>= evaluate) `catch` \(e :: SomeException) -> do
   setLastError ("internal error: " ++ show e)
   pure psErrInternal
+
+-- | Whether a @size_t@ fits an 'Int' (a larger one is a bad argument, not something to wrap).
+fitsInt :: CSize -> Bool
+fitsInt n = toInteger n <= toInteger (maxBound :: Int)
 
 -- | An error status with its message.
 failWith :: Int32 -> String -> IO Int32
@@ -317,6 +328,12 @@ withHandle :: String -> StablePtr a -> (a -> IO Int32) -> IO Int32
 withHandle what sp k
   | castStablePtrToPtr sp == nullPtr = failWith psErrArg (what ++ ": NULL handle")
   | otherwise = deRefStablePtr sp >>= k
+
+-- | A handle that is only checked for NULL.
+nonNull :: String -> StablePtr a -> IO Int32 -> IO Int32
+nonNull what sp k
+  | castStablePtrToPtr sp == nullPtr = failWith psErrArg (what ++ ": NULL handle")
+  | otherwise = k
 
 -- | Update the cell of a handle with a function that may fail; the handle is written only when it succeeds.
 withCell :: StablePtr BattleRef -> (Cell -> IO (Either (Int32, String) (Int32, Cell))) -> IO Int32
@@ -338,9 +355,10 @@ readCell sp f = withHandle "battle" sp (\ref -> readIORef ref >>= f)
 psLastError :: Ptr Word8 -> CSize -> IO Int32
 psLastError buf len
   | buf == nullPtr || len == 0 = pure psErrArg
-  | otherwise = do
+  | otherwise = guarded $ do
       msg <- readMVar lastErrorVar
-      let bs = BS.take (fromIntegral len - 1) (TE.encodeUtf8 (T.pack msg))
+      let room = fromIntegral (min (len - 1) (fromIntegral (maxBound :: Int))) :: Int
+          bs = BS.take room (TE.encodeUtf8 msg)
       putRaw bs buf
       pokeElemOff buf (BS.length bs) 0
       pure psOk
@@ -358,7 +376,7 @@ putBytes nul bs buf len needed
       let n = BS.length bs
           total = if nul then n + 1 else n
       poke needed (fromIntegral n)
-      if fromIntegral len < total || (buf == nullPtr && total > 0)
+      if toInteger len < toInteger total || (buf == nullPtr && total > 0)
         then failWith psErrArg ("buffer too small: " ++ show total ++ " bytes needed, " ++ show len ++ " given")
         else do
           when (n > 0) (putRaw bs buf)
@@ -388,6 +406,7 @@ psDexLoad dir out
 psTeamParse :: StablePtr Dex -> CString -> CSize -> Ptr (StablePtr Team) -> IO Int32
 psTeamParse sdx json len out
   | json == nullPtr || out == nullPtr = failWith psErrArg "ps_team_parse: NULL argument"
+  | not (fitsInt len) = failWith psErrArg "ps_team_parse: length too large"
   | otherwise = guarded $ withHandle "dex" sdx $ \dx -> do
       bs <- BS.packCStringLen (json, fromIntegral len)
       case A.eitherDecodeStrict' bs of
@@ -498,15 +517,15 @@ psBattleDebug sp buf len needed = guarded $ readCell sp $ \c -> do
 -- ---------------------------------------------------------------------------
 -- The C ABI: stepping
 
--- | The dex argument of a step is checked and otherwise unused: the battle steps with the dex it was created with, the one its masks,
--- requests and log are made with.
+-- | The dex argument of a step is only checked for NULL, and is not dereferenced (so a freed dex does no harm): the battle steps with the dex
+-- it was created with, the one its masks, requests and log are made with.
 psStep :: StablePtr Dex -> StablePtr BattleRef -> Int32 -> Int32 -> IO Int32
-psStep sdx sp a1 a2 = guarded $ withHandle "dex" sdx $ \_ -> withCell sp (\c -> pure (stepActions c a1 a2))
+psStep sdx sp a1 a2 = guarded $ nonNull "dex" sdx $ withCell sp (\c -> pure (stepActions c a1 a2))
 
 psStepTeam :: StablePtr Dex -> StablePtr BattleRef -> Ptr Int32 -> CSize -> Ptr Int32 -> CSize -> IO Int32
 psStepTeam sdx sp o1 n1 o2 n2
   | (o1 == nullPtr && n1 > 0) || (o2 == nullPtr && n2 > 0) || n1 > 24 || n2 > 24 = failWith psErrArg "ps_step_team: bad order"
-  | otherwise = guarded $ withHandle "dex" sdx $ \_ -> do
+  | otherwise = guarded $ nonNull "dex" sdx $ do
       xs <- orderOf o1 n1
       ys <- orderOf o2 n2
       withCell sp (\c -> pure (stepTeamOrders c xs ys))
@@ -524,6 +543,7 @@ firstError xs = case [x | x <- xs, x < 0] of (x : _) -> x; [] -> psOk
 psStepMany :: StablePtr Dex -> Ptr (StablePtr BattleRef) -> Ptr Int32 -> Ptr Int32 -> Ptr Int32 -> CSize -> IO Int32
 psStepMany sdx bs a1 a2 status n
   | n > 0 && (bs == nullPtr || a1 == nullPtr || a2 == nullPtr || status == nullPtr) = failWith psErrArg "ps_step_many: NULL array"
+  | not (fitsInt n) = failWith psErrArg "ps_step_many: n too large"
   | otherwise = guarded $ do
       rs <- mapM one [0 .. fromIntegral n - 1]
       pure (firstError (map (\r -> if r == psErrInternal then r else psOk) rs))
@@ -541,6 +561,7 @@ psStepMany sdx bs a1 a2 status n
 manyCall :: Int -> (StablePtr BattleRef -> Ptr a -> IO Int32) -> Ptr (StablePtr BattleRef) -> Ptr a -> CSize -> IO Int32
 manyCall rowBytes one bs out n
   | n > 0 && (bs == nullPtr || out == nullPtr) = failWith psErrArg "NULL array"
+  | not (fitsInt n) || (n > 0 && toInteger n * toInteger rowBytes > toInteger (maxBound :: Int)) = failWith psErrArg "n too large"
   | otherwise = guarded $ do
       rs <- mapM row [0 .. fromIntegral n - 1]
       pure (firstError rs)
