@@ -8,7 +8,7 @@
  *  - No Haskell exception crosses the boundary: an export catches it, keeps its message for ps_last_error, returns
  *    PS_ERR_INTERNAL and leaves the handle as it was. An internal error is an engine bug.
  *  - A call that returns an error other than PS_ERR_INTERNAL's own leaves the battle, its generator and its pending log unchanged.
- *  - Handles (ps_dex, ps_team, ps_battle) are opaque. A handle is not thread-safe: use it from one thread at a time. The
+ *  - Handles (ps_dex, ps_team, ps_battle, ps_parser) are opaque. A handle is not thread-safe: use it from one thread at a time. The
  *    library runs ONE Haskell runtime per process (see ps_init); prefer one process per actor.
  *  - ps_last_error is one message per process, not per thread.
  *  - Buffers: a call with `char *buf, size_t len, size_t *needed` always writes `needed` (the size in bytes, without the
@@ -26,7 +26,7 @@
 extern "C" {
 #endif
 
-#define PS_ABI_VERSION 2
+#define PS_ABI_VERSION 3
 
 /* ---- Status codes ---- */
 #define PS_OK 0
@@ -49,7 +49,7 @@ extern "C" {
 #define PS_ERR_MISSING (-3)    /* a side that must choose was given -1 */
 #define PS_ERR_UNEXPECTED (-4) /* a side that is not asked was given an action */
 #define PS_ERR_ARG (-5)        /* bad index, NULL, bad length, buffer too small */
-#define PS_ERR_PARSE (-6)      /* a team that is not valid JSON, or that the engine does not accept */
+#define PS_ERR_PARSE (-6)      /* a team that is not valid JSON, or that the engine does not accept; a line of a known kind that ps_parser_feed cannot parse */
 #define PS_ERR_INTERNAL (-100) /* an exception inside the engine: a bug */
 
 /* ---- The action space (singles) ----
@@ -79,6 +79,7 @@ extern "C" {
 typedef struct ps_dex ps_dex;
 typedef struct ps_team ps_team;
 typedef struct ps_battle ps_battle;
+typedef struct ps_parser ps_parser;
 
 /* ---- The runtime ---- */
 
@@ -204,6 +205,24 @@ int32_t ps_log_clear(ps_battle *b);
  * "type": "int" | "bool" | "text" | {"list": t} | {"maybe": t} | {"named": <type name>}}]}]}]}. A constructor's index is its position. */
 int32_t ps_msg_schema(char *buf, size_t len, size_t *needed);
 
+/* ---- The protocol parser ----
+ * Showdown's lines from outside the engine (a live battle stream, a saved log) as the same typed messages that ps_log_binary gives. */
+
+/* A parser of one channel's Showdown lines (`channel` is a PS_CHANNEL_*; it decides whether HP is read as exact or as a percentage, as in ps_log_text).
+ * p1/p2: the team of a side whose team is known (its team order is the order of the team indices in the messages), or NULL for a side learned from
+ * the log (team preview |poke| lines, then nicknames at first switch-in). The format is gen9ou. A known side's player info is empty until a |player| line gives it. */
+int32_t ps_parser_new(ps_dex *dex, int32_t channel, ps_team *p1, ps_team *p2, ps_parser **out);
+
+/* Parse `text` (text_len bytes of UTF-8: one or more lines separated by '\n'; a trailing '\r' on a line and empty lines are ignored) and write the
+ * messages, in ps_log_binary's encoding, under the buffer rule (`needed` is written even when `len` is too small). All or nothing: the parser's
+ * state advances only when the messages are written (`needed` is written only when the call returns PS_OK or PS_ERR_ARG for a buffer too small, not for PS_ERR_PARSE). A line of a known kind that does not parse is PS_ERR_PARSE with the 1-based line number
+ * (empty lines count), the line and the reason in ps_last_error, and the state is unchanged. Lines of unknown kinds come back as the unknown
+ * message carrying the line. */
+int32_t ps_parser_feed(ps_parser *p, const char *text, size_t text_len, uint8_t *buf, size_t len, size_t *needed);
+
+/* A copy of the parser in O(1); the two evolve independently. */
+int32_t ps_parser_fork(ps_parser *p, ps_parser **out);
+
 /* ---- Debugging ---- */
 
 /* `show` of the battle state: full information; for debugging and tests only. */
@@ -213,6 +232,7 @@ int32_t ps_battle_debug(ps_battle *b, char *buf, size_t len, size_t *needed);
 void ps_dex_free(ps_dex *dex);
 void ps_team_free(ps_team *team);
 void ps_battle_free(ps_battle *b);
+void ps_parser_free(ps_parser *p);
 
 #ifdef __cplusplus
 }

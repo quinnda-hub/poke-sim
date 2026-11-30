@@ -281,6 +281,45 @@ class Battle:
         return _read_text(lib().ps_battle_debug, self._p)
 
 
+class Parser:
+    """A parser of one channel's Showdown lines (`ps_parser_new`): text from outside the engine, such as a live battle stream, as the same typed
+    messages that `Battle.messages` gives. `channel` is as for `Battle.messages` (0-3 or "omniscient", "spectator", "p1", "p2"). `p1` and `p2`
+    are the `Team` of a side whose team is known (its team order is the order of the team indices in the messages), or None for a side learned from
+    the log (team preview's |poke| lines, then nicknames at first switch-in)."""
+
+    def __init__(self, dex, channel, p1=None, p2=None, _ptr=None):
+        self._dex = dex
+        if _ptr is None:
+            out = ffi.new("ps_parser **")
+            _check(lib().ps_parser_new(dex._p, _channel(channel), ffi.NULL if p1 is None else p1._p, ffi.NULL if p2 is None else p2._p, out))
+            _ptr = out[0]
+        self._p = _ptr
+        self._fin = weakref.finalize(self, _free, "ps_parser_free", _ptr)
+        self._fin.atexit = False
+
+    def close(self):
+        """Free the handle now (it is otherwise freed with the object). The object cannot be used afterwards."""
+        self._fin()
+        self._p = ffi.NULL
+
+    def feed(self, text):
+        """Parse one or more lines (str or UTF-8 bytes, separated by newlines; a trailing carriage return and empty lines are ignored) and return
+        the messages, typed. All or nothing: a line of a known kind that does not parse raises EngineError (code PS_ERR_PARSE, the line number,
+        the line and the reason in the message) and the parser is as it was. A line of an unknown kind comes back as the `MUnknown` message."""
+        if self._p == ffi.NULL:
+            raise ValueError("the parser is closed")
+        data = text.encode("utf-8") if isinstance(text, str) else bytes(text)
+        return schema().decode(_read_bytes(lib().ps_parser_feed, self._p, data, len(data), nul=False))
+
+    def fork(self):
+        """A copy that evolves independently."""
+        if self._p == ffi.NULL:
+            raise ValueError("the parser is closed")
+        out = ffi.new("ps_parser **")
+        _check(lib().ps_parser_fork(self._p, out))
+        return Parser(self._dex, None, _ptr=out[0])
+
+
 class BattleBatch:
     """A list of battles stepped and read with one C call each, over numpy arrays (an empty batch gives empty arrays). A member that has been
     closed makes every call raise ValueError, before anything reaches the library."""

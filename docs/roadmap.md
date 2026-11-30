@@ -31,6 +31,8 @@ abilities 85/85, items 71/71, Tera types 19/19.
 - **Damage query (2026-11-30):** `damageQuery` (`Engine.DamageQuery`, `ps_damage`, `Battle.damage`) answers what a move slot would deal at a
   decision point, for all 16 damage rolls with and without a critical hit, with no draw and no change to the battle. It runs the engine's own
   `getDamage` on a copy under a chance monad that answers only the crit and roll draws; a property checks it against a real hit (`docs/ffi.md`, "The damage query").
+- **Protocol parser export (2026-11-30):** `parseMsg` through the C ABI (`ps_parser_*`, ABI version 3) and Python (`pokesim.Parser`): Showdown's text lines from outside
+  the engine as the same typed messages the engine's log gives, per channel, with each side's team given or learned from the log (`docs/ffi.md`, "The protocol parser").
 - **Scope (owner decision 2026-11-27):** full Gen 9 singles, meaning everything
   legal in Showdown's Gen 9 dex (`isNonstandard` empty), Ubers and OU bans
   included. The usage whitelist was the first 80%. Gap at the end of slice 9, which

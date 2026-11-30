@@ -37,6 +37,10 @@ foreign export ccall "ps_log_binary" psLogBinary :: StablePtr BattleRef -> Int32
 foreign export ccall "ps_log_clear" psLogClear :: StablePtr BattleRef -> IO Int32
 foreign export ccall "ps_msg_schema" psMsgSchema :: Ptr Word8 -> CSize -> Ptr CSize -> IO Int32
 foreign export ccall "ps_battle_debug" psBattleDebug :: StablePtr BattleRef -> Ptr Word8 -> CSize -> Ptr CSize -> IO Int32
+foreign export ccall "ps_parser_new" psParserNew :: StablePtr Dex -> Int32 -> StablePtr Team -> StablePtr Team -> Ptr (StablePtr ParserRef) -> IO Int32
+foreign export ccall "ps_parser_feed" psParserFeed :: StablePtr ParserRef -> Ptr Word8 -> CSize -> Ptr Word8 -> CSize -> Ptr CSize -> IO Int32
+foreign export ccall "ps_parser_fork" psParserFork :: StablePtr ParserRef -> Ptr (StablePtr ParserRef) -> IO Int32
+foreign export ccall "ps_parser_free" psParserFree :: StablePtr ParserRef -> IO ()
 foreign export ccall "ps_dex_free" psDexFree :: StablePtr Dex -> IO ()
 foreign export ccall "ps_team_free" psTeamFree :: StablePtr Team -> IO ()
 foreign export ccall "ps_battle_free" psBattleFree :: StablePtr BattleRef -> IO ()

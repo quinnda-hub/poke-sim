@@ -17,7 +17,7 @@ import qualified Data.ByteString as BS
 import Data.Bits (shiftL, (.|.))
 import Data.Int (Int32, Int64)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
-import Data.List (intercalate, nub, sortOn)
+import Data.List (intercalate, isInfixOf, isPrefixOf, nub, sort, sortOn)
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
 import Data.String (fromString)
@@ -31,8 +31,8 @@ import Foreign.Marshal.Alloc (alloca, allocaBytes)
 import Foreign.Marshal.Array (peekArray, withArray)
 import Foreign.Marshal.Utils (fillBytes)
 import Foreign.Ptr (Ptr, castPtr, nullPtr)
-import Foreign.StablePtr (StablePtr, deRefStablePtr, newStablePtr)
-import Foreign.Storable (peek, pokeByteOff)
+import Foreign.StablePtr (StablePtr, castPtrToStablePtr, deRefStablePtr, newStablePtr)
+import Foreign.Storable (peek, poke, pokeByteOff)
 import Hedgehog
 import qualified Hedgehog.Gen as Gen
 import qualified Hedgehog.Range as Range
@@ -40,6 +40,7 @@ import System.Random.SplitMix (SMGen, mkSMGen, nextWord64)
 import Text.Show (showListWith)
 
 import Engine
+import Engine.Team (SetSpec (ssName), teamSets)
 import Engine.Dex (Dex (..), supportedAbilities, supportedMoves, supportedSpecies)
 
 import PokeSim.FFI
@@ -56,13 +57,19 @@ ffiProps dex n stat =
     , stat (stepsAndMasks dex) )
   , ( fromString "C ABI: a fork stepped with the same actions stays equal to its original; after a reseed of one, both keep every invariant and end with a result"
     , withTests (fromIntegral n) (forksAndReseeds dex) )
+  , ( fromString "C ABI parser: the text of each channel fed to a new parser (both teams known, the channel owner's only, neither) gives the bytes of ps_log_binary, whatever the chunking of the lines or their line endings"
+    , withTests (fromIntegral n) (parserRoundTrip dex (genTeams dex) False) )
+  , ( fromString "C ABI parser: over teams with Illusion users, a stream in which one faints disguised gives the bytes of ps_log_binary on every channel and roster case"
+    , stat (parserRoundTrip dex (genIllusionTeams dex) True) )
+  , ( fromString "C ABI parser: a malformed line or a buffer too small leaves the parser as it was, and a fork evolves independently of its original"
+    , withTests (fromIntegral n) (parserAtomicity dex) )
   , ( fromString "C ABI: logging on or off gives the same battles and draws, and the text of every channel is renderMsg of projectChannel of the messages and the binary encoding decodes (by the schema) to the same messages"
     , withTests (fromIntegral n) (logging dex) )
   ]
 
 -- | The property with a coverage statement, for the long tier's full count with the statement set aside.
 ffiCovered :: Dex -> [(String, Property)]
-ffiCovered dex = [("the C ABI's steps, masks and rejections", stepsAndMasks dex)]
+ffiCovered dex = [("the C ABI's steps, masks and rejections", stepsAndMasks dex), ("the C ABI parser over Illusion teams", parserRoundTrip dex (genIllusionTeams dex) True)]
 
 -- ---------------------------------------------------------------------------
 -- Teams
@@ -113,6 +120,7 @@ data World = World
   , wT1 :: StablePtr Team
   , wT2 :: StablePtr Team
   , wBattles :: IORef [StablePtr BattleRef]
+  , wParsers :: IORef [StablePtr ParserRef]
   }
 
 withWorld :: Dex -> (Team, Team) -> (World -> IO a) -> IO a
@@ -121,7 +129,8 @@ withWorld dx (t1, t2) k = do
   s1 <- newStablePtr t1
   s2 <- newStablePtr t2
   reg <- newIORef []
-  k (World dx sdx s1 s2 reg) `finally` (readIORef reg >>= mapM_ psBattleFree >> psDexFree sdx >> psTeamFree s1 >> psTeamFree s2)
+  preg <- newIORef []
+  k (World dx sdx s1 s2 reg preg) `finally` (readIORef preg >>= mapM_ psParserFree >> readIORef reg >>= mapM_ psBattleFree >> psDexFree sdx >> psTeamFree s1 >> psTeamFree s2)
 
 register :: World -> StablePtr BattleRef -> IO (StablePtr BattleRef)
 register w sp = modifyIORef' (wBattles w) (sp :) >> pure sp
@@ -622,6 +631,225 @@ logging dex = property $ do
       (Just _, Spectator) -> False
     fill n buf = pokeArray' n buf
     pokeArray' n buf = mapM_ (\i -> pokeByteOff buf i (0xAA :: Word8)) [0 .. n]
+
+-- ---------------------------------------------------------------------------
+-- The parser
+
+-- | A parser of a channel; the sides given as 'True' are known (their team handles), the others learned from the log (a NULL team).
+parserH :: World -> Int32 -> (Bool, Bool) -> IO (StablePtr ParserRef)
+parserH w ch (k1, k2) = alloca $ \out -> do
+  let nullT = castPtrToStablePtr nullPtr
+  r <- psParserNew (wSDex w) ch (if k1 then wT1 w else nullT) (if k2 then wT2 w else nullT) out
+  expect (r == psOk) ("ps_parser_new returned " ++ show r)
+  sp <- peek out
+  modifyIORef' (wParsers w) (sp :)
+  pure sp
+
+forkParser :: World -> StablePtr ParserRef -> IO (StablePtr ParserRef)
+forkParser w sp = alloca $ \out -> do
+  r <- psParserFork sp out
+  expect (r == psOk) ("ps_parser_fork returned " ++ show r)
+  p <- peek out
+  modifyIORef' (wParsers w) (p :)
+  pure p
+
+-- | One feed with @len@ bytes of room: the status, @needed@ (as written, 0 if never written) and the bytes written (empty unless the status is OK).
+-- A call that is not OK must leave the buffer as it was.
+feedRaw :: StablePtr ParserRef -> BS.ByteString -> Int -> IO (Int32, Int, BS.ByteString)
+feedRaw sp text len = BS.useAsCStringLen text $ \(tp, tl) -> alloca $ \needed -> allocaBytes (len + 1) $ \buf -> do
+  poke needed (maxBound :: CSize)
+  fillBytes buf 0xAA (len + 1)
+  r <- psParserFeed sp (castPtr tp) (fromIntegral tl) buf (fromIntegral len) needed
+  n <- peek needed
+  bytes <- BS.packCStringLen (castPtr buf, len + 1)
+  let written = if r == psOk then fromIntegral n else 0
+  expect (BS.all (== 0xAA) (BS.drop written bytes)) "a feed wrote past what it returned"
+  pure (r, if n == maxBound then 0 else fromIntegral n, BS.take written bytes)
+
+lastErrorText :: IO String
+lastErrorText = allocaBytes 4096 $ \buf -> psLastError buf 4096 >> (T.unpack . TE.decodeUtf8 <$> BS.packCString (castPtr buf))
+
+-- | A feed with the room it asks for (sized by a call with no room, as a C caller would); the bytes.
+feedOk :: StablePtr ParserRef -> BS.ByteString -> IO BS.ByteString
+feedOk sp text = do
+  (r0, n, _) <- feedRaw sp text 0
+  why <- if r0 == psErrParse then lastErrorText else pure ""
+  expect (r0 == psOk && n == 0 || r0 == psErrArg && n > 0) ("a feed with no room returned " ++ show r0 ++ " " ++ why)
+  (r, n', out) <- feedRaw sp text n
+  expect (r == psOk && n' == n) ("a feed with the room it asked for returned " ++ show r)
+  pure out
+
+-- | A played battle with logging on: a seeded random playout with legal actions.
+playLogged :: World -> Word64 -> Word64 -> IO (StablePtr BattleRef)
+playLogged w seed pickSeed = do
+  sp <- newBattleH w seed
+  r <- psBattleSetLogging sp 1
+  expect (r == psOk) "set_logging failed"
+  let loop g i = do
+        c <- cellOf sp
+        case pointOf c of
+          Nothing -> pure ()
+          Just pt -> do
+            expect (i < (5000 :: Int)) "the playout did not end"
+            (a1, a2, g') <- actionsFor w sp pt g
+            stepAny w sp pt a1 a2
+            loop g' (i + 1)
+  loop (mkSMGen pickSeed) 0
+  pure sp
+
+logLines :: BS.ByteString -> [BS.ByteString]
+logLines = filter (not . BS.null) . BS.split 10
+
+-- | Split a list at the given positions (sorted, in range): the pieces, none lost.
+chunksAt :: [Int] -> [a] -> [[a]]
+chunksAt cuts xs = go 0 cuts xs
+  where
+    go _ [] rest = [rest]
+    go at (c : cs) rest = let (a, b) = splitAt (c - at) rest in a : go c cs b
+
+-- | The round trip over the teams a generator gives; with @illusion@, over teams with Illusion users, and the run must reach a stream in which one faints
+-- disguised (the illusion ends with no line, and the next line names the user: `|move|...|p1: Zorua|[notarget]`, a Pokemon the reader has not seen).
+parserRoundTrip :: Dex -> Gen (Team, Team) -> Bool -> Property
+parserRoundTrip dex genT illusion = property $ do
+  teams@(t1, t2) <- forAll genT
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  pickSeed <- forAll (Gen.word64 Range.linearBounded)
+  crlf <- forAll Gen.bool
+  cutSeeds <- forAll (Gen.list (Range.linear 0 6) (Gen.int (Range.linear 0 100000)))
+  -- (a team that names two Pokemon alike cannot be read back by name: the species clause of the format rules such a team out)
+  let names t = [ssName set | set <- teamSets t]
+      distinct = length (nub (names t1)) == length (names t1) && length (nub (names t2)) == length (names t2)
+  when (not distinct) discard
+  r <- evalIO (try (withWorld dex teams $ \w -> do
+    sp <- playLogged w seed pickSeed
+    schemaOk <- schemaFromLibrary
+    omni <- readBytes True (\buf len needed -> psLogText sp 0 buf len needed)
+    forM_ [0 .. 3 :: Int32] $ \ci -> do
+      txt <- readBytes True (\buf len needed -> psLogText sp ci buf len needed)
+      bin <- readBytes False (\buf len needed -> psLogBinary sp ci buf len needed)
+      expect (BS.length txt > 0) "an empty log"
+      let ls = logLines txt
+          wire = BS.intercalate (if crlf then "\r\n" else "\n") ls
+          cases = [(True, True), (False, False)] ++ [(True, False) | ci == 2] ++ [(False, True) | ci == 3]
+      expected <- either (\e -> expect False ("the engine's binary log does not decode: " ++ e) >> pure []) pure (decodeLog schemaOk bin)
+      -- the engine writes no unknown message, so a parsed stream has none either (the bytes below are equal): no line is left unread
+      expect (not (any ("MUnknown" `isPrefixOf`) expected)) "the engine's own log holds an unknown message"
+      forM_ cases $ \known -> do
+        let ctx = " (channel " ++ show ci ++ ", known " ++ show known ++ ")"
+        do
+          -- one feed: exactly the bytes of ps_log_binary
+          p <- parserH w ci known
+          one <- feedOk p wire
+          expect (one == bin) ("a parser fed the whole text of a channel did not give ps_log_binary's bytes" ++ ctx ++ ":\n" ++ show (take 3 (filter (uncurry (/=)) (zip (either (const []) id (decodeLog schemaOk one)) expected))))
+          -- the same text in chunks at line boundaries, each fed in turn
+          let cuts = sort (nub [c `mod` (length ls + 1) | c <- cutSeeds])
+              pieces = chunksAt cuts ls
+          q <- parserH w ci known
+          got <- forM pieces $ \ps -> do
+            out <- feedOk q (BS.intercalate (if crlf then "\r\n" else "\n") ps <> (if null ps then "" else "\n"))
+            either (\e -> expect False ("a chunk's binary does not decode: " ++ e) >> pure []) pure (decodeLog schemaOk out)
+          expect (concat got == expected) ("the chunks of a text did not give ps_log_binary's messages" ++ ctx)
+          -- a parser fed nothing, and blank lines, gives no messages
+          e <- feedOk q "\n\r\n"
+          expect (BS.length e == 4 && BS.all (== 0) e) ("blank lines gave messages" ++ ctx)
+    pure (isDisguisedTarget (logLines omni))))
+  case r of
+    Left (e :: IOException) -> footnote (show e) >> failure
+    Right reached -> when illusion (cover 3 "a disguised Illusion user fainted, and the next line named it" reached)
+  where
+    -- a Pokemon named by a move line's target (written `pN: Name`, no slot letter) that has not appeared for its side in an earlier switch, drag or replace
+    -- line: what `resolve` of "Engine.View.Parse" handles for a side learned from the log (a move at a fainted foe names a Pokemon that appeared)
+    isDisguisedTarget ls = go [] (map (BS.split 124) ls)
+      where
+        go _ [] = False
+        go seen (f : rest) = case f of
+          (_ : kind : who : _) | kind `elem` ["switch", "drag", "replace"] -> go (ident who : seen) rest
+          (_ : "move" : _ : _ : tg : _) | ": " `BS.isPrefixOf` BS.drop 2 tg, ident tg `notElem` seen -> True
+          _ -> go seen rest
+        -- the side and the name of `p1a: Name` or `p1: Name`
+        ident t = let (pre, post) = BS.breakSubstring ": " t in (BS.take 2 pre, BS.drop 2 post)
+
+-- | Teams with Illusion users: Zorua and Zoroark with Illusion, moves that make them faint (Memento, Explosion) and hit, and a bench of ordinary sets.
+genIllusionTeams :: Dex -> Gen (Team, Team)
+genIllusionTeams dx = (,) <$> team <*> team
+  where
+    has xs = [x | x <- xs, x `elem` supportedSpecies dx]
+    illusionSpecies = has ["zorua", "zoroark", "zoruahisui", "zoroarkhisui"]
+    others = has ["abomasnow", "diglett", "gengar", "magnezone", "skarmory", "ferrothorn", "grubbin", "araquanid", "mew", "dugtrio"]
+    kit = [m | m <- ["memento", "explosion", "tackle", "facade", "reflecttype", "splash", "protect", "uturn", "partingshot"], m `elem` supportedMoves dx]
+    abilityFor sp = if sp `elem` illusionSpecies then "illusion" else ""
+    team = do
+      k <- Gen.int (Range.linear 2 4)
+      -- distinct species (the species clause), at least one an Illusion user
+      ill <- Gen.element illusionSpecies
+      moreIll <- Gen.element ([] : [[x] | x <- illusionSpecies, T.take 5 x /= T.take 5 ill])
+      rest <- Gen.shuffle others
+      sps <- Gen.shuffle (ill : take (k - 1) (moreIll ++ rest))
+      sets <- mapM set (zip [0 :: Int ..] sps)
+      pure (either (\e -> error ("the illusion teams were rejected: " ++ e)) id (parseTeam dx (Array (V.fromList sets))))
+    set (_, sp) = do
+      ms <- nub <$> Gen.list (Range.linear 1 4) (Gen.element kit)
+      tera <- Gen.element [t | t <- V.toList (dxTypeNames dx), t `notElem` ["Stellar", "???"]]
+      pure (A.object ["species" A..= (sp :: T.Text), "teraType" A..= tera, "moves" A..= (ms :: [T.Text]), "nature" A..= ("hardy" :: T.Text), "level" A..= (100 :: Int)
+                     , "ability" A..= (abilityFor sp :: T.Text), "item" A..= ("" :: T.Text), "evs" A..= A.object [(fromString k) A..= (0 :: Int) | k <- ["hp", "atk", "def", "spa", "spd", "spe"]]])
+
+parserAtomicity :: Dex -> Property
+parserAtomicity dex = property $ do
+  teams <- forAll (genTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  pickSeed <- forAll (Gen.word64 Range.linearBounded)
+  ci <- forAll (Gen.element [0, 1, 2, 3 :: Int32])
+  known <- forAll (Gen.element [(True, True), (False, False), (True, False), (False, True)])
+  cutAt <- forAll (Gen.int (Range.linear 0 100000))
+  verdict (withWorld dex teams $ \w -> do
+    sp <- playLogged w seed pickSeed
+    txt <- readBytes True (\buf len needed -> psLogText sp ci buf len needed)
+    let ls = logLines txt
+    -- a fork evolves independently of its original: the fork is fed a different text first (the later half of the lines, whatever its status), and
+    -- the original then gives what a parser that never had a fork gives; a second fork, made before the original is fed, gives the same after it
+    do
+      p0 <- parserH w ci known
+      f0 <- forkParser w p0
+      f1 <- forkParser w p0
+      ref0 <- parserH w ci known
+      _ <- feedRaw f0 (BS.intercalate "\n" (drop (length ls `div` 2) ls)) 100000
+      a0 <- feedOk p0 (BS.intercalate "\n" ls)
+      r0 <- feedOk ref0 (BS.intercalate "\n" ls)
+      expect (a0 == r0) "a parser whose fork was fed another text gave other messages than a parser without a fork"
+      b0 <- feedOk f1 (BS.intercalate "\n" ls)
+      expect (a0 == b0) "a fork fed the same lines as its original gave other messages"
+      let -- a `|turn|` line corrupted in the number the parser checks
+          turns = [i | (i, l) <- zip [0 ..] ls, "|turn|" `BS.isPrefixOf` l]
+      case turns of
+        [] -> expect False "a log without a turn line"
+        _ -> do
+          let j = turns !! (cutAt `mod` length turns)
+              k = cutAt `mod` (j + 1)
+              (before, rest) = splitAt k ls
+              join' = BS.intercalate "\n"
+              bad = join' (take (j - k) rest ++ ["|turn|x1"] ++ drop (j - k + 1) rest)
+          p <- parserH w ci known
+          _ <- feedOk p (join' before)
+          ref <- forkParser w p
+          -- the malformed line: PS_ERR_PARSE, with the line number and the line, and nothing written
+          (r, _, out) <- feedRaw p bad 100000
+          expect (r == psErrParse && BS.null out) ("a malformed line returned " ++ show r)
+          msg <- lastError
+          expect (("line " ++ show (j - k + 1) ++ ": ") `isInfixOf` msg && "|turn|x1" `isInfixOf` msg) ("the error does not name the line: " ++ msg)
+          -- afterwards the parser is as a parser that never saw it
+          let good = join' rest
+          want <- feedOk ref good
+          (rn, needed, _) <- feedRaw p good 0
+          expect (rn == (if needed == 0 then psOk else psErrArg) && needed == BS.length want) "after an error, the size of the rest is not what a parser that never saw it gives"
+          -- too little room: PS_ERR_ARG with `needed` set, and the state does not advance
+          when (needed > 0) $ do
+            (rs, ns, _) <- feedRaw p good (needed - 1)
+            expect (rs == psErrArg && ns == needed) "a buffer one byte short was not PS_ERR_ARG with needed set"
+          again <- feedOk p good
+          expect (again == want) "after an error and a buffer too small, the rest gave other bytes than a parser that never saw them"
+          pure ())
+  where
+    lastError = lastErrorText
 
 -- ---------------------------------------------------------------------------
 -- A decoder written from the schema (and only from it)

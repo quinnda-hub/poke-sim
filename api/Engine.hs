@@ -79,6 +79,7 @@ module Engine
   , PlayerInfo (..)
   , MonInfo (..)
   , mkRoster
+  , mkSideRoster
   , emptyRoster
   , renderMsg
   , ParseState
@@ -102,4 +103,4 @@ import Engine.Turn (newBattle, step)
 import Engine.View (canonicalMsg, parseMsg, projectChannel, renderMsg)
 import Engine.View.Msg
 import Engine.View.Parse (ParseError (..), ParseState, newParseState)
-import Engine.View.Roster (MonInfo (..), PlayerInfo (..), Roster (..), SideRoster (..), emptyRoster, mkRoster)
+import Engine.View.Roster (MonInfo (..), PlayerInfo (..), Roster (..), SideRoster (..), emptyRoster, mkRoster, mkSideRoster)

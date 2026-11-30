@@ -67,15 +67,15 @@ All functions return an `int32_t` status (the `*_free` functions and `ps_exit` r
 | `PS_ERR_MISSING` | -3 | a side that must choose was given no action |
 | `PS_ERR_UNEXPECTED` | -4 | a side that is not asked was given an action |
 | `PS_ERR_ARG` | -5 | bad index, NULL, bad length, buffer too small |
-| `PS_ERR_PARSE` | -6 | a team that is not JSON, or that the engine does not accept (the message is `parseTeam`'s) |
+| `PS_ERR_PARSE` | -6 | a team that is not JSON, or that the engine does not accept (the message is `parseTeam`'s); a line of a known kind that `ps_parser_feed` cannot parse (the message has the line number, the line and the reason) |
 | `PS_ERR_INTERNAL` | -100 | a Haskell exception: an engine bug. Every export catches every exception, keeps its message for `ps_last_error`, and returns this |
 
-Handles are opaque pointers (`StablePtr`s): `ps_dex` and `ps_team` point at immutable values, `ps_battle` at a mutable cell holding the
+Handles are opaque pointers (`StablePtr`s): `ps_dex` and `ps_team` point at immutable values, `ps_parser` at a mutable cell holding the parse state and the dex, `ps_battle` at a mutable cell holding the
 battle, its generator, its log mode, its pending messages, and the dex it was made with. Every `*_free` frees its pointer; freeing NULL is
 a no-op. A `ps_battle` keeps what it needs of the dex and teams, so they may be freed first. (`ps_step`'s `dex` argument is only checked
 for NULL: a battle always steps, renders and reads with the dex it was created with.)
 
-* `ps_abi_version` (returns `PS_ABI_VERSION`, 2 since version 2 added `ps_damage`; a version changes whenever a function or constant is added or changed; plain C, so it can be asked before the runtime starts), `ps_init`, `ps_exit` (also C), `ps_last_error`.
+* `ps_abi_version` (returns `PS_ABI_VERSION`, 3 since version 3 added the parser, 2 since version 2 added `ps_damage`; a version changes whenever a function or constant is added or changed; plain C, so it can be asked before the runtime starts), `ps_init`, `ps_exit` (also C), `ps_last_error`.
 * `ps_dex_load(dir, &dex)` loads `data/gen9`. `ps_team_parse(dex, json, len, &team)` reads a Showdown PokemonSet JSON array.
 * `ps_battle_new(dex, p1, p2, seed, name1, name2, &battle)` makes a battle at team preview. The roster (player names, nicknames from the
   teams) is fixed here; NULL names are `P1` and `P2`, avatars and ratings are empty (as the recorder writes them). The randomness is the
@@ -89,6 +89,7 @@ for NULL: a battle always steps, renders and reads with the dex it was created w
 * `ps_step(dex, b, a1, a2)`, `ps_step_team(dex, b, order1, n1, order2, n2)`, `ps_step_many(dex, bs, a1, a2, status, n)`, and
   `ps_request_many`, `ps_offered_mask_many`, `ps_legal_mask_many` over `n` handles into caller arrays (row-major, masks `n x 14`).
 * `ps_damage(b, player, slot, tera, out)`: see *The damage query*.
+* `ps_parser_new`, `ps_parser_feed`, `ps_parser_fork`, `ps_parser_free`: see *The protocol parser*.
 * `ps_log_text`, `ps_log_binary`, `ps_log_clear`, `ps_msg_schema`; `ps_battle_debug` (`show` of the `Battle`, full information, for tests).
 
 Every call with `char *buf, size_t len, size_t *needed` writes `needed` (bytes, without the NUL of a text) and writes the bytes only if
@@ -172,6 +173,35 @@ decoded `Msg` classes carry the integer unchanged.
 name>}`. It is built from the same `Generic` instances as the encoder, so a decoder written once from the schema (the Python one is) can
 never drift from `Msg`: add a constructor to `Msg` and the schema, the encoding and the Python classes follow.
 
+## The protocol parser
+
+The parser turns Showdown's lines that did not come from the engine, such as a live battle stream or a saved log, into the typed messages that
+`ps_log_binary` gives (`parseMsg` of `Engine`, the inverse of `renderMsg`).
+
+* `ps_parser_new(dex, channel, p1, p2, &parser)`: a parser of one channel's lines (`PS_CHANNEL_*`). The channel decides how HP is read: exact
+  (`hp/maxhp`) on the omniscient channel and for the channel owner's own Pokemon, a percentage elsewhere, as `ps_log_text` writes it. The format is `gen9ou`.
+* The roster says which team index a Pokemon of a line has. A side given as a `ps_team` is known: its team order is the order of the team indices in the
+  messages, as for `ps_battle_new`. A side given as NULL is learned from the log: team preview's `|poke|` lines give its Pokemon in order, and the nickname
+  of each is bound to its entry by species at its first switch-in. One line can name a Pokemon of such a side before it has appeared: when an Illusion user
+  faints while disguised, the illusion ends with no `|replace|` line and the next line that names it uses its own name (`|move|p2a: X|Memento|p1: Zorua|[notarget]`).
+  Such a name, on a side learned from the log and in a line that gives no species, resolves to the one unbound entry whose species can have Illusion (by the
+  dex's ability slots, not a list of names), else to the one unbound entry whose species is the name, or failing that whose base species is the name (a set without a nickname is named by its base species); if neither is unique the line comes back as the `MUnknown`
+  message (never an error, so a live stream does not stop). The roster is not changed by this: the name resolves to that entry again on each line that names it. On a learned
+  side a line whose Pokemon cannot be resolved parses as the unknown message as a whole, so its other fields are not checked. A known side keeps the strict rule: a name that is not in its team is `PS_ERR_PARSE`. So for the live case, give the team of the channel's owner and NULL for the foe.
+  The player names, avatars and ratings come from the `|player|` lines (empty before them).
+* `ps_parser_feed(parser, text, text_len, buf, len, &needed)`: `text` is UTF-8, one or more lines separated by `\n` (a trailing `\r` and empty lines are
+  ignored); the result is the messages in `ps_log_binary`'s encoding, under the buffer rule. Lines may be fed in chunks of any size at line boundaries:
+  the messages are those of one call with all the text. The call is all or nothing: the parser's state advances only when the messages are written, so a
+  buffer that is too small (`PS_ERR_ARG`, `needed` set) leaves it as it was and the same text can be fed again with room.
+* A line of a kind that Showdown writes in `gen9ou` singles but that does not fit its shape is `PS_ERR_PARSE`: `ps_last_error` has the 1-based line number
+  in the text (empty lines count), the line and the reason, and the parser is unchanged. A line of any other kind (and a line that does not start with `|`)
+  comes back as the `MUnknown` message carrying the line.
+* `ps_parser_fork` copies the parser in O(1); the two evolve independently. `ps_parser_free` frees it (NULL is a no-op). A parser keeps what it needs of the
+  dex and teams, so they may be freed first.
+
+Python: `pokesim.Parser(dex, channel, p1=None, p2=None)` with `.feed(text)` (a `str` or UTF-8 `bytes`; returns the list of typed messages that
+`Battle.messages` returns, and raises `EngineError` with the code `PS_ERR_PARSE` for a line that does not parse), `.fork()` and `.close()`.
+
 ## The damage query
 
 `ps_damage(b, player, slot, tera, out)` (Haskell: `damageQuery dex battle player slot tera`, Python: `Battle.damage(player, slot, tera=False)`)
@@ -245,6 +275,7 @@ tree; Python builds nothing). Any entry point starts the runtime with the defaul
   `.set_time(t)`, `.damage(player, slot, tera=False)` (a `Damage(status, rolls, crit_rolls, crit_chance, reason)`; `status` is `"ok"`, `"none"`,
   `"immune"`, `"unsupported"` or `"invalid"`), `.log_text(channel)`, `.messages(channel)`, `.log_binary(channel)`, `.clear_log()`, `.debug()`, `.close()`. Channels are `0..3`
   or `"omniscient"`, `"spectator"`, `"p1"`, `"p2"`.
+* `Parser(dex, channel, p1=None, p2=None)`: see *The protocol parser*. `.feed(text)`, `.fork()`, `.close()`.
 * `BattleBatch(battles)`: `.step(a1, a2)` over int32 arrays returns the int32 status of each battle (the codes above); `.requests()` (`n x 4`),
   `.offered_masks(player)` and `.legal_masks(player)` (`n x 14`), `.replace(i, battle)`. One C call each. Do not close a member battle
   while the batch is in use.

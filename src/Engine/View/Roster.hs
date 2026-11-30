@@ -15,6 +15,7 @@ module Engine.View.Roster
   , modifySide
   , emptyRoster
   , mkRoster
+  , mkSideRoster
   , monName
   ) where
 
@@ -78,6 +79,8 @@ monName r p i = srMons (sideOf p r) V.!? i >>= miName
 
 -- | The roster of two players whose teams are known.
 mkRoster :: Dex -> Format -> (PlayerInfo, Team) -> (PlayerInfo, Team) -> Roster
-mkRoster dx fmt (i1, t1) (i2, t2) = Roster fmt (side i1 t1) (side i2 t2)
-  where
-    side info t = SideRoster info (V.fromList [MonInfo (Just (ssName s)) (previewSpecies dx (ssSpecies s)) | s <- teamSets t]) True
+mkRoster dx fmt (i1, t1) (i2, t2) = Roster fmt (mkSideRoster dx i1 t1) (mkSideRoster dx i2 t2)
+
+-- | One player's part of the roster, for a team that is known.
+mkSideRoster :: Dex -> PlayerInfo -> Team -> SideRoster
+mkSideRoster dx info t = SideRoster info (V.fromList [MonInfo (Just (ssName s)) (previewSpecies dx (ssSpecies s)) | s <- teamSets t]) True
