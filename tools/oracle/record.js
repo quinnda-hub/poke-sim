@@ -15,12 +15,28 @@
 //     "seed": "gen5,0001000200030004",   // Showdown PRNG seed
 //     "policySeed": 1,                    // seed for the random-choice policy
 //     "maxTurns": 300,
+//     "rejectRate": 0.2,                  // optional, default 0: see "Rejected choices" below
 //     "teams": [[set, ...], [set, ...]],  // Showdown PokemonSet JSON
 //     "choices": [["team 123456", "team 123456"], ["move 1", "switch 2"], ...] }
 //
 // "choices" is optional. When present it is used first, one pair per decision
 // point (null for a side that is not asked); once exhausted, the random policy
 // takes over.
+//
+// Per decision point the trace also holds what the protocol tells the players (trace format v3, traceVersion 2):
+// `log`, the omniscient battle.log lines added since the previous decision point (with the `|split|` markers; the
+// first point's starts at the battle's first line), and `requests`, each side's activeRequest as JSON (null for a side
+// with none). The trace's `endLog` holds the lines after the last decision point. `Date.now` is stubbed to a constant
+// while a battle is recorded, so the `|t:|` lines (sim/battle.ts 194, 2999, the only readers of the clock in sim/) are
+// deterministic.
+//
+// Rejected choices: with `rejectRate` p > 0, at a decision point where a side's request offers a choice that
+// Showdown does not accept, the policy submits it with probability p (and again, with probability p, while the updated
+// request still offers one), records it in the step's `rejected` list, then chooses from the accepted list as before.
+// A rejection draws nothing and changes nothing but the request (the recorder checks both). Its entry holds the
+// player, the choice, Showdown's `|error|` line (null for `testfight`, which answers with the request alone) and the
+// updated request. The rejection policy has
+// a random stream of its own, so the accepted choices of a battle are the same with any rejectRate.
 //
 // The Showdown checkout is found via $SHOWDOWN_DIR, else <repo>/local/showdown.
 
@@ -31,7 +47,11 @@ const SHOWDOWN_DIR = process.env.SHOWDOWN_DIR ||
 	path.resolve(__dirname, '..', '..', 'local', 'showdown');
 const { Battle, PRNG } = require(path.join(SHOWDOWN_DIR, 'dist', 'sim'));
 
-const TRACE_VERSION = 1;
+// 2: the per-step `log`, `requests` and `rejected` keys and the trace's `endLog` (trace format v3); 1 had none of them.
+const TRACE_VERSION = 2;
+
+// The clock every recorded battle sees (milliseconds), so `|t:|` is 1700000000.
+const FIXED_NOW = 1700000000000;
 
 /** A PRNG that records every draw. All Showdown randomness goes through random(). */
 class RecordingPRNG extends PRNG {
@@ -80,6 +100,26 @@ function mulberry32(seed) {
  * `move N` of the request into Struggle (side.ts 719-728), however the request showed the slots.
  */
 function legalChoices(side, opts) {
+	return choicesOf(side, opts, false);
+}
+
+/**
+ * What the request alone offers a client (the choices `legalChoices` would list if the Pokemon objects hid nothing):
+ * a move slot is offered when the request shows it enabled, a switch unless the request says `trapped`. The accepted
+ * choices are a subset; the difference is the choices Showdown rejects with an update (see `rejectable`).
+ */
+function offeredChoices(side, opts) {
+	return choicesOf(side, opts, true);
+}
+
+/** Every move slot disabled (hidden ones included) or out of PP: `chooseMove` turns any `move N` into Struggle. */
+function allMovesBlocked(request, mon) {
+	const active = request.active[0];
+	const unlocked = active.moves.every(m => m.disabled !== undefined) && !(active.moves.length === 1 && active.moves[0].id === 'struggle');
+	return unlocked && !!mon && mon.moveSlots.length === active.moves.length && mon.moveSlots.every(sl => sl.disabled || sl.pp <= 0);
+}
+
+function choicesOf(side, opts, requestOnly) {
 	const request = side.activeRequest;
 	if (!request || request.wait) return [];
 	if (request.teamPreview) return ['team'];
@@ -106,15 +146,14 @@ function legalChoices(side, opts) {
 	const active = request.active[0];
 	const mon = side.active[0];
 	const out = [];
-	// an unlocked request lists every move slot with a `disabled` field; a lock, recharge and Struggle entry has none or is Struggle
-	const unlocked = active.moves.every(m => m.disabled !== undefined) && !(active.moves.length === 1 && active.moves[0].id === 'struggle');
-	if (unlocked && mon && mon.moveSlots.length === active.moves.length && mon.moveSlots.every(sl => sl.disabled || sl.pp <= 0)) {
+	const trapped = requestOnly ? !!active.trapped : (!!active.trapped || !!(mon && mon.trapped));
+	if (!requestOnly && allMovesBlocked(request, mon)) {
 		active.moves.forEach((m, i) => {
 			out.push(`move ${i + 1}`);
 			if (opts.tera && active.canTerastallize) out.push(`move ${i + 1} terastallize`);
 		});
 		// chooseSwitch reads no move's disable, only the trap (side.ts 926-1000)
-		if (!active.trapped && !(mon && mon.trapped)) out.push(...switches);
+		if (!trapped) out.push(...switches);
 		return out;
 	}
 	active.moves.forEach((m, i) => {
@@ -123,11 +162,34 @@ function legalChoices(side, opts) {
 		// an unlocked request lists every move slot, in order, with a `disabled` field; a locked one or Struggle
 		// does not, and chooseMove returns before the disabled check for a lock
 		const slot = mon && mon.moveSlots.length === active.moves.length ? mon.moveSlots[i] : undefined;
-		if (m.disabled !== undefined && slot && slot.id === m.id && slot.disabled) return;
+		if (!requestOnly && m.disabled !== undefined && slot && slot.id === m.id && slot.disabled) return;
 		out.push(`move ${i + 1}`);
 		if (opts.tera && active.canTerastallize) out.push(`move ${i + 1} terastallize`);
 	});
-	if (!active.trapped && !(mon && mon.trapped)) out.push(...switches);
+	if (!trapped) out.push(...switches);
+	return out;
+}
+
+/**
+ * The choices Showdown rejects although the request offers them, each answered with an updated request
+ * (`emitChoiceError` with an `update`, side.ts 529-539, which also sends `|error|[Unavailable choice] ...`; `testfight`
+ * answers with the request only, side.ts 719-729):
+ *  - `switch N` out of a hidden trap (`Pokemon.trapped` set but the request shows only `maybeTrapped`, side.ts 996-1004);
+ *  - a move slot the request shows enabled but whose slot is disabled `'hidden'` (Imprison, side.ts 740-770), with or
+ *    without `terastallize`;
+ *  - `testfight`, the client's probe of a `maybeLocked` Pokemon, once per decision point and side.
+ * Returns [{ kind, choice }].
+ */
+function rejectable(side, opts, legal, probed) {
+	const request = side.activeRequest;
+	if (!request || request.wait || request.teamPreview || request.forceSwitch || !request.active) return [];
+	const mon = side.active[0];
+	const out = offeredChoices(side, opts)
+		.filter(c => !legal.includes(c))
+		.map(c => ({ kind: c.startsWith('switch') ? 'trapped-switch' : 'disabled-move', choice: c }));
+	const active = request.active[0];
+	const unlocked = active.moves.every(m => m.disabled !== undefined) && !(active.moves.length === 1 && active.moves[0].id === 'struggle');
+	if (!probed && mon && mon.maybeLocked && unlocked && !allMovesBlocked(request, mon)) out.push({ kind: 'testfight', choice: 'testfight' });
 	return out;
 }
 
@@ -229,17 +291,34 @@ function checkEvs(teams) {
 	}));
 }
 
+const clone = (x) => (x === null || x === undefined ? null : JSON.parse(JSON.stringify(x)));
+
 function record(scenario, hooks) {
+	const realNow = Date.now;
+	Date.now = () => FIXED_NOW;
+	try {
+		return recordBattle(scenario, hooks);
+	} finally {
+		Date.now = realNow;
+	}
+}
+
+function recordBattle(scenario, hooks) {
 	checkEvs(scenario.teams);
 	const draws = [];
 	const prng = new RecordingPRNG(scenario.seed, draws);
-	const battle = new Battle({ formatid: scenario.format, prng });
+	// `send` receives what a server would pass on: `sideupdate` carries a side's requests and errors (side.ts 523-539)
+	const sent = [];
+	const battle = new Battle({ formatid: scenario.format, prng, send: (type, data) => { if (type === 'sideupdate') sent.push(data); } });
 	const policy = mulberry32(scenario.policySeed ?? 1);
 	// tera: offer `move N terastallize` choices. teraChance (optional, with tera): the policy picks among the other choices
 	// uniformly, then takes a move's Tera variant with this probability, so a side terastallizes at varied turns rather than
 	// almost always on the first. Without teraChance the pick is uniform over every legal choice.
 	const opts = { tera: !!scenario.tera, teraChance: scenario.teraChance };
 	const maxTurns = scenario.maxTurns ?? 300;
+	const rejectRate = scenario.rejectRate ?? 0;
+	// the rejection policy's own stream, so that the accepted choices do not depend on rejectRate
+	const rejectPolicy = mulberry32(((scenario.policySeed ?? 1) ^ 0x5bd1e995) >>> 0);
 	const scripted = (scenario.choices || []).slice();
 
 	battle.setPlayer('p1', { name: 'P1', team: scenario.teams[0] });
@@ -272,11 +351,52 @@ function record(scenario, hooks) {
 		return list.includes(tera) && policy() < opts.teraChance ? tera : c;
 	};
 
+	// The omniscient log, a line at a time. `logCursor` lines have been recorded; attrLastMove and retargetLastMove edit
+	// the log in place (battle.ts 3181-3205), so the recorded prefix is checked to still be the log's prefix.
+	let logCursor = 0;
+	let loggedPrefix = [];
+	const takeLog = () => {
+		for (let i = 0; i < logCursor; i++) {
+			if (battle.log[i] !== loggedPrefix[i]) {
+				throw new Error(`the battle log changed behind the last decision point (line ${i}: ${JSON.stringify(loggedPrefix[i])} -> ${JSON.stringify(battle.log[i])})`);
+			}
+		}
+		const lines = battle.log.slice(logCursor);
+		loggedPrefix = loggedPrefix.concat(lines);
+		logCursor = battle.log.length;
+		return lines;
+	};
+
+	/** Submit a choice Showdown rejects; the entry for the step's `rejected` list. */
+	const submitRejected = (side, choice) => {
+		const before = JSON.stringify(snapshot(battle, origOf));
+		const nDraws = draws.length;
+		sent.length = 0;
+		const accepted = battle.choose(side.id, choice);
+		if (accepted) throw new Error(`Showdown accepted ${side.id} "${choice}", which the recorder meant to be rejected`);
+		if (draws.length !== nDraws) throw new Error(`a rejected choice drew: ${side.id} "${choice}"`);
+		if (JSON.stringify(snapshot(battle, origOf)) !== before) throw new Error(`a rejected choice changed the state: ${side.id} "${choice}"`);
+		// Showdown answers with the `|error|` line (none for testfight) and the updated request, to this side only
+		const lines = sent.map(d => {
+			const nl = d.indexOf('\n');
+			if (d.slice(0, nl) !== side.id) throw new Error(`sideupdate for ${d.slice(0, nl)} while rejecting ${side.id}'s choice`);
+			return d.slice(nl + 1);
+		});
+		const requestLine = `|request|${JSON.stringify(side.activeRequest)}`;
+		if (lines.length === 0 || lines[lines.length - 1] !== requestLine || lines.length > 2 || (lines.length === 2 && !lines[0].startsWith('|error|'))) {
+			throw new Error(`unexpected sideupdate answering ${side.id} "${choice}": ${JSON.stringify(lines)}`);
+		}
+		const error = lines.length === 2 ? lines[0] : null;
+		return { player: side.id, choice, error, request: clone(side.activeRequest) };
+	};
+
 	while (!battle.ended) {
 		if (battle.turn > maxTurns) { truncated = true; break; }
 		const newDraws = draws.slice(drawCursor);
 		drawCursor = draws.length;
 		const state = snapshot(battle, origOf);
+		const log = takeLog();
+		const requests = battle.sides.map(s => clone(s.activeRequest));
 		const legal = battle.sides.map(s => legalChoices(s, opts));
 		const script = scripted.shift();
 		const chosen = battle.sides.map((s, i) => {
@@ -285,14 +405,28 @@ function record(scenario, hooks) {
 			if (legal[i][0] === 'team') return pickTeam(s);
 			return pick(legal[i]);
 		});
-		steps.push({ draws: newDraws, state, legal, chosen });
+		const rejected = [];
+		const step = { draws: newDraws, state, legal, chosen, log, requests };
+		steps.push(step);
 		battle.sides.forEach((s, i) => {
 			if (chosen[i] === null) return;
+			if (rejectRate > 0) {
+				let probed = false;
+				for (;;) {
+					const candidates = rejectable(s, opts, legal[i], probed);
+					if (candidates.length === 0 || rejectPolicy() >= rejectRate) break;
+					const c = candidates[Math.floor(rejectPolicy() * candidates.length)];
+					if (c.kind === 'testfight') probed = true;
+					rejected.push(submitRejected(s, c.choice));
+				}
+			}
 			if (!battle.choose(s.id, chosen[i])) {
 				throw new Error(`Showdown rejected ${s.id} "${chosen[i]}": ${s.choice.error}`);
 			}
 		});
+		if (rejected.length > 0) step.rejected = rejected;
 	}
+	const endLog = takeLog();
 
 	if (hooks && hooks.onEnd) hooks.onEnd(battle);
 
@@ -307,6 +441,8 @@ function record(scenario, hooks) {
 		teams: scenario.teams,
 		steps,
 		truncated,
+		// The log after the last decision point.
+		endLog,
 		// Draws after the last decision point, and the final state.
 		finalDraws: draws.slice(drawCursor),
 		final: snapshot(battle, origOf),
