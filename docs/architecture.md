@@ -340,6 +340,10 @@ specialises `newBattle` and `step` for `Sample`, `Replay`, `Logged Sample` and
 3,600 battles, one core): plain `Sample` playouts are 54,341.7 M instructions on
 main and 54,336.7 M with the class (-0.01%), 54.0 kB allocated per step on both;
 `Logged Sample` is 54,700.9 M (+0.66%) and 54.9 kB per step (+1.6%).
+The LLVM build of `Engine.Turn` compiles the engine once per specialisation and
+is at the edge of an 8 GB memory cap with two (main: it finished at the cap);
+with three or four it was killed at 8 GB on banana, so that build needs a higher
+cap from here on.
 
 ## Data
 
