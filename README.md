@@ -20,11 +20,19 @@ engine divergence.
   included), and every ability a legal Pokémon can have. That includes the whole
   Gen 9 OU usage whitelist (102 species, 300 moves, 85 abilities, 71 items, 19
   Tera types).
-- **Correctness:** the engine replays 75,669 recorded Showdown battles in 45
+- **Correctness:** the engine replays 92,370 recorded Showdown battles in 55
   trace sets, among them the random-team campaign's 20,000 (validated random
   sets, Showdown's Random Battle and Battle Factory teams). The long test tier
-  checks 6,415,206 decision points and 12,180,179 random draws, all identical
+  checks 7,775,638 decision points and 14,732,155 random draws, all identical
   to Showdown's. Released as `v0.1.0.0`.
+- **Per-player view:** for each player the engine produces the typed lines of
+  that player's channel and the request that player is sent (`Msg`, `renderMsg`,
+  `parseMsg`, `projectChannel`, `Logged`, `requestView`, `offeredChoices`, the
+  `ChoiceRejected` outcome of `step`), so a bot's encoder sees the same
+  messages in self-play and, parsed from Showdown's text, in live play. The
+  parity test compares every line of every channel, every request and every
+  rejected choice of 16,301 of those battles. Plain playouts pay nothing for
+  it; `Logged Sample`, which builds the messages, is 4.3% more instructions.
 - **Speed:** about 1,470 battles/s and 99,800 decision steps/s on one P-core of
   the workstation (Core Ultra 7 265K), and about 1,710 battles/s and 116,100
   steps/s with the opt-in LLVM build (`cabal bench`, frozen set: campaign
@@ -35,9 +43,9 @@ engine divergence.
   dex, Ubers and OU bans included. Doubles is out of scope.
 - **Not started:** the bot.
 
-Order of work: slice 10, a broad random-team campaign and a speed pass are
-done. Next is the bot, starting with its simulator prerequisites (a per-player
-view, Showdown seed compatibility). How each slice got here is in the
+Order of work: slice 10, a broad random-team campaign, a speed pass and the
+per-player view are done. Next is the bot, starting with its remaining simulator prerequisite
+(Showdown seed compatibility; the per-player view is done). How each slice got here is in the
 [changelog](CHANGELOG.md).
 
 One recorded exception to the parity test: Metal Burst or Comeuppance into a
@@ -79,7 +87,7 @@ The parity test needs two things under `local/`, which is not committed:
 
 1. **The pinned Showdown checkout** (`local/showdown`). The commands are in
    [docs/oracle-testing.md](docs/oracle-testing.md), "Setting it up".
-2. **The trace corpus** (`local/traces`), about 830 MB on disk once packed. It is not
+2. **The trace corpus** (`local/traces`), about 1.2 GB on disk once packed. It is not
    distributed. Record it with the generators, one set at a time, following the
    table in [docs/oracle-testing.md](docs/oracle-testing.md), "Recording
    traces", then pack each set with `trace-pack`.

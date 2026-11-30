@@ -83,6 +83,7 @@ back to `local/showdown`.
 | `gen-viewa.js <outDir> <count> <poolFile> [firstSeed]` | The view slice's `viewa` set: the same as `gen-view0.js` under the set name `viewa` (1,000 battles recorded with `firstSeed` 1001, so that none is a `view0` battle). Files are named `viewa-<seed>.json`. |
 | `gen-viewf.js <outDir> <count> <poolFile> [firstSeed]` | The view slice's `viewf` set (lane v-f), the requests' own: teams of three to six built for what a request reads, not campaign teams. Trapping abilities (Magnet Pull, Arena Trap, Shadow Tag) on the species that hold them and on those that can, against Steel, Ghost and Flying victims, Shed Shell and the Choice items, Air Balloon and Iron Ball; Imprison with a small kit of shared moves, Taunt, Encore, Disable, Torment; the locking moves; Ditto and Mew with Transform and Reflect Type, Zoroark (Illusion), Terapagos with Tera Starstorm, Revival Blessing. Everything is taken from the engine's pool. Recorded with `rejectRate` 0.5. Files are named `viewf-<seed>.json`. It runs `gen-campaign.js` with a team builder of its own (`config.makeScenario`). |
 | `gen-viewe.js <outDir> <count> <poolFile> [firstSeed]` | The view slice's `viewe` set (lane v-e): `gen-campaign.js`'s battles in which the team slots are replaced by sets built for the item, ability, forme and text lines (about half of them, every slot for the groups marked `full`): groups of two lists that meet in play (Illusion against what breaks it, Imposter and Transform against Focus Energy, the moves that take, give and swap abilities against Ability Shield, the abilities that announce themselves, the abilities that boost a stage, Gooey and Sturdy and Mirror Armor, the moves that take, give and use up items against the berries and items they meet, Air Balloon, Frisk, Anticipation and Forewarn, the forme changers, the Tera formes, Terastallization, the hints: Fake Out, Prankster, Metronome-called Aura Wheel and Dark Void, Shell Side Arm, Psychic Terrain, Rising Voltage, Wonder Room; Future Sight and Wish; stalling teams). Two seeds in a thousand (`seed % 499 === 0`) are the turn limit's battle: six Splash-only Pokemon a side, run to turn 1001. Files are named `viewe-<seed>.json`. |
+| `gen-viewz.js <outDir> <count> <poolFile> [firstSeed]` | The view slice's integration set `viewz` (lane v-g): `gen-campaign.js`'s battles (`rejectRate` 0.2) whose teams are weighted two ways. Seven seeds in ten put four targets into the teams, a move, a species, an ability and an item taken in turn from the pool file (a set the validator accepts when some species can have the target, else the target written into a campaign set, as slice 10z did for Cut and Hold Back; an ability the engine does not accept, Shedinja's Wonder Guard, is replaced), so that the set alone covers everything the engine accepts. The other three in ten fill every slot of both teams from a group of two lists that meet in play: Blood Moon and Gigaton Hammer against Encore and Instruct (the `cantusetwice` hint; the user's side is built fast and the other slow), Pickup against the items a foe uses up, Hyperspace Fury (Hoopa, Hoopa-Unbound, any other species), Shaymin-Sky against the freezing moves, and Dancer holding a recharge move against the dance moves. The rotation of the targets counts from seed 30001, so a shard may start anywhere. Files are named `viewz-<seed>.json`. |
 | `gen-view0.js <outDir> <count> <poolFile> [firstSeed]` | The small set of the per-player view slice: `gen-campaign.js`'s battles recorded with `rejectRate` 0.2, so the policy sometimes submits a choice Showdown rejects (see "Rejected choices" below). Files are named `view0-<seed>.json`. |
 | `export-dex.js [outDir] [mod]` | Export species, moves, abilities, items, types and natures to `data/gen9/`. |
 
@@ -144,7 +145,8 @@ newest slice's set, from a fresh pool. Earlier sets stay as recorded: each set's
 pool must still be accepted by the engine, and the newest set's pool covers what
 is new. Until it is re-recorded the parity test fails, because some accepted
 move is in no set's pool list. The long tier also requires every accepted move,
-species, ability and item to appear in some trace's teams.
+species, ability and item to appear in some trace's teams, and in the teams of some trace with a log
+(the logged coverage check, below).
 
 **The sets.** Run each line as `node tools/oracle/<generator> local/record/<set> <count> [<pool>] [<extra args>]`,
 with the pool at `local/traces/<set>-pool.json`. Counts are the traces in the
@@ -182,16 +184,17 @@ packed set at the last full run.
 | slice10fix | `gen-slice10fix.js` | 400 | stacked | The four divergences of the Codex review of the slice 10 stack (#65): Enigma Berry, Ice Face under weather suppression, Toxic Thread under Safeguard, Transform types. |
 | campaign | `gen-campaign.js` | 20000 | campaign's (any pool: it only fills the side files) | The random-team campaign (#67): random legal teams across the whole dex. Recorded in 8 shards of 2500 (`firstSeed` 1, 2501, ..., 17501), about 75 s on banana. |
 | view0 | `gen-view0.js` | 300 | view0's (a fresh pool) | The per-player view slice's small set: campaign-style battles with logs, requests and rejected choices (`rejectRate` 0.2; 14 rejections in all: 6 trapped switches, 1 disabled move, 7 testfights). Recorded in one run of 300 (`firstSeed` 1), 12 s on banana's cores 14-19. Packed 12.6 KB a battle. |
-| viewa | `gen-viewa.js` | 1,000 | viewa's (a fresh pool) | The battle frame's set: campaign-style battles with logs, requests and rejected choices as in `view0`, recorded for the check of the claimed kinds (see "The parity test and the view fields"). Recorded in 8 shards of 125 (`firstSeed` 1001 + 125 k), about 20 s each; 67,756 decision points, 134,446 draws, 75 rejected choices (41 trapped switches, 2 disabled moves, 32 testfights). Packed 16.7 KB a battle. |
+| viewa | `gen-viewa.js` | 1,000 | viewa's (a fresh pool) | The battle frame's set: campaign-style battles with logs, requests and rejected choices as in `view0`, recorded for the check of the battle frame's lines (see "The parity test and the view fields"). Recorded in 8 shards of 125 (`firstSeed` 1001 + 125 k), about 20 s each; 67,756 decision points, 134,446 draws, 75 rejected choices (41 trapped switches, 2 disabled moves, 32 testfights). Packed 16.7 KB a battle. |
 | viewb | `gen-viewb.js` | 1,000 | viewb's (a fresh pool) | The move outcomes' set (lane v-b): campaign-style battles with logs and requests (no rejected choices) in which about half the team slots are replaced by a set built for a rare site of the outcome lines: 26 groups of two lists that meet in play (Gravity with the moves it stops, Armor Tail with priority moves, a veil with the status moves it blocks, Ability Shield with the ability moves, the absorbing abilities with what they absorb, the stat-protecting abilities with Intimidate and stat drops, Metronome and Copycat for the moves that fail alone, ...); the rest of each team is the campaign's. `gen-campaign.js` gained `config.transform` for it. Recorded in one run of 1,000 (`firstSeed` 5001), about 40 s; 87,490 decision points, 157,107 draws. Packed 20 KB a battle. |
 | viewc | `gen-viewc.js` | 1,000 | viewc's (a fresh pool) | The stages and conditions' set (lane v-c): campaign-style battles with logs, requests and rejected choices as in `view0`, in which about half the team slots are replaced by a set built for a rare site of the stage, status and condition lines (`-boost` and its family, `-status`, `-curestatus`, `-start`, `-end`): 20 groups of two lists that meet in play (boosters repeated to the stage limit with Haze, Clear Smog, Topsy-Turvy, Psych Up and the swaps; Intimidate with Defiant, Contrary, Mirror Armor and White Herb; the status givers and the cures; Taunt, Torment, Encore, Disable, Imprison and Heal Block; Substitute with the trapping moves; Stockpile, Yawn, Perish Song, Curse and Charge; the paradox abilities; the type changers; Future Sight and Doom Desire; abilities that end a condition when they are gained, ...), using the machinery of `gen-viewb.js`; the rest of each team is the campaign's. Recorded in 8 shards of 125 (`firstSeed` 9001 + 125 k), about 15 s in all; 85,572 decision points, 160,438 draws. Packed 20 KB a battle. |
 | viewd | `gen-viewd.js` | 1,001 | viewd's (a fresh pool, the same as viewb's) | The field and activations' set (lane v-d): campaign-style battles with logs and requests (no rejected choices) in which about half the team slots (every slot, for the groups marked `full`) are replaced by a set built for a rare site of the field and activation lines: groups of two lists that meet in play (the abilities that cure a status they were given with the Mold Breaker, Teravolt, Turboblaze and Neutralizing Gas users that give it, Skill Swap and the other ability moves; Magic Guard and Protective Pads against Rough Skin, Iron Barbs, Gooey, Aftermath, Lingering Aroma; Safety Goggles with the powder moves; Feint and Phantom Force against the protecting moves; Quick Guard and Wide Guard; Eerie Spell, Spite, Speed Swap, Sketch; the forced switches against Ingrain, Guard Dog and Suction Cups; Destiny Bond, Instruct; Cud Chew and Ripen with berries; the hazard sweeps, Court Change, Fairy Lock, Tidy Up; ...). Recorded in 8 shards of 125 (`firstSeed` 13001 + 125 k), about 15 s, plus one battle (`viewd-14001`) from an earlier version of the groups that found a divergence (Micle Berry's `onSourceAccuracy` for a move on `allies`, fixed in `Engine.Turn.useMoveHit`), so the set has 1,001 traces; 91,244 decision points (1,000 traces), 165,059 draws. Packed 20 KB a battle. |
 | viewf | `gen-viewf.js` | 1,000 | viewf's (a fresh pool) | The requests' set (lane v-f): teams of three to six built for what a request reads (see the tool's row above), `rejectRate` 0.5. Recorded in 6 shards of 167 (`firstSeed` 1 + 167 k, one core each); 86,047 decision points, 167,749 draws, 9,706 rejected choices (7,652 trapped switches, 256 disabled moves, 1,798 testfights). It found two engine differences, both fixed with it: a status hit's `attackedBy` entry, and a Tera variant on a Pokemon that must Struggle. Packed 16 KB a battle. |
 | viewe | `gen-viewe.js` | 1,000 | viewe's (a fresh pool) | The items, abilities, formes and text's set (lane v-e): campaign-style battles with logs and requests (no rejected choices) in which team slots are replaced by sets built for a rare site of the lines of `-item`, `-enditem`, `-ability`, `-endability`, `-transform`, `-formechange`, `detailschange`, `replace`, `-terastallize`, `-hint`, `message` and `bigerror` (see the tool's row above). Recorded in 5 shards of 200 (`firstSeed` 15001 + 200 k, four cores each), about 20 s; `viewe-15519` found a divergence (a Power Spot or Battery holder boosts the hit of a Future Sight whose user has left the field: `NPowerSpotBasePower`, `NBatteryBasePower`); 99,433 decision points (1,000 traces), 181,526 draws, two turn-limit battles (1,001 turns). Packed 20 KB a battle. |
+| viewz | `gen-viewz.js` | 10,000 | viewz's (a fresh pool, the same as viewe's) | The integration set (lane v-g): about a third of the seeds are themed (the groups in the tool's row above), the rest carry the coverage targets; `rejectRate` 0.2. Recorded in 10 shards of 1,000 (`firstSeed` 30001 + 1000 k, one core each, 43 s for all), packed with `--jobs 8` (about 2.5 min, 12.9 KB a battle; 126 MB of traces and 38 MB of `teams.json`). It alone puts every move, species, ability and item the engine accepts in a trace's teams. 777 thousand decision points and 1.47 million draws (776,833 and 1,465,383). It found three engine differences, all fixed with it (see "The parity test and the view fields"): Instruct on a Counter or Mirror Coat user, Natural Cure's switch-out with no status, and the name of a `cant nopp` on a recharge turn. |
 | fixallyacc | `gen-fixallyacc.js` | 200 | fixallyacc's (a fresh pool) | The Accuracy event of the `allies` status moves (Howl, Jungle Healing, Life Dew, Lunar Blessing; found in a stacked branch's battle): the `micleberry` volatile ends at them, and No Guard on both sides at one speed draws a speed-sort tie. `firstSeed` 7000001, disjoint from every other set's seeds (the others use 1 to 20,000 at most). Recorded in one run, 12 s on cores 12-19; the tally has no zero counter. Before the fix the engine fails 87 of its 200 traces. |
 | fixpowerspot | `gen-fixpowerspot.js` | 200 | fixpowerspot's (a fresh pool) | Power Spot and Battery (`onAllyBasePower`) on the hit of a Future Sight or Doom Desire whose user has switched out: the benched attacker's `alliesAndSelf()` is its side's active Pokémon. `firstSeed` 7200001, disjoint from every other set's seeds (the others use 1 to 20,000 at most). Recorded in one run, a few seconds on cores 12-19; the tally has no zero counter. Before the fix the engine fails 109 of its 200 traces. Battery's Physical branch is unreachable here: both future moves are Special. |
 
-The corpus is 75,669 traces in 45 sets: 37,200 in the 30 sets of slices 0 to 9, 18,469 in the 14 sets of slice 10 and 20,000 in the campaign; `view0`, `viewa`, `viewb`, `viewc`, `viewd`, `viewf` and `viewe` add 300, 1,000, 1,000, 1,000, 1,001, 1,000 and 1,000 more (the 46th to 52nd sets, 81,970 traces), with the log, request and rejection fields; `fixallyacc` and `fixpowerspot` add 200 each (the 53rd and 54th sets, 82,370 traces).
+The corpus is 92,370 traces in 55 sets: 37,200 in the 30 sets of slices 0 to 9, 18,469 in the 14 sets of slice 10 and 20,000 in the campaign; `view0`, `viewa`, `viewb`, `viewc`, `viewd`, `viewf` and `viewe` add 300, 1,000, 1,000, 1,000, 1,001, 1,000 and 1,000 more (the 46th to 52nd sets, 81,970 traces), with the log, request and rejection fields; `fixallyacc` and `fixpowerspot` add 200 each (the 53rd and 54th sets, 82,370 traces); and `viewz` adds 10,000 (the 55th, 92,370 traces, 16,301 of them with logs).
 
 Re-recording one set, for example:
 
@@ -232,8 +235,8 @@ The trace has no battle log, so a wrong order of events (for example several
 hazards on one switch-in) fails only the traces where it changes HP, a side
 condition or a later draw.
 
-Traces live under `local/` and are not committed. The packed corpus of 75,669 battles takes
-about 830 MB on disk (`du -L`): 380 MB of `.trace` files and about 290 MB of
+Traces live under `local/` and are not committed. The packed corpus of 92,370 battles takes
+about 1.2 GB on disk (`du -L`, with the pool files): 575 MB of `.trace` files and about 340 MB of
 `teams.json` files, one per set. It is reproducible from the seeds and pools.
 
 To isolate one behaviour, write a scenario by hand and give it explicit choices:
@@ -472,15 +475,10 @@ tests), and `test/trace-props` checks it on generated logs in both tiers.
 **The parity test and the view fields.** For a step with a `log` or `requests`,
 `test/parity/ViewCheck.hs` derives the four channels' expected lines and the expected
 requests and passes them to `compareView` with the engine's side (`ViewActual`),
-which compares the lines of the *claimed* message kinds (the word after the first
-`|`; `request` stands for the requests). The claimed set is the staging device of
-the view stack, deleted by its last phase: today it is the blank line, `t:`,
-`gametype`, `player`, `teamsize`, `gen`, `tier`, `rated`, `rule`, `clearpoke`, `poke`,
-`teampreview`, `start`, `turn`, `upkeep`, `win`, `tie`, `switch`, `drag`, `move`
-(every `|move|` line, with the edits Showdown makes to it), `-damage`, `-heal`,
-`-sethp` and `faint`, and the move outcomes (`claimedVB`): `cant`, `-miss`, `-crit`, `-supereffective`, `-resisted`,
-`-immune`, `-fail`, `-block`, `-hitcount`, `-ohko`, `-nothing`, `-prepare`, `-mustrecharge` and `-anim`, and the stages and conditions (`claimedVC`): `-boost`, `-unboost`, `-setboost`, `-swapboost`, `-copyboost`, `-clearboost`, `-clearallboost`, `-clearpositiveboost`, `-clearnegativeboost`, `-invertboost`, `-status`, `-curestatus`, `-start` and `-end`, and the field and the activations (`claimedVD`): `-sidestart`, `-sideend`,
-`-swapsideconditions`, `-fieldstart`, `-fieldend`, `-fieldactivate`, `-weather`, `-singleturn`, `-singlemove` and `-activate`, and the items, abilities, formes and text (`claimedVE`): `-item`, `-enditem`, `-ability`, `-endability`, `-transform`, `-formechange`, `detailschange`, `replace`, `-terastallize`, `-hint`, `-message`, `message` and `bigerror`, each compared on every line of that kind, whatever adds it.
+which compares **every line of every channel**, whatever its kind (the view stack
+staged this with a list of claimed kinds, which is gone). A line the engine does not
+emit, or emits differently, fails the trace, so a kind the engine never emitted would
+have failed it at once: none did.
 The engine runs under `Logged Replay` with the recorder's clock (`t:` is 1700000000,
 `Date.now` stubbed to a constant); the messages it logged since the previous
 decision point (since `newBattle` for the first, since the last point for the end)
@@ -491,8 +489,7 @@ the first differing line and both versions. The summary prints a `view fields` l
 set that has any (decision points with logs, lines per channel, requests, rejected
 choices by kind).
 
-The requests and the rejected choices (kinds `request` and `error`, lane v-f) are claimed
-too. At every decision point of a trace with `requests`, `requestView` of each player,
+The requests and the rejected choices (lane v-f): at every decision point of a trace with `requests`, `requestView` of each player,
 written by `renderRequest` with the roster, is equal as a JSON value to the recorded
 request (a mismatch prints both), and `parseRequest` reads the recorded request back
 to the same `RequestView` (for a team whose nicknames repeat, which a request cannot
@@ -504,6 +501,71 @@ step's recorded snapshot, the `|error|` line (`null` for `testfight`) equal to t
 recorded one, and the player's request after it equal to the recorded `request`; the
 recorded accepted choices are then applied to the battle that the rejections left, which
 checks that the update goes when the choices are committed.
+
+**Lines per kind, and the kinds that do not occur.** The summary prints, for each set
+with logs and over all of them, the omniscient channel's lines per kind (`lineKind`: the
+word after the first `|`). The 16,301 traces with logs (`view0`, `viewa` to `viewf` and
+`viewz`) hold 1,314,334 decision points, 2,470,477 draws, 11,795,940 lines in each
+channel (47,183,760 in the four), 2,628,668 requests and 10,753 rejected choices (8,053
+trapped switches, 309 disabled moves, 2,391 testfights), every one compared, and these
+lines per kind (omniscient channel): (blank) 2,470,117; `-ability` 129,170; `-activate` 79,315; `-anim` 464; `-block` 435; `-boost` 145,078; `-clearallboost` 3,833; `-clearboost` 628; `-clearnegativeboost` 530; `-copyboost` 3,870; `-crit` 26,514; `-curestatus` 12,578; `-damage` 822,278; `-end` 48,280; `-endability` 317; `-enditem` 27,329; `-fail` 176,578; `-fieldactivate` 1,787; `-fieldend` 14,153; `-fieldstart` 15,416; `-formechange` 6,254; `-heal` 158,130; `-hint` 6,538; `-hitcount` 10,516; `-immune` 43,780; `-invertboost` 35; `-item` 22,028; `-miss` 29,174; `-mustrecharge` 16,511; `-nothing` 6,093; `-ohko` 387; `-prepare` 18,548; `-resisted` 138,282; `-setboost` 720; `-sethp` 9,974; `-sideend` 10,318; `-sidestart` 18,014; `-singlemove` 1,095; `-singleturn` 50,414; `-start` 81,893; `-status` 39,748; `-supereffective` 90,171; `-swapboost` 683; `-swapsideconditions` 66; `-terastallize` 32,435; `-transform` 4,639; `-unboost` 145,184; `-weather` 144,671; `bigerror` 48; `cant` 58,993; `clearpoke` 16,301; `detailschange` 2,280; `drag` 8,062; `faint` 141,958; `gametype` 16,301; `gen` 16,301; `message` 2; `move` 1,214,339; `player` 32,602; `poke` 192,605; `replace` 4,396; `rule` 130,408; `start` 16,301; `switch` 1,175,566; `t:` 1,330,635; `teampreview` 16,301; `teamsize` 32,602; `tie` 4; `tier` 16,301; `turn` 1,154,065; `upkeep` 1,138,315; `win` 16,283.
+
+Three kinds of the `Msg` vocabulary, and the lines the sim never adds, do not occur in them:
+`rated` (battle.ts 1958 writes it for a rated battle, which the recorder never plays),
+`-clearpositiveboost` (only Spectral Thief, battle-actions.ts 862, which is a Past move in
+Gen 9 and not accepted), and `-message`: its sources are the tiebreak (`>tiebreak`, a decision
+of the room, battle.ts 1481-1516), Natural Cure's doubles message (abilities.ts 2869: with
+one active Pokémon a side the function returns first, 2819), Gen 1's Endless Battle Clause
+(battle.ts 1848) and the Endless Battle Clause's berry-cycling line (battle.ts 1912-1916),
+which a gen9ou battle reaches only when every side is stale, one of them externally, and a
+side cannot switch, while a team has Harvest, Pickup or Recycle with a restorative berry:
+no recorded battle gets there (the `endlessClause` property emits it and tests it, with
+every warning rule of the turn limit and the shared message of a tie). The server and room
+lines of the vocabulary (`inactive`, `inactiveoff`, `c`, `j`, `l`, `raw`, `html`, ...) are parsed and rendered, never
+emitted: they are the room's (the timer, chat and joins), and a battle with no room has none.
+The turn limit's `message` (2 lines) and `bigerror` (48) come from the two battles that
+`gen-viewe.js` runs to turn 1001, which are among the 4 `tie` lines.
+
+**The logged coverage check** (long tier only, beside the coverage check above, with the same
+reporting of what is missing): every move, species, ability and item that the engine accepts
+must appear in the teams of some trace that carries a log, so that every site that emits a line for one
+of them is compared, not only replayed. `viewz` alone does it (its target rotation covers
+all 688 moves, 912 species, 274 abilities and 250 items); before it the logged sets missed
+nine moves (Behemoth Bash, Burn Up, Corrosive Gas, Cut, Hold Back, Psyshield Bash, Rock
+Wrecker, Steel Roller, Triple Dive), Shedinja and seven abilities (the four Embody Aspect
+ones, Tera Shell, Teraform Zero, No Ability).
+
+**What the integration found.** Three engine differences, none of them in the draws, each
+found by the line or state comparison on `viewz`, each fixed with it, with the parity trace
+that pins it left in the set (the generator's seeds are fixed, so `viewz-31482` and
+`viewz-34122` are the pins of the first two; the third is pinned by the Dancer group's traces):
+
+- Instruct on a Pokémon whose last move is Counter or Mirror Coat (`beforeTurnCallback`) or
+  Focus Punch, Beak Blast or Chilly Reception (`priorityChargeCallback`): `queue.resolveAction(...)[0]`
+  is the first action `resolveAction` returns, which is the `beforeTurnMove` or `priorityChargeMove`
+  action when the move has such a callback (battle-queue.ts 206-245; it is called mid turn
+  with `midTurn` unset), so the instructed Pokémon runs the callback and not the move: no
+  `|move|` line and no PP. The engine queued the move (PP 28 where Showdown has 29). **Main had this bug** (Instruct's escape hatch is slice 10x's).
+- Natural Cure's switch-out with no status (abilities.ts 2875 returns first): the engine cleared
+  the Pokémon's status state anyway, which loses the `time` and `startTime` that Rest writes
+  after a Lum Berry cured the sleep it caused (moves.ts 14988-14994). A regression of the view
+  stack's rewrite of the handler (the engine of #82 guarded the status), and so on main since the
+  stack merged.
+- `cant nopp` and `|move|` of the recharge placeholder move: a Dancer that copies a dance move
+  while its Pokémon must recharge runs `BeforeMove` first and ends the recharge
+  (`cant recharge`), and the Pokémon's own recharge action then pays no PP (`cant nopp recharge`)
+  or runs as a move named `recharge`. The engine's state and draws agreed with Showdown; the lines
+  named the placeholder with an empty string. Found by the `a playout under Logged Sample ...
+  canonical` property, which had not met it before.
+
+Property gaps found by the same long tier, none of them an engine defect: a Mimikyu that
+Transform made a copy of a Busted one is Mimikyu again when it leaves, and the Magic Bounce
+property's Destiny Knot case left the stored event mask stale in its expected value. The
+`toldTheSame` property, with its mask of the player's own side removed (the log is complete),
+still stops where a Pokémon's current ability differs between the two battles: Transform
+and Imposter copy the foe's ability, and Showdown's request tells the player its own current
+ability (`side.pokemon[].ability`) with no log line, so that is a difference the player has
+been told.
 
 ### Exporting data
 
