@@ -26,7 +26,7 @@
 // Debugging switch: VIEWZ_GROUP=<index> makes every themed seed draw that one group (and the Dancer group's seeds too), to try a group out. It is never for the recorded
 // set, and the script refuses it when the output directory is under local/record.
 //
-// Usage: node gen-viewz.js <outDir> <count> <poolFile> [firstSeed=1]
+// Usage: node gen-viewz.js <outDir> <count> <poolFile> [firstSeed=30001]
 //   Build the pool with `cabal run -v0 engine-pool > local/traces/viewz-pool.json`. The set is seeds 30001 to 40000 (not the seeds of the other sets, whose random
 //   teams the campaign's seeds also draw), recorded in shards of 1,000 (`firstSeed` 30001 + 1000 k), which
 //   the rotation of the coverage targets (counted from seed 30001) allows.
@@ -302,5 +302,8 @@ for (const g of GROUPS) for (const list of g) for (const e of list) {
 campaign.config.set = 'viewz';
 campaign.config.rejectRate = 0.2;
 campaign.config.transform = transform;
+// (the first seed defaults to the set's own, not to gen-campaign.js's 1, which the transform refuses; one below it is refused here, before anything is recorded)
+if (process.argv[5] === undefined) process.argv[5] = String(SET_FIRST_SEED);
+if (!(parseInt(process.argv[5], 10) >= SET_FIRST_SEED)) throw new Error(`firstSeed ${process.argv[5]} is below the set's first seed ${SET_FIRST_SEED}`);
 process.on('exit', () => console.error(`VIEWZ_TALLY ${JSON.stringify(tally)}`));
 campaign.main();
