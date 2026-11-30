@@ -345,7 +345,7 @@ abilityBodies ty wx name = case name of
   "commander" -> Just [(POwn, EvStart, BNative NSinglesNoOp), (POwn, EvUpdate, BNative NSinglesNoOp), (PAny, EvSwitchIn, BNative NSinglesNoOp)]
   "minus" -> Just [(POwn, EvModifySpA, BNative NSinglesNoOp)]
   "plus" -> Just [(POwn, EvModifySpA, BNative NSinglesNoOp)]
-  "powerspot" -> Just [(PAlly, EvBasePower, BNative NSinglesNoOp)]
+  "powerspot" -> Just [(PAlly, EvBasePower, BNative NPowerSpotBasePower)]
   "propellertail" -> Just [(POwn, EvModifyMove, BNative NSinglesNoOp)]
   "stalwart" -> Just [(POwn, EvModifyMove, BNative NSinglesNoOp)]
   "symbiosis" -> Just [(PAlly, EvAfterUseItem, BNative NSinglesNoOp)]
@@ -437,9 +437,9 @@ abilityBodies ty wx name = case name of
          , (POwn, EvTryEatItem, BNative NBerserkTryEatItem) ]
   -- The doubles-only handlers still run in singles and enter the speed sort (battle.ts 795-801), so they are real bodies that do nothing there:
   -- battery (342) `onAllyBasePower`: collected for the attacker's allies and itself (`alliesAndSelf`), and `attacker !== this.effectState.target`
-  -- fails for the holder; friendguard (1534) `onAnyModifyDamage`: `target !== holder && target.isAlly(holder)` needs a second ally;
+  -- fails for the holder (it holds for the active Pokemon of a benched attacker's side: the hit of a Future Sight whose user has left, 'NBatteryBasePower'); friendguard (1534) `onAnyModifyDamage`: `target !== holder && target.isAlly(holder)` needs a second ally;
   -- healer (1818) `onResidual` (order 5, subOrder 3): `adjacentAllies()` is empty, so `randomChance(3, 10)` is never drawn
-  "battery" -> Just [(PAlly, EvBasePower, BNative NLogOnly)]
+  "battery" -> Just [(PAlly, EvBasePower, BNative NBatteryBasePower)]
   "friendguard" -> Just [(PAny, EvModifyDamage, BNative NLogOnly)]
   "healer" -> Just [(POwn, EvResidual, BNative NLogOnly)]
   -- slice 10d (data/abilities.ts). Status and volatile guards, on-hit reactions, absorbs and residual abilities.

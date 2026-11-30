@@ -2182,6 +2182,12 @@ runNative dx n !c relay = do
       returning stop
     -- data/abilities.ts technician.onBasePower: `basePowerAfterMultiplier = this.modify(basePower, this.event.modifier)`;
     -- `if (basePowerAfterMultiplier <= 60) return this.chainModify(1.5)`
+    -- powerspot.onAllyBasePower (abilities.ts 3415-3420), battery's (344-349, Special moves only): `attacker !== this.effectState.target` -> chainModify([5325, 4096]). The event's
+    -- target is the attacker. `alliesAndSelf()` of a benched attacker (the user of a Future Sight that has switched out) is its side's active Pokemon, so the holder boosts it.
+    NPowerSpotBasePower | cTarget c /= holder -> chained (5325, 4096)
+                        | otherwise -> keep
+    NBatteryBasePower | cTarget c /= holder, Just mv <- cMove c, not (mvPhysical mv), not (mvStatus mv) -> chained (5325, 4096)
+                      | otherwise -> keep
     NTechnician -> case relay of
       RInt bp | modify fmt bp (cMod c) <= 60 -> pure (Res Keep (chainModify fmt (cMod c) (3, 2)))
       _ -> keep

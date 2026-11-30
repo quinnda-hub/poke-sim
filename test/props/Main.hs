@@ -3231,6 +3231,20 @@ endlessClause dex = property $ do
   case bResult b' of
     Won _ -> assert (any hasBerry (U.toList (sSetItems (sideOf P1 b)) ++ U.toList (sSetItems (sideOf P2 b))))
     _ -> success
+  -- the lines it adds (battle.ts 1857-1870, 1910-1917): the turn limit's `message` once past turn 1000; the `bigerror` warning on the turns that have one, up to turn 1000; the berry-cycling
+  -- `-message` naming the loser, and only for a battle that the clause ended by a win for the loser's foe (a tie by the clause names no loser)
+  let ((_, msgsRaw), _) = runSample (mkSMGen 0) (runLogged (const 0) (runEng dex (endlessBattleClause dex trapped stale) b))
+      msgs = msgsRaw
+      warns = [() | MServer "bigerror" _ <- msgs]
+      limit = [() | MServer "message" _ <- msgs]
+      cycles = [p | MBerryCycling p <- msgs]
+      warnTurn = turn > 100 && turn <= 1000 && ((turn >= 500 && turn `mod` 100 == 0) || (turn >= 900 && turn `mod` 10 == 0) || turn >= 990)
+  length warns === (if warnTurn then 1 else 0)
+  length limit === (if turn > 1000 then 1 else 0)
+  case bResult b' of
+    Won w | turn <= 1000 -> cycles === [Just (other w)]
+    Tied | turn <= 1000 -> assert (all (== Nothing) cycles && length cycles <= 1)
+    _ -> cycles === []
   where
     hasBerry i = itemId dex i `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry"]
 

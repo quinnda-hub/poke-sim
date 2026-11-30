@@ -1729,6 +1729,10 @@ data NativeId
   -- ^ armortail, dazzling and queenlymajesty @onFoeTryMove@: one body, three abilities (10a's, 10d's).
   | NRuinModify !RuinStat
   -- ^ tabletsofruin @onAnyModifyAtk@, swordofruin @onAnyModifyDef@, beadsofruin @onAnyModifySpD@ (vesselofruin's @NVesselOfRuinSpA@ is the fourth, kept as it was).
+  | NPowerSpotBasePower
+  -- ^ powerspot @onAllyBasePower@ (abilities.ts 3415-3420): `attacker !== this.effectState.target` -> x1.3. In singles the attacker is the holder itself, except for the hit of a Future Sight whose user has since left.
+  | NBatteryBasePower
+  -- ^ battery @onAllyBasePower@ (abilities.ts 344-349): the same for a Special move.
   | NSinglesNoOp
   -- ^ A handler Showdown runs in singles that returns before any write or draw there (Commander, Minus, Plus, Power Spot, Propeller Tail, Stalwart, Symbiosis,
   -- Telepathy): it is collected and takes part in the speed sort.
