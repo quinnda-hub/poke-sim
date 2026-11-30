@@ -63,7 +63,9 @@ function set(rnd, sp, forced) {
 	while (moves.size < Math.max(want, moves.size) && guard++ < 40) moves.add(pick(KIT));
 	const item = rnd() < 0.55 ? pick(ITEMS) : pick(pool.items);
 	const evs = { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 };
-	evs.hp = 252; evs[pick(['atk', 'def', 'spa', 'spd', 'spe'])] = 252; evs[pick(['atk', 'def', 'spa', 'spd', 'spe'])] += 4;
+	const stats = ['atk', 'def', 'spa', 'spd', 'spe'];
+	const main = pick(stats);
+	evs.hp = 252; evs[main] = 252; evs[pick(stats.filter(x => x !== main))] = 4;
 	return {
 		name: '', species: sp.name, ability, moves: [...moves].slice(0, 4), item, nature: 'Hardy', evs, level: 100,
 		teraType: sp.id === 'terapagos' ? 'Stellar' : pick(TYPES),
