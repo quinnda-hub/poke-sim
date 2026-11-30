@@ -506,7 +506,8 @@ loggedPlayouts dex = property $ do
       parseAll st (m : ms) = do
         let line = renderMsg roster dex m
         (back, st') <- either (\e -> Left (show e ++ " on " ++ T.unpack line)) Right (parseMsg dex st line)
-        if back == m then (back :) <$> parseAll st' ms else Left ("parsed " ++ show back ++ " from " ++ T.unpack line ++ ", emitted " ++ show m)
+        -- (a hint for one side is the plain hint on a channel that reads it: the omniscient projection)
+        if [back] == projectChannel Omniscient [m] then (back :) <$> parseAll st' ms else Left ("parsed " ++ show back ++ " from " ++ T.unpack line ++ ", emitted " ++ show m)
   -- (a team that names two Pokemon alike cannot be read back by name: the species clause of the format rules such a team out)
   let names t = [ssName set | set <- teamSets t]
       distinct = length (nub (names t1)) == length (names t1) && length (nub (names t2)) == length (names t2)

@@ -433,7 +433,11 @@ parseKind dx st line kind args = case (kind, args) of
   ("-ability", i : rest) -> withEffs MAbility i rest
   ("-endability", i : tgs) -> withTags MEndAbility i tgs
   ("-hint", fs@(_ : _)) -> ok (MHint (T.intercalate "|" fs))
-  ("-message", fs@(_ : _)) -> ok (MMessage (T.intercalate "|" fs))
+  ("-message", fs@(_ : _))
+    -- the Endless Battle Clause's berry-cycling lines (sim/battle.ts 1912, 1916): the loser is the player whose name the line starts with
+    | [t] <- fs, t == berryBoth -> ok (MBerryCycling Nothing)
+    | [t] <- fs, (p : _) <- [q | q <- [P1, P2], T.stripSuffix berryLoses t == Just (piName (srInfo (sideOf q (psRoster st))))] -> ok (MBerryCycling (Just p))
+    | otherwise -> ok (MMessage (T.intercalate "|" fs))
   ("inactive", fs@(_ : _)) -> ok (MInactive (T.intercalate "|" fs))
   ("inactiveoff", fs@(_ : _)) -> ok (MInactiveOff (T.intercalate "|" fs))
   _

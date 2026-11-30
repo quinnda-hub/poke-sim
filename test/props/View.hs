@@ -15,7 +15,7 @@ import qualified Hedgehog.Range as Range
 import Engine.Dex (Dex (..), DisplayNames (..), typeCount)
 import Engine.Format (FormatLines (..), formatLines, gen9ou)
 import Engine.Rule (BoostStat (..), StatusId (..))
-import Engine.State (Gender (..), Player (..))
+import Engine.State (Gender (..), Player (..), other)
 import Engine.View.Canon (canonMsg)
 import Engine.View.Msg
 import Engine.View.Names (lookupBare, refName)
@@ -34,6 +34,9 @@ viewProps dex n =
     )
   , ( fromString "a bare name reads back as the first of condition, field condition, move, ability, item and type that has it"
     , withTests (fromIntegral n) (bareNames dex)
+    )
+  , ( fromString "a hint for one side reaches that side's channel and the omniscient one, as the plain hint, and no other"
+    , withTests (fromIntegral n) privateHint
     )
   , ( fromString "project: the omniscient channel is the identity, a channel never shows the other side's exact HP, and every message keeps its kind and place"
     , withTests (fromIntegral n) (projection dex)
@@ -244,9 +247,10 @@ genMsg dx r =
     , MEndAbility <$> ident <*> tags
     , MHint <$> genText
     , MMessage <$> genText
+    , MBerryCycling <$> Gen.maybe genPlayer
     , MInactive <$> genText
     , MInactiveOff <$> genText
-    , MServer <$> Gen.element ["c", "j", "l", "raw", "html", "uhtml", "n"] <*> Gen.list (Range.linear 0 3) genField
+    , MServer <$> Gen.element ["c", "j", "l", "raw", "html", "uhtml", "n", "message", "bigerror"] <*> Gen.list (Range.linear 0 3) genField
     , MUnknown . ("|" <>) <$> Gen.element ["zzz|1", "newkind", "-newline|a|b"]
     ]
   where
@@ -315,6 +319,17 @@ projection dx = property $ do
     [Spectator, ForPlayer P1, ForPlayer P2]
   -- sharing is idempotent
   project Spectator (project Spectator ms') === project Spectator ms'
+
+-- | A hint for one side ('MHintTo', sim/battle.ts 3132-3134) is a line of that side's channel and of the omniscient channel only, and there it is the plain hint, as parsed.
+privateHint :: Property
+privateHint = property $ do
+  p <- forAll genPlayer
+  t <- forAll genText
+  let sees ch = project ch [MBlank, MHintTo p t, MUpkeep]
+  sees Omniscient === [MBlank, MHint t, MUpkeep]
+  sees (ForPlayer p) === [MBlank, MHint t, MUpkeep]
+  sees (ForPlayer (other p)) === [MBlank, MUpkeep]
+  sees Spectator === [MBlank, MUpkeep]
 
 -- | No health in the message is exact unless the channel is the Pokemon's owner's.
 noForeignExact :: Channel -> Msg -> Bool
