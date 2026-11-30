@@ -2463,7 +2463,7 @@ getDamageRest fmt dx user target b bp0 mv = do
   when (typeModNow > 0) (emit (MSuperEffective targetId))
   when (typeModNow < 0) (emit (MResisted targetId))
   when crit (emit (MCrit targetId))
-  let pre = modifyDamage fmt dx um (hitTypeMod dx bNow target mv) mv crit (hasAbility dx b user (dxAbGuts dx)) stabMod r weathered
+  let pre = modifyDamage fmt dx um typeModNow mv crit (hasAbility dx b user (dxAbGuts dx)) stabMod r weathered
   dmg <- finalDamage fmt . fromRelay pre <$> runEventCrit dx crit EvModifyDamage user (Just target) (Just mv) (RInt pre)
   -- modifyDamage's STAB step (1835-1841): a Stellar user's boost marks the move in use and pushes its type onto
   -- @stellarBoostedTypes@ (never cleared: pokemon.ts 504 is the constructor). The marker is set where the state is written, the
@@ -2471,7 +2471,7 @@ getDamageRest fmt dx user target b bp0 mv = do
   -- (slice 10i: Terapagos-Stellar does not push (1839: `pokemon.species.name !== 'Terapagos-Stellar'`), so every hit of it is a boosted one)
   -- (slice 9j: the hit data's typeMod stays on the copy of the move for the readers after the damage: 'mvHitTypeMod')
   -- (slice 10i: and the hit's crit, `target.getMoveHitData(move).crit`, for Anger Point's @Hit@: 'mvHitCrit')
-  let mvT = (fromMaybe mv mvMarked) {mvHitTypeMod = hitTypeMod dx bNow target mv, mvHitCrit = crit}
+  let mvT = (fromMaybe mv mvMarked) {mvHitTypeMod = typeModNow, mvHitCrit = crit}
   if stellarBoosts dx um mv
     then do
       unless (monSpecies um == dxSpTerapagosstellar dx) $
