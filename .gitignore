@@ -2,3 +2,5 @@ dist-newstyle
 /local/
 /dist-*/
 __pycache__/
+/CLAUDE.md
+/.claude/

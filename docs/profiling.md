@@ -7,7 +7,7 @@ allocation counts are exact. Check `hostname` and pin to one core. Other jobs
 make steps/s noisy; instructions and bytes per step are not.
 
 State the back end with every number: native code generator (the default) or LLVM (`cabal build -f llvm --builddir dist-llvm`,
-see `CLAUDE.md`). LLVM cuts instructions per step by 12 to 14% and leaves bytes per step unchanged, so figures from the two
+needs `llc` and `opt` on the path). LLVM cuts instructions per step by 12 to 14% and leaves bytes per step unchanged, so figures from the two
 are not comparable. Compare a change against a base built the same way.
 
 ## The fixed-work run
