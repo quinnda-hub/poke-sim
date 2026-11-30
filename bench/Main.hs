@@ -33,7 +33,6 @@ import System.Random.SplitMix (mkSMGen)
 import Text.Printf (printf)
 
 import Engine
-import Engine.Chance (Sample, runSample)
 import Trace (Trace (..))
 import Trace.V2 (decodeV2)
 

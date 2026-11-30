@@ -20,7 +20,7 @@ for line in open(S):
     pct = float(m.group(1)); name = m.group(2)
     name = re.sub(r'\+0x[0-9a-f]+$', '', name)
     name = zdec(name)
-    name = re.sub(r'^_?poke-sim-0\.1\.0\.0-inplace_', '', name)
+    name = re.sub(r'^_?poke-sim-[0-9.]+-inplace(?:-[A-Za-z]+)?_', '', name)
     name = re.sub(r'_(info|entry|closure|slow|fast|ret)$', '', name)
     rows.append((pct, name))
 total = sum(p for p, _ in rows)

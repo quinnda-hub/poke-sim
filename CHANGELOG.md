@@ -10,6 +10,16 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 ## Unreleased
 
+### Public API boundary (version 0.2.0.0)
+
+Only `Engine` is the public library now. Every other module (`Engine.Chance`, `Engine.Choice`, `Engine.Damage`,
+`Engine.Dex`, `Engine.Dispatch`, `Engine.Effects`, `Engine.Event`, `Engine.Format`, `Engine.Heard`,
+`Engine.Modifier`, `Engine.Monad`, `Engine.Queue`, `Engine.Rule`, `Engine.State`, `Engine.Stats`, `Engine.Team`,
+`Engine.Turn`) moved to the private sublibrary `poke-sim:internal`, with the same names and source in `src/`; the
+package's tests, benchmark and tools depend on it. `Engine` moved to `api/` and gained `Sample` (abstract) and
+`runSample`. Engine behaviour is unchanged: the long tier replays the same 6,415,206 decision points and 12,180,179
+draws.
+
 ### Speed pass (2026-11-29)
 
 Exact optimisation: the long tier replays all 75,669 traces with the same
