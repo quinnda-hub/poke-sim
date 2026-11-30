@@ -8,8 +8,8 @@
 --
 -- Inside the per-player view stack the comparison is staged: it takes a set of /claimed/ message kinds and compares
 -- only the lines of a claimed kind (the word after the first @|@: @move@, @-damage@, ...; @request@ stands for the
--- requests), so a phase of the stack checks exactly the kinds its engine emits. 'claimedKinds' is empty until the engine
--- emits something, so nothing is compared yet; the last phase of the stack deletes the set and compares every line.
+-- requests), so a phase of the stack checks exactly the kinds its engine emits. The last phase of the stack deletes the set
+-- and compares every line.
 module ViewCheck
   ( Claimed
   , claimedKinds
@@ -38,9 +38,14 @@ import Trace.Channel
 -- | The message kinds compared.
 type Claimed = Set.Set Text
 
--- | The kinds the engine emits and the parity test therefore compares. Empty: the engine emits nothing yet.
+-- | The kinds the engine emits and the parity test therefore compares (lane A4, the battle frame): the blank line (kind @""@), the header
+-- and team preview lines, the turn structure, switching, moves (every @|move|@ line and the edits Showdown makes to it), HP changes and faints.
+-- A claimed kind is compared on every line of that kind, whatever adds it.
 claimedKinds :: Claimed
-claimedKinds = Set.empty
+claimedKinds = Set.fromList
+  [ "", "t:", "gametype", "player", "teamsize", "gen", "tier", "rated", "rule", "clearpoke", "poke", "teampreview", "start", "turn", "upkeep"
+  , "win", "tie", "switch", "drag", "move", "-damage", "-heal", "-sethp", "faint"
+  ]
 
 -- | A protocol line's kind: the word between its first two bars (@|move|p1a: X|...@ is @move@); the empty string for
 -- a blank line and for text that does not start with a bar.
