@@ -3199,7 +3199,7 @@ runNative dx n !c relay = do
       keep
     -- supremeoverlord.onEnd(pokemon) (4740-4743): `if (pokemon.beingCalledBack || !this.effectState.fallen) return;` `-end ... fallen<n> [silent]`
     NSupremeOverlordEnd -> do
-      when (not (monBeingCalledBack m) && esA (monAbilityState m) > 0) (emit (MEnd (identOf b0 holder) [Literal (LFallen (esA (monAbilityState m)))] [TSilent]))
+      when (cEffect c /= Just calledBackKey && esA (monAbilityState m) > 0) (emit (MEnd (identOf b0 holder) [Literal (LFallen (esA (monAbilityState m)))] [TSilent]))
       keep
     -- supremeoverlord.onBasePower(basePower, attacker, defender, move) (priority 21): `if (this.effectState.fallen)` (nonzero)
     -- -> chainModify([powMod[fallen], 4096]) with powMod = [4096, 4506, 4915, 5325, 5734, 6144]
@@ -3606,7 +3606,7 @@ runNative dx n !c relay = do
         , let sp = spId (speciesData dx (monSpecies m))
         , not ("arceus" `T.isPrefixOf` sp || "silvally" `T.isPrefixOf` sp) -> do
             -- (slice 10h: `setType` clears `addedType`, pokemon.ts 2146)
-            modify' (modifyMon holder (\x -> x {monType1 = mvType mv, monType2 = noType, monAddedType = noType, monApparentType = -1, monAbilityState = (monAbilityState x) {esA = 1}}))
+            modify' (modifyMon holder (\x -> setApparentType (-1) x {monType1 = mvType mv, monType2 = noType, monAddedType = noType, monAbilityState = (monAbilityState x) {esA = 1}}))
             -- (abilities.ts 2327, 3506: `this.add('-start', source, 'typechange', type, '[from] ability: Libero')`, after `source.setType(type)`)
             emit (typeChangeMsg b0 holder [mvType mv] [TFrom ab | Just ab <- [effectNameOf (cKey c)]])
             keep
@@ -3663,7 +3663,7 @@ runNative dx n !c relay = do
     NIllusionEnd -> do
       modify' (modifyMon holder (modTurn (\tn -> tn {mtIllusion = -1})))
       bI <- get
-      when (monIllusion m /= -1 && not (monBeingCalledBack m)) (emit (MEnd (identOf bI holder) [effText dx "Illusion"] []))
+      when (monIllusion m /= -1 && cEffect c /= Just calledBackKey) (emit (MEnd (identOf bI holder) [effText dx "Illusion"] []))
       keep
     NIllusionFaint -> modify' (modifyMon holder (modTurn (\tn -> tn {mtIllusion = -1}))) >> keep
     -- slice 10x. imprison.condition.onFoeDisableMove(pokemon) (data/moves.ts 9509-9515): for each move slot of `effectState.source` (the Pokemon that used Imprison, the holder of
@@ -5350,7 +5350,11 @@ runNative9c dx n !c relay = do
       when rising (modify' (modifyMon holder (removeVolatile dx (fromEnum CMagnetRise))))
       if (base && not grounded) || flew || rising then keep else returning stop
     -- smackdown.onRestart (17004-17010): a Fly or Bounce volatile is brought down
-    NSmackDownRestart -> smackDownFlyer >> keep
+    -- (data/moves.ts 16990-16995: onRestart's `-start ... Smack Down` only when it brought a flier down)
+    NSmackDownRestart -> do
+      flew <- smackDownFlyer
+      when flew (emit (MStart' (identOf b (cHolder c)) [effText dx "Smack Down"] []))
+      keep
     -- magnetrise.onImmunity(type) (10874-10876): `if (type === 'Ground') return false`; `Immunity` only runs for the status and weather keys ('runStatusImmunity')
     NMagnetRiseImmunity -> if relay == RText "Ground" then returning stop else keep
     -- focusenergy.onModifyCritRatio(critRatio) (5990-5992): `critRatio + 2`
@@ -5587,7 +5591,7 @@ runNative10i dx n !c relay = do
       | otherwise -> keep
     -- slowstart.onEnd(pokemon) (4339-4342): `if (pokemon.beingCalledBack || !this.effectState.counter) return;` `-end ... Slow Start [silent]`
     NSlowStartEnd -> do
-      when (not (monBeingCalledBack m) && stateA > 0) (emit (MEnd (identOf b holder) [effText dx "Slow Start"] [TSilent]))
+      when (cEffect c /= Just calledBackKey && stateA > 0) (emit (MEnd (identOf b holder) [effText dx "Slow Start"] [TSilent]))
       keep
     NSlowStartModify
       | stateA > 0 -> do
@@ -7555,7 +7559,7 @@ clampStage = max (-6) . min 6
 -- On success it sets @target.statsRaisedThisTurn@ / @statsLoweredThisTurn@ (battle.ts 2100-2103; slice 9 base: 'monStatsRaisedThisTurn').
 {-# INLINABLE boostMon #-}
 boostMon :: MonadEngine m => Dex -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Actor -> [(BoostStat, Int)] -> Eng m Bool
-boostMon = boostMonFlags False False
+boostMon dx source active cause a changes = boostMonFlags False False dx source active cause a changes
 
 -- | 'boostMon' of a call that passes @isSecondary@ or @isSelf@ (view slice): the flags only choose the log line of a change that the limit cancels (battle.ts 2091-2098).
 {-# INLINABLE boostMonFlags #-}
@@ -7718,23 +7722,30 @@ drainCause = Just (EffectKey EffDrain 0)
 -- | @singleEvent('End', pokemon.getAbility(), pokemon.abilityState, pokemon)@ and the same for the item: run when a
 -- Pokemon switches out (battle-actions.ts 142-143) and when it faints (battle.ts 2605-2606), before @clearVolatile@.
 -- Protosynthesis, Quark Drive and Unburden remove their volatile here (which @clearVolatile@ then removes anyway).
-endAbilityAndItem :: MonadEngine m => Dex -> Actor -> Eng m ()
-endAbilityAndItem dx a = do
+-- With @calledBack@ (the switch-out: Showdown's @beingCalledBack@, battle-actions.ts 92) the events carry 'calledBackKey' as their effect, which Illusion's, Slow Start's and Supreme Overlord's
+-- @onEnd@ read.
+endAbilityAndItem :: MonadEngine m => Dex -> Actor -> Bool -> Eng m ()
+endAbilityAndItem dx a calledBack = do
   m <- gets (`monOf` a)
-  void (singleEvent dx EvEnd (EffectKey EffAbility (monAbility m)) (OwnMon a) Nothing Nothing RNone)
-  when (monItem m /= noItem) (void (singleEvent dx EvEnd (EffectKey EffItem (monItem m)) (OwnMon a) Nothing Nothing RNone))
+  let eff = if calledBack then Just calledBackKey else Nothing
+  void (singleEventFx dx EvEnd (EffectKey EffAbility (monAbility m)) (OwnMon a) Nothing Nothing eff RNone)
+  when (monItem m /= noItem) (void (singleEventFx dx EvEnd (EffectKey EffItem (monItem m)) (OwnMon a) Nothing Nothing eff RNone))
+
+-- | The effect an @End@ event carries when the Pokemon is being called back (@pokemon.beingCalledBack@, which Illusion, Slow Start and Supreme Overlord read): a marker that is no effect of
+-- the dex, so no handler takes it for one.
+calledBackKey :: EffectKey
+calledBackKey = EffectKey EffRecoil (-1)
 
 -- | @pokemon.setSpecies(rawSpecies, source)@ (pokemon.ts 1409-1445, @isTransform@ false) as a function of the Pokemon: the species, @setType(species.types, true)@
 -- (the stored types, and @addedType@ cleared: 1416, 2146), @weighthg@ (read from the species, whose weight 'Engine.Dex.spWeight' is), the stats from the new base
 -- stats and the set's spread (@spreadModify@: 'Engine.Team.spreadStats'), both @baseStoredStats@ and @storedStats@, and @this.speed = this.storedStats.spe@.
 -- The Pokemon already has HP (@if (!this.maxhp)@ does not run). @runEvent('ModifySpecies')@ has no listener.
 setSpeciesMon :: Format -> Dex -> SetSpread -> Int -> Mon -> Mon
-setSpeciesMon fmt dx spread ns m = m
+setSpeciesMon fmt dx spread ns m = setApparentType (-1) m -- (`this.setType(species.types, true)` leaves `apparentType` the types)
   { monSpecies = ns
   , monType1 = spType1 nsp
   , monType2 = spType2 nsp
   , monAddedType = -1
-  , monApparentType = -1 -- (`this.setType(species.types, true)` leaves `apparentType` the types)
   , monBaseStoredStats = st
   , monStats = st
   , monSpeed = stSpe st
@@ -7765,7 +7776,7 @@ updateMaxHpMon fmt dx spread m
 revertForme :: Format -> Dex -> SetSpread -> Mon -> Mon
 revertForme fmt dx spread m
   | monSpecies m == monBaseSpecies m =
-      m {monType1 = spType1 sp, monType2 = spType2 sp, monAddedType = -1, monApparentType = -1, monStats = monBaseStoredStats m, monSpeed = stSpe (monBaseStoredStats m)}
+      setApparentType (-1) m {monType1 = spType1 sp, monType2 = spType2 sp, monAddedType = -1, monStats = monBaseStoredStats m, monSpeed = stSpe (monBaseStoredStats m)}
   | otherwise = setSpeciesMon fmt dx spread (monBaseSpecies m) m
   where
     sp = speciesData dx (monSpecies m)
@@ -7851,10 +7862,9 @@ transformInto dx self tgt _eff = do
           slots = SV.map (\ms -> let pp = min 5 (mvPP (moveData dx (msMove ms))) in MoveSlot (msMove ms) pp pp False False) (monMoves t)
       modify' $ modifyMon self $ \x ->
         let x1 = setSpeciesMon fmt dx spread (monSpecies t) x
-         in (modTurn (\tn -> tn {mtTransformed = True, mtBaseMoves = baseMoveSlotsOf x, mtMimicMask = 0, mtTimesAttacked = monTimesAttacked t, mtHidden = 0}) x1)
+         in setApparentType (monApparentType t) {- (pokemon.ts 1319: `this.apparentType = pokemon.apparentType`) -} $ (modTurn (\tn -> tn {mtTransformed = True, mtBaseMoves = baseMoveSlotsOf x, mtMimicMask = 0, mtTimesAttacked = monTimesAttacked t, mtHidden = 0}) x1)
               { monBaseStoredStats = monBaseStoredStats x
               , monType1 = fst (monTypesBase dx t), monType2 = snd (monTypesBase dx t), monAddedType = monAddedType t
-              , monApparentType = monApparentType t -- (pokemon.ts 1319: `this.apparentType = pokemon.apparentType`)
               , monStats = monStats t, monMoves = slots, monBoosts = monBoosts t }
       -- gen >= 6: `removeVolatile` of the four crit volatiles, then `addVolatile` of each the target has
       modify' (modifyMon self (removeVolatile dx (fromEnum CFocusEnergy)))
@@ -8046,7 +8056,7 @@ resolveFaints dx checkWinIfNoFaints checkWin' = do
               -- slice 9c. battle.ts 2599-2600: `if (this.gen >= 5 && !faintData.faintEventDone) this.runEvent('Faint', pokemon, faintData.source, faintData.effect)`
               void (runEventEff dx (feEffect fd) EvFaint a (feSource fd) Nothing RNone)
               -- singleEvent('End', ability) and singleEvent('End', item) (battle.ts 2605-2606), before the volatiles go
-              endAbilityAndItem dx a
+              endAbilityAndItem dx a False
               -- pokemon.clearVolatile(false) resets the stat stages, the volatiles and the cached speed (setSpecies)
               -- slice 8e: `setSpecies(baseSpecies)` (pokemon.ts 1581) also gives back the species' types (Libero and Protean's setType)
               -- slice 9 base: and the per-turn state, 'clearVolatileTurnState' (move results, attackedBy, newlySwitched, volatileStaleness)
@@ -8437,8 +8447,8 @@ apparentCode (a, b) = (a + 2) + 32 * (b + 2)
 
 -- | battle.ts 1730-1740, in @endTurn@'s pass over each active Pokemon (a Gen 7 or later battle, the Pokemon not Terastallized): when the types the players were last told
 -- (@apparentType@) differ from @getTypes(true)@, a `[silent]` @-start ... typechange@ with the real ones tells them, then the added type is told again (`typeadd`), and the
--- apparent type is the real one. The only difference a singles battle has is Reflect Type's from a foe ('monApparentType'); a disguised Pokemon's check is its
--- disguise's, whose types the players were told when it was last in play.
+-- apparent type is the real one. The differences a singles battle has: an Arceus's plate type (its @Type@ event), Reflect Type's from a foe ('monApparentType'), and a disguised
+-- Pokemon's check, which is its disguise's (a Terastallized party member's apparent types went back to its species' at its switch-out).
 apparentTypeLines :: MonadEngine m => Dex -> Actor -> Eng m ()
 apparentTypeLines dx a@(Actor p _) = do
   b <- get
@@ -8448,15 +8458,15 @@ apparentTypeLines dx a@(Actor p _) = do
       seen = monOf b seenA
       real = typesNoAdded dx seen
       realCode = apparentCode (case real of (x : y : _) -> (x, y); [x] -> (x, noType); [] -> (noType, noType))
-      -- (-1: the stored types, as `setType` and `setSpecies` leave `apparentType`)
-      apparent = if monApparentType seen >= 0 then monApparentType seen else apparentCode (monTypesStored dx seen)
-  -- (a Pokemon with no disguise and no kept apparent types has stored types, which are what `getTypes(true)` gives, bar a Type event's: Roost's, which is gone by now)
-  when ((monIllusion m >= 0 || monApparentType m >= 0) && not (monTerastallized m)) $ do
+      -- (-1: the Pokemon's own stored types, as `setType` and `setSpecies` leave `apparentType`; the Type event's changes to them (an Arceus's plate) are not in it)
+      apparent = if monApparentType seen >= 0 then monApparentType seen else apparentCode (monType1 seen, monType2 seen)
+  -- (the test that something can differ comes first, as it costs nothing: a Pokemon with no kept apparent types, no disguise and no Multitype has none)
+  when ((monApparentType m >= 0 || monIllusion m >= 0 || monAbility m == dxMultitype dx) && not (monTerastallized m)) $ do
     when (realCode /= apparent) $ do
       emit (typeChangeMsg b a real [TSilent])
       when (monAddedType m /= noType) (emit (MStart' (identOf b a) [Literal LTypeAdd, Literal (LTypes [Just (monAddedType m)])] [TSilent]))
       -- (`seenPokemon.apparentType = realTypeString`)
-      modify' (modifyMon seenA (\x -> x {monApparentType = realCode}))
+      modify' (modifyMon seenA (setApparentType realCode))
 
 -- | The line a type change adds: `-start`, the Pokemon, @typechange@, its types joined by @/@ (`???` for the unknown type) and the tags of the cause.
 typeChangeMsg :: Battle -> Actor -> [Int] -> [Tag] -> Msg
@@ -8475,7 +8485,7 @@ setTypeOf dx a tys = do
             (x : y : _) -> (x, y)
             [x] -> (x, noType)
             [] -> (noType, noType)
-      modify' (modifyMon a (\x -> x {monType1 = t1, monType2 = t2, monAddedType = noType, monApparentType = -1}))
+      modify' (modifyMon a (\x -> setApparentType (-1) x {monType1 = t1, monType2 = t2, monAddedType = noType}))
       pure True
 
 -- | @pokemon.getTypes(true)@ (excluding the added type): the Tera type alone for a Terastallized Pokemon (not Stellar), else the stored types through the @Type@ event.
@@ -8667,7 +8677,7 @@ moveOwnHit10h dx user target mv n = do
               -- in singles the target is a foe, so the players are not told the new types before the end of the turn: 'apparentTypeLines')
               let oldApparent = if monApparentType u >= 0 then monApparentType u else apparentCode (monTypesStored dx u)
               void (setTypeOf dx user new)
-              modify' (modifyMon user (\x -> x {monApparentType = oldApparent}))
+              modify' (modifyMon user (setApparentType oldApparent))
               modify' (modifyMon user (\x -> x {monAddedType = monAddedType t}))
               -- (data/moves.ts 14909: `this.add('-start', source, 'typechange', '[from] move: Reflect Type', `[of] ${target}`)`: no type is written)
               emit (MStart' (identOf b user) [Literal LTypeChange] [TFrom (Full (EMove (mvIx mv))), TOf (identOf b target)])

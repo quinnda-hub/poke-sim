@@ -23,7 +23,8 @@ module Engine.State
   , monNoTera
   , monBaseMoves
   , monIllusion
-  , monBeingCalledBack
+  , monApparentType
+  , setApparentType
   , monHiddenDisabled
   , disableSlots
   , disableSlotsHidden
@@ -83,7 +84,7 @@ module Engine.State
   , willMove
   ) where
 
-import Data.Bits (clearBit, setBit, testBit)
+import Data.Bits (clearBit, setBit, shiftL, shiftR, testBit, (.&.), (.|.))
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
@@ -387,10 +388,6 @@ data Mon = Mon
   -- ^ @pokemon.bondTriggered@ (pokemon.ts 279, 499): Battle Bond has boosted this Pokemon. Set once and never reset, not by a switch-out nor by a faint, as 'monShieldBoost'.
   , monSyrupTriggered :: !Bool
   -- ^ @pokemon.syrupTriggered@ (pokemon.ts 284, 503): Supersweet Syrup has lowered the foe's evasion. Set once and never reset.
-  , monApparentType :: !Int
-  -- ^ view slice. @pokemon.apparentType@ (pokemon.ts 155, 2148; battle.ts 1733), the types the players were last told: -1 when it is the Pokemon's own stored types (what @setType@ and
-  -- @setSpecies@ leave), else the pair that Reflect Type kept (`source.apparentType = oldApparentType`, data/moves.ts 14913) as @(t1 + 2) + 32 * (t2 + 2)@. @endTurn@ tells the players
-  -- the real types when they differ (battle.ts 1730-1740).
   , monSwordBoost :: !Bool
   -- ^ @pokemon.swordBoost@ (pokemon.ts 282, 501): Intrepid Sword has boosted this Pokemon. Set once and never reset.
   , monFormeRegression :: !Bool
@@ -468,15 +465,12 @@ data MonTurn = MonTurn
   , mtIllusion :: !Int
   -- ^ @pokemon.illusion@ (pokemon.ts 137, 458): the orig of the party member the Pokemon looks like, -1 for @null@. Set by Illusion's @onBeforeSwitchIn@, cleared by its @End@ and
   -- @Faint@. It is no part of the trace; Showdown reads it where 'Engine.Dispatch.transformInto', Neutralizing Gas, Terastallization and the faint test it.
-  , mtBeingCalledBack :: !Bool
-  -- ^ view slice. @pokemon.beingCalledBack@ (battle-actions.ts 92, pokemon.ts 1574): true while a Pokemon is being switched out, so that the @End@ events of its ability and item
-  -- know it (Illusion keeps its disguise, Slow Start and Supreme Overlord add no line). Only the switch-out sets it ('Engine.Turn'), around those events; no decision point sees it true.
   }
   deriving (Eq, Show)
 
 -- | A fresh 'MonTurn' as the constructor and @clearVolatile@ leave it (pokemon.ts 479-496, 1565-1576).
 freshTurn :: MonTurn
-freshTurn = MonTurn MoveUndefined MoveUndefined True SV.empty False False 0 False StaleNone StaleNone False noItem (-1) 0 False SV.empty 0 False False 0 (-1) False
+freshTurn = MonTurn MoveUndefined MoveUndefined True SV.empty False False 0 False StaleNone StaleNone False noItem (-1) 0 False SV.empty 0 False False 0 (-1)
 
 -- | Update the per-turn record of a Pokemon.
 modTurn :: (MonTurn -> MonTurn) -> Mon -> Mon
@@ -512,8 +506,17 @@ monBaseMoves = mtBaseMoves . monTurn
 monIllusion :: Mon -> Int
 monIllusion = mtIllusion . monTurn
 
-monBeingCalledBack :: Mon -> Bool
-monBeingCalledBack = mtBeingCalledBack . monTurn
+-- | view slice. @pokemon.apparentType@ (pokemon.ts 155, 2148; battle.ts 1733), the types the players were last told: -1 when it is the Pokemon's own stored types (what @setType@ and
+-- @setSpecies@ leave), else the pair that Reflect Type kept (`source.apparentType = oldApparentType`, data/moves.ts 14913) or that a Terastallization set, as
+-- @(t1 + 2) + 32 * (t2 + 2)@. @endTurn@ tells the players the real types when they differ (battle.ts 1730-1740). It is kept in the bits of 'monStellarBoosted' from bit 32 up (that field
+-- is a set of type indices below 32 and a new record field would add a word to every copy of the Pokemon), as its value plus one, so that a Pokemon that never meets any of these
+-- has 0 there.
+monApparentType :: Mon -> Int
+monApparentType m = (monStellarBoosted m `shiftR` 32) - 1
+
+-- | The Pokemon with its apparent types set ('monApparentType'), -1 for its own stored types.
+setApparentType :: Int -> Mon -> Mon
+setApparentType v m = m {monStellarBoosted = (monStellarBoosted m .&. 0xFFFFFFFF) .|. ((v + 1) `shiftL` 32)}
 
 monHiddenDisabled :: Mon -> Int
 monHiddenDisabled = mtHidden . monTurn

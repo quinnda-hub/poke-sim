@@ -512,7 +512,7 @@ terastallize dx a@(Actor p _) = do
     -- battle-actions.ts 1997-1999 (slice 10x): `if (pokemon.illusion && ['Ogerpon', 'Terapagos'].includes(pokemon.illusion.species.baseSpecies)) singleEvent('End', Illusion, ...)`
     when (illusionBase `elem` ["Ogerpon", "Terapagos"]) $
       void (singleEvent dx EvEnd (EffectKey EffAbility (monAbility m)) (OwnMon a) Nothing Nothing RNone)
-    modify' (modifySide p (\s -> s {sTeraUsed = True}) . modifyMon a (\x -> x {monTerastallized = True, monAddedType = noType {- battle-actions.ts 2007: `pokemon.addedType = ''` -}, monApparentType = apparentCode (monTeraType x, noType) {- 2009: `pokemon.apparentType = type` -}}))
+    modify' (modifySide p (\s -> s {sTeraUsed = True}) . modifyMon a (\x -> setApparentType (apparentCode (monTeraType x, noType)) {- 2009: `pokemon.apparentType = type` -} x {monTerastallized = True, monAddedType = noType {- battle-actions.ts 2007: `pokemon.addedType = ''` -}}))
     when ogerpon (formeChangeTera dx a)
     -- slice 10i. battle-actions.ts 2015-2023: `if (pokemon.species.name === 'Terapagos-Terastal') pokemon.formeChange('Terapagos-Stellar', null, true)` (permanent, no
     -- source: Teraform Zero becomes its ability), and for a Morpeko that is not transformed and whose species is not its base species (it is Hangry): `formeRegression =
@@ -729,10 +729,8 @@ switchInWith dx how src p target = do
         -- 142-143: Protosynthesis, Quark Drive and Unburden remove their volatile)
         -- (slice 10x: `oldActive.beingCalledBack = true` (battle-actions.ts 92) keeps Illusion's `onEnd` from clearing the disguise: it is put back after the events)
         illusionWas <- gets (monIllusion . (`monOf` o))
-        -- (view slice: `beingCalledBack` for the length of those events, so that the lines of an End that a call-back skips are not added)
-        modify' (modifyMon o (modTurn (\tn -> tn {mtBeingCalledBack = True})))
-        endAbilityAndItem dx o
-        modify' (modifyMon o (modTurn (\tn -> tn {mtBeingCalledBack = False})))
+        -- (view slice: the events know the Pokemon is being called back: 'calledBackKey')
+        endAbilityAndItem dx o True
         -- slice 10g. clearVolatile (pokemon.ts 1548-1552): `removeLinkedVolatiles` for each linked volatile (trapped, trapper), before the volatiles go
         removeLinkedVolatiles dx o
         modify' (modifyMon o (modTurn (\tn -> tn {mtIllusion = illusionWas})))
