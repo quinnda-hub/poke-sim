@@ -69,7 +69,7 @@ dispatcher:
 
 ```
 cabal build bench:playouts --builddir=dist-g --ghc-options="-g -fexpose-internal-symbols"
-G=dist-g/build/x86_64-linux/ghc-9.10.3/poke-sim-0.1.0.0/b/playouts/build/playouts/playouts
+G=$(cabal list-bin bench:playouts --builddir=dist-g)
 taskset -c 1 perf record -q -e cpu_core/cycles/u -F 5000 -o /tmp/perf.data env POKESIM_BENCH_BATTLES=3600 $G
 ```
 
@@ -101,7 +101,7 @@ between builds with the same flags.
 
 ```
 cabal build bench:playouts --builddir=dist-ticky --ghc-options="-ticky -ticky-allocd -ticky-dyn-thunk"
-T=dist-ticky/build/x86_64-linux/ghc-9.10.3/poke-sim-0.1.0.0/b/playouts/build/playouts/playouts
+T=$(cabal list-bin bench:playouts --builddir=dist-ticky)
 for N in 1000 3600; do POKESIM_BENCH_BATTLES=$N taskset -c 1 $T +RTS -r/tmp/t$N.ticky; done
 python3 -I tools/profile/ticky.py /tmp/t3600.ticky <steps at 3600> /tmp/t1000.ticky <steps at 1000> -n 40
 ```

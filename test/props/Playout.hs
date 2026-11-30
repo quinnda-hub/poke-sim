@@ -99,7 +99,6 @@ import qualified Hedgehog.Gen as Gen
 import qualified Hedgehog.Range as Range
 
 import Engine
-import Engine.Chance (Sample)
 import Engine.Dex (Condition (..), Dex (..), MoveData (..), SpeciesData (..), abilityId, cnHasFlag, itemId, moveSpec, noType, speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
 import Engine.Rule (Effect (..), MoveFlag (..), MoveRule (..), Ohko (..), Secondary (..), SelfDestruct (..), moveHasFlag, StatusId (..))
 import Engine.Damage (hasAbilityByName, hasItemByName, hasTypeNamed, ignoringAbility, ignoringItem, isGrounded, monTypes)

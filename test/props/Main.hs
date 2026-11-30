@@ -36,7 +36,7 @@ import System.FilePath ((</>))
 import System.Random.SplitMix (mkSMGen)
 
 import Engine
-import Engine.Chance (runSample, speedSortWith)
+import Engine.Chance (speedSortWith)
 import Engine.Dex (Condition (..), Dex (..), FlingData (..), EvMask (..), MoveData (..), SpeciesData (..), noType, abilityId, evBit, evMaskHas, moveSpec, prefixMask, dexCondLookup, itemId, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
 import Engine.Dispatch (HitResult (..), getActionSpeed, damageCallback, runEvent, addVolatile, addVolatileSrc, drainCause, trySetStatusFx, addSideCondition, applyDamage, basePowerCallback, battleHeal, damageMon, moveAfterHit, moveCause, moveFieldHit, moveOwnHit, moveTry, resolveFaints, skillSwap, addSlotCondition, fieldEvent, fieldEventWith, futureSightTry, eatItem, flingOf, futureMoveCause, mirrorBoostsOf, mirrorPack)
 import Engine.Queue (resolveAction)

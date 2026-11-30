@@ -117,7 +117,8 @@ Showdown's own throughput on the same teams:
 
 | Path | Contents |
 |---|---|
-| `src/Engine/` | The engine: state, turn loop, event dispatcher, rule vocabulary, damage, data tables. |
+| `api/` | The public library: the `Engine` module, the only one the package exposes. |
+| `src/Engine/` | The internal library (`poke-sim:internal`): state, turn loop, event dispatcher, rule vocabulary, damage, data tables. Tests, benchmark and tools use it; nothing outside the package can. |
 | `test/parity/` | The parity test against recorded Showdown traces. |
 | `test/props/` | Hedgehog property tests of engine invariants. |
 | `test/trace/` | The typed trace model and its packed binary format (trace format v2). |
