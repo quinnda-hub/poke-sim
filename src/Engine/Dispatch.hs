@@ -5117,8 +5117,10 @@ runNative dx n !c relay = do
           mon = monOf b holder'
           shortPP = withPP && any (\ms -> msPP ms < msMaxPP ms) (SV.toList (monMoves mon))
       when (not (monFainted mon) && (monHp mon < monMaxHp mon || monStatus mon /= StatusNone || shortPP)) $ do
+        -- `target.heal(target.maxhp); target.clearStatus()`: clearStatus returns first when there is no status (pokemon.ts 1777), so the statusState
+        -- survives (a Pokemon Rest put to sleep and a Lum Berry woke keeps Rest's `time` and `startTime`, moves.ts 14988-14994)
         modify' (modifyMon holder' (\x ->
-          clearStatus dx x
+          (if monStatus x /= StatusNone then clearStatus dx else id) x
             { monHp = monMaxHp x
             , monMoves = if withPP then SV.map (\ms -> ms {msPP = msMaxPP ms}) (monMoves x) else monMoves x }))
         -- data/moves.ts 8379-8381, 10603-10605: `this.add('-heal', target, target.getHealth, '[from] move: Healing Wish')` (Lunar Dance likewise), before the condition goes

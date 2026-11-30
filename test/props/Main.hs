@@ -142,6 +142,8 @@ main = do
             , ("random playouts over the berry teams", berryPlayouts dex)
             -- slice 10c
             , ("random playouts over the eating teams", eatingPlayouts dex), ("Update berries", updateTriggers dex)
+            -- the Endless Battle Clause's coverage of a berry-cycling tie on both sides is rare: decided by the run above, all cases here
+            , ("Endless Battle Clause", endlessClause dex)
             -- slice 9i
             , ("random playouts over the item teams", itemPlayouts dex)
             -- slice 10a
@@ -200,8 +202,8 @@ main = do
             withTests (fromIntegral n) (trapAndLock dex))
         , ("battle.heal: with no TryHeal listener it restores up to the maximum HP of a Pokemon in play and changes nothing else, and draws nothing",
             withTests (fromIntegral n) (healPath dex))
-        , ("Endless Battle Clause: nothing before turn 101, a tie after turn 1000, and from turn 101 it triggers exactly when every side is stale, one externally, and some side is trapped or has no live non-stale Pokemon to switch to",
-            withTests (fromIntegral n) (endlessClause dex))
+        , ("Endless Battle Clause: nothing before turn 101, a tie after turn 1000, and from turn 101 it triggers exactly when every side is stale, one externally, and some side is trapped or has no live non-stale Pokemon to switch to, and a side loses by a cycler of its set (Harvest, Pickup, or Recycle in its set moves, not its current slots) with a restorative berry",
+            stat (endlessClause dex))
         -- slice 9a
         , ("random playouts over teams heavy in the formes (Mimikyu with Disguise, Ogerpon with its masks, Arceus with its plates, Hoopa, Latios, Pikachu) and the item and protection moves that meet them keep the invariants, the forme changes and the untakeable masks and plates included",
             stat (formePlayouts dex))
@@ -1179,15 +1181,15 @@ slotMovesHold dex = property $ do
       slot <- forAll (Gen.int (Range.linear 0 (n - 1)))
       lm <- forAll (Gen.frequency [(1, pure (-1)), (8, Gen.element candidates)])
       let mv = dexMoveNamed dex name
-          mvIx = fromMaybe (-1) (M.lookup name (dxMoveIx dex))
+          moveIx = fromMaybe (-1) (M.lookup name (dxMoveIx dex))
           flag = if name == "mimic" then FlFailMimic else FlNoSketch
-          setSlot x = x {monMoves = monMoves x SV.// [(slot, (monMoves x SV.! slot) {msMove = mvIx})], monTurn = (monTurn x) {mtBaseMoves = SV.empty, mtMimicMask = 0}}
+          setSlot x = x {monMoves = monMoves x SV.// [(slot, (monMoves x SV.! slot) {msMove = moveIx})], monTurn = (monTurn x) {mtBaseMoves = SV.empty, mtMimicMask = 0}}
           b0 = modifyMon target (\x -> x {monLastMove = lm}) (modifyMon user setSlot b00)
           u0 = monOf b0 user
           (res, draws, b1) = hitOf dex b0 user target mv
           u1 = monOf b1 user
           known = SV.any ((== lm) . msMove) (monMoves u0)
-          firstSlot = fromMaybe (-1) (SV.findIndex ((== mvIx) . msMove) (monMoves u0))
+          firstSlot = fromMaybe (-1) (SV.findIndex ((== moveIx) . msMove) (monMoves u0))
           -- (slice 10x, stacking: a transformed user fails both, `source.transformed`, moves.ts 11862, 16572)
           copies = lm >= 0 && not known && not (moveHasFlag flag (mvRule (moveData dex lm))) && not (monTransformed u0)
           restored = clearVolatileTurnState u1
@@ -1515,13 +1517,13 @@ modifierAbilities dex = property $ do
   seed <- forAll (Gen.word64 Range.linearBounded)
   steps <- forAll (Gen.int (Range.linear 0 40))
   who <- forAll Gen.enumBounded
-  mvIx <- forAll (Gen.element damaging)
+  moveIx <- forAll (Gen.element damaging)
   draws <- forAll (Gen.list (Range.singleton 8) (Gen.int (Range.linear 0 1000)))
   status <- forAll (Gen.element [StatusBrn, StatusPar, StatusPsn, StatusTox, StatusFrz])
   b0 <- evalEither (fst (runSample (mkSMGen seed) (startBattle dex t1 t2 >>= advanceWhile dex steps (const True))))
   let user = activeActor who b0
       target = activeActor (other who) b0
-      mv = dxMoves dex V.! mvIx
+      mv = dxMoves dex V.! moveIx
       ix name = fromMaybe (-1) (M.lookup name (dxAbilityIx dex))
       clean m = m {monAbility = ix "noability", monAbilityState = noEffectState, monItem = noItem, monItemState = noEffectState, monStatus = StatusNone, monStatusState = noEffectState, monVolatiles = SV.empty, monBoosts = noBoosts}
       base = modifyMon target clean (modifyMon user clean b0)
@@ -3237,7 +3239,12 @@ endlessClause :: Dex -> Property
 endlessClause dex = property $ do
   b00 <- someBattle dex
   plans <- forAll ((,) <$> Gen.element [0 .. 5 :: Int] <*> Gen.element [0 .. 5 :: Int])
+  -- how each side's cycler cycles: 0 by Harvest; 1 by Recycle in its set and in its current move slots; 2 by Recycle in its set only (the current slots,
+  -- as after Transform or Sketch, lack it); 3 by nothing (Recycle only in the current slots, not in the set)
+  modes <- forAll ((,) <$> Gen.element [0 .. 3 :: Int] <*> Gen.element [0 .. 3 :: Int])
   let ixOf m n = fromMaybe 0 (M.lookup n (m dex))
+      recycleIx = ixOf dxMoveIx "recycle"
+      noRecycle = filter (/= recycleIx)
       berryIx = ixOf dxItemIx "sitrusberry"
       cyclerIx = ixOf dxAbilityIx "harvest"
       plainIx = ixOf dxAbilityIx "pressure"
@@ -3249,7 +3256,7 @@ endlessClause dex = property $ do
         4 -> (Just 0, Nothing)
         5 -> (Nothing, Just 0)
         _ -> (Nothing, Nothing)
-      plant bb (p, plan) =
+      plant bb (p, plan, mode) =
         let side = sideOf p bb
             slots = U.toList (sSlots side)
             at k = case drop k slots of o : _ -> Just o; [] -> Nothing
@@ -3258,8 +3265,13 @@ endlessClause dex = property $ do
             cyclerOrig = cyclerAt >>= at
             items = U.imap (\o _ -> if Just o == berryOrig then berryIx else noItem) (sSetItems side)
             withItems = modifySide p (\sd -> sd {sSetItems = items}) bb
-        in foldl (\acc o -> modifyMon (Actor p o) (\m -> m {monSetAbility = if Just o == cyclerOrig then cyclerIx else plainIx}) acc) withItems slots
-      b0 = foldl plant b00 [(P1, fst plans), (P2, snd plans)]
+            isCycler o = Just o == cyclerOrig
+            -- the set's moves and the current slots, written from the plan: Recycle appears only where the mode puts it
+            setMoves o = noRecycle (U.toList (spMoves (sSetSpreads side SV.! o))) ++ [recycleIx | isCycler o, mode `elem` [1, 2]]
+            slotsOf o m = SV.filter ((/= recycleIx) . msMove) (monMoves m) <> SV.fromList [MoveSlot recycleIx 16 16 False False | isCycler o, mode `elem` [1, 3]]
+            withSpreads = modifySide p (\sd -> sd {sSetSpreads = SV.imap (\o sp -> sp {spMoves = U.fromList (setMoves o)}) (sSetSpreads sd)}) withItems
+        in foldl (\acc o -> modifyMon (Actor p o) (\m -> m {monSetAbility = if isCycler o && mode == 0 then cyclerIx else plainIx, monMoves = slotsOf o m}) acc) withSpreads slots
+      b0 = foldl plant b00 [(P1, fst plans, fst modes), (P2, snd plans, snd modes)]
   -- (the turns on either side of each rule of the warnings, battle.ts 1863-1870: every 100 from 500, every 10 from 900, every turn from 990; and of the limit)
   turn <- forAll (Gen.element [1, 100, 101, 300, 499, 500, 501, 600, 899, 900, 901, 910, 989, 990, 999, 1000, 1001])
   trapped <- forAll (Gen.list (Range.singleton 2) Gen.bool)
@@ -3297,6 +3309,12 @@ endlessClause dex = property $ do
   cover 5 "the clause ended a battle with a win for the foe of the one side that had the means" (clauseEnd && (case losers of [l] -> bResult b' == Won (other l); _ -> False))
   cover 5 "the clause tied a battle in which neither side had the means" (clauseEnd && null losers && bResult b' == Tied)
   cover 1 "the clause tied a battle in which both sides had the means" (clauseEnd && length losers == 2 && bResult b' == Tied)
+  -- a side that loses only because its set has Recycle which its current slots lack, and one that does not lose though its current slots have a Recycle its set lacks
+  let hasCycler p = (if p == P1 then fst plans else snd plans) `elem` [1, 2, 3]
+      modeOf p = if p == P1 then fst modes else snd modes
+      losesBy p md = clauseEnd && p `elem` losers && modeOf p == md && hasCycler p
+  cover 3 "the clause counted Recycle in the set although the current slots lack it" (or [losesBy p 2 | p <- [P1, P2]])
+  cover 3 "the clause ignored Recycle in the current slots that the set lacks" (clauseEnd && or [modeOf p == 3 && hasCycler p && p `notElem` losers | p <- [P1, P2]])
   cover 1 "a side whose berry comes before its cycler did not lose" (clauseEnd && or [planOf p == 3 && not (thatLoses p) && SV.length (sMons (sideOf p b)) > 1 | p <- [P1, P2]])
   case bResult b' of
     Won w | turn <= 1000 -> cycles === [Just (other w)] >> losers === [other w]
@@ -3306,9 +3324,9 @@ endlessClause dex = property $ do
   where
     -- the sides whose teams started with the means to cycle a restorative berry (battle.ts 1888-1903): some Pokemon of the team, in order, has the berry as its set's
     -- item and itself or an earlier one has Harvest, Pickup or Recycle
-    losersOf b = [p | p <- [P1, P2], let team = [(itemId dex (sSetItems (sideOf p b) U.! o), monOf b (Actor p o)) | o <- U.toList (sSlots (sideOf p b))]
-                    , or [hasBerry' it | (k, (it, _)) <- zip [0 :: Int ..] team, any (cycling . snd) (take (k + 1) team)]]
-    cycling m = abilityId dex (monSetAbility m) `elem` ["harvest", "pickup"] || any ((== "recycle") . mvId . moveData dex . msMove) (SV.toList (monMoves m))
+    losersOf b = [p | p <- [P1, P2], let team = [(itemId dex (sSetItems (sideOf p b) U.! o), cycling b p o (monOf b (Actor p o))) | o <- U.toList (sSlots (sideOf p b))]
+                    , or [hasBerry' it | (k, (it, _)) <- zip [0 :: Int ..] team, any snd (take (k + 1) team)]]
+    cycling b p o m = abilityId dex (monSetAbility m) `elem` ["harvest", "pickup"] || any ((== "recycle") . mvId . moveData dex) (U.toList (spMoves (sSetSpreads (sideOf p b) SV.! o)))
     hasBerry' n = n `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry"]
     hasBerry i = itemId dex i `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry"]
 
@@ -3382,7 +3400,7 @@ damageAbilities dex = property $ do
   seed <- forAll (Gen.word64 Range.linearBounded)
   steps <- forAll (Gen.int (Range.linear 0 40))
   who <- forAll Gen.enumBounded
-  mvIx <- forAll (Gen.element damaging)
+  moveIx <- forAll (Gen.element damaging)
   draws <- forAll (Gen.list (Range.singleton 8) (Gen.int (Range.linear 0 1000)))
   boostsU <- forAll genBoosts
   boostsT <- forAll genBoosts
@@ -3390,7 +3408,7 @@ damageAbilities dex = property $ do
   b0 <- evalEither (fst (runSample (mkSMGen seed) (startBattle dex t1 t2 >>= advanceWhile dex steps (const True))))
   let user = activeActor who b0
       target = activeActor (other who) b0
-      mv = dxMoves dex V.! mvIx
+      mv = dxMoves dex V.! moveIx
       ix name = fromMaybe (-1) (M.lookup name (dxAbilityIx dex))
       clean m = m {monAbility = ix "noability", monAbilityState = noEffectState, monItem = noItem, monItemState = noEffectState, monStatus = StatusNone, monStatusState = noEffectState, monVolatiles = SV.empty}
       base = modifyMon target (\m -> (clean m) {monBoosts = boostsT}) (modifyMon user (\m -> (clean m) {monBoosts = boostsU}) b0)

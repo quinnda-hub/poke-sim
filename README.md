@@ -20,10 +20,10 @@ engine divergence.
   included), and every ability a legal Pokémon can have. That includes the whole
   Gen 9 OU usage whitelist (102 species, 300 moves, 85 abilities, 71 items, 19
   Tera types).
-- **Correctness:** the engine replays 92,370 recorded Showdown battles in 55
+- **Correctness:** the engine replays 92,570 recorded Showdown battles in 56
   trace sets, among them the random-team campaign's 20,000 (validated random
   sets, Showdown's Random Battle and Battle Factory teams). The long test tier
-  checks 7,775,638 decision points and 14,732,155 random draws, all identical
+  checks 7,795,075 decision points and 14,763,841 random draws, all identical
   to Showdown's. Released as `v0.1.0.0`.
 - **Per-player view:** for each player the engine produces the typed lines of
   that player's channel and the request that player is sent (`Msg`, `renderMsg`,
@@ -31,7 +31,7 @@ engine divergence.
   `ChoiceRejected` outcome of `step`), so a bot's encoder sees the same
   messages in self-play and, parsed from Showdown's text, in live play. The
   parity test compares every line of every channel, every request and every
-  rejected choice of 16,301 of those battles. Plain playouts pay nothing for
+  rejected choice of 16,501 of those battles. Plain playouts pay nothing for
   it; `Logged Sample`, which builds the messages, is 4.3% more instructions.
 - **Speed:** about 1,470 battles/s and 99,800 decision steps/s on one P-core of
   the workstation (Core Ultra 7 265K), and about 1,710 battles/s and 116,100

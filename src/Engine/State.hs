@@ -219,6 +219,9 @@ data SetSpread = SetSpread
   -- slice 10i
   , spSpecies :: !Int
   -- ^ @pokemon.set.species@: the species the member was built with, which no forme change alters (Beat Up reads it for each ally's base Attack, moves.ts 1150-1165).
+  , spMoves :: !(U.Vector Int)
+  -- ^ @pokemon.set.moves@ as Dex move indices, in set order: written once at team building and never changed, unlike 'monMoves', which Transform, Sketch and the
+  -- like rewrite. The Endless Battle Clause reads it (@pokemon.set.moves.map(toID).includes('recycle')@, battle.ts 1901-1902).
   }
   deriving (Eq, Show)
 

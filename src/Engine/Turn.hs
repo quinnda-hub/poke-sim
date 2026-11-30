@@ -411,11 +411,12 @@ endlessBattleClause dx trappedBySide stalenessBySide = do
       -- has a restorative berry and itself or an earlier one has a cycle.
       -- @pokemon.set.item@ is the item the set started with ('sSetItems'), not the one held now.
       restorative i = itemId dx i `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry"]
-      cycles m = abilityId dx (monSetAbility m) `elem` ["harvest", "pickup"] || any ((== "recycle") . mvId . moveData dx . msMove) (SV.toList (monMoves m))
-      cycling p = go False [(monOf b (Actor p o), sSetItems (sideOf p b) U.! o) | o <- U.toList (sSlots (sideOf p b))]
+      -- @pokemon.set.moves@ is likewise the set's own list ('spMoves'), not the current move slots Transform or Sketch rewrite.
+      cycles p o m = abilityId dx (monSetAbility m) `elem` ["harvest", "pickup"] || any ((== "recycle") . mvId . moveData dx) (U.toList (spMoves (sSetSpreads (sideOf p b) SV.! o)))
+      cycling p = go False [(o, monOf b (Actor p o), sSetItems (sideOf p b) U.! o) | o <- U.toList (sSlots (sideOf p b))]
         where
           go _ [] = False
-          go cyc ((m, i) : ms) = let cyc' = cyc || cycles m in (restorative i && cyc') || go cyc' ms
+          go cyc ((o, m, i) : ms) = let cyc' = cyc || cycles p o m in (restorative i && cyc') || go cyc' ms
       losers = [p | p <- [P1, P2], cycling p]
   if t <= 100
     then pure False
