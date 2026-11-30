@@ -113,6 +113,20 @@ most 8. Set `POKESIM_JOBS` to change that; each thread takes about 150 MB.
 Showdown's own throughput on the same teams:
 `node tools/bench/showdown-bench.js . local/traces/slice9j`.
 
+## C API and Python
+
+`libpokesim.so` (`cabal build flib:pokesim`) is a small C API over the public `Engine` module, and `python/pokesim` a Python package over
+it (cffi, no compiler step): create, step, fork and batch battles, and play one as a player would, with the actions its request offers,
+its channel of the log (Showdown's text and typed messages) and its request. The header is `include/pokesim.h`; the description, with
+the action space, the two masks (what the request offers, what the engine accepts), the binary message encoding and threading, is
+[docs/ffi.md](docs/ffi.md).
+
+```sh
+cabal build flib:pokesim
+python3 -m unittest discover python/tests      # the library is found through `cabal list-bin`; or set POKESIM_LIB
+taskset -c 1 python3 python/bench_random.py
+```
+
 ## Layout
 
 | Path | Contents |
@@ -123,6 +137,7 @@ Showdown's own throughput on the same teams:
 | `test/props/` | Hedgehog property tests of engine invariants. |
 | `test/trace/` | The typed trace model and its packed binary format (trace format v2). |
 | `bench/` | The playout benchmark. |
+| `ffi/`, `ffi-export/`, `cbits/`, `include/`, `python/` | The C ABI (`poke-sim:ffi`, `libpokesim.so`, `pokesim.h`) and the Python bindings. |
 | `tools/oracle/` | Node scripts that record Showdown battles, generate trace sets and export its data. |
 | `tools/engine-pool/`, `tools/trace-pack/`, `tools/whitelist-report/` | Haskell tools: the list of what the engine accepts, trace packing, whitelist coverage. |
 | `tools/usage/`, `tools/bench/` | The usage whitelist generator and the Showdown throughput benchmark. |
@@ -139,6 +154,7 @@ Showdown's own throughput on the same teams:
   recipe, trace format, debugging.
 - [Handler design log](docs/handlers.md): how abilities, items, moves and
   conditions run on the event dispatcher, slice by slice.
+- [C ABI and Python](docs/ffi.md): the shared library, its header, the message encoding, the Python API.
 - [Roadmap](docs/roadmap.md): done, in progress, next.
 - [Profiling](docs/profiling.md): measuring and profiling the engine.
 - [Speed-pass brief](docs/speed-pass-brief.md): the implementers' brief for the

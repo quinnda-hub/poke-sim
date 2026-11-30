@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveGeneric #-}
 -- | The typed battle protocol (view slice; design: local/briefs/view-slice.md, decisions 1 and 2).
 --
 -- One constructor per protocol line kind that a @gen9ou@ singles battle can produce (sim/battle.ts 'add', 'addMove',
@@ -48,6 +49,7 @@ module Engine.View.Msg
   ) where
 
 import qualified Data.Text as T
+import GHC.Generics (Generic)
 
 import Engine.Event (CondId)
 import Engine.Rule (BoostStat, StatusId)
@@ -56,7 +58,7 @@ import Engine.State (Gender, Player)
 -- | A channel of the battle log (sim/battle.ts extractChannelMessages): what the omniscient stream, a spectator and each
 -- player are sent.
 data Channel = Omniscient | Spectator | ForPlayer !Player
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
 
 -- | A Pokemon as a line names it: @p1a: Name@ when active, @p1: Name@ when not (pokemon.ts toString 552). The team
 -- index (the order the team was given in, before team preview) is that of the Pokemon shown, so under Illusion it is the
@@ -66,7 +68,7 @@ data Ident = Ident
   , idTeam :: !Int
   , idActive :: !Bool
   }
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
 
 -- | A details string, @Species[, L<n>][, F|M][, shiny][, tera:<Type>]@ (pokemon.ts getUpdatedDetails 557,
 -- getFullDetails 565): species index, level, gender, shiny, Tera type index once terastallized.
@@ -77,18 +79,18 @@ data Details = Details
   , dShiny :: !Bool
   , dTera :: !(Maybe Int)
   }
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
 
 -- | How HP is shown on a channel.
 data HpShown
   = HpExact !Int !Int -- ^ @hp/maxhp@: the owner's channel, the omniscient one, and what the engine emits (hp above 0)
   | HpPercent !Int -- ^ @N/100@: other channels in gen 7+ (ceiled, 99 below max HP)
   | HpFainted -- ^ @0 fnt@
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
 
 -- | A health string: HP and the major status, if any (@150/300 par@). A fainted Pokemon has none (@0 fnt@).
 data Health = Health !HpShown !(Maybe StatusId)
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
 
 -- | What an effect argument refers to.
 data EffectRef
@@ -99,7 +101,7 @@ data EffectRef
   | EField !Int -- ^ a weather, terrain, pseudo-weather or side condition (the Dex's field conditions)
   | EType !Int
   | ESpecies !Int
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
 
 -- | An effect argument as written: with its kind prefix (@move: Protect@, @ability: ...@, @item: ...@, @pokemon: ...@,
 -- Showdown's @Effect.fullname@), bare (@Protect@, the display name), or a literal Showdown writes as a string
@@ -109,7 +111,7 @@ data EffectName
   | Bare !EffectRef
   | Literal !Lit
   | Poke !Ident -- ^ a Pokemon (@-activate|X|ability: Lingering Aroma|p1a: Y|[ability] Water Veil@)
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
 
 -- | The literal strings Showdown writes where an effect goes (closed; completed from the call sites in sim/ and data/ and
 -- from the fixtures). The numbered families carry their number.
@@ -140,7 +142,7 @@ data Lit
   | LNum !Int -- ^ a number (a PP count, a hit count)
   | LEmpty -- ^ an empty field (@-activate|X|Skill Swap|||[of] Y@)
   | LMoveId !Int -- ^ a move written as its id (@[from] highjumpkick@: the effect id Showdown passes for a crash)
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
 
 -- | The value of an @[anim]@ tag: the move whose animation plays (data/moves.ts 5235, 9775, 16229, 19228).
 data Anim
@@ -148,7 +150,7 @@ data Anim
   | AnimIvyCudgel !Int -- ^ type index
   | AnimShellSideArm !Bool -- ^ physical
   | AnimTeraBlast !Int -- ^ type index
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
 
 -- | Keyword tags, in Showdown's order on the line.
 data Tag
@@ -181,18 +183,18 @@ data Tag
   | TForme
   | TFail
   | TInterrupt
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
 
 -- | A side as a line names it: @p1: Name@ with the player's name (side.ts toString).
 newtype Side' = Side' Player
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
 
 -- | The target field of a @|move|@ or @|-anim|@ line.
 data MoveTarget
   = TgtIdent !Ident
   | TgtNone -- ^ blank: a move with @[still]@ hides its target
   | TgtNull -- ^ the word @null@ (a move with no target)
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
 
 -- | One protocol line. Constructor names follow the line kind; arguments are positional as in Showdown.
 data Msg
@@ -284,4 +286,4 @@ data Msg
   | MInactiveOff !T.Text
   | MServer !T.Text ![T.Text] -- ^ another server or room line (@|c|@, @|j|@, @|l|@, @|raw|@, @|html|@, ...): kind and fields
   | MUnknown !T.Text -- ^ a line of another format or generation; never emitted
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)

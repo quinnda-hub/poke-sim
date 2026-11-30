@@ -1,0 +1,327 @@
+"""Dex, Team, Battle and BattleBatch over libpokesim.so (include/pokesim.h; docs/ffi.md)."""
+import atexit
+import json
+import operator
+import weakref
+from collections import namedtuple
+
+import numpy as np
+
+from ._lib import CONSTS, ffi, lib as _raw_lib
+from .messages import Schema
+
+NUM_ACTIONS = CONSTS["PS_NUM_ACTIONS"]
+NO_ACTION = CONSTS["PS_NO_ACTION"]
+_OK, _R1, _R2 = CONSTS["PS_OK"], CONSTS["PS_REJECTED_P1"], CONSTS["PS_REJECTED_P2"]
+_ERR_ARG = CONSTS["PS_ERR_ARG"]
+_CHANNELS = {"omniscient": 0, "spectator": 1, "p1": 2, "p2": 3}
+_KINDS = ("preview", "move", "switch", "finished")
+_STATUS_NAMES = {_OK: "ok", _R1: "rejected_p1", _R2: "rejected_p2"}
+
+Request = namedtuple("Request", "kind p1_asked p2_asked winner")
+"""`kind` is "preview", "move", "switch" or "finished"; `winner` is 0 (none yet), 1, 2 or 3 (tie)."""
+
+
+class EngineError(Exception):
+    """A negative status of the C API, with its code and the library's last error message."""
+
+    def __init__(self, code, message):
+        super().__init__("%s (code %d)" % (message, code))
+        self.code = code
+        self.message = message
+
+
+_inited = False
+_shut = False
+
+
+def lib():
+    """The loaded library, with the runtime started (with the defaults if `init` was not called): every entry point goes through here,
+    since a Haskell export called before the runtime is up kills the process."""
+    if not _inited:
+        init()
+    return _raw_lib()
+
+
+def init(rts_opts="-A64m"):
+    """Start the Haskell runtime (once per process; later calls do nothing, and ignore their options). Any other entry point calls it with
+    the defaults if you have not. The runtime is shut down when the interpreter exits (an `atexit` hook), after which no handle is freed.
+
+    Two ways the process can still die, which no exception reports: an invalid RTS option (or a bad GHCRTS environment variable) makes the
+    runtime print its usage and exit the process, and heap exhaustion under a `-M` limit makes it exit ("Heap exhausted"). Use options you
+    have tried, and give `-M` room."""
+    global _inited
+    if _inited:
+        return
+    code = _raw_lib().ps_init(rts_opts.encode() if rts_opts is not None else ffi.NULL)
+    if code < 0:  # the runtime is not up, so there is no last_error to read
+        raise EngineError(code, "ps_init failed")
+    _inited = True
+    atexit.register(_shutdown)
+
+
+def _shutdown():
+    """Stop the runtime before the interpreter unloads the library (its timer thread must not outlive the code it runs)."""
+    global _shut
+    if _inited and not _shut:
+        _shut = True
+        _raw_lib().ps_exit()
+
+
+def _free(name, ptr):
+    """Free a handle, unless the runtime is already shut down (finalizers that run during interpreter teardown)."""
+    if not _shut:
+        getattr(_raw_lib(), name)(ptr)
+
+
+def last_error():
+    buf = ffi.new("char[]", 4096)
+    lib().ps_last_error(buf, 4096)
+    return ffi.string(buf).decode("utf-8", "replace")
+
+
+def _check(code):
+    """Raise EngineError for a negative status; a positive one (a rejection) is returned."""
+    if code < 0:
+        raise EngineError(code, last_error())
+    return code
+
+
+def _action(a):
+    return NO_ACTION if a is None else int(a)
+
+
+def _channel(c):
+    if isinstance(c, str):
+        try:
+            return _CHANNELS[c]
+        except KeyError:
+            raise ValueError("channel must be one of %s or 0..3" % ", ".join(_CHANNELS)) from None
+    return int(c)
+
+
+class Dex:
+    """The game data, loaded from the engine's data/gen9 directory."""
+
+    def __init__(self, path):
+        init()
+        out = ffi.new("ps_dex **")
+        _check(lib().ps_dex_load(str(path).encode(), out))
+        self._p = out[0]
+        self._fin = weakref.finalize(self, _free, "ps_dex_free", self._p)
+        self._fin.atexit = False
+
+
+class Team:
+    """A team: a Showdown PokemonSet JSON array (text, bytes, or a list of dicts)."""
+
+    def __init__(self, dex, sets):
+        if isinstance(sets, str):
+            data = sets.encode("utf-8")
+        elif isinstance(sets, (bytes, bytearray)):
+            data = bytes(sets)
+        else:
+            data = json.dumps(sets).encode("utf-8")
+        out = ffi.new("ps_team **")
+        _check(lib().ps_team_parse(dex._p, data, len(data), out))
+        self._p = out[0]
+        self._fin = weakref.finalize(self, _free, "ps_team_free", self._p)
+        self._fin.atexit = False
+
+
+_schema = None
+
+
+def schema():
+    """The message schema of the library (decoded once), as a `messages.Schema`."""
+    global _schema
+    if _schema is None:
+        _schema = Schema(json.loads(_read_text(lib().ps_msg_schema)))
+    return _schema
+
+
+def _read_bytes(fn, *args, nul):
+    """Call a `buf, len, needed` function, sizing the buffer by what the first call reports."""
+    cap = 1 << 14
+    needed = ffi.new("size_t *")
+    while True:
+        buf = ffi.new("char[]", cap)
+        rc = fn(*args, buf, cap, needed)
+        if rc == _ERR_ARG and needed[0] + (1 if nul else 0) > cap:
+            cap = needed[0] + 1
+            continue
+        _check(rc)
+        return ffi.buffer(buf, needed[0])[:]
+
+
+def _read_text(fn, *args):
+    return _read_bytes(fn, *args, nul=True).decode("utf-8")
+
+
+class Battle:
+    """One battle. The handle is a mutable cell over immutable values: `fork` copies it in O(1)."""
+
+    def __init__(self, dex, team1, team2, seed, names=None, log=False, _ptr=None):
+        self._dex = dex
+        if _ptr is None:
+            n1, n2 = (None, None) if names is None else names
+            out = ffi.new("ps_battle **")
+            _check(lib().ps_battle_new(dex._p, team1._p, team2._p, seed,
+                                       ffi.NULL if n1 is None else n1.encode("utf-8"),
+                                       ffi.NULL if n2 is None else n2.encode("utf-8"), out))
+            _ptr = out[0]
+            self._adopt(_ptr)
+            if log:
+                self.set_logging(True)
+            else:
+                self.clear_log()
+        else:
+            self._adopt(_ptr)
+
+    def _adopt(self, ptr):
+        self._p = ptr
+        self._fin = weakref.finalize(self, _free, "ps_battle_free", ptr)
+        self._fin.atexit = False
+
+    def close(self):
+        """Free the handle now (it is otherwise freed with the object). The object cannot be used afterwards."""
+        self._fin()
+        self._p = ffi.NULL
+
+    def fork(self):
+        """A copy that evolves independently (same generator, log mode and pending messages)."""
+        out = ffi.new("ps_battle **")
+        _check(lib().ps_battle_fork(self._p, out))
+        return Battle(self._dex, None, None, 0, _ptr=out[0])
+
+    def reseed(self, seed):
+        _check(lib().ps_battle_reseed(self._p, seed))
+
+    def set_logging(self, on):
+        _check(lib().ps_battle_set_logging(self._p, 1 if on else 0))
+
+    def set_time(self, t):
+        _check(lib().ps_battle_set_time(self._p, int(t)))
+
+    def request(self):
+        """The decision point: a Request(kind, p1_asked, p2_asked, winner)."""
+        out = ffi.new("int32_t[4]")
+        _check(lib().ps_request(self._p, out))
+        return Request(_KINDS[out[0]], bool(out[1]), bool(out[2]), out[3])
+
+    def request_json(self, player):
+        """The player's (1 or 2) request as Showdown's JSON, as a dict (None once the battle is over)."""
+        return json.loads(_read_text(lib().ps_request_json, self._p, player))
+
+    def offered_mask(self, player):
+        """What the player's request offers (numpy uint8, PS_NUM_ACTIONS): the mask to choose from under hidden information."""
+        arr = np.zeros(NUM_ACTIONS, np.uint8)
+        _check(lib().ps_offered_mask(self._p, player, ffi.from_buffer("uint8_t[]", arr)))
+        return arr
+
+    def legal_mask(self, player):
+        """What the engine accepts (omniscient; for self-play and search over known states)."""
+        arr = np.zeros(NUM_ACTIONS, np.uint8)
+        _check(lib().ps_legal_mask(self._p, player, ffi.from_buffer("uint8_t[]", arr)))
+        return arr
+
+    def step(self, a1, a2):
+        """One decision: the action of each side (None for a side that is not asked). Returns "ok", or "rejected_p1" / "rejected_p2"
+        when that side's action was offered but not accepted (it must choose again; send both actions again). Raises EngineError
+        for an action that is not offered, a missing or unexpected action, or a finished battle."""
+        return _STATUS_NAMES[_check(lib().ps_step(self._dex._p, self._p, _action(a1), _action(a2)))]
+
+    def step_team(self, order1, order2):
+        """The team preview decision: each side's order, 1-based (a permutation of 1..n). Returns what `step` returns."""
+        o1 = ffi.new("int32_t[]", list(order1))
+        o2 = ffi.new("int32_t[]", list(order2))
+        return _STATUS_NAMES[_check(lib().ps_step_team(self._dex._p, self._p, o1, len(o1), o2, len(o2)))]
+
+    def log_text(self, channel=0):
+        """The pending messages as a channel sees them, as Showdown's lines (a list of str). Channel: 0-3 or
+        "omniscient", "spectator", "p1", "p2"."""
+        text = _read_text(lib().ps_log_text, self._p, _channel(channel))
+        return text.split("\n") if text else []
+
+    def log_binary(self, channel=0):
+        """The same messages in the binary encoding of `ps_log_binary` (bytes; `schema().decode` reads it)."""
+        return _read_bytes(lib().ps_log_binary, self._p, _channel(channel), nul=False)
+
+    def messages(self, channel=0):
+        """The same messages, typed: one frozen dataclass per constructor of the engine's Msg (see `schema()`)."""
+        return schema().decode(self.log_binary(channel))
+
+    def clear_log(self):
+        """Drop the pending messages (read every channel you want first)."""
+        _check(lib().ps_log_clear(self._p))
+
+    def debug(self):
+        """`show` of the battle state: full information, for debugging and tests."""
+        return _read_text(lib().ps_battle_debug, self._p)
+
+
+class BattleBatch:
+    """A list of battles stepped and read with one C call each, over numpy arrays (an empty batch gives empty arrays). A member that has been
+    closed makes every call raise ValueError, before anything reaches the library."""
+
+    def __init__(self, battles):
+        self.battles = list(battles)
+        self.n = len(self.battles)
+        self._dex = self.battles[0]._dex if self.battles else None
+        self._ptrs = ffi.new("ps_battle *[]", [b._p for b in self.battles])
+
+    def _open(self):
+        for i, b in enumerate(self.battles):
+            if b._p == ffi.NULL:
+                raise ValueError("battle %d of the batch is closed" % i)
+
+    def replace(self, i, battle):
+        """Put another battle in slot i (a finished one's replacement). A negative i counts from the end, as for a list. Both checks
+        come before anything changes, so a refused replacement leaves the batch as it was."""
+        i = operator.index(i)
+        if not -self.n <= i < self.n:
+            raise IndexError("batch index %d out of range for %d battles" % (i, self.n))
+        if battle._p == ffi.NULL:
+            raise ValueError("the replacement battle is closed")
+        i %= self.n
+        self.battles[i] = battle
+        self._ptrs[i] = battle._p
+
+    def step(self, a1, a2):
+        """Step every battle with its two actions (int32 arrays, -1 for none); returns the int32 status of each (0 ok, 1 or 2 a
+        rejection by that side, negative an error that changed nothing)."""
+        x = np.ascontiguousarray(a1, np.int32)
+        y = np.ascontiguousarray(a2, np.int32)
+        if x.shape != (self.n,) or y.shape != (self.n,):
+            raise ValueError("actions must have shape (%d,)" % self.n)
+        status = np.zeros(self.n, np.int32)
+        if self.n == 0:
+            return status
+        self._open()
+        _check(lib().ps_step_many(self._dex._p, self._ptrs, ffi.from_buffer("int32_t[]", x), ffi.from_buffer("int32_t[]", y),
+                                  ffi.from_buffer("int32_t[]", status), self.n))
+        return status
+
+    def requests(self):
+        """An (n, 4) int32 array: kind (0 preview, 1 move, 2 switch, 3 finished), p1 asked, p2 asked, winner."""
+        out = np.zeros((self.n, 4), np.int32)
+        if self.n:
+            self._open()
+            _check(lib().ps_request_many(self._ptrs, ffi.from_buffer("int32_t[]", out), self.n))
+        return out
+
+    def offered_masks(self, player):
+        """An (n, PS_NUM_ACTIONS) uint8 array of the offered actions of one player."""
+        out = np.zeros((self.n, NUM_ACTIONS), np.uint8)
+        if self.n:
+            self._open()
+            _check(lib().ps_offered_mask_many(self._ptrs, player, ffi.from_buffer("uint8_t[]", out), self.n))
+        return out
+
+    def legal_masks(self, player):
+        """An (n, PS_NUM_ACTIONS) uint8 array of the actions the engine accepts for one player."""
+        out = np.zeros((self.n, NUM_ACTIONS), np.uint8)
+        if self.n:
+            self._open()
+            _check(lib().ps_legal_mask_many(self._ptrs, player, ffi.from_buffer("uint8_t[]", out), self.n))
+        return out
