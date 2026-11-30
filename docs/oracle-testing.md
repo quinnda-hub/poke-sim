@@ -558,9 +558,12 @@ that pins it left in the set (the generator's seeds are fixed, so `viewz-31482` 
   named the placeholder with an empty string. Found by the `a playout under Logged Sample ...
   canonical` property, which had not met it before.
 
-Property gaps found by the same long tier, none of them an engine defect: a Mimikyu that
-Transform made a copy of a Busted one is Mimikyu again when it leaves, and the Magic Bounce
-property's Destiny Knot case left the stored event mask stale in its expected value. The
+Property gaps found by the same long tier (seeds the earlier runs had not drawn; each fails on
+the code before this lane too), none of them an engine defect: a Mimikyu that
+Transform made a copy of a Busted one is Mimikyu again when it leaves, the Magic Bounce
+property's Destiny Knot case left the stored event mask stale in its expected value, and the
+Explosion check of the slice 10d playouts did not know that a Damp holder that came in during the step
+and fainted of the sandstorm's chip had stopped the move all the same. The
 `toldTheSame` property, with its mask of the player's own side removed (the log is complete),
 still stops where a Pokémon's current ability differs between the two battles: Transform
 and Imposter copy the foe's ability, and Showdown's request tells the player its own current

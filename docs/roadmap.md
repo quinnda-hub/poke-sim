@@ -20,8 +20,8 @@ abilities 85/85, items 71/71, Tera types 19/19.
 - **Corpus:** 92,370 recorded battles in 55 sets, 16,301 of them with the battle log, requests and
   rejected choices. The long tier checks 7,775,638 decision points and 14,732,155 draws, all identical
   to Showdown's, and every line of every channel of the logged ones. On `banana`
-  the long tier takes about 228 s and the fast tier about 81 s (8 parity
-  threads).
+  the long tier takes about 260 to 310 s and the fast tier about 110 s (8 parity
+  threads, pinned to P-cores 0-7).
 - **Speed (after the speed pass):** about 1,470 battles/s and 99,800 decision
   steps/s on one P-core of `banana` (frozen set: campaign teams, 100 team pairs),
   and about 1,710 battles/s and 116,100 steps/s with the opt-in LLVM build. That
@@ -536,7 +536,7 @@ The gate: plain `Sample` within 1% of main at `12a5cb3` in instructions and allo
 Each lane alone measured under +1% (A4 +0.26% instructions, v-f +0.83%); stacked they added to +0.78% / +0.84%, and the
 speed lane brought them back to +0.04% / -1.92%, with one change: `endTurn`'s `activeTurns++` joined the update
 before the trap events (one copy of the Pokemon less per side per turn), and `monShiny` became a bit of
-`monFormeFlags` (no new `Mon` word). The LLVM build of `bench:playouts` builds under a 16 GB cap (@@LLVM@@).
+`monFormeFlags` (no new `Mon` word). The LLVM build of `bench:playouts` builds under a 16 GB cap (13 min 54 s wall, the largest process 8.4 GB resident).
 
 ## Known gaps in slice 0
 
