@@ -330,11 +330,12 @@ endTurn dx = do
                 | SV.null (mtAttackedBy tn) = tn
                 | otherwise = tn {mtAttackedBy = SV.mapMaybe (\at -> if monActive (monOf bb (atSource at)) then Just at {atThisTurn = False} else Nothing) (mtAttackedBy tn)}
            in m1 {monTurn = attacked, monTrapped = False}) bb
-        -- battle.ts 1730-1740: the players are told the real types when they differ from the apparent ones, after the `attackedBy` pass and before the trapping events
-        apparentTypeLines dx a
         void (runEvent dx EvTrapPokemon a Nothing Nothing RNone)
         void (runEvent dx EvMaybeTrapPokemon a Nothing Nothing RNone)
         m <- gets (`monOf` a)
+        -- battle.ts 1730-1740, between the `attackedBy` pass and the trapping events in Showdown (which add no line): the players are told the real types when they differ from the
+        -- apparent ones. The test that something can differ is made here, on the Pokemon already read, so that no call is made for the Pokemon that cannot ('apparentTypeLines').
+        when (monApparentType m >= 0 || monIllusion m >= 0 || monAbility m == dxMultitype dx) (apparentTypeLines dx a)
         -- `if (pokemon.fainted) continue;`
         if monFainted m
           then pure (True, StaleNone)

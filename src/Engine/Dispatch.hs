@@ -8460,8 +8460,8 @@ apparentTypeLines dx a@(Actor p _) = do
       realCode = apparentCode (case real of (x : y : _) -> (x, y); [x] -> (x, noType); [] -> (noType, noType))
       -- (-1: the Pokemon's own stored types, as `setType` and `setSpecies` leave `apparentType`; the Type event's changes to them (an Arceus's plate) are not in it)
       apparent = if monApparentType seen >= 0 then monApparentType seen else apparentCode (monType1 seen, monType2 seen)
-  -- (the test that something can differ comes first, as it costs nothing: a Pokemon with no kept apparent types, no disguise and no Multitype has none)
-  when ((monApparentType m >= 0 || monIllusion m >= 0 || monAbility m == dxMultitype dx) && not (monTerastallized m)) $ do
+  -- (the caller has tested that something can differ: a Pokemon with no kept apparent types, no disguise and no Multitype has nothing)
+  when (not (monTerastallized m)) $ do
     when (realCode /= apparent) $ do
       emit (typeChangeMsg b a real [TSilent])
       when (monAddedType m /= noType) (emit (MStart' (identOf b a) [Literal LTypeAdd, Literal (LTypes [Just (monAddedType m)])] [TSilent]))
