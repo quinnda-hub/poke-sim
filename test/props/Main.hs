@@ -1698,6 +1698,13 @@ isolatedUse dex kit b = case request b of
     -> Just (p, c, sw, mid)
   _ -> Nothing
 
+-- | slice 10j. A Pokemon that Bad Dreams holders on the other side sit across from: its Residual takes an eighth of the victim's base maximum HP from every foe that is asleep or has
+-- Comatose (abilities.ts 320-330 `onResidual`: `target.status === 'slp' || target.hasAbility('comatose')`, `damage(target.baseMaxhp / 8, target, pokemon)`). The isolated-use
+-- properties that read the HP of a Pokemon that stays in play across the step leave this out: the foe's replacement or the user itself can be the sleeper (a Comatose user can move).
+badDreamsOver :: Dex -> Battle -> Player -> Bool
+badDreamsOver dex b q = any (\x -> abilityId dex (monAbility x) == "baddreams") (SV.toList (sMons (sideOf (other q) b)))
+  && any (\x -> monStatus x == StatusSlp || abilityId dex (monAbility x) == "comatose") (SV.toList (sMons (sideOf q b)))
+
 -- | slice 10j. Fillet Away (data/moves.ts 5280): it fails at half HP or less (`hp <= maxhp / 2`) or with a maximum of 1 (onTry), and when no stat can move (`!this.boost()`: onTryHit
 -- returns null); else it raises Attack, Special Attack and Speed by 2 (Contrary: lowers them by 2) and costs `directDamage(maxhp / 2)` (floored, at least 1).
 filletAwayCost :: Dex -> Property
@@ -1736,6 +1743,8 @@ filletAwayCost dex = property $ do
         -- (slice 10z: and a bench Pokemon that holds Eject Pack, switching in over the user's Sticky Web, takes a Speed drop that sets its `eject`, and its own onAnySwitchIn
         -- (priority -4) uses the item at once, which sets its switchFlag: the turn stops at that side's switch request before the user's move runs: items.ts 1723-1738, moves.ts 17959)
         && not (any (\x -> itemId dex (monItem x) == "ejectpack") (SV.toList (sMons (sideOf (other p) b))))
+        -- (slice 10z: and a foe's Bad Dreams over a Comatose user: its Residual takes an eighth of the user's maximum HP, abilities.ts 320-330)
+        && not (badDreamsOver dex b p)
         then
           if works
             then (monHp m' === monHp m - max 1 (monMaxHp m `quot` 2)) >> (after === raised)
@@ -1763,6 +1772,8 @@ noTargetMoves dex = property $ do
       -- (the Pokemon that moved is still the one in play: a Pokemon that is not asked for a move cannot have used it)
       -- (slice 10i, stacking: a Truant holder with the volatile loses the move at BeforeMove before it spends the PP, abilities.ts 5191-5196)
       if quiet b' && activeActor p b' == activeActor p b && monActive m' && monSpecies m' == monSpecies m && length (ppOf m') == 1 && not (hasVolatileOf CTruant m)
+        -- (slice 10z: and a foe's Bad Dreams over a Comatose user, which takes an eighth of its maximum HP at the Residual: abilities.ts 320-330)
+        && not (badDreamsOver dex b p)
         then do
           ppOf m' === map (subtract 1) (ppOf m)
           monHp m' === monHp m
@@ -1806,6 +1817,8 @@ falseSwipeLeaves dex = property $ do
       cover 5 "False Swipe was tried in isolation" True
       -- (a replacement that holds a Focus Sash, a Substitute or an ability that blocks the move is simply not hit: the check is only that it is alive)
       if fTerrain (bField b') == noCond && fWeather (bField b') == noCond && monStatus n' == StatusNone && monActive n'
+        -- (slice 10z: and the user's Bad Dreams over a Comatose replacement, which takes an eighth of its base maximum HP at the Residual and can faint from the 1 HP that False Swipe left: abilities.ts 320-330)
+        && not (badDreamsOver dex b foe)
         then assert (monHp n' >= 1)
         else success
     _ -> success
