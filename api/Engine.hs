@@ -3,7 +3,9 @@
 -- and tools use and nothing outside the package can import. 'Dex', 'Team', 'Format' and 'Battle' are abstract.
 --
 -- Typical use: 'loadDex', build two 'Team's ('parseTeam'), 'newBattle' (ends at team preview),
--- then repeatedly ask 'request' / 'legalChoices' and apply choices with 'step'.
+-- then repeatedly ask 'request' / 'legalChoices' and apply choices with 'step'. A player who sees only what Showdown sends
+-- chooses from 'offeredChoices' ('requestView' dex battle player); 'step' answers an offered choice that Showdown does not accept
+-- with 'ChoiceRejected'.
 module Engine
   ( -- * Static data
     Dex
@@ -24,12 +26,24 @@ module Engine
   , RequestKind (..)
   , Winner (..)
   , StepError (..)
+  , Rejection (..)
+  , ChoiceError (..)
   , isLegal
   , newBattle
   , request
   , legalChoices
   , mustStruggle
   , step
+    -- * The request each player is sent
+  , RequestView (..)
+  , SideView (..)
+  , MonView (..)
+  , ActiveView (..)
+  , ReqMove (..)
+  , ReqDisabled (..)
+  , ReqTarget (..)
+  , requestView
+  , offeredChoices
     -- * Chance
   , MonadChance (..)
   , Sample
@@ -73,6 +87,7 @@ import Engine.Chance (MonadChance (..), Sample, runSample)
 import Engine.Choice
 import Engine.Dex (Dex, loadDex)
 import Engine.Format (Format, gen9ou)
+import Engine.Request (ActiveView (..), MonView (..), ReqDisabled (..), ReqMove (..), ReqTarget (..), RequestView (..), SideView (..), offeredChoices, requestView)
 import Engine.Log (Clock, Logged, MonadEngine, MonadLog (..), runLogged)
 import Engine.State (Battle, Gender (..), Player (..))
 import Engine.Team (Team, parseTeam)

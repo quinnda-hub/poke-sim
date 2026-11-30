@@ -1789,6 +1789,8 @@ data NativeId
   -- ^ ironball @onEffectiveness@: read by 'Engine.Damage.hitTypeMod', not run as an event.
   | NShedShellTrap
   -- ^ shedshell @onTrapPokemon@ (priority -10).
+  | NShedShellMaybeTrap
+  -- ^ shedshell @onMaybeTrapPokemon@ (priority -10): `pokemon.maybeTrapped = false`.
   | NAbilityShieldSetAbility
   -- ^ abilityshield @onSetAbility@: null.
   | NUmbrellaStart

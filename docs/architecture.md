@@ -81,7 +81,11 @@ queue afterwards.
 `step` returns an error, makes no draws and changes nothing when the battle is
 already over, a side that must choose gives no choice, a choice is not legal, or
 a side that is not being asked gives one. A silent no-op would let a search loop
-forever on the same position.
+forever on the same position. One kind of refusal carries a battle: a choice the
+side's request offers that Showdown does not accept (see "The request" below) is
+`Left (ChoiceRejected rejection)`, and the `Rejection` holds the battle with that
+side's request updated. It is still no draw, no message and no state change but
+the request.
 
 Teams can only be built through `parseTeam`, which rejects anything the engine
 cannot simulate exactly: moves, species, abilities and items outside the tested
@@ -360,6 +364,80 @@ Showdown's own mid-step flushes (over 500 unsent lines) has no counterpart there
 would fail parity loudly. `Engine.Turn` specialises `newBattle` and
 `step` for `Sample`, `Logged Sample` and `Logged Replay`; the parity test runs the
 engine under `Logged Replay`.
+
+**The request (view slice, lane v-f).** `requestView :: Dex -> Battle -> Player ->
+RequestView` is Showdown's `side.activeRequest` as a typed value (`Engine.Request`;
+sim/side.ts `getRequestData`, sim/pokemon.ts `getMoveRequestData` and `getMoves`,
+sim/battle.ts `getRequests`): a function of the battle that the engine computes on
+demand, so a plain playout pays nothing, and `renderRequest roster dex` writes
+Showdown's JSON (equal as a value to the recorded one; `parseRequest` reads it back).
+There is no `rqid`: the simulator does not write one, the server adds it. Like a
+`Msg`, a `RequestView` holds no names (a Pokemon is its team index, a move its dex
+index; the roster gives the nickname). It takes a `Dex` where `legalChoices` does
+not, because it needs the lock event, the display names of the moves' targets and
+the species' ability lists. `offeredChoices :: RequestView -> [Choice]` is what a
+request offers a client, a function of the request alone (so the same function
+serves a request parsed from a live server): the moves it shows enabled, each with a
+Tera variant while `canTerastallize` holds, the switches unless `trapped`, and the
+probe `TestFight` while `maybeLocked`. `legalChoices` stays what Showdown accepts;
+it is a subset of the offered ones except for the probe and for the moves of a Pokemon
+that must Struggle (Showdown then takes every `move N` as Struggle, whatever the request
+shows: say a visibly disabled slot and the rest hidden-disabled by Imprison, so that the
+request offers only the hidden ones), and a property checks the difference is exactly
+the three kinds of rejection below.
+
+The state the request needs beyond the battle's own: request bits of a Pokemon's
+`mtHidden` (from bit 8, `reqOf`; they sit beside the hidden-disabled slots because one
+more word in `MonTurn`, which every update of a Pokemon's rarely-read state copies, was
+0.3% of a playout's allocation): `pokemon.maybeDisabled`, `pokemon.maybeTrapped`,
+whether `pokemon.trapped` is `'hidden'`, and `pokemon.knownType === false`, written where
+Showdown writes them (Imprison's `onFoeDisableMove`, the three trapping abilities'
+`onFoeTrapPokemon` and `onFoeMaybeTrapPokemon`, Shed Shell, the loop over the foe
+species' abilities at the end of `endTurn`, Transform, Reflect Type and every type
+change); and, higher up, what rejected choices have changed in `side.activeRequest` (the
+`update` flag, `trapped`, `maybeLocked` gone, a move marked disabled). Those are in the
+active Pokemon, not in the `Side`, whose copies every update of a Pokemon makes: one
+more word there cost 1.2% of a playout's allocation. `step` clears them where it commits
+the choices, as a new request is a new object. A status move that hits adds an
+`attackedBy` entry (Showdown's `gotAttacked` does for every hit, and `endTurn` reads
+`getLastAttackedBy()` for `knownType`) only for a Pokemon whose type is unknown or that
+knows a move that can make it so, which keeps the entry off the hot path.
+`maybeLocked` is derived: `getMoveRequestData` sets it to `maybeDisabled` and nothing
+else sets it in Gen 9.
+
+**Hidden information.** A player's request and offered choices may depend only on what
+Showdown puts in that player's request, which is the player's own side, the public
+facts that `endTurn` reads before the request is made (a visible Imprison; the foe's
+*displayed* species, an Illusion mask included, for `maybeTrapped`), and nothing of the
+foe's moves, item, ability, stats, Tera type or bench. `requestView` reads the foe only
+for its displayed species and Illusion (public, for the species loop of `maybeTrapped`,
+`speciesMaybeTrap`, which Showdown runs after Shed Shell's handler so that it is
+OR-ed with the bit the event set, and whose inputs do not change between `endTurn` and
+the request); the other flags are computed at `endTurn` by Showdown's own rules. One
+Showdown quirk is mirrored, not hidden: gen9ou bans Arena Trap and Shadow Tag, and the
+loop over the foe species' abilities skips banned abilities, so a banned trapper that
+is across shows itself through `maybeTrapped` (no format-legal team holds one; Magnet
+Pull, which is allowed, is covered by its species and shows nothing). The properties
+in `test/props/Request.hs` check the rule in two ways: the foe's hidden fields are
+replaced at a decision point and the view must not change; and two battles that differ
+in the foe's hidden ability and item are played in lockstep, and the view must agree
+at every point where the player's channel has shown the same lines.
+
+**Rejected choices.** `step` answers a choice that the side's request offers and Showdown
+does not accept with `Left (ChoiceRejected (Rejection player choice err battle))`
+(side.ts `emitChoiceError` with an update, and the `testfight` path): a switch out of a
+trap the request hides (`|error|[Unavailable choice] Can't switch: The active Pokémon is
+trapped`; the request then says `trapped`), a move that Imprison disables behind a
+request that shows it enabled (`Can't move: <name>'s <move> is disabled`; that slot
+marked disabled, with an empty `disabledSource`, and `maybeLocked` gone), and
+`TestFight` (a `Choice` constructor, offered only while the request says `maybeLocked`,
+never in `legalChoices`; no error line, `maybeLocked` gone, `update: true`). The error
+is typed (`ChoiceError`; `renderChoiceError roster dex` writes the line with the
+nickname), the battle in the `Rejection` differs only in those bits of the active Pokemon, and
+the side chooses again. A choice that the request does not offer is an
+`IllegalChoice` as before. `chooseMove` recomputes `maybeLocked` at every call, so
+`TestFight` is answered again after a rejection that already took `maybeLocked` out of
+the request, and a Pokemon that is hard-locked or must Struggle takes it as a move.
 
 *Emission sites.* The engine emits a message where Showdown adds its line, the
 comment at the site citing the Showdown file and function; the messages are

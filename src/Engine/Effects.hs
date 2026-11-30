@@ -808,9 +808,8 @@ itemBodies ty fid name = case name of
   "floatstone" -> Just [(POwn, EvModifyWeight, BNative NFloatStone)]
   -- ironball (3062): onEffectiveness (read by hitTypeMod) and onModifySpe chainModify(0.5); the grounding is Pokemon#isGrounded
   "ironball" -> Just [(POwn, EvEffectiveness, BNative NIronBallEffectiveness), (POwn, EvModifySpe, BRule (RChainModify 1 2 []))]
-  -- shedshell (5657): onTrapPokemon (priority -10) and onMaybeTrapPokemon (priority -10), which only writes @maybeTrapped@ (not in the state): a body that does nothing
-  -- (Showdown runs the handler in singles: it takes part in the event's sort)
-  "shedshell" -> Just [(POwn, EvTrapPokemon, BNative NShedShellTrap), (POwn, EvMaybeTrapPokemon, BNative NLogOnly)]
+  -- shedshell (5657): onTrapPokemon (priority -10) and onMaybeTrapPokemon (priority -10), which clears @maybeTrapped@ (view slice: the request's field)
+  "shedshell" -> Just [(POwn, EvTrapPokemon, BNative NShedShellTrap), (POwn, EvMaybeTrapPokemon, BNative NShedShellMaybeTrap)]
   -- abilityshield (2): onSetAbility returns null; the other clauses are 'Engine.Damage.ignoringAbility', 'suppressingAbility' and Neutralizing Gas's loops
   "abilityshield" -> Just [(POwn, EvSetAbility, BNative NAbilityShieldSetAbility)]
   -- utilityumbrella (7xxx): onStart, onUpdate, onEnd; the rest is Pokemon#effectiveWeather ('Engine.Dispatch.effectiveWeatherOf')

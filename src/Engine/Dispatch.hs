@@ -93,6 +93,8 @@ module Engine.Dispatch
   , isImmuneEv
   , runImmunityMsg
   , tryTrap
+  , tryTrapWith
+  , speciesMaybeTrap
   , checkMoveMakesContact -- slice 10 base
   , battleStartSpecies
   , moveOwnDisable -- slice 10c
@@ -142,7 +144,7 @@ module Engine.Dispatch
   ) where
 
 import Control.Monad (forM, forM_, unless, void, when)
-import Data.Bits (shiftL, shiftR, (.&.), (.|.))
+import Data.Bits (complement, shiftL, shiftR, (.&.), (.|.))
 import Data.List (sortBy)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
@@ -157,7 +159,7 @@ import Engine.EmitCond
 import Engine.Log (MonadEngine, MonadLog (..))
 import Engine.View.Msg
 import Engine.View.Names (abilityName, fieldName, itemName)
-import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeId, hasTypeNamed, hitTypeMod, iceFaceGuards, ignoringAbility, ignoringItem, ignoringItemFling, isGrounded, isImmuneNeg, isSemiInvulnerable, isStellar, monTypes, monTypesBase, monTypesStored, suppressingAbility, suppressingSecondaries, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod, unknownType)
+import Engine.Damage (baseDamage, disguiseGuards, hasAbility, hasItemNamed, hasTypeId, hasTypeNamed, hitTypeMod, iceFaceGuards, ignoringAbility, ignoringItem, ignoringItemFling, isGrounded, isGroundedWith, isImmuneNeg, isSemiInvulnerable, isStellar, monTypes, monTypesBase, monTypesStored, suppressingAbility, suppressingSecondaries, statusKey, typeIdNamed, typeImmuneTo, typeIsNamed, typeMod, unknownType)
 import Engine.Dex
 import Engine.Event
 import Engine.Format (Format (fmtTrunc), TruncRule (..))
@@ -770,14 +772,56 @@ checkMoveMakesContact :: Dex -> Battle -> MoveData -> Actor -> Bool
 checkMoveMakesContact dx b mv attacker = mrContact (mvRule mv) && not (hasItemNamed dx b (dxItProtectivepads dx) (monOf b attacker))
 
 -- | @pokemon.tryTrap(isHidden = false)@ (pokemon.ts 1629-1634), for the @TrapPokemon@ handlers of 9c. @runTrappingImmunity@ (2291-2297): a Ghost
--- type cannot be trapped (gen >= 6), and it fails. The @hidden@ value belongs to @MaybeTrapPokemon@ abilities (not on the whitelist).
--- Returns whether the Pokemon was trapped (true when it already was).
+-- type cannot be trapped (gen >= 6), and it fails. Returns whether the Pokemon was trapped (true when it already was).
 tryTrap :: Monad m => Dex -> Actor -> Eng m Bool
-tryTrap dx a = do
+tryTrap = tryTrapWith False
+
+-- | @pokemon.tryTrap(isHidden)@ (pokemon.ts 1629-1634): `if (this.trapped && isHidden) return true; this.trapped = isHidden ? 'hidden' : true`. 'monTrapped' is the
+-- truthiness of @trapped@ and 'reqTrapHidden' says it is @'hidden'@ (view slice: the request shows only a @trapped === true@, side.ts / pokemon.ts 1149-1153); a hidden call on
+-- a Pokemon that is already trapped changes nothing, and a visible one makes it visibly trapped.
+tryTrapWith :: Monad m => Bool -> Dex -> Actor -> Eng m Bool
+tryTrapWith hidden dx a = do
   m <- gets (`monOf` a)
   if hasTypeId dx (dxTyGhost dx) m
     then pure False
-    else modify' (modifyMon a (\x -> x {monTrapped = True})) >> pure True
+    else do
+      unless (hidden && monTrapped m) (modify' (modifyMon a (setTrapState True (\r -> if hidden then r .|. reqTrapHidden else r .&. complement reqTrapHidden))))
+      pure True
+
+-- | The condition under which one of the three trapping abilities' @onFoeMaybeTrapPokemon@ sets @pokemon.maybeTrapped@ for the victim, once the adjacency test has passed (abilities.ts
+-- 4163-4174, 202-209, 2522-2528; the foe is alive in singles, so adjacency is the victim's own @fainted@ test, made by the caller): Shadow Tag when the victim does not have Shadow Tag,
+-- Arena Trap when `pokemon.isGrounded(!pokemon.knownType)` (the Flying immunity ignored while the type is unknown), Magnet Pull when the type is unknown or Steel. Any other ability: no.
+maybeTrapGuard :: Dex -> Battle -> Int -> Actor -> Bool
+maybeTrapGuard dx b ability victim
+  | monFainted vm = False
+  | ability == dxAbShadowtag dx = not (hasAbility dx b victim (dxAbShadowtag dx))
+  | ability == dxAbArenatrap dx = isGroundedWith unknown dx b victim
+  | ability == dxAbMagnetpull dx = unknown || hasTypeId dx (dxTySteel dx) vm
+  | otherwise = False
+  where
+    vm = monOf b victim
+    unknown = monTypeUnknown vm
+
+-- | The loop of @endTurn@ over the foes' possible abilities (battle.ts 1751-1773): for each foe in play, the abilities of its /displayed/ species (`(source.illusion || source).species`,
+-- so an Illusion shows the mask's), but not those the format bans (`ruleTable.has('-ability:...')`: gen9ou bans Arena Trap and Shadow Tag, config/formats.ts 77) and not the hidden slot of an
+-- @unreleasedHidden@ species (no gen9 species is), run @singleEvent('FoeMaybeTrapPokemon', ability, {}, pokemon, source)@, which stops at once while the victim's own ability is ignored
+-- (battle.ts 619, a Pokemon that is not active included). The foe's actual ability is not consulted: the loop's `if (abilityName === source.ability) continue;` (battle.ts 1756)
+-- compares a display name (@Magnet Pull@) with an id (@magnetpull@) and never fires, so even the foe's own ability is run again here, as the species list gives it. (A
+-- skip of the actual ability would break a Shed Shell holder against a real Magnet Pull: the event's @maybeTrapped@ is cleared by Shed Shell's later handler and only this
+-- loop, which runs after it, sets it again.) The loop reads the species list only, which is why it is part of what the request tells a player. Returns whether the victim
+-- got @maybeTrapped@ from it. 'Engine.Request.requestView' ORs it with the bit the event left, at the request.
+speciesMaybeTrap :: Dex -> Battle -> Actor -> Bool
+speciesMaybeTrap dx b victim@(Actor p _)
+  | not (sHasActive foeSide) || monFainted f = False
+  -- (the species lists the three trappers' holders only: for every other foe this is one test)
+  | otherwise = case spTrapAbilities (speciesData dx shown) of
+      [] -> False
+      traps -> not (ignoringAbility dx b victim) && any (\ab -> ab /= dxAbArenatrap dx && ab /= dxAbShadowtag dx && maybeTrapGuard dx b ab victim) traps
+  where
+    foeSide = sideOf (other p) b
+    f = activeMon (other p) b
+    ill = monIllusion f
+    shown = if ill >= 0 then maybe (monSpecies f) monSpecies (sMons foeSide SV.!? ill) else monSpecies f
 
 -- | @pokemon.setItem(item)@ (pokemon.ts 1890-1913) with no source or effect: false for a Pokemon with no HP or not in play.
 -- The item and a fresh state (@initEffectState({ id, target })@: the next @effectOrder@ for a real item, since the target is
@@ -3719,7 +3763,7 @@ runNative dx n !c relay = do
         , let sp = spId (speciesData dx (monSpecies m))
         , not ("arceus" `T.isPrefixOf` sp || "silvally" `T.isPrefixOf` sp) -> do
             -- (slice 10h: `setType` clears `addedType`, pokemon.ts 2146)
-            modify' (modifyMon holder (\x -> setApparentType (-1) x {monType1 = mvType mv, monType2 = noType, monAddedType = noType, monAbilityState = (monAbilityState x) {esA = 1}}))
+            modify' (modifyMon holder (\x -> setApparentType (-1) (knowType x) {monType1 = mvType mv, monType2 = noType, monAddedType = noType, monAbilityState = (monAbilityState x) {esA = 1}}))
             -- (abilities.ts 2327, 3506: `this.add('-start', source, 'typechange', type, '[from] ability: Libero')`, after `source.setType(type)`)
             emit (typeChangeMsg b0 holder [mvType mv] [TFrom ab | Just ab <- [effectNameOf (cKey c)]])
             keep
@@ -3781,10 +3825,11 @@ runNative dx n !c relay = do
     NIllusionFaint -> modify' (modifyMon holder (modTurn (\tn -> tn {mtIllusion = -1}))) >> keep
     -- slice 10x. imprison.condition.onFoeDisableMove(pokemon) (data/moves.ts 9509-9515): for each move slot of `effectState.source` (the Pokemon that used Imprison, the holder of
     -- the volatile) but Struggle, `pokemon.disableMove(moveSlot.id, true)` on the foe whose event it is (the event's target): every slot of that move, hidden (a truthy
-    -- 'msDisabled': the request shows it enabled and `chooseMove` refuses it, which record.js reads); `maybeDisabled` is not in the state.
+    -- 'msDisabled': the request shows it enabled and `chooseMove` refuses it, which record.js reads), then `pokemon.maybeDisabled = true` ('reqMaybeDisabled': the request's
+    -- @maybeDisabled@ and, with it, @maybeLocked@).
     NImprisonDisable -> do
       let ids = [msMove ms | ms <- SV.toList (monMoves m), not (isMove (moveData dx (msMove ms)) (dxMvStruggle dx))]
-      modify' (modifyMon (cTarget c) (disableSlotsHidden ((`elem` ids) . msMove)))
+      modify' (modifyMon (cTarget c) (setReqFlag reqMaybeDisabled True . disableSlotsHidden ((`elem` ids) . msMove)))
       keep
     -- imprison.condition.onFoeBeforeMove(attacker, defender, move) (9517-9522), priority 4: `move.id !== 'struggle' && this.effectState.source.hasMove(move.id) &&
     -- !move.isZOrMaxPowered`: `cant` and false (the move is stopped, with moveThisTurnResult false)
@@ -4732,7 +4777,9 @@ runNative dx n !c relay = do
     NIronBallEffectiveness -> keep
     -- shedshell.onTrapPokemon(pokemon) (priority -10): `pokemon.trapped = false`. It runs after the trapping handlers (priority 0) of the same event. A trap that
     -- Showdown stores as @'hidden'@ (Shadow Tag) is cleared by it too; the engine's flag is a Bool, whose one value covers both
-    NShedShellTrap -> modify' (modifyMon holder (\x -> x {monTrapped = False})) >> keep
+    NShedShellTrap -> modify' (modifyMon holder (setTrapState False (.&. complement reqTrapHidden))) >> keep
+    -- shedshell.onMaybeTrapPokemon(pokemon) (priority -10) (items.ts 5662-5665): `pokemon.maybeTrapped = false`
+    NShedShellMaybeTrap -> modify' (modifyMon holder (setReqFlag reqMaybeTrapped False)) >> keep
     -- abilityshield.onSetAbility(ability, target, source, effect): logs (not kept) and returns null. The dispatcher's item gate exempts SetAbility from 'ignoringItem'
     -- (battle.ts 615 and 882), so Embargo and Magic Room do not lift the shield; Klutz does not either (the item has @ignoreKlutz@)
     -- (The item's other clauses by name, in Trace (abilities.ts 5129) and Gastro Acid (moves.ts 6446, 6454), are those bodies' own tests; Neutralizing Gas's
@@ -7953,7 +8000,7 @@ calledBackKey = EffectKey EffRecoil (-1)
 -- stats and the set's spread (@spreadModify@: 'Engine.Team.spreadStats'), both @baseStoredStats@ and @storedStats@, and @this.speed = this.storedStats.spe@.
 -- The Pokemon already has HP (@if (!this.maxhp)@ does not run). @runEvent('ModifySpecies')@ has no listener.
 setSpeciesMon :: Format -> Dex -> SetSpread -> Int -> Mon -> Mon
-setSpeciesMon fmt dx spread ns m = setApparentType (-1) m -- (`this.setType(species.types, true)` leaves `apparentType` the types)
+setSpeciesMon fmt dx spread ns m = setApparentType (-1) (knowType m) -- (`this.setType(species.types, true)` leaves `apparentType` the types; pokemon.ts 1417: `this.knownType = true`)
   { monSpecies = ns
   , monType1 = spType1 nsp
   , monType2 = spType2 nsp
@@ -7988,7 +8035,7 @@ updateMaxHpMon fmt dx spread m
 revertForme :: Format -> Dex -> SetSpread -> Mon -> Mon
 revertForme fmt dx spread m
   | monSpecies m == monBaseSpecies m =
-      setApparentType (-1) m {monType1 = spType1 sp, monType2 = spType2 sp, monAddedType = -1, monStats = monBaseStoredStats m, monSpeed = stSpe (monBaseStoredStats m)}
+      setApparentType (-1) (knowType m) {monType1 = spType1 sp, monType2 = spType2 sp, monAddedType = -1, monStats = monBaseStoredStats m, monSpeed = stSpe (monBaseStoredStats m)}
   | otherwise = setSpeciesMon fmt dx spread (monBaseSpecies m) m
   where
     sp = speciesData dx (monSpecies m)
@@ -8078,7 +8125,9 @@ transformInto dx self tgt _eff = do
       modify' $ modifyMon self $ \x ->
         let x1 = setSpeciesMon fmt dx spread (monSpecies t) x
          in setApparentType (if monTerastallized x then apparentCode (monTeraType x, noType) else monApparentType t)
-              {- (pokemon.ts 1319: `this.apparentType = pokemon.apparentType`; 1369-1372: a Terastallized user keeps its Tera type as the apparent type) -} $ (modTurn (\tn -> tn {mtTransformed = True, mtBaseMoves = baseMoveSlotsOf x, mtMimicMask = 0, mtTimesAttacked = monTimesAttacked t, mtHidden = 0}) x1)
+              {- (pokemon.ts 1319: `this.apparentType = pokemon.apparentType`; 1369-1372: a Terastallized user keeps its Tera type as the apparent type) -} $ (modTurn (\tn -> tn {mtTransformed = True, mtBaseMoves = baseMoveSlotsOf x, mtMimicMask = 0, mtTimesAttacked = monTimesAttacked t, mtHidden = mtHidden tn .&. complement 255}) (
+                 -- pokemon.ts 1318, 1370: `this.knownType = this.isAlly(pokemon) && pokemon.knownType` (the target is the foe: false), then true again `if (this.terastallized)`
+                 setReqFlag reqTypeUnknown (not (monTerastallized x)) x1))
               { monBaseStoredStats = monBaseStoredStats x
               , monType1 = fst (monTypesBase dx t), monType2 = snd (monTypesBase dx t), monAddedType = monAddedType t
               , monStats = monStats t, monMoves = slots, monBoosts = monBoosts t }
@@ -8463,7 +8512,7 @@ runNative10g dx n !c relay = do
     -- shadowtag.onFoeTrapPokemon(pokemon) (data/abilities.ts 4157-4162): `!pokemon.hasAbility('shadowtag') && pokemon.isAdjacent(this.effectState.target)` -> `pokemon.tryTrap(true)`;
     -- arenatrap (196-201): `isAdjacent`, then `pokemon.isGrounded()`; magnetpull (2517-2521): `pokemon.hasType('Steel') && pokemon.isAdjacent(...)`. The holder is the
     -- foe's ability, the event's target the Pokemon trapped. `isAdjacent` (pokemon.ts 2050-2054) is, with at most two active Pokemon a side, "neither has fainted".
-    -- The trap is hidden (@trapped = 'hidden'@): the state keeps a Boolean, and both truthy values stop a switch (side.ts 996).
+    -- The trap is hidden (@trapped = 'hidden'@: 'tryTrapWith'), and both truthy values stop a switch (side.ts 996).
     -- (Shed Shell's @onTrapPokemon@ (priority -10) clears the trap this event made: its handler sorts after these (priority 0).)
     NFoeTrapPokemon -> do
       let victim = cTarget c
@@ -8475,10 +8524,16 @@ runNative10g dx n !c relay = do
             "arenatrap" -> adjacent && isGrounded dx b victim
             "magnetpull" -> hasTypeId dx (dxTySteel dx) vm && adjacent
             _ -> False
-      when traps (void (tryTrap dx victim))
+      when traps (void (tryTrapWith True dx victim))
       keep
-    -- onFoeMaybeTrapPokemon (4163-4174, 202-209, 2522-2528): `pokemon.maybeTrapped = true`, which is no state ('Engine.Turn.endTurn'); the handler runs for its sort
-    NFoeMaybeTrapPokemon -> keep
+    -- onFoeMaybeTrapPokemon(pokemon, source) (4163-4174, 202-209, 2522-2528), run by `runEvent('MaybeTrapPokemon', pokemon)` with no source, so @source@ is the ability's holder (@effectState.target@):
+    -- @!pokemon.isAdjacent(source)@ (neither has fainted) stops it, then `pokemon.maybeTrapped = true` under the ability's own condition (Shadow Tag: the victim has not Shadow Tag; Arena
+    -- Trap: `pokemon.isGrounded(!pokemon.knownType)`; Magnet Pull: `!pokemon.knownType || pokemon.hasType('Steel')`) ('maybeTrapGuard')
+    NFoeMaybeTrapPokemon -> do
+      let victim = cTarget c
+          ability = case key of EffectKey _ i -> i
+      when (not (monFainted m) && maybeTrapGuard dx b ability victim) (modify' (modifyMon victim (setReqFlag reqMaybeTrapped True)))
+      keep
     -- windpower.onDamagingHit(damage, target, source, move) (data/abilities.ts 5512-5517), order 1: `if (move.flags['wind']) target.addVolatile('charge')` (the event's source, the ability
     -- as the effect); onSideConditionStart(side, source, sideCondition) (5518-5523): `pokemon = this.effectState.target`; Tailwind gives it `charge`
     -- (The charge volatile's bodies, the Electric doubling, its removal and its duration, are 10f's.)
@@ -8712,7 +8767,7 @@ setTypeOf dx a tys = do
             (x : y : _) -> (x, y)
             [x] -> (x, noType)
             [] -> (noType, noType)
-      modify' (modifyMon a (\x -> setApparentType (-1) x {monType1 = t1, monType2 = t2, monAddedType = noType}))
+      modify' (modifyMon a (\x -> setApparentType (-1) (knowType x) {monType1 = t1, monType2 = t2, monAddedType = noType})) -- (pokemon.ts 2147: `this.knownType = true`)
       pure True
 
 -- | @pokemon.getTypes(true)@ (excluding the added type): the Tera type alone for a Terastallized Pokemon (not Stellar), else the stored types through the @Type@ event.
@@ -8909,7 +8964,8 @@ moveOwnHit10h dx user target mv n = do
               let oldApparent = if monApparentType u >= 0 then monApparentType u else apparentCode (monTypesStored dx u)
               void (setTypeOf dx user new)
               modify' (modifyMon user (setApparentType oldApparent))
-              modify' (modifyMon user (\x -> x {monAddedType = monAddedType t}))
+              -- `source.knownType = target.isAlly(source) && target.knownType`: false against a foe
+              modify' (modifyMon user (\x -> setReqFlag reqTypeUnknown True (x {monAddedType = monAddedType t})))
               -- (data/moves.ts 14909: `this.add('-start', source, 'typechange', '[from] move: Reflect Type', `[of] ${target}`)`: no type is written)
               emit (MStart' (identOf b user) [Literal LTypeChange] [TFrom (Full (EMove (mvIx mv))), TOf (identOf b target)])
               pure HitOk

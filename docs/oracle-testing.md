@@ -79,6 +79,7 @@ back to `local/showdown`.
 | `gen-slice2.js <outDir> <count> <poolFile> [firstSeed] [profile]` | Slice 1's teams (or, with `struggle`, slice 0's Struggle teams) with abilities and items from the engine's pool, recorded, then a tally of the outcomes that distinguish each handler, observed by wrapping Showdown's event methods. Deterministic per seed and pool. |
 | `gen-campaign.js <outDir> <count> <poolFile> [firstSeed]` | The random-team campaign: each side's team drawn from whole-dex random sets that pass `[Gen 9] Anything Goes` validation (an event-only species built from one of its events), Showdown's Gen 9 Random Battle teams or its Battle Factory teams. The pool only fills the side files; it filters nothing, so a legal team the engine rejects fails the parity test. Recorded under `gen9ou` with Tera offered, with 10z's re-records. Deterministic per seed; shards by `firstSeed`. `--merge <pool> <stderr files...>` sums the shards' tallies. |
 | `gen-viewa.js <outDir> <count> <poolFile> [firstSeed]` | The view slice's `viewa` set: the same as `gen-view0.js` under the set name `viewa` (1,000 battles recorded with `firstSeed` 1001, so that none is a `view0` battle). Files are named `viewa-<seed>.json`. |
+| `gen-viewf.js <outDir> <count> <poolFile> [firstSeed]` | The view slice's `viewf` set (lane v-f), the requests' own: teams of three to six built for what a request reads, not campaign teams. Trapping abilities (Magnet Pull, Arena Trap, Shadow Tag) on the species that hold them and on those that can, against Steel, Ghost and Flying victims, Shed Shell and the Choice items, Air Balloon and Iron Ball; Imprison with a small kit of shared moves, Taunt, Encore, Disable, Torment; the locking moves; Ditto and Mew with Transform and Reflect Type, Zoroark (Illusion), Terapagos with Tera Starstorm, Revival Blessing. Everything is taken from the engine's pool. Recorded with `rejectRate` 0.5. Files are named `viewf-<seed>.json`. It runs `gen-campaign.js` with a team builder of its own (`config.makeScenario`). |
 | `gen-view0.js <outDir> <count> <poolFile> [firstSeed]` | The small set of the per-player view slice: `gen-campaign.js`'s battles recorded with `rejectRate` 0.2, so the policy sometimes submits a choice Showdown rejects (see "Rejected choices" below). Files are named `view0-<seed>.json`. |
 | `export-dex.js [outDir] [mod]` | Export species, moves, abilities, items, types and natures to `data/gen9/`. |
 
@@ -177,17 +178,14 @@ packed set at the last full run.
 | slice10z | `gen-slice10z.js` | 3000 | stacked | Integration set. Re-records a battle that would leave a Substitute at a fractional HP, and repairs a scripted choice that Showdown rejects instead of cutting the script. |
 | slice10fix | `gen-slice10fix.js` | 400 | stacked | The four divergences of the Codex review of the slice 10 stack (#65): Enigma Berry, Ice Face under weather suppression, Toxic Thread under Safeguard, Transform types. |
 | campaign | `gen-campaign.js` | 20000 | campaign's (any pool: it only fills the side files) | The random-team campaign (#67): random legal teams across the whole dex. Recorded in 8 shards of 2500 (`firstSeed` 1, 2501, ..., 17501), about 75 s on banana. |
-
 | view0 | `gen-view0.js` | 300 | view0's (a fresh pool) | The per-player view slice's small set: campaign-style battles with logs, requests and rejected choices (`rejectRate` 0.2; 14 rejections in all: 6 trapped switches, 1 disabled move, 7 testfights). Recorded in one run of 300 (`firstSeed` 1), 12 s on banana's cores 14-19. Packed 12.6 KB a battle. |
-
 | viewa | `gen-viewa.js` | 1,000 | viewa's (a fresh pool) | The battle frame's set: campaign-style battles with logs, requests and rejected choices as in `view0`, recorded for the check of the claimed kinds (see "The parity test and the view fields"). Recorded in 8 shards of 125 (`firstSeed` 1001 + 125 k), about 20 s each; 67,756 decision points, 134,446 draws, 75 rejected choices (41 trapped switches, 2 disabled moves, 32 testfights). Packed 16.7 KB a battle. |
-
 | viewb | `gen-viewb.js` | 1,000 | viewb's (a fresh pool) | The move outcomes' set (lane v-b): campaign-style battles with logs and requests (no rejected choices) in which about half the team slots are replaced by a set built for a rare site of the outcome lines: 26 groups of two lists that meet in play (Gravity with the moves it stops, Armor Tail with priority moves, a veil with the status moves it blocks, Ability Shield with the ability moves, the absorbing abilities with what they absorb, the stat-protecting abilities with Intimidate and stat drops, Metronome and Copycat for the moves that fail alone, ...); the rest of each team is the campaign's. `gen-campaign.js` gained `config.transform` for it. Recorded in one run of 1,000 (`firstSeed` 5001), about 40 s; 87,490 decision points, 157,107 draws. Packed 20 KB a battle. |
 | viewc | `gen-viewc.js` | 1,000 | viewc's (a fresh pool) | The stages and conditions' set (lane v-c): campaign-style battles with logs, requests and rejected choices as in `view0`, in which about half the team slots are replaced by a set built for a rare site of the stage, status and condition lines (`-boost` and its family, `-status`, `-curestatus`, `-start`, `-end`): 20 groups of two lists that meet in play (boosters repeated to the stage limit with Haze, Clear Smog, Topsy-Turvy, Psych Up and the swaps; Intimidate with Defiant, Contrary, Mirror Armor and White Herb; the status givers and the cures; Taunt, Torment, Encore, Disable, Imprison and Heal Block; Substitute with the trapping moves; Stockpile, Yawn, Perish Song, Curse and Charge; the paradox abilities; the type changers; Future Sight and Doom Desire; abilities that end a condition when they are gained, ...), using the machinery of `gen-viewb.js`; the rest of each team is the campaign's. Recorded in 8 shards of 125 (`firstSeed` 9001 + 125 k), about 15 s in all; 85,572 decision points, 160,438 draws. Packed 20 KB a battle. |
-
 | viewd | `gen-viewd.js` | 1,001 | viewd's (a fresh pool, the same as viewb's) | The field and activations' set (lane v-d): campaign-style battles with logs and requests (no rejected choices) in which about half the team slots (every slot, for the groups marked `full`) are replaced by a set built for a rare site of the field and activation lines: groups of two lists that meet in play (the abilities that cure a status they were given with the Mold Breaker, Teravolt, Turboblaze and Neutralizing Gas users that give it, Skill Swap and the other ability moves; Magic Guard and Protective Pads against Rough Skin, Iron Barbs, Gooey, Aftermath, Lingering Aroma; Safety Goggles with the powder moves; Feint and Phantom Force against the protecting moves; Quick Guard and Wide Guard; Eerie Spell, Spite, Speed Swap, Sketch; the forced switches against Ingrain, Guard Dog and Suction Cups; Destiny Bond, Instruct; Cud Chew and Ripen with berries; the hazard sweeps, Court Change, Fairy Lock, Tidy Up; ...). Recorded in 8 shards of 125 (`firstSeed` 13001 + 125 k), about 15 s, plus one battle (`viewd-14001`) from an earlier version of the groups that found a divergence (Micle Berry's `onSourceAccuracy` for a move on `allies`, fixed in `Engine.Turn.useMoveHit`), so the set has 1,001 traces; 91,244 decision points (1,000 traces), 165,059 draws. Packed 20 KB a battle. |
+| viewf | `gen-viewf.js` | 1,000 | viewf's (a fresh pool) | The requests' set (lane v-f): teams of three to six built for what a request reads (see the tool's row above), `rejectRate` 0.5. Recorded in 6 shards of 167 (`firstSeed` 1 + 167 k, one core each); 86,047 decision points, 167,749 draws, 9,706 rejected choices (7,652 trapped switches, 256 disabled moves, 1,798 testfights). It found two engine differences, both fixed with it: a status hit's `attackedBy` entry, and a Tera variant on a Pokemon that must Struggle. Packed 16 KB a battle. |
 
-The corpus is 75,669 traces in 45 sets: 37,200 in the 30 sets of slices 0 to 9, 18,469 in the 14 sets of slice 10 and 20,000 in the campaign; `view0`, `viewa`, `viewb`, `viewc` and `viewd` add 300, 1,000, 1,000, 1,000 and 1,001 more (the 46th to 50th sets, 79,970 traces), with the log, request and rejection fields.
+The corpus is 75,669 traces in 45 sets: 37,200 in the 30 sets of slices 0 to 9, 18,469 in the 14 sets of slice 10 and 20,000 in the campaign; `view0`, `viewa`, `viewb`, `viewc`, `viewd` and `viewf` add 300, 1,000, 1,000, 1,000, 1,001 and 1,000 more (the 46th to 51st sets, 80,970 traces), with the log, request and rejection fields.
 
 Re-recording one set, for example:
 
@@ -483,10 +481,23 @@ decision point (since `newBattle` for the first, since the last point for the en
 are projected to each channel with `projectChannel` and rendered with a roster built
 from the trace's teams (nicknames and shiny flags) and the recorder's player names
 `P1` and `P2` (empty avatar and rating). A failure names the trace, the step, the channel,
-the first differing line and both versions. The `rejected` entries are decoded and
-counted, not yet checked; the summary prints a `view fields` line per set that has
-any (decision points with logs, lines per channel, requests, rejected choices by
-kind).
+the first differing line and both versions. The summary prints a `view fields` line per
+set that has any (decision points with logs, lines per channel, requests, rejected
+choices by kind).
+
+The requests and the rejected choices (kinds `request` and `error`, lane v-f) are claimed
+too. At every decision point of a trace with `requests`, `requestView` of each player,
+written by `renderRequest` with the roster, is equal as a JSON value to the recorded
+request (a mismatch prints both), and `parseRequest` reads the recorded request back
+to the same `RequestView` (for a team whose nicknames repeat, which a request cannot
+tell apart, the comparison ignores the team indices). Each `rejected` entry is replayed
+in order on the battle the previous one left, with the other player's recorded choice
+in the other slot of `step`: the answer must be `ChoiceRejected` for that player and
+choice, with no draw consumed and no message emitted, the state unchanged against the
+step's recorded snapshot, the `|error|` line (`null` for `testfight`) equal to the
+recorded one, and the player's request after it equal to the recorded `request`; the
+recorded accepted choices are then applied to the battle that the rejections left, which
+checks that the update goes when the choices are committed.
 
 ### Exporting data
 

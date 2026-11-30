@@ -31,6 +31,27 @@ module Engine.State
   , monStellarBoosted
   , setApparentType
   , monHiddenDisabled
+  -- view slice (v-f)
+  , monMaybeDisabled
+  , monMaybeTrapped
+  , monTrapHidden
+  , monTypeUnknown
+  , reqOf
+  , modReq
+  , reqMaybeDisabled
+  , reqMaybeTrapped
+  , reqTrapHidden
+  , reqTypeUnknown
+  , reqUpdated
+  , reqTrappedNow
+  , reqLockedGone
+  , reqSlotDisabled
+  , reqUpdateBits
+  , hasReq
+  , setReqFlag
+  , setTrapState
+  , knowType
+  , clearReqFlags
   , disableSlots
   , disableSlotsHidden
   , MonStatus (..)
@@ -89,7 +110,7 @@ module Engine.State
   , willMove
   ) where
 
-import Data.Bits (clearBit, setBit, shiftL, shiftR, testBit, (.&.), (.|.))
+import Data.Bits (clearBit, complement, setBit, shiftL, shiftR, testBit, (.&.), (.|.))
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
@@ -462,9 +483,16 @@ data MonTurn = MonTurn
   -- ^ @pokemon.canTerastallize === false@ (pokemon.ts 1399): a Pokemon that transformed into Ogerpon or Terapagos while it could still Terastallize cannot, until @clearVolatile@
   -- gives it its Tera type back (1546). A side that has Terastallized hides every member's choice anyway ('Engine.State.sTeraUsed'), as it nulls @canTerastallize@.
   , mtHidden :: !Int
-  -- ^ The move slots whose @disabled@ is @'hidden'@ (Imprison's @disableMove(id, true)@, moves.ts 9512), as a bit set over the slot index: the slot is disabled ('msDisabled') and
+  -- ^ The move slots whose @disabled@ is @'hidden'@ (Imprison's @disableMove(id, true)@, moves.ts 9512), as a bit set over the slot index (bits 0 to 7): the slot is disabled ('msDisabled') and
   -- its request line shows it enabled (pokemon.ts 1046-1048, in singles the Pokemon is always the last active one). A visible disable overwrites it (`moveSlot.disabled !== true`,
   -- 'disableSlots'), and 'Engine.Turn.endTurn' enables every slot again. Only 'Engine.Choice.legalChoices' reads it.
+  -- view slice (v-f): from bit 8 up, the request's own fields ('reqMaybeDisabled' and the rest of this module's @req@ names, in the numbering of 'reqOf': the bits above 8 shifted down), kept
+  -- here and not in a field of their own because a 'MonTurn' is copied by every update of the Pokemon's rarely-read state, and one more word was 0.3% of a playout's allocation:
+  -- @pokemon.maybeDisabled@ (pokemon.ts 133: Imprison's @onFoeDisableMove@, moves.ts 9514), @pokemon.maybeTrapped@ (132: the @MaybeTrapPokemon@ abilities and the foe-species loop,
+  -- battle.ts 1745-1773), whether @pokemon.trapped@ is @'hidden'@ (1629-1634) rather than @true@, @pokemon.knownType === false@ ('reqTypeUnknown'; 153: set by Transform and Reflect Type on a
+  -- foe's type, undone by every type or species change, a Terastallization and a hit taken, battle.ts 1718), and what rejected choices have changed in the request ('reqUpdated').
+  -- @endTurn@ resets the first three (battle.ts 1702-1743) before it recomputes them; 'monTrapped' stays the truthiness of @trapped@. (@maybeLocked@ is derived: @getMoveRequestData@
+  -- sets it to @maybeDisabled@, and nothing else sets it in Gen 9.) A switch-out and a faint clear all of it, which is where @clearVolatile@ makes @knownType@ true.
   , mtIllusion :: !Int
   -- ^ @pokemon.illusion@ (pokemon.ts 137, 458): the orig of the party member the Pokemon looks like, -1 for @null@. Set by Illusion's @onBeforeSwitchIn@, cleared by its @End@ and
   -- @Faint@. It is no part of the trace; Showdown reads it where 'Engine.Dispatch.transformInto', Neutralizing Gas, Terastallization and the faint test it.
@@ -525,7 +553,77 @@ monStellarBoosted :: Mon -> Int
 monStellarBoosted m = monTypeBits m .&. 0xFFFFFFFF
 
 monHiddenDisabled :: Mon -> Int
-monHiddenDisabled = mtHidden . monTurn
+monHiddenDisabled = (.&. 255) . mtHidden . monTurn
+
+-- | The request fields of a Pokemon (bits 8 and up of 'mtHidden'), from bit 0: the bits named below.
+reqOf :: Mon -> Int
+reqOf m = mtHidden (monTurn m) `shiftR` 8
+
+-- | Change the request fields of a Pokemon's per-turn record.
+modReq :: (Int -> Int) -> MonTurn -> MonTurn
+modReq f t = t {mtHidden = (mtHidden t .&. 255) .|. (f (mtHidden t `shiftR` 8) `shiftL` 8)}
+
+-- | The bits of 'reqOf'.
+reqMaybeDisabled, reqMaybeTrapped, reqTrapHidden, reqTypeUnknown :: Int
+reqMaybeDisabled = 1
+reqMaybeTrapped = 2
+reqTrapHidden = 4
+reqTypeUnknown = 8
+
+-- | What Showdown's rejected choices have changed in the active Pokemon's request (@side.activeRequest.active[0]@) since 'Engine.Turn' made it, as the high bits of 'reqOf': the
+-- request's @update@ flag (@emitRequest(.., true)@, side.ts 523-526), @trapped@ set and @maybeTrapped@ dropped (a rejected switch, 996-1004), @maybeLocked@ dropped (every move
+-- choice and @testfight@: @updateDisabledRequest@, 861-868), and the move slots marked @disabled@ (a rejected move, 740-770; 'reqSlotDisabled'). They are 0 for a request as made;
+-- 'Engine.Turn.step' clears them where the choices are committed (a new request is a new object), and @endTurn@'s reset leaves them alone because it is made before any choice.
+-- (They live in the Pokemon, not the side: the update is to that Pokemon's request, and a field of 'Side' is copied by every update of a Pokemon.)
+reqUpdated, reqTrappedNow, reqLockedGone :: Int
+reqUpdated = 1 `shiftL` 4
+reqTrappedNow = 1 `shiftL` 5
+reqLockedGone = 1 `shiftL` 6
+
+-- | The bit of a move slot (0-based) that a rejected choice marked @disabled@.
+reqSlotDisabled :: Int -> Int
+reqSlotDisabled i = 1 `shiftL` (8 + i)
+
+-- | The bits of every request update (all above the four fields).
+reqUpdateBits :: Int
+reqUpdateBits = complement (1 `shiftL` 4 - 1)
+
+-- | Whether a rejected choice has set any of the bits (@hasReq reqUpdated m@).
+hasReq :: Int -> Mon -> Bool
+hasReq mask m = reqOf m .&. mask /= 0
+
+monMaybeDisabled, monMaybeTrapped, monTrapHidden, monTypeUnknown :: Mon -> Bool
+monMaybeDisabled m = testBit (reqOf m) 0
+monMaybeTrapped m = testBit (reqOf m) 1
+monTrapHidden m = testBit (reqOf m) 2
+monTypeUnknown m = testBit (reqOf m) 3
+
+-- | Set a request field (@setReqFlag reqMaybeTrapped True@) or clear it.
+setReqFlag :: Int -> Bool -> Mon -> Mon
+setReqFlag bit on m
+  | on' == r = m -- (a test first, as 'knowType': the usual write changes nothing and then copies nothing)
+  | otherwise = modTurn (modReq (const on')) m
+  where
+    r = reqOf m
+    on' = if on then r .|. bit else r .&. complement bit
+
+-- | Write @pokemon.trapped@ (its truthiness, 'monTrapped') and the request fields in one copy of the Pokemon, and none when both are as they were.
+setTrapState :: Bool -> (Int -> Int) -> Mon -> Mon
+setTrapState trapped f m
+  | monTrapped m == trapped && r' == r = m
+  | otherwise = m {monTrapped = trapped, monTurn = if r' == r then monTurn m else modReq (const r') (monTurn m)}
+  where
+    r = reqOf m
+    r' = f r
+
+-- | @pokemon.knownType = true@: every @setSpecies@, @setType@, Terastallization and hit taken (the writes are in 'Engine.Dispatch' and 'Engine.Turn'). A test first, so the usual case
+-- (the flag is clear) allocates nothing.
+knowType :: Mon -> Mon
+knowType m = if monTypeUnknown m then setReqFlag reqTypeUnknown False m else m
+
+-- | @pokemon.trapped = pokemon.maybeTrapped = false@ (battle.ts 1743): the trap fields back to their start. @maybeDisabled@ (reset earlier, 1702) and @knownType@ stay.
+clearReqFlags :: Mon -> Mon
+clearReqFlags m = modTurn (modReq (.&. (reqMaybeDisabled .|. reqTypeUnknown))) m
 
 -- | @pokemon.disableMove(id)@ (pokemon.ts 1647-1658) on every slot the predicate selects, as the handlers that disable moves call it: the slot is disabled, visibly (`disabled = true`,
 -- which also overwrites a hidden disable: `moveSlot.disabled !== true`), so its hidden mark goes.
@@ -640,6 +738,7 @@ data Side = Side
   -- write of 'sSlotConds' ('Engine.Heard.refreshSlotConds').
   }
   deriving (Eq, Show)
+
 
 -- | Showdown's @battle.requestState@.
 data RequestState = ReqNone | ReqTeamPreview | ReqMove | ReqSwitch

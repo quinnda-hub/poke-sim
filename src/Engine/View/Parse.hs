@@ -11,6 +11,8 @@ module Engine.View.Parse
   , ParseError (..)
   , newParseState
   , parse
+  , parseDetails
+  , parseHealth
   ) where
 
 import Data.Char (isLower)

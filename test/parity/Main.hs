@@ -10,8 +10,9 @@ import Control.Concurrent (forkIO, getNumCapabilities, setNumCapabilities)
 import Control.Concurrent.MVar (MVar, modifyMVar, newEmptyMVar, newMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, evaluate, throwIO, try)
 import Control.Monad (filterM, forM, forM_, replicateM, replicateM_, when)
-import Data.Aeson (Value (..), eitherDecodeFileStrict')
+import Data.Aeson (Value (..), eitherDecodeFileStrict', encode)
 import qualified Data.ByteString.Lazy as BL
+import qualified Data.ByteString.Lazy.Char8 as BLC
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import Data.Char (isDigit)
@@ -31,7 +32,9 @@ import System.IO (hFlush, hPutStrLn, stderr)
 import Engine
 import Engine.Chance
 import Engine.Dex
+import Engine.Request (parseRequest, renderChoiceError, renderRequest)
 import Engine.State
+import qualified Engine.View.Roster as Ro
 import qualified Trace.Channel as TC
 
 import Compare
@@ -295,6 +298,9 @@ checkShape tr = do
   -- a trace with view fields compares its logs at every decision point and at the end: a missing one would silently skip a comparison
   expect "log" (not hasView || (all (isJust . stLog) (trSteps tr) && isJust (trEndLog tr)))
     "a trace with view fields (trace format v3) must have a log on every step and an endLog"
+  -- likewise the requests: a step without them would silently skip the request comparison and the rejected-choice replay's request check
+  expect "requests" (not hasView || all (isJust . stRequests) (trSteps tr))
+    "a trace with view fields (trace format v3) must have the requests on every step"
   where
     expect w ok msg = if ok then Right () else Left (Failure ("trace shape (" ++ w ++ ")") Nothing 0 msg)
     hasView = isJust (trEndLog tr) || any (\s -> isJust (stLog s) || isJust (stRequests s) || isJust (stRejected s) || isJust (stLateEdits s)) (trSteps tr)
@@ -309,9 +315,12 @@ rosterOf :: Dex -> (Team, Team) -> Roster
 rosterOf dex (t1, t2) = mkRoster dex gen9ou (PlayerInfo "P1" "" "", t1) (PlayerInfo "P2" "" "", t2)
 
 -- | What the engine says at a decision point: the messages it emitted since the previous one, projected to each channel and rendered with the
--- roster (the requests are not the engine's yet: 'noView').
-engineView :: Roster -> Dex -> [Msg] -> ViewActual
-engineView roster dex msgs = noView {vaLines = \c -> map (renderMsg roster dex) (projectChannel (engineChannel c) msgs)}
+-- roster, and each player's request, rendered to JSON.
+engineView :: Roster -> Dex -> Battle -> [Msg] -> ViewActual
+engineView roster dex b msgs = ViewActual
+  { vaLines = \c -> map (renderMsg roster dex) (projectChannel (engineChannel c) msgs)
+  , vaRequests = (renderRequest roster dex (requestView dex b P1), renderRequest roster dex (requestView dex b P2))
+  }
   where
     engineChannel c = case c of
       TC.Omniscient -> Omniscient
@@ -379,10 +388,17 @@ checkTrace dex traceName tr = case prepare of
             failWith ("legal choices differ: expected " ++ show legalExpected ++ ", engine " ++ show legalActual)
           -- the log and the requests: derived from the recording, compared by kind (see ViewCheck)
           when (isJust (stLog s) || isJust (stRequests s)) $
-            either failWith Right (compareView claimedKinds (traceName ++ ", " ++ here) (expectedView (fromMaybe [] (stLog s)) (stRequests s)) (engineView roster dex pending))
+            either failWith Right (compareView claimedKinds (traceName ++ ", " ++ here) (expectedView (fromMaybe [] (stLog s)) (stRequests s)) (engineView roster dex b pending))
           chosen <- case [parseChoice (fst (stChosen s)), parseChoice (snd (stChosen s))] of
             [Right c1, Right c2] -> Right (c1, c2)
             parsed -> failWith ("cannot parse chosen " ++ show [e | Left e <- parsed])
+          -- the requests parse back to the engine's own (lane v-f): each recorded request, read with the roster, is the 'RequestView' the engine builds
+          forM_ (stRequests s) $ \(e1, e2) -> do
+            either failWith Right (parsedBack "p1" P1 e1 b)
+            either failWith Right (parsedBack "p2" P2 e2 b)
+          -- the rejected choices (lane v-f): each is submitted to 'step' on the battle the previous rejection left, and must be answered with a rejection of that player's
+          -- choice that drew nothing, emitted nothing and changed no state, with the recorded |error| line (none for testfight) and the recorded updated request
+          bRej <- rejections b rs turn here chosen (fromMaybe [] (stRejected s)) (stState s)
           -- step must reject bad input without drawing
           let unasked = [p | (p, l) <- zip [P1, P2] legalExpected, null l]
               checks =
@@ -393,9 +409,56 @@ checkTrace dex traceName tr = case prepare of
           mapM_ (\(inp, expected) -> case runLoggedReplay rs (step dex b inp) of
                    Right ((Left e, _), rs') | e == expected, rsConsumed rs' == rsConsumed rs -> Right ()
                    res -> failWith ("step error self-check: expected " ++ show expected ++ ", got " ++ showStepResult res)) checks
-          ((res, msgs'), rs') <- replayed (here ++ " (applying choices)") (Just turn) rs (step dex b chosen)
+          ((res, msgs'), rs') <- replayed (here ++ " (applying choices)") (Just turn) rs (step dex bRej chosen)
           b' <- either (\e -> failWith ("step rejected the recorded choices: " ++ show e)) Right res
           Right (b', rs', msgs', sawUnasked || not (null unasked))
+
+        -- one recorded rejection after another
+        rejections b0 rs turn here chosen rjs st = go b0 rjs
+          where
+            failWith msg = Left (Failure here (Just turn) (rsConsumed rs) msg)
+            go b [] = Right b
+            go b (rj : rest) = do
+              p <- case rjPlayer rj of
+                "p1" -> Right P1
+                "p2" -> Right P2
+                o -> failWith ("rejected choice of player " ++ show o)
+              c <- either (\e -> failWith ("cannot parse rejected choice " ++ e)) (maybe (failWith "empty rejected choice") Right) (parseChoice (Just (rjChoice rj)))
+              let input = if p == P1 then (Just c, snd chosen) else (fst chosen, Just c)
+                  what = "rejected " ++ T.unpack (rjPlayer rj) ++ " " ++ T.unpack (rjChoice rj)
+              case runLoggedReplay rs (step dex b input) of
+                Right ((Left (ChoiceRejected r), msgs), rs')
+                  | rejPlayer r /= p || rejChoice r /= c -> failWith (what ++ ": rejected as " ++ show (rejPlayer r, rejChoice r))
+                  | rsConsumed rs' /= rsConsumed rs -> failWith (what ++ ": the rejection drew")
+                  | not (null msgs) -> failWith (what ++ ": the rejection emitted " ++ show (length msgs) ++ " message(s)")
+                  | otherwise -> do
+                      case diffState dex (rejBattle r) st of
+                        d : _ -> failWith (what ++ ": the rejection changed the state at " ++ showDiff d)
+                        [] -> pure ()
+                      let line = fmap (renderChoiceError roster dex p) (rejError r)
+                          req = renderRequest roster dex (requestView dex (rejBattle r) p)
+                      when (line /= rjError rj) $ failWith (what ++ ": error line expected " ++ show (rjError rj) ++ ", engine " ++ show line)
+                      when (req /= rjRequest rj) $ failWith (what ++ ": updated request expected " ++ jsonText (rjRequest rj) ++ "\n      engine   " ++ jsonText req)
+                      go (rejBattle r) rest
+                res -> failWith (what ++ ": expected a rejection, got " ++ showStepResult res)
+        -- (the requests of both players at this decision point read back)
+        parsedBack who p e b = case parseRequest roster dex e of
+          Left err -> Left ("request of " ++ who ++ ": cannot read the recorded request: " ++ err)
+          Right got
+            | normalise got == normalise (requestView dex b p) -> Right ()
+            | otherwise -> Left ("request of " ++ who ++ ": the recorded request reads as " ++ show got ++ ", the engine's is " ++ show (requestView dex b p))
+          where
+            -- a team with two members of one nickname cannot say which is which ('parseRequest'): the comparison then ignores the team indices
+            duplicated = let ns = [miName mi | mi <- V.toList (srMons (Ro.sideOf p roster))] in length (nub ns) /= length ns
+            normalise rv | duplicated = blankTeam rv
+                         | otherwise = rv
+            blankTeam rv = case rv of
+              RqWait sv -> RqWait (blank sv)
+              RqTeamPreview sv -> RqTeamPreview (blank sv)
+              RqSwitch nc sv -> RqSwitch nc (blank sv)
+              RqMove a u sv -> RqMove a u (blank sv)
+              RqNone -> RqNone
+            blank sv = sv {svMons = [m {mvTeam = 0} | m <- svMons sv]}
 
         finish total bEnd rsEnd pending = do
           writeIORef ref "final"
@@ -406,7 +469,7 @@ checkTrace dex traceName tr = case prepare of
                   [] -> pure ()
                 -- the lines after the last decision point
                 when (isJust (trEndLog tr)) $
-                  either endFail Right (compareView claimedKinds (traceName ++ ", final") (expectedView (fromMaybe [] (trEndLog tr)) Nothing) (engineView roster dex pending))
+                  either endFail Right (compareView claimedKinds (traceName ++ ", final") (expectedView (fromMaybe [] (trEndLog tr)) Nothing) (engineView roster dex bEnd pending))
                 when (rsConsumed rsEnd /= total) $
                   endFail ("draws consumed at the end: expected " ++ show total ++ ", engine made " ++ show (rsConsumed rsEnd))
                 -- A trace the recorder cut off at its turn limit ends at a decision point (record.js stops at the top of
@@ -456,9 +519,13 @@ checkTrace dex traceName tr = case prepare of
       MoveTera _ -> True
       _ -> False
 
+jsonText :: Value -> String
+jsonText = BLC.unpack . encode
+
 parseChoice :: Maybe T.Text -> Either String (Maybe Choice)
 parseChoice Nothing = Right Nothing
 parseChoice (Just t) = case words (T.unpack t) of
+  ["testfight"] -> Right (Just TestFight)
   ["team", ds] | all isDigit ds -> Right (Just (Team (map (\c -> fromEnum c - fromEnum '0') ds)))
   ["move", n] | all isDigit n -> Right (Just (Move (read n)))
   ["move", n, "terastallize"] | all isDigit n -> Right (Just (MoveTera (read n)))

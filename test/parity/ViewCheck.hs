@@ -13,6 +13,7 @@
 module ViewCheck
   ( Claimed
   , claimedKinds
+  , claimedVF
   , lineKind
   , ViewExpected (..)
   , expectedView
@@ -38,11 +39,16 @@ import Trace.Channel
 -- | The message kinds compared.
 type Claimed = Set.Set Text
 
+-- | Lane v-f: the requests (@request@: both players' requests at every decision point, and after each rejected choice) and the rejected choices' @|error|@ lines
+-- (@error@). Neither is a line of the battle log: they are what Showdown sends a side alone (@sideupdate@).
+claimedVF :: Claimed
+claimedVF = Set.fromList ["request", "error"]
+
 -- | The kinds the engine emits and the parity test therefore compares (lane A4, the battle frame): the blank line (kind @""@), the header
 -- and team preview lines, the turn structure, switching, moves (every @|move|@ line and the edits Showdown makes to it), HP changes and faints.
 -- A claimed kind is compared on every line of that kind, whatever adds it.
 claimedKinds :: Claimed
-claimedKinds = claimedVA <> claimedVB <> claimedVC <> claimedVD
+claimedKinds = claimedVA <> claimedVB <> claimedVC <> claimedVD <> claimedVF
 
 -- | Lane A4's kinds (see 'claimedKinds').
 claimedVA :: Claimed
