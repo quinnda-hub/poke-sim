@@ -342,7 +342,19 @@ that state alive until the log is read), and the two edits search the list for t
 newest move line (a dropped `|-anim|` line leaves a marker, so that a later edit
 does nothing, as Showdown's `lastMoveLine = -1`). `runLogged clock` gives the
 messages in emission order and stamps each `MTime` with the clock's value (a pure
-function of the message's position). `Engine.Turn` specialises `newBattle` and
+function of the message's position). `decisionPoint :: m ()` (the third edit-side
+method: free under `Sample` and `Replay`, a tombstone in `Logged`) says the players
+have been sent everything emitted so far: the recorded logs are the stream Showdown
+sends and never resends, while Showdown's `lastMoveLine` is never reset, so an
+edit made later to a move line behind the point is in no log. `step` calls it where
+it commits the choices (not at its start: a refused choice changes nothing, and a
+decision point is where the battle is about to go on), and the edits stop at the
+tombstone whatever the scope of the `runLogged` (a property checks that one
+`runLogged` over a playout and one per `step` give the same messages). The
+recorder's side of the contract is in `docs/oracle-testing.md` ("Trace format v3":
+`log` is the stream, `lateEdits` lists the late edits); an engine edit behind one of
+Showdown's own mid-step flushes (over 500 unsent lines) has no counterpart there and
+would fail parity loudly. `Engine.Turn` specialises `newBattle` and
 `step` for `Sample`, `Logged Sample` and `Logged Replay`; the parity test runs the
 engine under `Logged Replay`.
 

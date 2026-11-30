@@ -362,14 +362,35 @@ of the v1 shape; a trace that has any of them has `traceVersion` 2 (the parity t
 requires 2 exactly when one is present, and 1 otherwise), and the older sets stay
 as recorded, with none of them.
 
-- **`steps[i].log`**: the lines `battle.log` gained since the previous decision
+- **`steps[i].log`**: the lines Showdown *streamed* since the previous decision
   point: omniscient, with the `|split|pN` markers and the secret and shared line
   of each (an empty shared line is `""`), so `Trace.Channel.extractChannel` can cut
   out each channel (below). The first step's log starts at the battle's first line,
-  `|t:|...`. The recorder checks that the lines it has already recorded are still
-  the log's first lines at each later point, since `attrLastMove` and
-  `retargetLastMove` edit the log in place (battle.ts 3181-3205); it stops with an
-  error if they are not.
+  `|t:|...`. **The log is the stream, not `battle.log`.** A server sends
+  `battle.log.slice(sentLogPos)` after each batch of input and never resends
+  (`sendUpdates`, battle.ts 3326-3333; it also flushes by itself, in the middle of a
+  step, when more than 500 lines are unsent, 3088), while `attrLastMove` and
+  `retargetLastMove` edit the last `|move|` or `|-anim|` line in place whenever it was
+  sent (3176-3205: `lastMoveLine` is never reset, so Future Sight missing at a
+  residual with no move line of its own edits the line of an earlier step). The
+  recorder collects the `update` chunks `send` receives, calling `sendUpdates` at each
+  decision point as a server does, so a step's `log` is what the players were told.
+- **`steps[i].lateEdits`**: present (and omitted when empty) when, while the step
+  was played, Showdown edited a line it had already streamed: a list of `{line, text}`
+  (`line` is the line's index in the whole omniscient stream, every step's `log` in
+  order and then the `endLog`, which is `battle.log`'s own index; `text` the line
+  after the edit). The recorder accepts only an edit of a `|move|` or `|-anim|` line
+  that appends tags, blanks the target for `[still]` or retargets; any other
+  difference between the streamed lines and `battle.log`, a lost line included, stops
+  it with an error. The parity test does not compare `lateEdits`: the stream is the
+  contract. The engine follows it: `step` calls `decisionPoint` where it commits the
+  choices, after which `Logged` drops an edit that would reach a move line emitted
+  before (`docs/architecture.md`, "The log"). One edge: an engine edit that reaches
+  behind one of Showdown's own mid-step flushes (more than 500 unsent lines) has no
+  counterpart there and would fail the parity check loudly. In the 1,300 battles of
+  `view0` and `viewa`, re-recorded with the stream recorder, no step has a late edit
+  (the packed files are byte for byte those recorded from `battle.log`), and a probe of
+  2,000 more found none: the case is rare.
 - **`steps[i].requests`**: two values, each side's `side.activeRequest` as JSON at
   the decision point, before any choice (the object `emitRequest` sends, side.ts
   523-526), or `null` for a side that has none.
@@ -414,14 +435,14 @@ seed with `rejectRate` 0 and 0.2 records the same trace but for the `rejected` k
 
 **The packed file** (version byte 3). What it adds to the v2 body, all through the
 string table: after `truncated`, a byte that says whether the trace has an `endLog`;
-after each step's `chosen`, a flags byte (1 `log`, 2 `requests`, 4 `rejected`) and
+after each step's `chosen`, a flags byte (1 `log`, 2 `requests`, 4 `rejected`, 8 `lateEdits`) and
 each present field; after the final snapshot, the `endLog`. A log is a list of
 strings (a line seen before costs one index); a request is a tagged JSON tree
 (null, false, true, integer, string, array, object with sorted keys, and for a
 number that is not an `Int` its coefficient and exponent), so the strings that
 repeat from one request to the next (a Pokémon's details, moves, stats) are table
 entries. `Trace.V2.encodeV2` writes version 3 exactly when some step has a `log`,
-`requests` or `rejected` or the trace has an `endLog`, and version 2 otherwise;
+`requests`, `rejected` or `lateEdits` or the trace has an `endLog`, and version 2 otherwise;
 `decodeV2` reads both. Existing packed sets are not re-packed.
 
 On the 300 battles of `view0` (66 decision points a battle), the fields add about 7.9
