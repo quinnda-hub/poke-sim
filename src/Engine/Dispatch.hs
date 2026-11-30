@@ -62,6 +62,9 @@ module Engine.Dispatch
   -- slice 9c
   , removeVolatileEnd
   , setAbility
+  , setAbilityR
+  , statusRefused
+  , skillSwapR
   , skillSwap
   , useItem
   , eatItem -- slice 9h
@@ -264,10 +267,16 @@ addVolatileSrc dx a c msrc mmv eff = (== Succeeded) <$> addVolatileSrcR dx a c m
 data Attempt = Succeeded | FailedFalse | FailedNull
   deriving (Eq)
 
+-- | A move's own @onHit@ that returns what an attempt returned: success, or a failure whose `-fail` and @[still]@ are its own business when it was `null`.
+attemptHit :: Attempt -> HitResult
+attemptHit r = case r of
+  Succeeded -> HitOk
+  FailedFalse -> HitFail
+  FailedNull -> HitNull
+
 addVolatileSrcR :: MonadEngine m => Dex -> Actor -> CondId -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Eng m Attempt
 addVolatileSrcR dx a c msrc mmv eff = do
   m <- gets (`monOf` a)
-  let ok b = if b then Succeeded else FailedFalse
   -- pokemon.ts 1996: `!this.hp && !status.affectsFainted` (slice 10e: the gem volatile is the one that has it)
   if monHp m <= 0 && c /= CGem
     then pure FailedFalse
@@ -276,7 +285,8 @@ addVolatileSrcR dx a c msrc mmv eff = do
     -- status, this.volatiles[status.id], this, source, sourceEffect); }` (slice 7a: stall). The result is the handler's, `true` for none.
     then case condSpec (conditionOf dx c) POwn EvRestart >>= hsBody of
       Nothing -> pure FailedFalse
-      Just _ -> ok . relayTruthy <$> singleEventFx dx EvRestart key (OwnMon a) msrc mmv eff RNone
+      -- (defensecurl and minimize: `onRestart: () => null`, data/moves.ts 3443, 11939: a refusal that explains itself, as for the other `null`s)
+      Just _ -> (\r -> if relayTruthy r then Succeeded else if c `elem` [CDefenseCurl, CMinimize] then FailedNull else FailedFalse) <$> singleEventFx dx EvRestart key (OwnMon a) msrc mmv eff RNone
     else do
       immune <- runStatusImmunity dx a (condName c)
       allowed <- if immune then relayTruthy <$> runEventEff dx eff EvTryAddVolatile a msrc mmv (RText (condName c)) else pure False
@@ -748,31 +758,39 @@ setItem dx a ix = do
 -- the old ability's id, which is never empty. @baseAbility@ is not touched: a switch-out or a faint puts the old ability back ('clearVolatile').
 -- The log lines are not modelled.
 setAbility :: MonadEngine m => Dex -> Actor -> Int -> Maybe Actor -> Maybe EffectKey -> Bool -> Bool -> Eng m Bool
-setAbility dx a newIx msource meff isFromFormeChange isTransform = do
+setAbility dx a newIx msource meff isFromFormeChange isTransform = (== Succeeded) <$> setAbilityR dx a newIx msource meff isFromFormeChange isTransform
+
+-- | 'setAbility' that tells a `false` result from a `null` one (Ability Shield's @onSetAbility@ returns `null` after its `-block`).
+setAbilityR :: MonadEngine m => Dex -> Actor -> Int -> Maybe Actor -> Maybe EffectKey -> Bool -> Bool -> Eng m Attempt
+setAbilityR dx a newIx msource meff isFromFormeChange isTransform = do
   m <- gets (`monOf` a)
   let old = monAbility m
       cantsuppress i = maybe False cnCantSuppress (dxAbilities dx V.!? i)
   if monHp m <= 0 || (not isFromFormeChange && (cantsuppress newIx || cantsuppress old))
-    then pure False
+    then pure FailedFalse
     else do
-      allowed <- if not isFromFormeChange && not isTransform
-        then relayTruthy <$> runEventEff dx meff EvSetAbility a msource Nothing (RText (abilityId dx newIx))
-        else pure True
-      if not allowed
-        then pure False
+      rel <- if not isFromFormeChange && not isTransform
+        then runEventEff dx meff EvSetAbility a msource Nothing (RText (abilityId dx newIx))
+        else pure (RBool True)
+      if not (relayTruthy rel)
+        then pure (if rel == RNull then FailedNull else FailedFalse)
         else do
           void (singleEventFx dx EvEnd (EffectKey EffAbility old) (OwnMon a) msource Nothing meff RNone)
           order <- stateOrderFor a
           modify' (modifyMon a (\x -> refreshMonHeard dx x {monAbility = newIx, monAbilityState = noEffectState {esOrder = order}}))
           when (not isTransform || old /= newIx) (void (singleEventFx dx EvStart (EffectKey EffAbility newIx) (OwnMon a) msource Nothing meff RNone))
-          pure True
+          pure Succeeded
 
 -- | slice 9c. @battle.skillSwap(source, target)@ (battle.ts 1325-1359): false when either has fainted or an ability with @failskillswap@; `runEvent('SetAbility', target, source,
 -- skillswap, sourceAbility)` then `runEvent('SetAbility', source, source, skillswap, targetAbility)` (a falsy result fails it; the effect is the @skillswap@ condition,
 -- which no handler reads); then both @End@ events, the two abilities exchanged with fresh states (the user's first), `source.volatileStaleness` cleared and, against a foe,
 -- `target.volatileStaleness = 'external'` (the Endless Battle Clause), and the @Start@ events (the ability the user had, on the target; then the target's, on the user).
 skillSwap :: MonadEngine m => Dex -> Actor -> Actor -> Eng m Bool
-skillSwap dx source target = do
+skillSwap dx source target = (== Succeeded) <$> skillSwapR dx source target
+
+-- | 'skillSwap' that tells a `false` result from a `null` one (a @SetAbility@ handler's: Ability Shield).
+skillSwapR :: MonadEngine m => Dex -> Actor -> Actor -> Eng m Attempt
+skillSwapR dx source target = do
   b <- get
   let sm = monOf b source
       tm = monOf b target
@@ -780,12 +798,12 @@ skillSwap dx source target = do
       ta = monAbility tm
       fails i = maybe False cnFailSkillSwap (dxAbilities dx V.!? i)
   if monFainted sm || monFainted tm || fails sa || fails ta
-    then pure False
+    then pure FailedFalse
     else do
-      okTarget <- relayTruthy <$> runEvent dx EvSetAbility target (Just source) Nothing (RText (abilityId dx sa))
-      okSource <- if okTarget then relayTruthy <$> runEvent dx EvSetAbility source (Just source) Nothing (RText (abilityId dx ta)) else pure False
-      if not (okTarget && okSource)
-        then pure False
+      relTarget <- runEvent dx EvSetAbility target (Just source) Nothing (RText (abilityId dx sa))
+      relSource <- if relayTruthy relTarget then runEvent dx EvSetAbility source (Just source) Nothing (RText (abilityId dx ta)) else pure relTarget
+      if not (relayTruthy relTarget && relayTruthy relSource)
+        then pure (if relTarget == RNull || (relayTruthy relTarget && relSource == RNull) then FailedNull else FailedFalse)
         else do
           void (singleEvent dx EvEnd (EffectKey EffAbility sa) (OwnMon source) Nothing Nothing RNone)
           void (singleEvent dx EvEnd (EffectKey EffAbility ta) (OwnMon target) Nothing Nothing RNone)
@@ -797,7 +815,7 @@ skillSwap dx source target = do
           when (playerOf source /= playerOf target) (modify' (modifyMon target (modTurn (\t -> t {mtVolatileStaleness = True}))))
           void (singleEvent dx EvStart (EffectKey EffAbility sa) (OwnMon target) Nothing Nothing RNone)
           void (singleEvent dx EvStart (EffectKey EffAbility ta) (OwnMon source) Nothing Nothing RNone)
-          pure True
+          pure Succeeded
 
 -- | @field.suppressingWeather()@ (field.ts 106-115): a Pokemon in play, not fainted, whose ability counts (@!pokemon.ignoringAbility()@) and has @suppressWeather@ (Air
 -- Lock, Cloud Nine), and whose ability is not ending (@abilityState.ending@: 'esA' of the ability state is 1, set while the ability's @End@ runs). The gates of
@@ -3356,7 +3374,12 @@ runNative dx n !c relay = do
           | src /= holder
           , maybe True (`notElem` toxicSpikes) (cEffect c)
           , Just status <- lookup st [("brn", Brn), ("par", Par), ("psn", Psn), ("tox", Tox)] ->
-              void (trySetStatusFx dx src status (Just holder) (Just (cKey c))) >> keep -- slice 10g: the effect is the object `{status, id: 'synchronize'}`, which Safeguard's @onSetStatus@ reads by id
+              do
+                -- pokemon.ts 1726-1736: the pseudo-effect has a `status`, so a source that already holds another status is refused with `-fail` and `[still]` (the last move line's)
+                srcBefore <- gets (`monOf` src)
+                r <- trySetStatusFx dx src status (Just holder) (Just (cKey c))
+                unless r (statusRefused srcBefore status)
+                keep -- slice 10g: the effect is the object `{status, id: 'synchronize'}`, which Safeguard's @onSetStatus@ reads by id
         _ -> keep
     -- magician.onAfterMoveSecondarySelf(source, target, move) (data/abilities.ts 2397-2420): the holder is the user, and `target` the event's source.
     -- Returns for a user that is forced out (`switchFlag === true`), or holds an item, or has the `gem` volatile (Normal Gem: its item is used up by the time this runs,
@@ -4460,7 +4483,7 @@ runNative dx n !c relay = do
     -- (battle.ts 615 and 882), so Embargo and Magic Room do not lift the shield; Klutz does not either (the item has @ignoreKlutz@)
     -- (The item's other clauses by name, in Trace (abilities.ts 5129) and Gastro Acid (moves.ts 6446, 6454), are those bodies' own tests; Neutralizing Gas's
     -- `-block` for a shielded Pokemon (abilities.ts 2914) only logs.)
-    NAbilityShieldSetAbility -> returning stop
+    NAbilityShieldSetAbility -> returning (Replace RNull) -- (items.ts 11-16: `-block`, `return null`)
     -- utilityumbrella.onStart(pokemon): `if (!pokemon.ignoringItem()) return;` then, if `this.field.effectiveWeather()` is a sun or rain,
     -- `this.runEvent('WeatherChange', pokemon, pokemon, this.effect)`. (The source effect is not passed on: Protosynthesis's handler, the one listener, does not read it.)
     NUmbrellaStart -> when (ignoringItem dx b0 m) umbrellaFire >> keep
@@ -5896,6 +5919,14 @@ data HitResult
   -- so 'Engine.Turn' runs the nested use. The @onHit@ returns nothing after it: the hit did something, as 'HitOk'.
   deriving (Eq, Show)
 
+-- | pokemon.ts 1726-1736 (@setStatus@): an effect that has a @status@ (a status move, Synchronize's pseudo-effect) that sets one on a Pokemon holding a different status is refused as
+-- `this.status === status.id` (@trySetStatus@ passes the Pokemon's own status), which is `-fail` and @[still]@ on the last move line; the same status gets `-fail` with the
+-- status named and nothing else.
+statusRefused :: MonadEngine m => Mon -> StatusId -> Eng m ()
+statusRefused tm st = case statusIdOf (monStatus tm) of
+  Just cur | cur /= st -> attrLastMove [TStill]
+  _ -> pure ()
+
 -- | @battle.heal(damage, target, source, effect)@ (battle.ts 2277-2319): the one path of every heal that Showdown makes through it, as 'damageMon'
 -- is for damage. @amount@ is the amount as @heal@ truncates it (`if (damage && damage <= 1) damage = 1; damage = this.trunc(damage)`), which the
 -- callers have worked out in integers. @source@ and @cause@ are the event's source Pokemon and Showdown's @effect@ (a move: 'moveCause' with the move in
@@ -6269,7 +6300,8 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
         forM_ cures (modify' . cureStatus dx)
         pure (if null cures then HitFail else HitOk)
       -- skillswap.onHit(target, source, move) (16594-16601): `return this.skillSwap(source, target)`: undefined (true) when it happened, else false or null
-      NSkillSwapHit -> (\ok -> if ok then HitOk else HitFail) <$> skillSwap dx user target
+      -- (a `null` result, Ability Shield's `-block`, is the move's own explanation: 'HitNull')
+      NSkillSwapHit -> attemptHit <$> skillSwapR dx user target
       -- slice 10g. meanlook.onHit(target, source, move) (data/moves.ts 11512-11514): `return target.addVolatile('trapped', source, move, 'trapper')`: false when it was not added
       NMeanLookHit -> (\ok -> if ok then HitOk else HitFail) <$> addVolatileLinked dx target CTrapped user (Just mv) CTrapper
       -- worryseed.onHit(target, source) (21082-21086): `oldAbility = target.setAbility('insomnia')`, a falsy result is returned (the move fails); a sleeping target is woken
@@ -6277,9 +6309,9 @@ moveOwnHitResult dx user target mv = case moveSpec mv POwn EvHit >>= hsBody of
       -- `cantsuppress` and `failskillswap` (read from the data), so Worry Seed and Skill Swap fail on it; its `busted` state is 9a's.
       NWorrySeedHit -> case knownId (dxAbInsomnia dx) of
         Just ins -> do
-          changed <- setAbility dx target ins Nothing moveCause False False
-          when changed (modify' (\bb -> if monStatus (monOf bb target) == StatusSlp then cureStatus dx target bb else bb))
-          pure (if changed then HitOk else HitFail)
+          r <- setAbilityR dx target ins Nothing moveCause False False
+          when (r == Succeeded) (modify' (\bb -> if monStatus (monOf bb target) == StatusSlp then cureStatus dx target bb else bb))
+          pure (attemptHit r)
         Nothing -> pure HitFail
       -- slice 9h. bugbite.onHit(target, source, move) (data/moves.ts 1923-1934): `const item = target.getItem(); if (source.hp && item.isBerry &&
       -- target.takeItem(source))`: `singleEvent('Eat', item, target.itemState, source, source, move)` (the user eats it: no UseItem or TryEatItem, so
@@ -8147,15 +8179,15 @@ moveOwnHit10h dx user target mv n = do
     -- entrainment.onHit(target, source) (4882-4891): `oldAbility = target.setAbility(source.ability, source)`; a falsy result is returned; a foe gets `volatileStaleness =
     -- 'external'` (the Endless Battle Clause)
     NEntrainmentHit -> do
-      r <- setAbility dx target (monAbility u) (Just user) moveCause False False
-      when (r && playerOf user /= playerOf target) (modify' (modifyMon target (modTurn (\tn -> tn {mtVolatileStaleness = True}))))
-      pure (ok r)
+      r <- setAbilityR dx target (monAbility u) (Just user) moveCause False False
+      when (r == Succeeded && playerOf user /= playerOf target) (modify' (modifyMon target (modTurn (\tn -> tn {mtVolatileStaleness = True}))))
+      pure (attemptHit r)
     -- roleplay.onHit(target, source) (15345-15348): `source.setAbility(target.ability, target)`
-    NRolePlayHit -> ok <$> setAbility dx user (monAbility t) (Just target) moveCause False False
+    NRolePlayHit -> attemptHit <$> setAbilityR dx user (monAbility t) (Just target) moveCause False False
     -- simplebeam.onHit(target, source) (16504-16507): `target.setAbility('simple')`, no source
     -- (Simple's own handlers are 10a's, accepted.)
     NSimpleBeamHit -> case knownId (dxAbSimple dx) of
-      Just ix -> ok <$> setAbility dx target ix Nothing moveCause False False
+      Just ix -> attemptHit <$> setAbilityR dx target ix Nothing moveCause False False
       Nothing -> pure HitFail
     -- guardsplit (7955-7977), powersplit (13764-13786): `Math.floor((target.storedStats.def + source.storedStats.def) / 2)` written to both, then the Special Defense (Attack and
     -- Special Attack) the same

@@ -51,7 +51,7 @@ import Engine.State
 import Engine.Stats (boostedStat)
 import Engine.Team
 import Engine.View.Msg
-import Engine.View.Names (previewSpecies)
+import Engine.View.Names (lookupBare, moveName, previewSpecies)
 
 -- ---------------------------------------------------------------------------
 -- Construction and the public step
@@ -771,7 +771,7 @@ switchInWith dx how src p target = do
     -- battle-actions.ts 188-192: `this.battle.add(isDrag ? 'drag' : 'switch', pokemon, pokemon.getFullDetails)`, with `[from] ${sourceEffect}` for a switch
     -- that has a source effect (the move whose switch flag was set; a drag has none). The line shows the disguise under Illusion ('identOf', 'detailsOf')
     bSw <- get
-    emit ((if how == HowDrag then MDrag else MSwitch) (identOf bSw tgt) (detailsOf dx bSw tgt) (healthOf (monOf bSw tgt)) [TFrom (Bare (EMove src)) | src >= 0])
+    emit ((if how == HowDrag then MDrag else MSwitch) (identOf bSw tgt) (detailsOf dx bSw tgt) (healthOf (monOf bSw tgt)) [TFrom (Bare (fromMaybe (EMove src) (lookupBare dx (moveName dx src)))) | src >= 0]) -- (a bare name that is also a condition's, Chilly Reception's, reads as the condition: 'Engine.View.Canon')
     if how == HowDrag
       -- `if (isDrag) this.runSwitch(pokemon)` (battle-actions.ts 208-209), which also takes the runSwitch actions at the queue's head
       then runSwitch dx tgt
@@ -1570,13 +1570,6 @@ statusMove dx user tgt mv0 = do
   -- (slice 9c: the handler may change the move in use, as Showdown's Curse does for a user that is not a Ghost type, and reads the target: Worry Seed)
   (tryHit, mv1) <- moveStatusTryHit dx user tgt mv0
   if tryHit then statusMoveHit dx user tgt mv1 else pure False
-
--- | pokemon.ts 1726-1736 (@setStatus@): a move that sets a status on a Pokemon that has a different one is refused as `this.status === status.id` (@trySetStatus@ passes
--- the Pokemon's own status), which is `-fail` and @[still]@ when the move has a status; the same status gets `-fail` with the status named and nothing else.
-statusRefused :: MonadEngine m => Mon -> StatusId -> Eng m ()
-statusRefused tm st = case statusIdOf (monStatus tm) of
-  Just cur | cur /= st -> attrLastMove [TStill]
-  _ -> pure ()
 
 -- | The rest of 'statusMove', once the move's own @onTryHit@ passed.
 {-# INLINABLE statusMoveHit #-}
