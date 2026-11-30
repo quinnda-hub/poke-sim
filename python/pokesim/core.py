@@ -1,6 +1,7 @@
 """Dex, Team, Battle and BattleBatch over libpokesim.so (include/pokesim.h; docs/ffi.md)."""
 import atexit
 import json
+import operator
 import weakref
 from collections import namedtuple
 
@@ -275,13 +276,16 @@ class BattleBatch:
                 raise ValueError("battle %d of the batch is closed" % i)
 
     def replace(self, i, battle):
-        """Put another battle in slot i (a finished one's replacement)."""
+        """Put another battle in slot i (a finished one's replacement). A negative i counts from the end, as for a list. Both checks
+        come before anything changes, so a refused replacement leaves the batch as it was."""
+        i = operator.index(i)
+        if not -self.n <= i < self.n:
+            raise IndexError("batch index %d out of range for %d battles" % (i, self.n))
         if battle._p == ffi.NULL:
             raise ValueError("the replacement battle is closed")
+        i %= self.n
         self.battles[i] = battle
         self._ptrs[i] = battle._p
-        if self._dex is None:
-            self._dex = battle._dex
 
     def step(self, a1, a2):
         """Step every battle with its two actions (int32 arrays, -1 for none); returns the int32 status of each (0 ok, 1 or 2 a

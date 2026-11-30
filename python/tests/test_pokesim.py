@@ -335,6 +335,20 @@ class Boundaries(unittest.TestCase):
                 call()
         batch.replace(1, make(1, seed=1))
         self.assertEqual(batch.requests().shape, (3, 4))
+        # a negative index counts from the end in the Python list and the native array alike
+        last = make(2, seed=7)
+        batch.replace(-1, last)
+        self.assertIs(batch.battles[2], last)
+        self.assertEqual(batch._ptrs[2], last._p)
+        # an index out of range, or into an empty batch, changes neither
+        before = (list(batch.battles), [batch._ptrs[k] for k in range(3)])
+        for k in (3, -4):
+            with self.assertRaises(IndexError):
+                batch.replace(k, make(0, seed=8))
+        self.assertEqual((list(batch.battles), [batch._ptrs[k] for k in range(3)]), before)
+        with self.assertRaises(IndexError):
+            empty.replace(0, make(0, seed=9))
+        self.assertEqual(batch.requests().shape, (3, 4))
 
 
 if __name__ == "__main__":
