@@ -1733,6 +1733,9 @@ filletAwayCost dex = property $ do
         && not (any (\x -> abilityId dex (monAbility x) == "imposter") (SV.toList (sMons (sideOf (other p) b))) && abilityId dex (monAbility m) `elem` ["intimidate", "supersweetsyrup"])
         -- (slice 10i, stacking: and a foe that brings Intimidate or Supersweet Syrup in lowers a stage of the user at its switch-in, which Defiant or Competitive answers: abilities.ts 4713-4730; a Mirror Armor holder reflects the Sticky Web's Speed drop back, as in 'selfCostMoves')
         && not (any (\x -> abilityId dex (monAbility x) `elem` (["intimidate", "supersweetsyrup", "mirrorarmor"] ++ [ab | itemId dex (monItem m) == "mirrorherb" || abilityId dex (monAbility m) == "opportunist" {- slice 10z: abilities.ts 3042-3053, the same copy -}, ab <- ["download", "dauntlessshield", "intrepidsword", "moody", "speedboost" {- slice 10z: a foe's Residual raise, abilities.ts moody, speedboost -}]])) (SV.toList (sMons (sideOf (other p) b)))) {- slice 10z: a Mirror Herb holder copies a foe's switch-in raise, items.ts mirrorherb onFoeAfterBoost -}
+        -- (slice 10z: and a bench Pokemon that holds Eject Pack, switching in over the user's Sticky Web, takes a Speed drop that sets its `eject`, and its own onAnySwitchIn
+        -- (priority -4) uses the item at once, which sets its switchFlag: the turn stops at that side's switch request before the user's move runs: items.ts 1723-1738, moves.ts 17959)
+        && not (any (\x -> itemId dex (monItem x) == "ejectpack") (SV.toList (sMons (sideOf (other p) b))))
         then
           if works
             then (monHp m' === monHp m - max 1 (monMaxHp m `quot` 2)) >> (after === raised)
