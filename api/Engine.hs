@@ -5,7 +5,8 @@
 -- Typical use: 'loadDex', build two 'Team's ('parseTeam'), 'newBattle' (ends at team preview),
 -- then repeatedly ask 'request' / 'legalChoices' and apply choices with 'step'. A player who sees only what Showdown sends
 -- chooses from 'offeredChoices' ('requestView' dex battle player); 'step' answers an offered choice that Showdown does not accept
--- with 'ChoiceRejected'.
+-- with 'ChoiceRejected'. 'damageQuery' answers what a move would deal at a decision point, for every damage roll, without a draw and without
+-- changing the battle.
 module Engine
   ( -- * Static data
     Dex
@@ -34,6 +35,9 @@ module Engine
   , legalChoices
   , mustStruggle
   , step
+    -- * The damage query
+  , DamageResult (..)
+  , damageQuery
     -- * The request each player is sent
   , RequestView (..)
   , SideView (..)
@@ -87,6 +91,7 @@ module Engine
 
 import Engine.Chance (MonadChance (..), Sample, runSample)
 import Engine.Choice
+import Engine.DamageQuery (DamageResult (..), damageQuery)
 import Engine.Dex (Dex, loadDex)
 import Engine.Format (Format, gen9ou)
 import Engine.Request (ActiveView (..), MonView (..), ReqDisabled (..), ReqMove (..), ReqTarget (..), RequestView (..), SideView (..), offeredChoices, renderChoiceError, renderRequest, requestView)

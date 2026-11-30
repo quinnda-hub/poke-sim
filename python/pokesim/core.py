@@ -17,9 +17,17 @@ _ERR_ARG = CONSTS["PS_ERR_ARG"]
 _CHANNELS = {"omniscient": 0, "spectator": 1, "p1": 2, "p2": 3}
 _KINDS = ("preview", "move", "switch", "finished")
 _STATUS_NAMES = {_OK: "ok", _R1: "rejected_p1", _R2: "rejected_p2"}
+_DAMAGE_STATUSES = {CONSTS["PS_DAMAGE_NONE"]: "none", CONSTS["PS_DAMAGE_IMMUNE"]: "immune",
+                    CONSTS["PS_DAMAGE_UNSUPPORTED"]: "unsupported", CONSTS["PS_DAMAGE_INVALID"]: "invalid"}
 
 Request = namedtuple("Request", "kind p1_asked p2_asked winner")
 """`kind` is "preview", "move", "switch" or "finished"; `winner` is 0 (none yet), 1, 2 or 3 (tie)."""
+
+Damage = namedtuple("Damage", "status rolls crit_rolls crit_chance reason")
+"""The answer of `Battle.damage`. `status` is "ok" (the others are empty), "none" (no damage: a status move, a move that fails before the hit), "immune",
+"unsupported" or "invalid" (`reason` says why). With "ok": `rolls` is 16 ints, the damage for the roll draw 0..15 in the engine's own order (highest
+first, never increasing); `crit_rolls` the same for a critical hit, or None when no critical hit can happen; `crit_chance` is (numerator, denominator),
+(1, 1) when the hit is certain to crit (then `rolls` are the critical hit's), (0, 1) for none."""
 
 
 class EngineError(Exception):
@@ -224,6 +232,19 @@ class Battle:
         arr = np.zeros(NUM_ACTIONS, np.uint8)
         _check(lib().ps_legal_mask(self._p, player, ffi.from_buffer("uint8_t[]", arr)))
         return arr
+
+    def damage(self, player, slot, tera=False):
+        """The damage that `player`'s (1 or 2) active Pokemon's move in move slot `slot` (0 to 3) would deal to the foe's active Pokemon if that hit
+        happened now, as the first hit of the move, for each damage roll, with and without a critical hit (a `Damage`). With `tera` the attacker
+        Terastallizes first. It draws nothing and leaves the battle as it was. Valid at a move decision point with both active Pokemon present; the
+        damage is `getDamage`'s, before accuracy, Protect, a Substitute or Focus Sash and before the cap at the target's HP (see docs/ffi.md)."""
+        out = ffi.new("int32_t[34]")
+        code = _check(lib().ps_damage(self._p, player, slot, 1 if tera else 0, out))
+        if code == _OK:
+            crit = list(out[16:32])
+            return Damage("ok", list(out[0:16]), None if crit[0] < 0 else crit, (out[32], out[33]), "")
+        reason = last_error() if _DAMAGE_STATUSES[code] in ("unsupported", "invalid") else ""
+        return Damage(_DAMAGE_STATUSES[code], [], None, (0, 1), reason)
 
     def step(self, a1, a2):
         """One decision: the action of each side (None for a side that is not asked). Returns "ok", or "rejected_p1" / "rejected_p2"

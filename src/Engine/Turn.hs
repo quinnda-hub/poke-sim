@@ -23,6 +23,11 @@ module Engine.Turn
   , endlessBattleClause
     -- slice 10z
   , copyVolatileFrom
+    -- the damage query ("Engine.DamageQuery")
+  , hitDamage
+  , noDamageHit
+  , prepareMoveInUse
+  , terastallize
   ) where
 
 import Control.Monad (forM, forM_, unless, void, when)
@@ -1138,6 +1143,33 @@ useMoveInner :: MonadEngine m => Format -> Dex -> PPSource -> Actor -> Actor -> 
 useMoveInner fmt dx fromPPless user target mv0 = do
   -- slice 10 base. battle-actions.ts 455: `pokemon.lastMoveUsed = move` (after the `instruct` / `custapberry` source reset, before anything reads the move)
   modify' (modifyMon user (\m -> m {monLastMoveUsed = mvIx mv0, monLastMoveUsedType = mvType mv0}))
+  (mv, modifyRelay) <- prepareMoveInUse dx user target mv0
+  -- slice 9c. battle-actions.ts 504-506: `move = this.battle.runEvent('ModifyMove', ...)`; `if (!move || pokemon.fainted) return false`: a handler that returns false
+  -- (Heal Block's and Throat Chop's `onModifyMove`, for a move that `BeforeMove` did not see: a called one) ends the use before Pressure and the hit steps
+  stillThere <- gets (\bb -> not (monFainted (monOf bb user)))
+  -- slice 10 base. battle-actions.ts 529-532: `if (!target) { this.battle.attrLastMove('[notarget]'); this.battle.add('-fail', pokemon); return false }`, after the move is
+  -- announced and before Pressure and the hit steps: a move on `adjacentAlly` has no target in singles ('TargetNone'). No MoveFail event (the use returns before it).
+  if modifyRelay == RBool False || not stillThere then pure False else do
+    -- battle-actions.ts 507-525: `this.battle.addMove('move', pokemon, movename, `${target!}${attrs}`)`, where @attrs@ is `|[from] ${sourceEffect.fullname}` for a move
+    -- with a source effect. @target@ is the Pokemon `getRandomTarget` gives for the move as `ModifyMove` left it (its own for a move on the user, the side or the
+    -- field; the foe, a fainted one too, for the others; none (`null`) for an `adjacentAlly` move in singles).
+    bL <- get
+    let ownSide = mrTarget (mvRule mv) `elem` [TargetSelf, TargetAllySide, TargetAllyTeam, TargetAll]
+        lineTarget
+          | mrTarget (mvRule mv) == TargetNone = TgtNull
+          | ownSide = TgtIdent (identOf bL user)
+          | otherwise = TgtIdent (identOf bL target)
+    emit (MMove (identOf bL user) (mvIx mv) lineTarget [TFrom e | Just e <- [moveFrom dx fromPPless mv]])
+    if mrTarget (mvRule mv) == TargetNone
+      then attrLastMove [TNoTarget] >> emitB (\bF -> MFail (identOf bF user) [] []) >> pure False
+      else useMovePressure fmt dx fromPPless user target mv
+
+-- | The first steps of 'useMoveInner' that settle the move in use (battle-actions.ts 492-503): @setActiveMove@, the @ModifyType@ and @ModifyMove@ events, and
+-- Struggle's @onModifyMove@. Returns the move as those left it and @ModifyMove@'s result (a falsy one ends the use). Split off so that "Engine.DamageQuery" prepares
+-- a move exactly as a use does.
+{-# INLINE prepareMoveInUse #-}
+prepareMoveInUse :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m (MoveData, Relay)
+prepareMoveInUse dx user target mv0 = do
   -- useMoveInner (battle-actions.ts 494-497): singleEvent('ModifyType') and singleEvent('ModifyMove') on the move change
   -- the move in use (the copy made for this use: accuracy, type, power, ...), then runEvent('ModifyType') and
   -- runEvent('ModifyMove') run the other effects' handlers (a frozen user of a defrost move thaws:
@@ -1165,25 +1197,7 @@ useMoveInner fmt dx fromPPless user target mv0 = do
   setActiveMove dx user mv
   -- (slice 10z: `lastMoveUsed` is this same ActiveMove, whose type the events above have changed: Conversion 2 reads it)
   modify' (modifyMon user (\m -> m {monLastMoveUsedType = mvType mv}))
-  -- slice 9c. battle-actions.ts 504-506: `move = this.battle.runEvent('ModifyMove', ...)`; `if (!move || pokemon.fainted) return false`: a handler that returns false
-  -- (Heal Block's and Throat Chop's `onModifyMove`, for a move that `BeforeMove` did not see: a called one) ends the use before Pressure and the hit steps
-  stillThere <- gets (\bb -> not (monFainted (monOf bb user)))
-  -- slice 10 base. battle-actions.ts 529-532: `if (!target) { this.battle.attrLastMove('[notarget]'); this.battle.add('-fail', pokemon); return false }`, after the move is
-  -- announced and before Pressure and the hit steps: a move on `adjacentAlly` has no target in singles ('TargetNone'). No MoveFail event (the use returns before it).
-  if modifyRelay == RBool False || not stillThere then pure False else do
-    -- battle-actions.ts 507-525: `this.battle.addMove('move', pokemon, movename, `${target!}${attrs}`)`, where @attrs@ is `|[from] ${sourceEffect.fullname}` for a move
-    -- with a source effect. @target@ is the Pokemon `getRandomTarget` gives for the move as `ModifyMove` left it (its own for a move on the user, the side or the
-    -- field; the foe, a fainted one too, for the others; none (`null`) for an `adjacentAlly` move in singles).
-    bL <- get
-    let ownSide = mrTarget (mvRule mv) `elem` [TargetSelf, TargetAllySide, TargetAllyTeam, TargetAll]
-        lineTarget
-          | mrTarget (mvRule mv) == TargetNone = TgtNull
-          | ownSide = TgtIdent (identOf bL user)
-          | otherwise = TgtIdent (identOf bL target)
-    emit (MMove (identOf bL user) (mvIx mv) lineTarget [TFrom e | Just e <- [moveFrom dx fromPPless mv]])
-    if mrTarget (mvRule mv) == TargetNone
-      then attrLastMove [TNoTarget] >> emitB (\bF -> MFail (identOf bF user) [] []) >> pure False
-      else useMovePressure fmt dx fromPPless user target mv
+  pure (mv, modifyRelay)
 
 -- | The effect that called a move, as the @|move|@ line's @[from]@ cites it (@sourceEffect.fullname@, battle-actions.ts 521-523): the @lockedmove@
 -- condition, the Dancer or Magic Bounce ability, or the move that called it (Sleep Talk, Round).

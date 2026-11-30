@@ -61,6 +61,7 @@ All functions return an `int32_t` status (the `*_free` functions and `ps_exit` r
 | --- | --- | --- |
 | `PS_OK` | 0 | |
 | `PS_REJECTED_P1`, `PS_REJECTED_P2` | 1, 2 | not an error: that side's action was offered but not accepted, see below |
+| `PS_DAMAGE_NONE`, `PS_DAMAGE_IMMUNE`, `PS_DAMAGE_UNSUPPORTED`, `PS_DAMAGE_INVALID` | 3, 4, 5, 6 | `ps_damage` only, not errors: see *The damage query* |
 | `PS_ERR_ILLEGAL` | -1 | an action that is not offered and not accepted |
 | `PS_ERR_FINISHED` | -2 | the battle is over |
 | `PS_ERR_MISSING` | -3 | a side that must choose was given no action |
@@ -74,7 +75,7 @@ battle, its generator, its log mode, its pending messages, and the dex it was ma
 a no-op. A `ps_battle` keeps what it needs of the dex and teams, so they may be freed first. (`ps_step`'s `dex` argument is only checked
 for NULL: a battle always steps, renders and reads with the dex it was created with.)
 
-* `ps_abi_version` (returns `PS_ABI_VERSION`, 1; plain C, so it can be asked before the runtime starts), `ps_init`, `ps_exit` (also C), `ps_last_error`.
+* `ps_abi_version` (returns `PS_ABI_VERSION`, 2 since version 2 added `ps_damage`; a version changes whenever a function or constant is added or changed; plain C, so it can be asked before the runtime starts), `ps_init`, `ps_exit` (also C), `ps_last_error`.
 * `ps_dex_load(dir, &dex)` loads `data/gen9`. `ps_team_parse(dex, json, len, &team)` reads a Showdown PokemonSet JSON array.
 * `ps_battle_new(dex, p1, p2, seed, name1, name2, &battle)` makes a battle at team preview. The roster (player names, nicknames from the
   teams) is fixed here; NULL names are `P1` and `P2`, avatars and ratings are empty (as the recorder writes them). The randomness is the
@@ -87,6 +88,7 @@ for NULL: a battle always steps, renders and reads with the dex it was created w
 * `ps_offered_mask`, `ps_legal_mask`: see *Actions*.
 * `ps_step(dex, b, a1, a2)`, `ps_step_team(dex, b, order1, n1, order2, n2)`, `ps_step_many(dex, bs, a1, a2, status, n)`, and
   `ps_request_many`, `ps_offered_mask_many`, `ps_legal_mask_many` over `n` handles into caller arrays (row-major, masks `n x 14`).
+* `ps_damage(b, player, slot, tera, out)`: see *The damage query*.
 * `ps_log_text`, `ps_log_binary`, `ps_log_clear`, `ps_msg_schema`; `ps_battle_debug` (`show` of the `Battle`, full information, for tests).
 
 Every call with `char *buf, size_t len, size_t *needed` writes `needed` (bytes, without the NUL of a text) and writes the bytes only if
@@ -170,6 +172,53 @@ decoded `Msg` classes carry the integer unchanged.
 name>}`. It is built from the same `Generic` instances as the encoder, so a decoder written once from the schema (the Python one is) can
 never drift from `Msg`: add a constructor to `Msg` and the schema, the encoding and the Python classes follow.
 
+## The damage query
+
+`ps_damage(b, player, slot, tera, out)` (Haskell: `damageQuery dex battle player slot tera`, Python: `Battle.damage(player, slot, tera=False)`)
+answers: what damage would `player`'s active Pokemon's move in move slot `slot` (0 to 3) deal to the foe's active Pokemon if that hit happened
+now, as the first hit of the move, with nothing else happening first, for each of the 16 values of the damage roll, with and without a critical
+hit. With `tera` the attacker Terastallizes first. It draws nothing, logs nothing and changes nothing: it runs on a copy of the battle that is
+dropped (so Tera Shell, a Stellar boost, an item used in a handler cannot leak), and the handle's generator is not touched.
+
+It is valid only at a move decision point (`ps_request` kind `PS_KIND_MOVE`), with both active Pokemon present and not fainted, `slot` a move
+slot of the attacker (a slot with no PP left or a disabled move counts: the query says what the move would do, not whether it can be chosen) and,
+with `tera`, only while the attacker can Terastallize (the request would offer it). Otherwise the answer is `PS_DAMAGE_INVALID`, with the
+reason in `ps_last_error`. A player other than 1 or 2, a slot outside 0 to 3 and a NULL `out` are `PS_ERR_ARG`.
+
+Statuses. `PS_OK` writes 34 `int32_t`s to `out`: `out[0..15]` the damage for the roll draw 0 to 15, `out[16..31]` the same for a critical hit
+(each -1 when no critical hit can happen), `out[32]` and `out[33]` the chance of a critical hit as numerator and denominator. The others write
+nothing: `PS_DAMAGE_NONE` (a status move, a move with no power in this use such as Fling with an item of no power, a move that fails before the hit
+such as Fling without an item), `PS_DAMAGE_IMMUNE` (the target is immune to the move's type: the engine's own type immunity test, which covers type
+charts, Levitate and the other grounding effects, Ring Target, and `ignoreImmunity`), `PS_DAMAGE_UNSUPPORTED` (the hit makes a random draw besides the
+critical hit and the damage roll: Present, Fickle Beam, a speed tie between two handlers; the reason names the draw) and `PS_DAMAGE_INVALID`.
+
+The numbers. They are `getDamage`'s value, so:
+
+* **Roll order.** Entry `i` is the damage when the draw `random(16)` is `i`, which scales the damage by `(100 - i) / 100`: entry 0 is the highest
+  roll and the list never increases. A fixed-damage move, a level
+  damage and a damage callback have 16 equal entries.
+* **Critical hit.** The chance is read from the crit draw's own range: 1/24, 1/8, 1/2, or 1/1 for a hit that is certain (`willCrit`, or a crit
+  stage that makes the draw `random(1)`); then `out[0..15]` already are the critical hit's damage, and equal `out[16..31]`. 0/1 with `-1`s means the
+  crit cannot happen: the move has no crit draw (a fixed damage), or the target cancels it (Shell Armor, Battle Armor). A critical hit's damage is
+  at least the plain one's, roll for roll.
+* **Raw damage.** Before it is capped at the target's HP and before the effects of applying it: Focus Sash, Sturdy, Endure, Disguise and Ice Face,
+  a Substitute, the total of a multi-hit move, Parental Bond, Gem boosts (`TryPrimaryHit`).
+* **Not run**, because they decide whether the hit lands or happen at all: `BeforeMove`, PP and Pressure, the move's
+  `onTry` and `onTryImmunity` (so Sucker Punch and Fake Out are answered as if the hit happened), the powder and Prankster immunities, semi-invulnerability, accuracy, Protect and the other `TryHit` handlers of the
+  target's side (the absorbing abilities such as Water Absorb, Flash Fire and Soundproof, Psychic Terrain), `TryPrimaryHit`, the level and Ice-type
+  tests of an OHKO move (which then reports the target's maximum HP), and the number of hits. The query sees the decision point's battle, whose turn queue is
+  empty: Bolt Beak and Fishious Rend do not double (unless the target switched in this turn), Payback always doubles (the target has not moved), Avalanche,
+  Revenge and Assurance read the turn as it stands, and Future Sight and Doom Desire are answered as an immediate hit.
+* **Run**, because they decide what the hit is: the move as the engine builds it for a use (`ModifyType` and `ModifyMove`, so Tera Blast, the -ate
+  abilities, Weather Ball and the like have their real type and power), the `TryMove` events (Echoed Voice's chain, the
+  Metronome item's count; a move that fails there, Double Shock without an Electric user, is `PS_DAMAGE_NONE`; a charge move answers the hit after its charge: the
+  charge turn runs, with Meteor Beam's and Electro Shot's Special Attack boost and Power Herb, then the second turn's `TryMove`; a move of `selfdestruct: always` then takes the user's HP, as the use does before its hit steps), Fling's `PrepareHit` (its power from the item) and the `PrepareHit` events
+  (Protean and Libero change the user's type, which decides STAB), the type immunity test, the move's own `TryHit` (Brick Break and kin break the
+  target's screens before the damage is read), and `getDamage` with `move.hit = 1`.
+
+The property `the damage query agrees with a real hit` (`test/props/DamageQuery.hs`) checks the answer against the engine's own hit with the same crit
+and roll draws; the parity test checks that hit against Showdown.
+
 ## Python
 
 ```python
@@ -193,7 +242,8 @@ tree; Python builds nothing). Any entry point starts the runtime with the defaul
 * `Dex(path)`, `Team(dex, json_or_list)`, `Battle(dex, team1, team2, seed, names=None, log=False)`.
 * `Battle`: `.request()`, `.request_json(player)` (a dict; `None` once over), `.offered_mask(player)` and `.legal_mask(player)` (numpy `uint8`),
   `.step(a1, a2)` (`None` for a side that is not asked), `.step_team(order1, order2)`, `.fork()`, `.reseed(seed)`, `.set_logging(on)`,
-  `.set_time(t)`, `.log_text(channel)`, `.messages(channel)`, `.log_binary(channel)`, `.clear_log()`, `.debug()`, `.close()`. Channels are `0..3`
+  `.set_time(t)`, `.damage(player, slot, tera=False)` (a `Damage(status, rolls, crit_rolls, crit_chance, reason)`; `status` is `"ok"`, `"none"`,
+  `"immune"`, `"unsupported"` or `"invalid"`), `.log_text(channel)`, `.messages(channel)`, `.log_binary(channel)`, `.clear_log()`, `.debug()`, `.close()`. Channels are `0..3`
   or `"omniscient"`, `"spectator"`, `"p1"`, `"p2"`.
 * `BattleBatch(battles)`: `.step(a1, a2)` over int32 arrays returns the int32 status of each battle (the codes above); `.requests()` (`n x 4`),
   `.offered_masks(player)` and `.legal_masks(player)` (`n x 14`), `.replace(i, battle)`. One C call each. Do not close a member battle
@@ -211,4 +261,4 @@ Run the tests with `python3 -m unittest discover python/tests` and the benchmark
 
 ## What this is not (yet)
 
-Damage queries, hashing, building a world from a view (determinization), and wheels or packaging beyond the source tree are for later slices.
+Hashing, building a world from a view (determinization), and wheels or packaging beyond the source tree are for later slices.

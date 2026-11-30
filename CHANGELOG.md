@@ -10,6 +10,14 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 ## Unreleased
 
+### Damage query
+
+`damageQuery` (`Engine`; `Engine.DamageQuery`) answers what a move slot of a player's active Pokemon would deal to the foe's at a decision point, for all 16
+values of the damage roll with and without a critical hit, with no draw and no change to the battle: the engine's own `getDamage` on a copy, under a chance monad that
+answers only the crit and roll draws, so a move whose path draws anything else (Present, Fickle Beam) is `DamageUnsupported`. The C ABI gains `ps_damage` and the
+`PS_DAMAGE_*` statuses, Python `Battle.damage`. `Engine.Turn.useMoveInner`'s `ModifyType` and `ModifyMove` steps moved into `prepareMoveInUse`, which the query shares; nothing
+else in the turn loop changed. A property checks the answer against a real hit with the same crit and roll draws (`docs/ffi.md`, "The damage query").
+
 ### Per-player view: integration
 
 The view slice (#83 to #90) gave `Engine` the typed lines of each player's channel (`Msg`, `renderMsg`, `parseMsg`,
