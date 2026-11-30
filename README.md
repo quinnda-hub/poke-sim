@@ -143,6 +143,7 @@ Showdown's own throughput on the same teams:
 
 BSD-3-Clause. See [LICENSE](LICENSE).
 
-Game data under `data/` is derived from Pokémon Showdown, which is MIT
-licensed. Pokémon is a trademark of Nintendo, Creatures Inc. and GAME FREAK
+Game data under `data/` is exported from Pokémon Showdown, and the engine ports
+the mechanics of Showdown's simulator. Showdown is MIT licensed; its copyright
+and permission notice is reproduced in [LICENSE](LICENSE). Pokémon is a trademark of Nintendo, Creatures Inc. and GAME FREAK
 inc.; this project is not affiliated with them.
