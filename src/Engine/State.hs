@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveGeneric #-}
 -- | The battle state: plain strict data (no functions, names, maps or IO).
 --
 -- Mirrors the parts of Showdown's @Battle@, @Side@ and @Pokemon@ objects that
@@ -114,6 +115,7 @@ module Engine.State
 import Data.Bits (clearBit, complement, setBit, shiftL, shiftR, testBit, (.&.), (.|.))
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
+import GHC.Generics (Generic)
 
 import Engine.Dex (EvMask (..))
 import Engine.Event (EffectKey)
@@ -122,7 +124,7 @@ import Engine.Rule (BoostStat (..))
 
 -- | The two players (Showdown @p1@, @p2@).
 data Player = P1 | P2
-  deriving (Eq, Ord, Show, Enum, Bounded)
+  deriving (Eq, Ord, Show, Enum, Bounded, Generic)
 
 -- | The opposing player.
 other :: Player -> Player
@@ -136,7 +138,7 @@ playerIx P2 = 1
 
 -- | Pokemon gender ('GenderNone' renders as the empty string in Showdown).
 data Gender = GenderM | GenderF | GenderNone
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
 
 -- | Non-HP stats (Showdown @storedStats@).
 data Stats = Stats

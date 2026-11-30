@@ -1,4 +1,4 @@
-{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE DeriveGeneric, OverloadedStrings #-}
 -- | Rules as data (architecture decision 6): a closed, function-free description of what a move does,
 -- organised by the slot of Showdown's move pipeline in which each part runs, and the total, conservative
 -- translation from the exported move JSON (@data/gen9/moves.json@) into it.
@@ -48,6 +48,7 @@ import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import Data.Scientific (toBoundedInteger)
 import qualified Data.Text as T
+import GHC.Generics (Generic)
 import qualified Data.Vector as V
 
 -- | Why a move is not translated (or not executable).
@@ -81,7 +82,7 @@ type CondLookup = T.Text -> Either Reason Int
 
 -- | A stat that stages apply to (@BoostID@).
 data BoostStat = BAtk | BDef | BSpa | BSpd | BSpe | BAccuracy | BEvasion
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
 
 -- | The major statuses of slice 1 (@Pokemon.status@).
 data StatusId = Brn | Par | Psn | Tox | Frz
@@ -89,7 +90,7 @@ data StatusId = Brn | Par | Psn | Tox | Frz
   | Slp
   -- ^ @slp@: put on a Pokemon by Rest ('Engine.Dispatch.setStatusFx'), never by a move's @status@ key ('statusOf' still rejects it: the moves
   -- gen9ou's @Sleep Moves Clause@ bans, config/formats.ts 75 and data/rulesets.ts 1001-1008, are the only ones that carry it).
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
 
 -- | slice 9g. @move.selfdestruct@ (battle-actions.ts 568, 1346): @'always'@ (Explosion, Misty Explosion) faints the user in @useMoveInner@ before the
 -- hit steps, whether or not the move hits; @'ifHit'@ (Memento) faints it in @runMoveEffects@ once the hit reaches a target.

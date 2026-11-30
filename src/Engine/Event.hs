@@ -1,4 +1,4 @@
-{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE DeriveGeneric, OverloadedStrings #-}
 -- | The vocabulary of the event dispatcher (docs/handlers.md sections 1-3): events, effects, handler metadata
 -- and handler bodies, as plain data. The dispatcher itself is "Engine.Dispatch".
 module Engine.Event
@@ -48,6 +48,7 @@ module Engine.Event
   ) where
 
 import qualified Data.Text as T
+import GHC.Generics (Generic)
 
 import Engine.Rule (BoostStat, Effect (..), MoveFlag, Secondary, VolRow (..), volatileRows)
 
@@ -618,7 +619,7 @@ data CondId = CBrn | CPar | CPsn | CTox | CFrz | CFlinch | CProtosynthesis | CQu
   | CLeppaBerry
   -- slice 10f: Ally Switch's volatile, which the base's list left out
   | CAllySwitch
-  deriving (Eq, Show, Enum, Bounded)
+  deriving (Eq, Show, Enum, Bounded, Generic)
 
 -- | The key of the condition in @conditions.json@ (data/conditions.ts).
 condName :: CondId -> T.Text
