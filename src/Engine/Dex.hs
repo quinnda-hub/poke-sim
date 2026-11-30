@@ -448,6 +448,8 @@ data Dex = Dex
   , dxMvRound :: !Int
   , dxMvSilktrap :: !Int
   , dxMvStrengthsap :: !Int
+  , dxMvIvycudgel :: !Int
+  , dxMvShellsidearm :: !Int
   , dxMvStruggle :: !Int
   , dxMvSurf :: !Int
   , dxMvTerablast :: !Int
@@ -966,6 +968,8 @@ loadDex dir = do
       , dxMvRound = idIn (moveIxMap) "round"
       , dxMvSilktrap = idIn (moveIxMap) "silktrap"
       , dxMvStrengthsap = idIn (moveIxMap) "strengthsap"
+      , dxMvIvycudgel = idIn (moveIxMap) "ivycudgel"
+      , dxMvShellsidearm = idIn (moveIxMap) "shellsidearm"
       , dxMvStruggle = idIn (moveIxMap) "struggle"
       , dxMvSurf = idIn (moveIxMap) "surf"
       , dxMvTerablast = idIn (moveIxMap) "terablast"

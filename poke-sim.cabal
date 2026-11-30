@@ -112,6 +112,7 @@ library internal
                       Engine.Dex,
                       Engine.Effects,
                       Engine.Dispatch,
+                      Engine.Emit,
                       Engine.Event,
                       Engine.Format,
                       Engine.Heard,
