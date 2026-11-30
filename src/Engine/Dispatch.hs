@@ -2149,7 +2149,7 @@ runNative dx n !c relay = do
     NSubstituteStart -> do
       -- (the `-start` line, `[from] move: Shed Tail` for that move, and the `-end` of the trap that goes, `[partiallytrapped]` and `[silent]` with the move that made it)
       emit (MStart' (identOf b0 holder) [effText dx "Substitute"] [TFrom (Full (EMove (mvIx mv))) | Just mv <- [cMove c], mvId mv == "shedtail"])
-      forM_ (trapMoveOf m) (\tm -> emit (MEnd (identOf b0 holder) [Bare (EMove tm)] [TPartiallyTrapped, TSilent]))
+      forM_ (trapMoveOf m) (\tm -> emit (MEnd (identOf b0 holder) [bareMove dx tm] [TPartiallyTrapped, TSilent]))
       modify' (modifyMon holder (\x -> x {monVolatiles = SV.map (\v@(Volatile j st) -> if j == fromEnum CSubstitute then Volatile j st {esA = monMaxHp x `quot` 4} else v) (monVolatiles x)}))
       modify' (modifyMon holder (removeVolatile dx (fromEnum CPartiallyTrapped)))
       keep
@@ -5398,7 +5398,7 @@ runNative9c dx n !c relay = do
         if not (monActive sm) || monHp sm <= 0 || monActiveTurns sm == 0
           then do
             -- conditions.ts 238-241: `delete pokemon.volatiles['partiallytrapped']; this.add('-end', pokemon, sourceEffect, '[partiallytrapped]', '[silent]')`
-            forM_ (trapMoveOf m) (\tm -> emit (MEnd (identOf b holder) [Bare (EMove tm)] [TPartiallyTrapped, TSilent]))
+            forM_ (trapMoveOf m) (\tm -> emit (MEnd (identOf b holder) [bareMove dx tm] [TPartiallyTrapped, TSilent]))
             modify' (modifyMon holder (removeVolatile dx (fromEnum CPartiallyTrapped)))
             keep
           else damageKeep (max 1 (monMaxHp m `quot` (let d = esB st .&. 15 in if d > 0 then d else 8)))
@@ -8648,7 +8648,7 @@ moveOwnHit10h dx user target mv n = do
               base = (if SV.null old then cur else old) SV.// [(idx, cur SV.! idx)]
            in (modTurn (\tn -> tn {mtBaseMoves = base, mtMimicMask = mtMimicMask tn .|. (1 `shiftL` idx)}) x) {monMoves = cur SV.// [(idx, new)]}))
         -- (data/moves.ts 11879: `this.add('-start', source, 'Mimic', move.name)`)
-        emit (MStart' (identOf b user) [effText dx "Mimic", Bare (EMove lm)] [])
+        emit (MStart' (identOf b user) [effText dx "Mimic", bareMove dx lm] [])
         pure HitOk
       Nothing -> pure HitFail
     -- sketch (16557-16580): the same checks (`nosketch`), and both `moveSlots[i]` and `baseMoveSlots[i]` are the new slot: permanent

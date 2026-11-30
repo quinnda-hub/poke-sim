@@ -10,6 +10,7 @@ module Engine.EmitCond
   , restartMsgs
   , endMsgs
   , effText
+  , bareMove
   ) where
 
 import Data.Maybe (fromMaybe)
@@ -23,11 +24,16 @@ import Engine.Event (CondId (..), EffectKey (..), EffectKind (..))
 import Engine.Rule (BoostStat (..))
 import Engine.State
 import Engine.View.Msg
-import Engine.View.Names (parseEffect)
+import Engine.View.Names (moveName, parseEffect)
 
 -- | An effect argument from the text Showdown writes.
 effText :: Dex -> T.Text -> EffectName
 effText dx t = fromMaybe (Literal LEmpty) (parseEffect dx t)
+
+-- | A move named bare, as a line writes a move's name (@-start|X|Disable|Tackle@): read back the way the parser reads that text, which is the condition of that name when there
+-- is one (a move named Taunt, Torment or Encore is the condition), so that the message is the canonical one.
+bareMove :: Dex -> Int -> EffectName
+bareMove dx ix = fromMaybe (Bare (EMove ix)) (parseEffect dx (moveName dx ix))
 
 -- | The state of a volatile of the Pokemon.
 volState :: Mon -> CondId -> Maybe EffectState
@@ -58,10 +64,10 @@ startMsgs dx b a c msrc mmv meff = case c of
   -- data/moves.ts 2279-2283: Electromorphosis and Wind Power add the move that triggered them and the ability
   CCharge -> case meff of
     Just (EffectKey EffAbility i) | abilityId dx i `elem` ["electromorphosis", "windpower"] ->
-      [MStart' self [effText dx "Charge", maybe (Literal LEmpty) (Bare . EMove . mvIx) activeMv] [TFrom (Full (EAbility i))]]
+      [MStart' self [effText dx "Charge", maybe (Literal LEmpty) (bareMove dx . mvIx) activeMv] [TFrom (Full (EAbility i))]]
     _ -> [line ["Charge"] []]
   -- data/moves.ts 3690-3696: the last move, and Cursed Body's name and source
-  CDisable -> [MStart' self [effText dx "Disable", maybe (Literal LEmpty) (Bare . EMove) (volState m CDisable >>= \st -> if esA st >= 0 then Just (esA st) else Nothing)] (abilityTags b a msrc meff)]
+  CDisable -> [MStart' self [effText dx "Disable", maybe (Literal LEmpty) (bareMove dx) (volState m CDisable >>= \st -> if esA st >= 0 then Just (esA st) else Nothing)] (abilityTags b a msrc meff)]
   CEncore -> [line ["Encore"] []]
   -- data/moves.ts 5988-5995: `[silent]` when Costar, Imposter, Psych Up or Transform copied it
   CFocusEnergy -> [line ["move: Focus Energy"] [TSilent | copied]]
@@ -145,7 +151,7 @@ endMsgs dx b a c = case c of
   CProtosynthesis -> [line ["Protosynthesis"] []]
   CQuarkDrive -> [line ["Quark Drive"] []]
   -- conditions.ts 245-247: the move that trapped, then `[partiallytrapped]`
-  CPartiallyTrapped -> [MEnd self [maybe (Bare (ECond CPartiallyTrapped)) (Bare . EMove) (trapMove m)] [TPartiallyTrapped]]
+  CPartiallyTrapped -> [MEnd self [maybe (Bare (ECond CPartiallyTrapped)) (bareMove dx) (trapMove m)] [TPartiallyTrapped]]
   _ -> []
   where
     m = monOf b a
