@@ -1891,10 +1891,16 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     -- accepted ability that sets `ignoreAbility`) is not stopped; Neutralizing Gas makes the holder's ability inactive ('ignoringAbility').
     -- (a holder that switched in during the step, before the move, counts too: it is in play at the end of the step; one that was in play at the start but left
     -- or fainted is covered by the start)
+    -- (a holder that came in during the step and fainted before its end, of the weather's chip or a hazard's, stopped the move all the same: it was alive at the start
+    -- and is fainted at the end, and only a Pokemon in play faints)
     dampStops u =
       abilityId dx (monAbility u) /= "moldbreaker"
-        && or [ monActive x && not (monFainted x) && abilityId dx (monAbility x) == "damp" && not (ignoringAbility dx bb (Actor p' o))
-              | bb <- [b, b'], p' <- [P1, P2], (o, x) <- zip [0 ..] (SV.toList (sMons (sideOf p' bb))) ]
+        && (or [ monActive x && not (monFainted x) && abilityId dx (monAbility x) == "damp" && not (ignoringAbility dx bb (Actor p' o))
+               | bb <- [b, b'], p' <- [P1, P2], (o, x) <- zip [0 ..] (SV.toList (sMons (sideOf p' bb))) ]
+            || (not gasUp && or [ abilityId dx (monAbility x0) == "damp" && monHp x0 > 0 && monFainted x1
+                                | p' <- [P1, P2], (x0, x1) <- zip (SV.toList (sMons (sideOf p' b))) (SV.toList (sMons (sideOf p' b'))) ]))
+    -- (the gas of a Neutralizing Gas holder in play at the end of the step would have silenced a Damp that came in and fainted: not told apart, so no exemption then)
+    gasUp = or [monActive x && abilityId dx (monAbility x) == "neutralizinggas" | p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' b'))]
     boomOk = case [(abilityId dx (monAbility m1), monHp m1, [mvId mv | mv <- mvs]) | (m1, mvs) <- usedNow, any boomMove mvs, not (monFainted m1), not (dampStops m1)] of
       [] -> Right ()
       offenders -> Left ("a user of Explosion, Misty Explosion or Self-Destruct had not fainted at the end of the step: " ++ show offenders ++ " (in play at the start: " ++ show [(abilityId dx (monAbility x), monHp x, monStatus x) | p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' b)), monActive x] ++ ")")
