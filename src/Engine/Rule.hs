@@ -41,6 +41,8 @@ import Control.Monad (unless, when)
 import Data.Bits (bit, clearBit, testBit, (.|.))
 import Data.Word (Word32)
 import Data.Char (isAlphaNum)
+import Data.List (elemIndex, sortOn)
+import Data.Maybe (fromMaybe)
 import Data.Aeson (Value (..))
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
@@ -701,7 +703,7 @@ moveRule condOf ownRejected (Object o) = do
   heal <- ratio "heal"
   boosts <- case look "boosts" of
     Nothing -> Right []
-    Just v -> (: []) . EBoost <$> boostTable v
+    Just v -> (: []) . EBoost . orderBoosts moveId <$> boostTable v
   status <- case look "status" of
     Nothing -> Right []
     Just v -> (: []) . EStatus <$> statusOf v
@@ -741,7 +743,7 @@ moveRule condOf ownRejected (Object o) = do
       mapM_ (\(k, _) -> if k == "boosts" then Right () else Left ("not modelled: selfBoost." <> k))
         [(K.toText k, v) | (k, v) <- KM.toList sb, truthy v]
       case KM.lookup "boosts" sb of
-        Just v | truthy v -> boostTable v
+        Just v | truthy v -> orderBoosts moveId <$> boostTable v
         _ -> Right []
     Just v -> Left ("selfBoost " <> showV v)
   -- `selfSwitch: true`, or (slice 10z) a string: Baton Pass's @copyvolatile@ and Shed Tail's @shedtail@, which copy state to the replacement at @switchIn@ (battle-actions.ts 94-95,
@@ -1008,6 +1010,21 @@ showHandlers :: Value -> T.Text
 showHandlers (Array xs) = "(" <> T.intercalate "," [t | String t <- V.toList xs] <> ")"
 showHandlers _ = ""
 
+-- | The order of a move's boost table as data/moves.ts writes it, for the five moves where it is not the sorted order that the exported object is read into (the object
+-- becomes a key map, which keeps no order): it is the order of the stats' @-boost@ lines and of their @AfterEachBoost@ events (view slice).
+orderBoosts :: T.Text -> [(BoostStat, Int)] -> [(BoostStat, Int)]
+orderBoosts moveId t = case written of
+  [] -> t
+  o -> sortOn (\(s, _) -> fromMaybe (length o) (elemIndex s o)) t
+  where
+    written = case moveId of
+      "coil" -> [BAtk, BDef, BAccuracy]
+      "honeclaws" -> [BAtk, BAccuracy]
+      "shellsmash" -> [BDef, BSpd, BAtk, BSpa, BSpe]
+      "shiftgear" -> [BSpe, BAtk]
+      "vcreate" -> [BSpe, BDef, BSpd]
+      _ -> []
+
 boostTable :: Value -> Either Reason [(BoostStat, Int)]
 boostTable (Object b) = traverse one [(K.toText k, v) | (k, v) <- KM.toList b]
   where
@@ -1043,7 +1060,7 @@ selfEffects moveId what s = do
   mapM_ (\(k, _) -> if k == "boosts" || (k == "volatileStatus" && what == "self") || (k == "chance" && what == "self") {- slice 10j -} then Right () else Left ("not modelled: " <> what <> "." <> k))
     [(K.toText k, v) | (k, v) <- KM.toList s, truthy v]
   boosts <- case KM.lookup "boosts" s of
-    Just v | truthy v -> (: []) . EBoost <$> boostTable v
+    Just v | truthy v -> (: []) . EBoost . orderBoosts moveId <$> boostTable v
     _ -> Right []
   -- `self.volatileStatus` is translated through 'volatileRows' ('Engine.Dex' checks its condition is supported): Roost's, Outrage's lock, Hyper Beam's recharge
   volatile <- case KM.lookup "volatileStatus" s of
