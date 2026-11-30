@@ -51,7 +51,8 @@ const NATURES = dex.natures.all().map(n => n.name);
 const TYPES = ['Normal', 'Fire', 'Water', 'Electric', 'Grass', 'Ice', 'Fighting', 'Poison', 'Ground', 'Flying', 'Psychic', 'Bug', 'Rock',
 	'Ghost', 'Dragon', 'Dark', 'Steel', 'Fairy', 'Stellar'];
 // The set's name (its files are <set>-<seed>.json and <set>-{moves,...}.json) and the recorder's rejectRate. gen-view0.js changes both.
-const config = { set: 'campaign', rejectRate: 0 };
+// `transform(scenario, seed, tally)`, when set, may edit a scenario's teams before they are checked and recorded (gen-viewb.js puts targeted sets in).
+const config = { set: 'campaign', rejectRate: 0, transform: null };
 const SPECIES_ATTEMPTS = 25, SET_ATTEMPTS = 6, POLICY_ATTEMPTS = 15;
 
 function mulberry32(seed) {
@@ -375,6 +376,7 @@ function main() {
 	for (let seed = first; seed < first + count; seed++) {
 		tally.seeds++;
 		const scenario = makeScenario(seed, tally);
+		if (config.transform) config.transform(scenario, seed, tally);
 		const note = (k, id, onTeam) => {
 			seen[k].add(id);
 			if (!have[k].has(id)) { tally.missing[k][id] = (tally.missing[k][id] || 0) + 1; tally.missingEntries[k]++; onTeam.missing = true; }
@@ -415,7 +417,7 @@ function merge() {
 	report(total, pool, `merged ${files.length} shards`);
 }
 
-module.exports = { config, main, makeScenario, newTally };
+module.exports = { config, main, makeScenario, newTally, mulberry32 };
 
 if (require.main === module) {
 	if (process.argv[2] === '--merge') merge(); else main();

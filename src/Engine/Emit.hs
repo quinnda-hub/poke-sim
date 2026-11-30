@@ -16,11 +16,13 @@ module Engine.Emit
   , itemFull
   , moveFull
   , moveBare
+  , moveBareIx
   , statusEffect
   , immuneMessage
   ) where
 
 import qualified Data.Map.Strict as M
+import Data.Maybe (fromMaybe)
 import qualified Data.Text as T
 import qualified Data.Vector.Strict as SV
 
@@ -32,7 +34,7 @@ import Engine.Monad (Eng, get)
 import Engine.Rule (StatusId (..))
 import Engine.State
 import Engine.View.Msg
-import Engine.View.Names (detailsSpecies)
+import Engine.View.Names (detailsSpecies, lookupBare, moveName)
 
 -- | @pokemon.toString()@ (pokemon.ts 552-554): a Pokemon as a line names it. Under Illusion the line shows the disguise
 -- (@this.illusion.fullname@): the team index is the disguise's, and whether the Pokemon is active is the wearer's own (@this.isActive@).
@@ -126,9 +128,14 @@ itemFull dx name = Full (EItem (M.findWithDefault (-1) name (dxItemIx dx)))
 moveFull :: Dex -> T.Text -> EffectName
 moveFull dx name = Full (EMove (moveIxNamed dx name))
 
--- | A move as a line names it bare (@Attract@, @Focus Punch@: the name of a move passed as an effect or a string).
+-- | A move as a line names it bare (@Attract@, @Focus Punch@: the name of a move passed as an effect or a string), in the form 'Engine.View.Canon' gives it: a name
+-- that is also a condition's (Fly, Attract, Uproar) is read as the condition.
+moveBareIx :: Dex -> Int -> EffectName
+moveBareIx dx ix = Bare (fromMaybe (EMove ix) (lookupBare dx (moveName dx ix)))
+
+-- | 'moveBareIx' of a move by id.
 moveBare :: Dex -> T.Text -> EffectName
-moveBare dx name = Bare (EMove (moveIxNamed dx name))
+moveBare dx name = moveBareIx dx (moveIxNamed dx name)
 
 -- | The @-immune@ line of @pokemon.runImmunity(move, true)@ for a Pokemon that is immune to the type (pokemon.ts 2277-2288): the Levitate or Eelevate form for
 -- a Ground move that @isGrounded@ gave @null@ for (the ability reached, with nothing above it grounding or un-grounding the Pokemon), else the bare line.

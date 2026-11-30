@@ -1940,7 +1940,7 @@ runNative dx n !c relay = do
       when (cKey c == EffectKey EffAbility (M.findWithDefault (-1) "owntempo" (dxAbilityIx dx)) && maybe False (\mv -> EConfuse `elem` mrOnHit (mvRule mv)) (cMove c)) $
         emit (MImmune (identOf b0 holder) [Bare (ECond CConfusion)] [TFrom (abilityFull dx "owntempo")])
       when (cKey c == EffectKey EffVolatile (fromEnum CChillyReception) && maybe False ((== "chillyreception") . mvId) (cMove c)) $
-        emit (MPrepare (identOf b0 holder) [Bare (EMove (moveIxNamed dx "chillyreception"))] [TPremajor])
+        emit (MPrepare (identOf b0 holder) [moveBare dx "chillyreception"] [TPremajor])
       keep
     -- brn.onResidual: this.damage(pokemon.baseMaxhp / 16)
     NBrnResidual -> damageKeep (max 1 (monMaxHp m `quot` 16))
@@ -2805,7 +2805,7 @@ runNative dx n !c relay = do
     -- taunt.onBeforeMove(attacker, defender, move) (19000-19006), priority 5: a Status move other than Me First is `cant` and returns false
     -- (no Z or Max move is supported)
     NTauntBeforeMove -> case cMove c of
-      Just mv | mvStatus mv, not (isMove mv (dxMvMefirst dx)) -> emit (MCant (identOf b0 holder) [moveFull dx "taunt", Bare (EMove (mvIx mv))] []) >> returning stop
+      Just mv | mvStatus mv, not (isMove mv (dxMvMefirst dx)) -> emit (MCant (identOf b0 holder) [moveFull dx "taunt", moveBareIx dx (mvIx mv)] []) >> returning stop
       _ -> keep
     -- taunt.onDisableMove(pokemon) (18996-19001): every Status move other than Me First is disabled
     NTauntDisable -> do
@@ -3182,7 +3182,7 @@ runNative dx n !c relay = do
       -- (abilities.ts 811-815: `this.attrLastMove('[still]')`, the `cant` line, `return false`)
       -- (`add('cant', this.effectState.target, 'ability: Damp', effect, `[of] ${target}`)`: the effect is the move, the target the event's, the one using it)
       Just mv | any (isMove mv) [dxMvExplosion dx, dxMvMindblown dx, dxMvMistyexplosion dx, dxMvSelfdestruct dx] ->
-        attrLastMove [TStill] >> emit (MCant (identOf b0 holder) [abilityFull dx "damp", Bare (EMove (mvIx mv))] [TOf (identOf b0 (cTarget c))]) >> returning stop
+        attrLastMove [TStill] >> emit (MCant (identOf b0 holder) [abilityFull dx "damp", moveBareIx dx (mvIx mv)] [TOf (identOf b0 (cTarget c))]) >> returning stop
       _ -> keep
     NDampDamage
       | byAbility c (dxAbAftermath dx) -> returning stop
@@ -3601,7 +3601,7 @@ runNative dx n !c relay = do
     NImprisonBeforeMove -> case cMove c of
       -- (9519: `this.add('cant', attacker, 'move: Imprison', move)`, the attacker the event's target)
       Just mv | not (isMove mv (dxMvStruggle dx)), any ((== mvId mv) . mvId . moveData dx . msMove) (monMoves m) ->
-        emit (MCant (identOf b0 (cTarget c)) [moveFull dx "imprison", Bare (EMove (mvIx mv))] []) >> returning stop
+        emit (MCant (identOf b0 (cTarget c)) [moveFull dx "imprison", moveBareIx dx (mvIx mv)] []) >> returning stop
       _ -> keep
     -- neutralizinggas.onEnd(source) (data/abilities.ts 2934-2965), run by the `End` of a switch-out (battle-actions.ts 142) and of a
     -- faint (battle.ts 2605): the gas leaves while the Pokemon is still in play, so `abilityState.ending` is what ends its effect.
@@ -4301,7 +4301,7 @@ runNative dx n !c relay = do
         | tgt == TargetFoeSide || (tgt == TargetAll && not (any (isMove mv) [dxMvPerishsong dx, dxMvFlowershield dx, dxMvRototiller dx])) -> keep
         -- (abilities.ts 224-227: `this.attrLastMove('[still]')`, the `cant` line, `return false`)
         | (maybe False (\s -> playerOf s == playerOf holder) moveTarget || tgt == TargetAll) && mvPriority mv > 0 ->
-            attrLastMove [TStill] >> emit (MCant (identOf b0 holder) (maybeToList (effectNameOf (cKey c)) ++ [Bare (EMove (mvIx mv))]) [TOf (identOf b0 (cTarget c))]) >> returning stop
+            attrLastMove [TStill] >> emit (MCant (identOf b0 holder) (maybeToList (effectNameOf (cKey c)) ++ [moveBareIx dx (mvIx mv)]) [TOf (identOf b0 (cTarget c))]) >> returning stop
         where
           tgt = mrTarget (mvRule mv)
           -- the move's target is the user for a move on the user's side (`getMoveTargets`, pokemon.ts 812-873: 'allySide' and 'allyTeam' target the user and its allies;
@@ -4802,7 +4802,7 @@ runNative dx n !c relay = do
     -- slice 8a: `source && target === source` of the TryBoost handlers: a boost the holder causes itself (Guard Dog's, Weak Armor's)
     selfCaused ctx = cSource ctx == Just (cHolder ctx)
     -- `!(effect as ActiveMove).secondaries`: the effect that lowers the stat is no move with secondaries (the `-fail` lines of the stat-protecting abilities and items)
-    noSecondaries = not (maybe False (not . null . mrSecondaries . mvRule) (cMove c))
+    noSecondaries = not (moveWithSecondaries c)
     -- `this.add('-fail', target, 'unboost'[, stat], '[from] ability: X', `[of] ${target}`)`: the holder, the stat if the ability names one, the running ability or item
     unboostFail stat = emitB (\bF -> MFail (identOf bF (cHolder c)) (Literal LUnboost : [Literal (LStat st) | Just st <- [stat]])
       ([TFrom e | Just e <- [effectNameOf (cKey c)]] ++ [TOf (identOf bF (cHolder c))]))
@@ -4990,7 +4990,7 @@ runNative10f dx n !c relay = do
       moveIs ids = maybe False ((`elem` ids) . mvId) (cMove c)
       -- gravity.condition.onBeforeMove, onModifyMove (data/moves.ts 7828-7838): `cant`, the mover (the event's target), `move: Gravity` and the move; the handler returns false
       gravityCant = case cMove c of
-        Just mv | moveHasFlag FlGravity (mvRule mv) -> emit (MCant (identOf b (cTarget c)) [moveFull dx "gravity", Bare (EMove (mvIx mv))] []) >> returning stop
+        Just mv | moveHasFlag FlGravity (mvRule mv) -> emit (MCant (identOf b (cTarget c)) [moveFull dx "gravity", moveBareIx dx (mvIx mv)] []) >> returning stop
         _ -> keep
       -- the moves a charge volatile lets through (`move.id` lists of the @condition@ blocks): Fly and Bounce (Gust and Twister double; Sky Uppercut, Thunder, Hurricane,
       -- Smack Down and Thousand Arrows reach), Dig (Earthquake, Magnitude), Dive (Surf, Whirlpool)
@@ -5106,7 +5106,7 @@ runNative10f dx n !c relay = do
         else setState (\st -> st {esA = last'}) >> keep
     -- disable.condition.onBeforeMove(attacker, defender, move) (priority 7, 3699-3704): the disabled move is `cant` and returns false
     NDisableBeforeMove -> case (cMove c, myState) of
-      (Just mv, Just st) | mvIx mv == esA st -> emit (MCant (identOf b holder) [moveBare dx "disable", Bare (EMove (mvIx mv))] []) >> returning stop
+      (Just mv, Just st) | mvIx mv == esA st -> emit (MCant (identOf b holder) [moveBare dx "disable", moveBareIx dx (mvIx mv)] []) >> returning stop
       _ -> keep
     -- disable.condition.onDisableMove(pokemon) (3708-3714): the slots of the remembered move are disabled
     NDisableDisableMove -> do
@@ -5171,7 +5171,7 @@ runNative9c dx n !c relay = do
       cMoveIs ix = maybe False (`isMove` ix) (cMove c)
       -- healblock.onBeforeMove, onModifyMove (data/moves.ts 8308-8320): `cant`, the holder, `move: Heal Block` and the move; false
       healBlockCant = case cMove c of
-        Just mv | mrHeal (mvRule mv) -> emit (MCant (identOf b holder) [moveFull dx "healblock", Bare (EMove (mvIx mv))] []) >> returning stop
+        Just mv | mrHeal (mvRule mv) -> emit (MCant (identOf b holder) [moveFull dx "healblock", moveBareIx dx (mvIx mv)] []) >> returning stop
         _ -> keep
       -- throatchop.onBeforeMove, onModifyMove (data/moves.ts 19419-19431): `cant`, the holder, `move: Throat Chop` (no move)
       throatChopCant = case cMove c of
@@ -5461,14 +5461,14 @@ runNative10i dx n !c relay = do
     NFlowerVeilTryBoost
       | RBoosts t <- relay, cSource c /= Just (cTarget c), hasTypeId dx (dxTyGrass dx) (monOf b (cTarget c)) -> do
           -- (abilities.ts 1431-1435: a lowered stat, from an effect that is no move with secondaries, is `-block`)
-          when (any ((< 0) . snd) t && not (maybe False (not . null . mrSecondaries . mvRule) (cMove c))) (veilBlock c)
+          when (any ((< 0) . snd) t && not (moveWithSecondaries c)) (veilBlock c)
           returning (Replace (RBoosts (filter ((>= 0) . snd) t)))
       | otherwise -> keep
     -- flowerveil.onAllySetStatus(status, target, source, effect) (1433-1443): a Grass-type target, a source other than the target, and an effect that is not Yawn -> null
     NFlowerVeilSetStatus
       | hasTypeId dx (dxTyGrass dx) (monOf b (cTarget c)), Just src <- cSource c, src /= cTarget c, Just eff <- cEffect c, eff /= yawnKey -> do
           -- (abilities.ts 1437-1443: `-block` when the effect is Synchronize or a move with no secondaries)
-          when (effectIsSynchronize dx c || maybe False (null . mrSecondaries . mvRule) (cMove c)) (veilBlock c)
+          when (effectIsSynchronize dx c || (effectIsMove c && not (moveWithSecondaries c))) (veilBlock c)
           returning (Replace RNull)
       | otherwise -> keep
     -- flowerveil.onAllyTryAddVolatile(status, target) (1444-1451): a Grass-type target and Yawn -> null (Yawn is accepted: 10g's)
@@ -6023,6 +6023,16 @@ immuneFrom c a = case cKey c of
 effectHasStatus :: Dex -> Ctx -> Bool
 effectHasStatus dx c =
   maybe False (any (\e -> case e of EStatus _ -> True; _ -> False) . mrOnHit . mvRule) (cMove c) || effectIsSynchronize dx c
+
+-- | The effect of the event is a move (`effect.effectType === 'Move'`): the boost and status events name a move's own effect as 'moveCause'.
+effectIsMove :: Ctx -> Bool
+effectIsMove c = case cEffect c of
+  Just (EffectKey EffMove _) -> True
+  _ -> False
+
+-- | `(effect as ActiveMove).secondaries`: the effect of the event is a move that has secondaries (an ability's or an item's effect has none, whatever move is in use).
+moveWithSecondaries :: Ctx -> Bool
+moveWithSecondaries c = effectIsMove c && maybe False (not . null . mrSecondaries . mvRule) (cMove c)
 
 -- | The effect that sets a status is Synchronize (`effect.name === 'Synchronize'`).
 effectIsSynchronize :: Dex -> Ctx -> Bool
@@ -6717,7 +6727,7 @@ moveTry dx user target mv = do
         generic = failUser [] [] >> attrLastMove [TStill]
     case moveSpec mv POwn EvTry >>= hsBody of
       -- splash.onTry (data/moves.ts 17692-17697): `cant`, the user, `move: Gravity` and the move; null
-      Just (BNative NSplashTry) -> emit (MCant (identOf b user) [moveFull dx "gravity", Bare (EMove (mvIx mv))] [])
+      Just (BNative NSplashTry) -> emit (MCant (identOf b user) [moveFull dx "gravity", moveBareIx dx (mvIx mv)] [])
       -- darkvoid.onTry (3358-3376): `-fail`, the user and `move: Dark Void` (then a hint); null
       Just (BNative NDarkVoidTry) -> failUser [moveFull dx "darkvoid"] []
       -- rest.onTry (14971-14987): false for a sleeper or Comatose (the generic `-fail`); null with its own line for the rest
@@ -6901,7 +6911,7 @@ moveTryMove dx user target mv = do
           when (hasAbility dx bD user (dxAbGulpmissile dx) && monSpecies mD == dxSpCramorant dx && not (monTransformed mD)) $
             forM_ (M.lookup (if monHp mD * 2 <= monMaxHp mD then "cramorantgorging" else "cramorantgulping") (dxSpeciesIx dx)) (\ns -> formeChange dx user ns moveCause False)
         -- `this.add('-prepare', attacker, move.name)`, then (Meteor Beam, Electro Shot) `this.boost({ spa: 1 }, attacker, attacker, move)`
-        emitB (\bP -> MPrepare (identOf bP user) [Bare (EMove (mvIx mv))] [])
+        emitB (\bP -> MPrepare (identOf bP user) [moveBareIx dx (mvIx mv)] [])
         when (n == NMeteorBeamTryMove || n == NElectroShotTryMove) (void (boostMon dx (Just user) (Just mv) moveCause user [(BSpa, 1)]))
         b <- get
         if (n == NSolarTryMove && weatherIs dx b user [dxFcSunnyday dx, dxFcDesolateland dx]) || (n == NElectroShotTryMove && weatherIs dx b user [dxFcRaindance dx, dxFcPrimordialsea dx])

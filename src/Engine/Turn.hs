@@ -963,7 +963,7 @@ runMoveFull fmt dx user@(Actor p _) slot qprio src ext = do
         unless (locked || ext) $ forM_ mslot $ \i ->
           modify' (modifyMon user (\m -> m {monMoves = SV.imap (\j x -> if j == i then x {msUsed = True} else x) (monMoves m)}))
         -- (battle-actions.ts 340: `this.battle.add('cant', pokemon, 'nopp', move)`)
-        unless (locked || ext || struggling || hasPP) (emitB (\bF -> MCant (identOf bF user) [Literal LNoPp, Bare (EMove (mvIx mv))] []) >> clearActiveMoveFailed >> setMoveResult user MoveFalse)
+        unless (locked || ext || struggling || hasPP) (emitB (\bF -> MCant (identOf bF user) [Literal LNoPp, moveBareIx dx (mvIx mv)] []) >> clearActiveMoveFailed >> setMoveResult user MoveFalse)
         when (locked || ext || struggling || hasPP) $ do
           unless (locked || ext) $ forM_ mslot $ \i ->
             modify' (modifyMon user (\m -> m {monMoves = SV.imap (\j x -> if j == i then x {msPP = msPP x - 1} else x) (monMoves m)}))
