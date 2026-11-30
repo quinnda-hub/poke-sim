@@ -35,6 +35,10 @@ import Engine.View.Msg (Ident, Msg (..), MoveTarget (..), Tag (..))
 -- ("Engine.View.Msg").
 class Monad m => MonadLog m where
   emit :: Msg -> m ()
+  -- | Several messages in order (the lines a condition's @onStart@ or @onEnd@ adds, computed from the state by a function that is not free): the plain interpreters drop the list
+  -- unevaluated, where @mapM_ emit@ would build it to find that there is nothing to do with it.
+  emitAll :: [Msg] -> m ()
+  emitAll = mapM_ emit
   -- | @battle.attrLastMove(...tags)@ (sim/battle.ts 3182-3198): add tags to the last @|move|@ (or @|-anim|@) line emitted, wherever it
   -- is in the log. A @[still]@ blanks the target of a @|move|@ line and drops a @|-anim|@ line (after which the last move line is none:
   -- a later edit does nothing), as Showdown does.
@@ -56,6 +60,8 @@ type MonadEngine m = (MonadChance m, MonadLog m)
 instance MonadLog m => MonadLog (StateT s m) where
   emit msg = lift (emit msg)
   {-# INLINE emit #-}
+  emitAll msgs = lift (emitAll msgs)
+  {-# INLINE emitAll #-}
   attrLastMove ts = lift (attrLastMove ts)
   {-# INLINE attrLastMove #-}
   retargetLastMove i = lift (retargetLastMove i)
@@ -67,6 +73,8 @@ instance MonadLog m => MonadLog (StateT s m) where
 instance MonadLog Sample where
   emit _ = pure ()
   {-# INLINE emit #-}
+  emitAll _ = pure ()
+  {-# INLINE emitAll #-}
   attrLastMove _ = pure ()
   {-# INLINE attrLastMove #-}
   retargetLastMove _ = pure ()
@@ -77,6 +85,8 @@ instance MonadLog Sample where
 instance MonadLog Replay where
   emit _ = pure ()
   {-# INLINE emit #-}
+  emitAll _ = pure ()
+  {-# INLINE emitAll #-}
   attrLastMove _ = pure ()
   {-# INLINE attrLastMove #-}
   retargetLastMove _ = pure ()

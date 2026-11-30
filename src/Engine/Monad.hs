@@ -74,6 +74,10 @@ instance MonadLog m => MonadLog (Eng m) where
     emit msg
     pure ((), s))
   {-# INLINE emit #-}
+  emitAll msgs = Eng (\s -> do
+    emitAll msgs
+    pure ((), s))
+  {-# INLINE emitAll #-}
   attrLastMove ts = Eng (\s -> do
     attrLastMove ts
     pure ((), s))
