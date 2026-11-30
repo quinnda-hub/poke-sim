@@ -10,14 +10,25 @@ module Engine.Emit
   , statusIdOf
   , effectNameOf
   , moveIxNamed
+    -- move outcomes (lane v-b)
+  , emitB
+  , abilityFull
+  , itemFull
+  , moveFull
+  , moveBare
+  , statusEffect
+  , immuneMessage
   ) where
 
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import qualified Data.Vector.Strict as SV
 
+import Engine.Damage (groundedNull, hasAbility)
 import Engine.Dex
 import Engine.Event (CondId (..), EffectKey (..), EffectKind (..))
+import Engine.Log (MonadEngine, MonadLog (..))
+import Engine.Monad (Eng, get)
 import Engine.Rule (StatusId (..))
 import Engine.State
 import Engine.View.Msg
@@ -94,3 +105,41 @@ effectNameOf (EffectKey k i) = case k of
 -- | The dex index of a move by id (-1 for none: the emission sites that name a move of their own, where the engine holds no field for it).
 moveIxNamed :: Dex -> T.Text -> Int
 moveIxNamed dx name = M.findWithDefault (-1) name (dxMoveIx dx)
+
+-- ---------------------------------------------------------------------------
+-- Emission helpers of the move outcomes (lane v-b)
+
+-- | Emit a message built from the battle as it is now. The argument is not forced under the plain interpreters.
+emitB :: MonadEngine m => (Battle -> Msg) -> Eng m ()
+emitB f = get >>= \b -> emit (f b)
+{-# INLINE emitB #-}
+
+-- | An ability as a line names it with its kind (@ability: Damp@): the argument of @[from]@ and of the reasons of @cant@.
+abilityFull :: Dex -> T.Text -> EffectName
+abilityFull dx name = Full (EAbility (M.findWithDefault (-1) name (dxAbilityIx dx)))
+
+-- | An item as a line names it with its kind (@item: Ability Shield@).
+itemFull :: Dex -> T.Text -> EffectName
+itemFull dx name = Full (EItem (M.findWithDefault (-1) name (dxItemIx dx)))
+
+-- | A move as a line names it with its kind (@move: Gravity@, @move: Substitute@).
+moveFull :: Dex -> T.Text -> EffectName
+moveFull dx name = Full (EMove (moveIxNamed dx name))
+
+-- | A move as a line names it bare (@Attract@, @Focus Punch@: the name of a move passed as an effect or a string).
+moveBare :: Dex -> T.Text -> EffectName
+moveBare dx name = Bare (EMove (moveIxNamed dx name))
+
+-- | The @-immune@ line of @pokemon.runImmunity(move, true)@ for a Pokemon that is immune to the type (pokemon.ts 2277-2288): the Levitate or Eelevate form for
+-- a Ground move that @isGrounded@ gave @null@ for (the ability reached, with nothing above it grounding or un-grounding the Pokemon), else the bare line.
+immuneMessage :: Dex -> Battle -> Actor -> Int -> Bool -> (Ident, [EffectName], [Tag])
+immuneMessage dx b a atkType negateImmunity = (identOf b a, [], tags)
+  where
+    tags
+      | atkType == dxTyGround dx && groundedNull negateImmunity dx b a =
+          [TFrom (Full (EAbility (if hasAbility dx b a (dxAbLevitate dx) then dxAbLevitate dx else dxAbEelevate dx)))]
+      | otherwise = []
+
+-- | A major status as a line names it (@par@, @tox@: the id of the status condition).
+statusEffect :: StatusId -> EffectName
+statusEffect st = Bare (ECond (case st of Brn -> CBrn; Par -> CPar; Psn -> CPsn; Tox -> CTox; Frz -> CFrz; Slp -> CSlp))
