@@ -31,7 +31,7 @@ engine divergence.
   `ChoiceRejected` outcome of `step`), so a bot's encoder sees the same
   messages in self-play and, parsed from Showdown's text, in live play. The
   parity test compares every line of every channel, every request and every
-  rejected choice of 16,301 of those battles. Plain playouts pay nothing for
+  rejected choice of 16,501 of those battles. Plain playouts pay nothing for
   it; `Logged Sample`, which builds the messages, is 4.3% more instructions.
 - **Speed:** about 1,470 battles/s and 99,800 decision steps/s on one P-core of
   the workstation (Core Ultra 7 265K), and about 1,710 battles/s and 116,100

@@ -17,7 +17,7 @@ The engine accepts 912 species, 688 moves,
 the Gen 9 OU usage whitelist is among them: species 102/102, moves 300/300,
 abilities 85/85, items 71/71, Tera types 19/19.
 
-- **Corpus:** 92,570 recorded battles in 56 sets, 16,301 of them with the battle log, requests and
+- **Corpus:** 92,570 recorded battles in 56 sets, 16,501 of them with the battle log, requests and
   rejected choices. The long tier checks 7,795,075 decision points and 14,763,841 draws, all identical
   to Showdown's, and every line of every channel of the logged ones. On `banana`
   the long tier takes about 260 to 310 s and the fast tier about 110 s (8 parity
@@ -730,7 +730,7 @@ cheaper. Steps 1 to 5 are done.
    Done (#83 to #90 and the integration lane, 2026-11-30): the typed protocol lines of each player's channel
    (`Msg`, `renderMsg`, `parseMsg`, `projectChannel`, `MonadLog` and `Logged`), the request each player is sent
    (`requestView`, `offeredChoices`) and the `ChoiceRejected` outcome, all checked by the parity test against
-   what Showdown streamed: every line of every channel, every request and every rejected choice of the 16,301
+   what Showdown streamed: every line of every channel, every request and every rejected choice of the 16,501
    traces with logs (trace format v3). Plain `Sample` playouts pay nothing for it (benchmark log, "The view slice").
 7. **Showdown seed compatibility** (bot prerequisite). Implement Showdown's own generators so a
    battle can be reproduced from its seed alone.

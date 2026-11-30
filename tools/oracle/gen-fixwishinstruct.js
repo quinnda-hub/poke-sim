@@ -22,7 +22,7 @@
 //   v 9, 11  the same with Chilly Reception (the foe's team is one Pokemon, so it does not switch out)
 //   v 10     control: the foe's last move is a plain damaging move
 // The tally (from Showdown's own methods, observation only) counts the cases reached, and the run ends with a line saying whether a counter is zero.
-// The scaffolding is gen-fixwishinstruct.js's.
+// The scaffolding is gen-fixpowerspot.js's (itself gen-slice10fix.js's).
 
 const fs = require('fs');
 const path = require('path');

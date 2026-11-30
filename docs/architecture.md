@@ -496,7 +496,7 @@ engine's own messages) and the request that player is sent (`requestView`, `offe
 trace that has a log, for all four channels (omniscient, spectator, player 1, player 2): every line of
 every kind is compared with what Showdown streamed, every request as a JSON value, every rejected choice
 with its `|error|` line and updated request (`docs/oracle-testing.md`, "The parity test and the view
-fields"). That is 16,301 traces, 1,314,334 decision points and 47,183,760 lines; the logged coverage
+fields"). That is 16,501 traces, 1,333,771 decision points and 47,944,630 lines; the logged coverage
 check requires them to put every move, species, ability and item the engine accepts in their teams. The
 log costs plain `Sample` playouts nothing measurable (`emit` and its siblings are no-ops there, and the
 dead emission arguments are not built): the fixed-work benchmark of the stack's top is +0.09% in
