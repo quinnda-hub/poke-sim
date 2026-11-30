@@ -3787,14 +3787,14 @@ runNative dx n !c relay = do
     -- (a source with a maximum of 1 has half an HP)
     NWishStart -> do
       let srcMax = maybe 1 (monMaxHp . monOf b0) (cSource c)
-      -- (view slice: `effectState.source`, the wisher whose name the heal's line shows, is kept above the starting turn in 'esB', as its team index)
-      setState c (\st -> st {esA = max 1 (srcMax `quot` 2), esB = (bTurn b0 - 1) `mod` 256 + 256 * maybe 0 (\(Actor _ o) -> o) (cSource c)})
+      -- (view slice: `effectState.source`, the wisher whose name the heal's line shows, is kept above the amount in 'esA', as its team index times 1024: an amount is below 1024)
+      setState c (\st -> st {esA = max 1 (srcMax `quot` 2) + 1024 * maybe 0 (\(Actor _ o) -> o) (cSource c), esB = (bTurn b0 - 1) `mod` 256})
       keep
     -- wish.condition.onResidual(target) (order 4): `if (this.getOverflowedTurnCount() <= this.effectState.startingTurn) return;
     -- target.side.removeSlotCondition(this.getAtSlot(this.effectState.sourceSlot), 'wish')`: the slot of the wisher is the holder's side's
     NWishResidual -> do
       case (cOwner c, cKey c, ownerState b0 (cOwner c) (cKey c)) of
-        (OwnSlot sp, EffectKey _ ci, Just st) | (bTurn b0 - 1) `mod` 256 > esB st .&. 255 -> void (removeSlotCondition dx sp ci)
+        (OwnSlot sp, EffectKey _ ci, Just st) | (bTurn b0 - 1) `mod` 256 > esB st -> void (removeSlotCondition dx sp ci)
         _ -> pure ()
       keep
     -- wish.condition.onEnd(target): `if (target && !target.fainted) { const damage = this.heal(this.effectState.hp, target, target); ... }`. The effect is the
@@ -3803,11 +3803,11 @@ runNative dx n !c relay = do
     NWishEnd -> do
       forM_ (ownerState b0 (cOwner c) (cKey c)) $ \st ->
         unless (monFainted m) $ do
-          healed <- battleHeal dx holder (Just holder) Nothing (Just (cKey c)) (esA st)
+          healed <- battleHeal dx holder (Just holder) Nothing (Just (cKey c)) (esA st .&. 1023)
           -- data/moves.ts 20952-20956: `if (damage) this.add('-heal', target, target.getHealth, '[from] move: Wish', '[wisher] ' + this.effectState.source.name)`
           when healed $ do
             bW <- get
-            emit (MHeal (identOf bW holder) (healthOf (monOf bW holder)) [TFrom (Full (EMove (moveIxNamed dx "wish"))), TWisher (esB st `shiftR` 8)])
+            emit (MHeal (identOf bW holder) (healthOf (monOf bW holder)) [TFrom (Full (EMove (moveIxNamed dx "wish"))), TWisher (esA st `shiftR` 10)])
       keep
     -- healingwish.onTryHit and lunardance.onTryHit are run by 'moveStatusTryHit'
     NHealingWishTryHit -> keep
@@ -5927,21 +5927,28 @@ battleHeal dx target source mv cause amount = do
           modify' (healMon target n)
           -- battle.ts 2294-2314: the `-heal` line, after `target.heal` and before the Heal event
           bH <- get
-          forM_ (healTags bH target source mv cause) $ \ts -> emit (MHeal (identOf bH target) (healthOf (monOf bH target)) ts)
+          when (healLogs cause) (emit (MHeal (identOf bH target) (healthOf (monOf bH target)) (healTags bH target source mv cause)))
           void (runEventEff dx cause EvHeal target source mv (RInt (min n (monMaxHp m - monHp m))))
           pure True
 
--- | The tags of the @-heal@ line that @heal@ adds (battle.ts 2294-2314), or 'Nothing' when it adds none. Leech Seed's and Rest's heals are @[silent]@ (`effect.id`
--- @leechseed@ or @rest@: Rest is the move, an effect of kind Move), a drain's names the Pokemon it drained (@[from] drain@, @[of]@), Wish writes its own line (the
--- slot condition's heal adds nothing), a move's other heals have no tag, and any other effect is written with its full name and @[of]@ for a source that is another Pokemon.
-healTags :: Battle -> Actor -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> Maybe [Tag]
+-- | Whether @heal@ adds a @-heal@ line for this effect (battle.ts 2294-2314): not for no effect, and not for Wish (the slot condition's heal adds nothing: the move writes its
+-- own line).
+healLogs :: Maybe EffectKey -> Bool
+healLogs cause = case cause of
+  Nothing -> False
+  Just (EffectKey EffSlotCond _) -> False
+  Just (EffectKey k _) -> k `notElem` [EffRecoil, EffCrash]
+
+-- | The tags of the @-heal@ line that @heal@ adds (battle.ts 2294-2314) for an effect that adds one ('healLogs'). Leech Seed's and Rest's heals are @[silent]@ (`effect.id`
+-- @leechseed@ or @rest@: Rest is the move, an effect of kind Move), a drain's names the Pokemon it drained (@[from] drain@, @[of]@), a move's other heals have no tag, and
+-- any other effect is written with its full name and @[of]@ for a source that is another Pokemon.
+healTags :: Battle -> Actor -> Maybe Actor -> Maybe MoveData -> Maybe EffectKey -> [Tag]
 healTags b target source mv cause = case cause of
-  Just (EffectKey EffDrain _) -> Just (TFrom (Literal LDrain) : [TOf (identOf b s) | Just s <- [source]])
-  Just (EffectKey EffVolatile i) | i == fromEnum CLeechSeed -> Just [TSilent]
-  Just (EffectKey EffMove _) -> Just [TSilent | maybe False ((== "rest") . mvId) mv]
-  Just (EffectKey EffSlotCond _) -> Nothing
-  Just k | Just e <- effectNameOf k -> Just (TFrom e : [TOf (identOf b s) | Just s <- [source], s /= target])
-  _ -> Nothing
+  Just (EffectKey EffDrain _) -> TFrom (Literal LDrain) : [TOf (identOf b s) | Just s <- [source]]
+  Just (EffectKey EffVolatile i) | i == fromEnum CLeechSeed -> [TSilent]
+  Just (EffectKey EffMove _) -> [TSilent | maybe False ((== "rest") . mvId) mv]
+  Just k | Just e <- effectNameOf k -> TFrom e : [TOf (identOf b s) | Just s <- [source], s /= target]
+  _ -> []
 
 -- | @battle.singleEvent('Hit', moveData, {}, target, source, move)@ (battle-actions.ts 1338) for the move in use: the
 -- body of its own @onHit@. @target@ is the Pokemon hit (the user for a move on itself) and @user@ its source. Its result

@@ -3082,7 +3082,8 @@ checkBattle dx b = do
             -- slice 10h: Power Trick and Gastro Acid live on an active Pokemon with HP and have no duration or state
             | i `elem` map fromEnum [CPowerTrick, CGastroAcid] = inPlay' && esDuration st == 0
             -- (slice 10e: 'esB' is its @boundDivisor@, 6 with the source's Binding Band at the start, else 8; the duration is 8 with a Grip Claw)
-            | i == fromEnum CPartiallyTrapped = inPlay' && esDuration st >= 1 && esDuration st <= 8 && (esA st `quot` 8) `elem` [0, 1] && esA st `rem` 8 < 6 && esB st `elem` [6, 8]
+            -- (view slice: the low 4 bits of 'esB' are the divisor; the rest is the move that set the trap plus 1 (0: none), which the `-damage` line names)
+            | i == fromEnum CPartiallyTrapped = inPlay' && esDuration st >= 1 && esDuration st <= 8 && (esA st `quot` 8) `elem` [0, 1] && esA st `rem` 8 < 6 && (esB st .&. 15) `elem` [6, 8] && esB st `quot` 16 <= V.length (dxMoves dx)
             -- slice 9d. lockedmove: duration 2, and 1 after a residual (2 only before it, in a mid-turn request or a finished battle; a
             -- restart sets it to 2 again); `trueDuration` (esA) is 2 or 3 at the start and counts down, never past 0; the move (esB) is one the
             -- Pokemon knows. mustrecharge and twoturnmove: duration 2, or 1 after a residual. The charge moves' volatiles: no duration, except
