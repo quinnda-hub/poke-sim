@@ -2371,7 +2371,7 @@ getDamageRest fmt dx user target b bp0 mv = do
   if stellarBoosts dx um mv
     then do
       unless (monSpecies um == dxSpTerapagosstellar dx) $
-        modify' (modifyMon user (\x -> x {monStellarBoosted = setBit (monStellarBoosted x) (mvType mv)}))
+        modify' (modifyMon user (\x -> x {monTypeBits = setBit (monTypeBits x) (mvType mv)}))
       pure (dmg, mvT {mvStellarBoosted = True})
     else pure (dmg, mvT)
 

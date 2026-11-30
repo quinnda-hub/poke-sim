@@ -24,6 +24,7 @@ module Engine.State
   , monBaseMoves
   , monIllusion
   , monApparentType
+  , monStellarBoosted
   , setApparentType
   , monHiddenDisabled
   , disableSlots
@@ -310,9 +311,9 @@ data Mon = Mon
   , monTerastallized :: !Bool
   -- ^ @pokemon.terastallized@ is set (to 'monTeraType'). Deleted when the Pokemon faints (battle.ts 2617); a switch
   -- keeps it.
-  , monStellarBoosted :: !Int
-  -- ^ @pokemon.stellarBoostedTypes@ (pokemon.ts 285) as a bit set over type ids: the types a Stellar Pokemon's
-  -- boost has been spent on.
+  , monTypeBits :: !Int
+  -- ^ Two things in one word (a new field would add a word to every copy of the Pokemon): in the low 32 bits @pokemon.stellarBoostedTypes@ (pokemon.ts 285) as a bit set over type ids, the
+  -- types a Stellar Pokemon's boost has been spent on ('monStellarBoosted'); from bit 32 up @pokemon.apparentType@, as 'monApparentType' says.
   , monMoves :: !(SV.Vector MoveSlot)
   , monSpeed :: !Int
   -- ^ Showdown's cached @pokemon.speed@ (refreshed only by @updateSpeed@ / @setSpecies@).
@@ -508,15 +509,18 @@ monIllusion = mtIllusion . monTurn
 
 -- | view slice. @pokemon.apparentType@ (pokemon.ts 155, 2148; battle.ts 1733), the types the players were last told: -1 when it is the Pokemon's own stored types (what @setType@ and
 -- @setSpecies@ leave), else the pair that Reflect Type kept (`source.apparentType = oldApparentType`, data/moves.ts 14913) or that a Terastallization set, as
--- @(t1 + 2) + 32 * (t2 + 2)@. @endTurn@ tells the players the real types when they differ (battle.ts 1730-1740). It is kept in the bits of 'monStellarBoosted' from bit 32 up (that field
--- is a set of type indices below 32 and a new record field would add a word to every copy of the Pokemon), as its value plus one, so that a Pokemon that never meets any of these
--- has 0 there.
+-- @(t1 + 2) + 32 * (t2 + 2)@. @endTurn@ tells the players the real types when they differ (battle.ts 1730-1740). It is kept in 'monTypeBits' from bit 32 up, as its value plus one, so that a
+-- Pokemon that never meets any of these has 0 there.
 monApparentType :: Mon -> Int
-monApparentType m = (monStellarBoosted m `shiftR` 32) - 1
+monApparentType m = (monTypeBits m `shiftR` 32) - 1
 
 -- | The Pokemon with its apparent types set ('monApparentType'), -1 for its own stored types.
 setApparentType :: Int -> Mon -> Mon
-setApparentType v m = m {monStellarBoosted = (monStellarBoosted m .&. 0xFFFFFFFF) .|. ((v + 1) `shiftL` 32)}
+setApparentType v m = m {monTypeBits = (monTypeBits m .&. 0xFFFFFFFF) .|. ((v + 1) `shiftL` 32)}
+
+-- | @pokemon.stellarBoostedTypes@ as a bit set over type ids (the low 32 bits of 'monTypeBits').
+monStellarBoosted :: Mon -> Int
+monStellarBoosted m = monTypeBits m .&. 0xFFFFFFFF
 
 monHiddenDisabled :: Mon -> Int
 monHiddenDisabled = mtHidden . monTurn
