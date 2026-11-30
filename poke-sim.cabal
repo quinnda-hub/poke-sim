@@ -123,7 +123,14 @@ library internal
                       Engine.Stats,
                       Engine.Team,
                       Engine.Turn,
-                      Engine.View.Msg
+                      Engine.View,
+                      Engine.View.Canon,
+                      Engine.View.Msg,
+                      Engine.View.Names,
+                      Engine.View.Parse,
+                      Engine.View.Project,
+                      Engine.View.Render,
+                      Engine.View.Roster
 
     -- Modules included in this library but not exported.
     other-modules:

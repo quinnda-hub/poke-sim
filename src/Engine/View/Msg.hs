@@ -7,19 +7,33 @@
 -- Contract (lead-owned):
 --
 -- * A message holds no names and no 'Data.Text.Text' that comes from battle state: Pokemon are 'Ident's (player, team
---   index), effects are dex indices or 'CondId's. Names, nicknames and player names come from a 'Roster' at render and
---   parse time. ('Text' appears only in server lines and free-text lines, whose content is not battle state.)
--- * The engine emits each message once, omniscient: exact HP ('HpExact'), true details. 'Engine.View.project' turns
---   that into a channel's view (sim/battle.ts extractChannelMessages 33-58, sim/pokemon.ts getHealth 2082-2110).
--- * @render roster dex@ gives Showdown's line byte for byte; @parse roster dex@ inverts it on every line of a
+--   index), effects are dex indices or 'CondId's. Names, nicknames and player names come from a 'Engine.View.Roster.Roster'
+--   at render and parse time. ('Text' appears only in server lines and free-text lines, whose content is not battle state.)
+-- * The engine emits each message once, omniscient: exact HP ('HpExact'), true details. 'Engine.View.Project.project'
+--   turns that into a channel's view (sim/battle.ts extractChannelMessages 33-58, sim/pokemon.ts getHealth 2082-2110).
+-- * @render roster dex@ gives Showdown's line byte for byte; @parse dex state@ inverts it on every line of a
 --   @gen9ou@ singles log. A line of another format or generation may parse to 'MUnknown'; the engine never emits it.
 -- * Arguments follow Showdown's positional order; keyword tags ('Tag') follow it too, in a list.
 --
--- This file is the skeleton the lead commits before wave 1. Lane A1 verifies every constructor against the Showdown
--- call sites, completes the closed enums ('Lit', 'Tag'), and may change an argument's shape where Showdown's lines
--- need it; each such change is listed in its report.
+-- Showdown writes some things two ways (a move as @Aqua Ring@ or @move: Aqua Ring@, a condition under the name of the move
+-- that defines it). The text decides nothing a message needs, so 'Engine.View.Canon' picks one form for each; 'Bare' of
+-- the same text is one 'EffectRef', and a 'Details' or preview line collapses the formes Showdown hides.
+--
+-- Changes from the lead's skeleton (lane A1, each against a Showdown call site):
+--
+-- * 'MRated' carries the string (@|rated|Tournament match@, battle.ts 1958); 'MPoke' carries the item flag (the third
+--   field of @|poke|@, battle.ts 653) and the details are the preview's, which hide formes; 'MTeamPreview' is unchanged.
+-- * 'MMove', 'MAnim', 'MMiss', 'MPrepare' use 'MoveTarget' / plain indices where the position is always a move or a Pokemon
+--   (@|move|p1a: X|Tackle||[still]@ blanks the target and @|move|...|null|[notarget]@ writes @null@, battle.ts 3182-3198).
+-- * @-start@, @-end@, @-activate@, @-fail@, @-block@, @-immune@, @-singleturn@, @-singlemove@, @-prepare@, @cant@ and @-ability@
+--   take their arguments after the first as a list of 'EffectName' (they are moves, items, numbers, types or literals:
+--   @-activate|X|Skill Swap|||[of] Y@, @-fail|X|unboost|atk|[from] ability: ...@), and all of them take tags.
+-- * 'MItem', 'MEndItem' take the item index; 'MFormeChange' takes the @[msg]@ flag of its third field (pokemon.ts 1493-1499).
+-- * 'Lit' is completed from the call sites and the fixtures, with the numbered families as constructors; 'Tag' gains the
+--   tags with values ('TWisher', 'TAbility', 'TMove' as an index) and the flags the fixtures show.
 module Engine.View.Msg
   ( Msg (..)
+  , Channel (..)
   , Ident (..)
   , Details (..)
   , Health (..)
@@ -27,7 +41,9 @@ module Engine.View.Msg
   , EffectName (..)
   , EffectRef (..)
   , Lit (..)
+  , Anim (..)
   , Tag (..)
+  , MoveTarget (..)
   , Side' (..)
   ) where
 
@@ -37,8 +53,14 @@ import Engine.Event (CondId)
 import Engine.Rule (BoostStat, StatusId)
 import Engine.State (Gender, Player)
 
+-- | A channel of the battle log (sim/battle.ts extractChannelMessages): what the omniscient stream, a spectator and each
+-- player are sent.
+data Channel = Omniscient | Spectator | ForPlayer !Player
+  deriving (Eq, Show)
+
 -- | A Pokemon as a line names it: @p1a: Name@ when active, @p1: Name@ when not (pokemon.ts toString 552). The team
--- index is that of the Pokemon shown, so under Illusion it is the disguise's.
+-- index (the order the team was given in, before team preview) is that of the Pokemon shown, so under Illusion it is the
+-- disguise's.
 data Ident = Ident
   { idPlayer :: !Player
   , idTeam :: !Int
@@ -59,12 +81,12 @@ data Details = Details
 
 -- | How HP is shown on a channel.
 data HpShown
-  = HpExact !Int !Int -- ^ @hp/maxhp@: the owner's channel, the omniscient one, and what the engine emits
+  = HpExact !Int !Int -- ^ @hp/maxhp@: the owner's channel, the omniscient one, and what the engine emits (hp above 0)
   | HpPercent !Int -- ^ @N/100@: other channels in gen 7+ (ceiled, 99 below max HP)
   | HpFainted -- ^ @0 fnt@
   deriving (Eq, Show)
 
--- | A health string: HP and the major status, if any (@150/300 par@).
+-- | A health string: HP and the major status, if any (@150/300 par@). A fainted Pokemon has none (@0 fnt@).
 data Health = Health !HpShown !(Maybe StatusId)
   deriving (Eq, Show)
 
@@ -73,93 +95,143 @@ data EffectRef
   = EMove !Int
   | EAbility !Int
   | EItem !Int
-  | ECond !CondId -- ^ a volatile, side or slot condition, or a status
-  | EField !Int -- ^ a weather, terrain or pseudo-weather (the Dex's field conditions)
+  | ECond !CondId -- ^ a volatile or a status
+  | EField !Int -- ^ a weather, terrain, pseudo-weather or side condition (the Dex's field conditions)
   | EType !Int
   | ESpecies !Int
   deriving (Eq, Show)
 
--- | An effect argument as written: with its kind prefix (@move: Protect@, Showdown's @Effect.fullname@), bare
--- (@Protect@, the display name), or a literal Showdown writes as a string (@recoil@, @confusion@, ...).
+-- | An effect argument as written: with its kind prefix (@move: Protect@, @ability: ...@, @item: ...@, @pokemon: ...@,
+-- Showdown's @Effect.fullname@), bare (@Protect@, the display name), or a literal Showdown writes as a string
+-- (@recoil@, @perish3@, ...).
 data EffectName
   = Full !EffectRef
   | Bare !EffectRef
   | Literal !Lit
+  | Poke !Ident -- ^ a Pokemon (@-activate|X|ability: Lingering Aroma|p1a: Y|[ability] Water Veil@)
   deriving (Eq, Show)
 
--- | The literal strings Showdown writes where an effect goes (closed; A1 completes it from the call sites).
+-- | The literal strings Showdown writes where an effect goes (closed; completed from the call sites in sim/ and data/ and
+-- from the fixtures). The numbered families carry their number.
 data Lit
-  = LRecoil
-  | LConfusion
-  | LDrain
+  = LRecoil -- ^ @recoil@ (battle.ts 2265)
+  | LRecoilCap -- ^ @Recoil@ (the effect Showdown passes for a move's recoil: @[from] Recoil@)
+  | LDrain -- ^ @drain@
+  | LStealEat -- ^ @stealeat@ (Bug Bite, Pluck: @[from] stealeat@)
+  | LBoost -- ^ @boost@ (@-ability|X|Intimidate|boost@)
+  | LUnboost -- ^ @unboost@
+  | LHeal -- ^ @heal@ (@-fail|X|heal@)
+  | LAsOne -- ^ @As One@ (@-ability|X|As One@)
+  | LRecharge -- ^ @recharge@ (@cant|X|recharge@)
+  | LNoPp -- ^ @nopp@
+  | LTypeChange -- ^ @typechange@
+  | LTypeAdd -- ^ @typeadd@
+  | LTrapped -- ^ @trapped@
+  | LTwoTurnMove -- ^ @twoturnmove@
+  | LPartiallyTrapped -- ^ @partiallytrapped@
+  | LHealReplacement -- ^ @healreplacement@
+  | LStat !BoostStat -- ^ a stat name: @atk@, @def@, @spa@, @spd@, @spe@, @accuracy@, @evasion@
+  | LFallen !Int -- ^ @fallen<n>@ (Supreme Overlord)
+  | LPerish !Int -- ^ @perish<n>@
+  | LStockpile !Int -- ^ @stockpile<n>@
+  | LProtosynthesis !BoostStat -- ^ @protosynthesis<stat>@
+  | LQuarkDrive !BoostStat -- ^ @quarkdrive<stat>@
+  | LTypes ![Maybe Int] -- ^ types joined by @/@ (@Fire/Flying@; @???@ for the unknown type, 'Nothing')
+  | LNum !Int -- ^ a number (a PP count, a hit count)
+  | LEmpty -- ^ an empty field (@-activate|X|Skill Swap|||[of] Y@)
+  | LMoveId !Int -- ^ a move written as its id (@[from] highjumpkick@: the effect id Showdown passes for a crash)
   deriving (Eq, Show)
 
--- | Keyword tags, in Showdown's order on the line (A1 completes the set from the inventory).
+-- | The value of an @[anim]@ tag: the move whose animation plays (data/moves.ts 5235, 9775, 16229, 19228).
+data Anim
+  = AnimFickleBeamAllOut
+  | AnimIvyCudgel !Int -- ^ type index
+  | AnimShellSideArm !Bool -- ^ physical
+  | AnimTeraBlast !Int -- ^ type index
+  deriving (Eq, Show)
+
+-- | Keyword tags, in Showdown's order on the line.
 data Tag
   = TFrom !EffectName -- ^ @[from] ...@
   | TOf !Ident -- ^ @[of] p2a: Name@
+  | TWisher !Int -- ^ @[wisher] Name@ on a @-heal@ (Wish: the nickname of the Pokemon that used it, one of the healed Pokemon's own team; data/moves.ts 20955): its team index
   | TSilent
   | TStill
   | TMiss
   | TNoTarget
   | TMsg
-  | TAnim !EffectName
+  | TAnim !Anim
   | TUpkeep
   | TWeaken
   | TDamage
   | TConsumed
   | TEat
-  | TMove !EffectName
+  | TMove !Int -- ^ @[move] Bug Bite@ (the move's index)
+  | TAbility !Int -- ^ @[ability] Big Pecks@ (the ability's index)
   | TPersistent
   | THeavy
-  | TSpread
-  | TAbility
   | TPartiallyTrapped
   | TFromItem
+  | TFatigue
+  | TSource
+  | TPremajor
+  | TWeak
+  | TOhko
+  | TBroken
+  | TForme
+  | TFail
+  | TInterrupt
   deriving (Eq, Show)
 
--- | A side as a line names it (@p1@ / @p1: Name@ in side conditions).
+-- | A side as a line names it: @p1: Name@ with the player's name (side.ts toString).
 newtype Side' = Side' Player
+  deriving (Eq, Show)
+
+-- | The target field of a @|move|@ or @|-anim|@ line.
+data MoveTarget
+  = TgtIdent !Ident
+  | TgtNone -- ^ blank: a move with @[still]@ hides its target
+  | TgtNull -- ^ the word @null@ (a move with no target)
   deriving (Eq, Show)
 
 -- | One protocol line. Constructor names follow the line kind; arguments are positional as in Showdown.
 data Msg
   = -- header, preview and frame (sim/battle.ts)
-    MBlank -- ^ an empty line (@add('')@)
+    MBlank -- ^ an empty line (@add('')@: @|@)
   | MTime !Int -- ^ @|t:|N@
   | MGameType -- ^ @|gametype|singles@
   | MPlayer !Player -- ^ @|player|p1|Name|avatar|rating@ (the strings are the roster's)
   | MTeamSize !Player !Int
   | MGen !Int
   | MTier -- ^ @|tier|[Gen 9] OU@ (the format's name)
-  | MRated
+  | MRated !T.Text -- ^ @|rated|@ and the rated string (empty, or e.g. @Tournament match@)
   | MRule !Int -- ^ the format's n-th rule line (the rulesets' onBegin)
   | MClearPoke
-  | MPoke !Player !Details
+  | MPoke !Player !Details !Bool -- ^ @|poke|p1|Species, L50, M|@ (the trailing field is @item@ or empty); the details are the preview's
   | MTeamPreview !(Maybe Int)
   | MStart
   | MTurn !Int
   | MUpkeep
-  | MWin !Player
+  | MWin !Player -- ^ @|win|Name@ (the player's name, the roster's)
   | MTie
   | -- switching and identity
     MSwitch !Ident !Details !Health ![Tag]
   | MDrag !Ident !Details !Health ![Tag]
   | MReplace !Ident !Details
   | MDetailsChange !Ident !Details ![Tag]
-  | MFormeChange !Ident !Int ![Tag] -- ^ species index
+  | MFormeChange !Ident !Int !Bool ![Tag] -- ^ species index; whether the third field is @[msg]@
   | MTransform !Ident !Ident ![Tag]
   | MTerastallize !Ident !Int -- ^ type index
   | -- moves
-    MMove !Ident !EffectName !(Maybe Ident) ![Tag]
-  | MAnim !Ident !EffectName !(Maybe Ident) ![Tag]
-  | MCant !Ident !EffectName !(Maybe EffectName)
-  | MPrepare !Ident !EffectName !(Maybe Ident)
+    MMove !Ident !Int !MoveTarget ![Tag] -- ^ the move's index
+  | MAnim !Ident !Int !MoveTarget ![Tag]
+  | MCant !Ident ![EffectName] ![Tag] -- ^ the reason, then the move it stops, if any
+  | MPrepare !Ident ![EffectName] ![Tag]
   | MMustRecharge !Ident
-  | MMiss !Ident !(Maybe Ident) ![Tag]
-  | MFail !Ident !(Maybe EffectName) ![Tag]
-  | MImmune !Ident ![Tag]
-  | MBlock !Ident !EffectName ![Tag]
+  | MMiss !Ident !(Maybe Ident)
+  | MFail !Ident ![EffectName] ![Tag]
+  | MImmune !Ident ![EffectName] ![Tag]
+  | MBlock !Ident ![EffectName] ![Tag]
   | MCrit !Ident
   | MSuperEffective !Ident
   | MResisted !Ident
@@ -185,11 +257,11 @@ data Msg
   | -- statuses and conditions
     MStatus !Ident !StatusId ![Tag]
   | MCureStatus !Ident !StatusId ![Tag]
-  | MStart' !Ident !EffectName ![EffectName] ![Tag] -- ^ @-start@ (extra positional arguments in the list)
-  | MEnd !Ident !EffectName ![EffectName] ![Tag]
-  | MActivate !(Maybe Ident) !EffectName ![EffectName] ![Tag]
-  | MSingleTurn !Ident !EffectName ![Tag]
-  | MSingleMove !Ident !EffectName ![Tag]
+  | MStart' !Ident ![EffectName] ![Tag] -- ^ @-start@: the effect, then its extra arguments
+  | MEnd !Ident ![EffectName] ![Tag]
+  | MActivate !(Maybe Ident) ![EffectName] ![Tag]
+  | MSingleTurn !Ident ![EffectName] ![Tag]
+  | MSingleMove !Ident ![EffectName] ![Tag]
   | MSideStart !Side' !EffectName ![Tag]
   | MSideEnd !Side' !EffectName ![Tag]
   | MSwapSideConditions
@@ -198,9 +270,9 @@ data Msg
   | MFieldActivate !EffectName ![Tag]
   | MWeather !(Maybe EffectName) ![Tag] -- ^ @none@ when it ends
   | -- items and abilities
-    MItem !Ident !EffectName ![Tag]
-  | MEndItem !Ident !EffectName ![Tag]
-  | MAbility !Ident !EffectName ![Tag]
+    MItem !Ident !Int ![Tag]
+  | MEndItem !Ident !Int ![Tag]
+  | MAbility !Ident ![EffectName] ![Tag]
   | MEndAbility !Ident ![Tag]
   | -- text
     MHint !T.Text
