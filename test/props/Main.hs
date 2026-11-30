@@ -13,7 +13,6 @@ import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import Control.Monad (foldM, void)
 import Control.Monad.Trans.State.Strict (State, modify', runState, state)
-import Data.Functor.Identity (runIdentity)
 import Data.Either (isLeft)
 import Data.List (group, isInfixOf, nub, sort, sortOn, (\\))
 import qualified Data.Map.Strict as M
@@ -56,7 +55,7 @@ import Playout
 import View (viewProps)
 -- slice 9a
 import Engine.Dispatch (eachEvent, revertForme, setSpeciesMon, setSpreadOf, updateMaxHpMon)
-import Engine.Team (spreadStats)
+import Engine.Team (SetSpec (ssName), spreadStats, teamSets)
 import Engine.Dex (speciesData)
 -- slice 10x
 import Engine.Damage (isStellar)
@@ -170,7 +169,7 @@ main = do
     [ Group "engine" $ sel $
         [ ("random playouts keep the decision-point and state invariants", withTests (fromIntegral n) (playouts dex))
         -- view slice: the logging class
-        , ("a playout under Logged Sample reaches the same battle at every step, with the same draws, as one under Sample, and logs nothing while the engine has no emission sites",
+        , ("a playout under Logged Sample reaches the same battle at every step, with the same draws, as one under Sample, and logs a well-formed, canonical battle frame that parses back",
             withTests (fromIntegral n) (loggedPlayouts dex))
         , ("random playouts over teams heavy in self-switch moves, Rocky Helmet, Shedinja, Regenerator, Natural Cure, Eject Button, Red Card and Eject Pack keep the invariants, switch flags and mid-turn requests included",
             stat (pivotPlayouts dex))
@@ -477,8 +476,10 @@ playouts dex = property $ do
       Awaiting {} -> footnote "playout ended without a result" >> failure
 
 -- | View slice. The same random playout under 'Sample' and under 'Logged' 'Sample' from one seed: the battles after team preview and
--- after every step are equal, and so is the generator at the end (the same draws in the same order). Nothing emits yet, so the
--- log is empty.
+-- after every step are equal, and so is the generator at the end (the same draws in the same order). The log the engine kept is
+-- well-formed whatever the battle: every message is the canonical form of itself (the engine emits what parsing its text gives), every
+-- omniscient line parses back to its message over the battle's roster, the turn lines count up from 1 by one, the log starts with
+-- the header and ends with the result, and no Pokemon is named outside its team.
 loggedPlayouts :: Dex -> Property
 loggedPlayouts dex = property $ do
   (t1, t2) <- forAll (genTeams dex)
@@ -486,11 +487,50 @@ loggedPlayouts dex = property $ do
   let g0 = mkSMGen seed
       (plain, gPlain) = runSample g0 (tracePlayout dex t1 t2)
       ((logged, msgs), gLogged) = runSample g0 (runLogged (const 0) (tracePlayout dex t1 t2))
+      roster = mkRoster dex gen9ou (PlayerInfo "P1" "" "", t1) (PlayerInfo "P2" "" "", t2)
   assert (not (null plain))
   annotate ("steps: " ++ show (length plain))
   assert (plain == logged)
   assert (show (gPlain :: SMGen) == show gLogged)
-  msgs === []
+  -- canonical, and parsed back from its own line
+  [m | m <- msgs, canonicalMsg dex m /= m] === []
+  let parseAll _ [] = Right []
+      parseAll st (m : ms) = do
+        let line = renderMsg roster dex m
+        (back, st') <- either (\e -> Left (show e ++ " on " ++ T.unpack line)) Right (parseMsg dex st line)
+        if back == m then (back :) <$> parseAll st' ms else Left ("parsed " ++ show back ++ " from " ++ T.unpack line ++ ", emitted " ++ show m)
+  -- (a team that names two Pokemon alike cannot be read back by name: the species clause of the format rules such a team out)
+  let names t = [ssName set | set <- teamSets t]
+      distinct = length (nub (names t1)) == length (names t1) && length (nub (names t2)) == length (names t2)
+  if not distinct then success else case parseAll (newParseState Omniscient roster) msgs of
+    Left e -> footnote e >> failure
+    Right _ -> success
+  -- the turn structure: `turn` lines 1, 2, 3, ...; the header first; the result last
+  let turns = [n | MTurn n <- msgs]
+  turns === take (length turns) [1 ..]
+  take 4 msgs === [MTime 0, MGameType, MPlayer P1, MPlayer P2]
+  case request (last logged) of
+    Finished _ -> assert (case reverse msgs of (MWin _ : MBlank : _) -> True; (MTie : MBlank : _) -> True; _ -> False)
+    Awaiting {} -> success
+  -- no reference outside a team, no health beyond its maximum
+  let idents m = case m of
+        MSwitch i _ _ _ -> [i]
+        MDrag i _ _ _ -> [i]
+        MMove i _ tg _ -> i : [t | TgtIdent t <- [tg]]
+        MDamage i _ _ -> [i]
+        MHeal i _ _ -> [i]
+        MSetHp i _ _ -> [i]
+        MFaint i -> [i]
+        _ -> []
+      healths m = case m of
+        MSwitch _ _ h _ -> [h]
+        MDrag _ _ h _ -> [h]
+        MDamage _ h _ -> [h]
+        MHeal _ h _ -> [h]
+        MSetHp _ h _ -> [h]
+        _ -> []
+  assert (all (\(Ident _ ix _) -> ix >= 0 && ix < 6) (concatMap idents msgs))
+  assert (all (\(Health shown _) -> case shown of HpExact hp mx -> hp > 0 && hp <= mx; HpFainted -> True; HpPercent _ -> False) (concatMap healths msgs))
 
 -- | The battle after 'newBattle' and after each step of a random playout, whichever the monad.
 tracePlayout :: MonadEngine m => Dex -> Team -> Team -> m [Battle]
@@ -3126,7 +3166,7 @@ endlessClause dex = property $ do
       canSwitch' (p, tr) = not tr && any (\m -> not (monFainted m) && monStaleness m == StaleNone && not (monVolatileStaleness m)) (sideMons p)
       triggers = turn > 100 && turn <= 1000 && all (/= StaleNone) stale && StaleExternal `elem` stale && not (all canSwitch' (zip [P1, P2] trapped))
       ended = turn > 1000 || triggers
-      (r, b') = runIdentity (runEng dex (endlessBattleClause dex trapped stale) b)
+      (r, b') = fst (runCounter (runEng dex (endlessBattleClause dex trapped stale) b)) -- (a win logs, so the clause needs the log class)
   r === ended
   (bResult b' /= Ongoing) === ended
   if turn > 1000 then bResult b' === Tied else success
