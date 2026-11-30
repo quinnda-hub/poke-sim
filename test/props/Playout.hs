@@ -1651,10 +1651,10 @@ playChecked dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
           Finished _ -> pure (Right (b, seen))
           Awaiting _ a1 a2 -> do
             cs <- pickBoth b a1 a2
-            r <- step dx b cs
+            (r, msgs) <- runLogged (const 0) (step dx b cs) -- (logged: 'checkStep' reads the lines it needs)
             case r of
               Left e -> pure (Left ("step rejected legal choices " ++ show cs ++ ": " ++ show e))
-              Right b' -> either (\e -> pure (Left (e ++ "\n  step " ++ show cs ++ "\n  before " ++ glance b ++ "\n  after  " ++ glance b'))) (\d -> go (n + 1) (seen <> d) b') (checkStep dx b b' cs)
+              Right b' -> either (\e -> pure (Left (e ++ "\n  step " ++ show cs ++ "\n  before " ++ glance b ++ "\n  after  " ++ glance b'))) (\d -> go (n + 1) (seen <> d) b') (checkStep dx msgs b b' cs)
     -- the Pokemon of both sides, as (species, HP, item, active, switch flag): what a failed step started from and left
     glance bb = show [ (spId (speciesData dx (monSpecies m)), monHp m, itemId dx (monItem m), monActive m, monSwitchFlag m) | p <- [P1, P2], m <- SV.toList (sMons (sideOf p bb)) ]
 
@@ -1729,8 +1729,8 @@ instructedBy dx b b' p = usesMove dx b b' (other p) ((== "instruct") . mvId)
 -- forced the attacker out, so the attacker is no longer active, in a step where no Pokemon in play knows a forcing move that
 -- could bring it back.
 -- Returns what the step went through.
-checkStep :: Dex -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
-checkStep dx b b' cs = lockStepOk dx b b' >>= \lk -> mappend lk <$> checkStep9 dx b b' cs
+checkStep :: Dex -> [Msg] -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
+checkStep dx msgs b b' cs = lockStepOk dx b b' >>= \lk -> mappend lk <$> checkStep9 dx msgs b b' cs
 
 -- | slice 9d. What a step does to the locks (docs/handlers.md, 9d findings), for each Pokemon that is in play with HP both before the step and after it
 -- (the same Pokemon: a faint or a switch ends its volatiles through 'clearVolatile', which is no concern here):
@@ -1800,8 +1800,8 @@ lockStepOk dx b b' = mconcat <$> mapM one [P1, P2]
       | otherwise = Right mempty
 
 -- | The rest of 'checkStep'.
-checkStep9 :: Dex -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
-checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c <> seen9f <> seen9g <> seen9h <> seen9i <> seen10a <> seen10e <> seen10f <> seen10h <> seen10k <> seen10x) <$>) $ pressureOk >> boomOk >> metronomeOk >> sleepOk9b >> reviveOk >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
+checkStep9 :: Dex -> [Msg] -> Battle -> Battle -> (Maybe Choice, Maybe Choice) -> Either String Seen
+checkStep9 dx msgs b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> seen9b <> seen9c <> seen9f <> seen9g <> seen9h <> seen9i <> seen10a <> seen10e <> seen10f <> seen10h <> seen10k <> seen10x) <$>) $ pressureOk >> boomOk >> metronomeOk >> sleepOk9b >> reviveOk >> slotStep >>= \slotSeen -> fmap (<> slotSeen) $ mapM_ one [(p, i) | (p, side) <- [(P1, bP1), (P2, bP2)], i <- [0 .. SV.length (sMons (side b)) - 1]] >> turnOk >> itemsNeverCreated >> (((,) <$> drag (P1, c1) <*> drag (P2, c2)) >>= \ds -> pivotsOk ds >> switchOuts >>= \so -> pure (so <> mempty {seenDrags = length (filter id [fst ds, snd ds]), seenEncore = volatileAtRequest CEncore, seenTaunt = volatileAtRequest CTaunt, seenLocked = length lockedNow, seenLockStruggle = length (filter (mustStruggle b) lockedNow), seenMultiDisable = multiDisabled dx b', seenLockedMove = volatileAtRequest CLockedMove, seenRecharge = volatileAtRequest CMustRecharge, seenCharge = volatileAtRequest CTwoTurnMove} <> suppressionSeen))
   where
     -- slice 10g. The Metronome volatile (items.ts, the item's condition): a holder in play with HP has it from its switch-in (the item's onStart, which Klutz and Magic Room do not
     -- gate: `eventid !== 'Start'`) or from the moment it was given the item, and loses it only when its onTryMove finds `!pokemon.hasItem('metronome')`, which an ignored item
@@ -1882,28 +1882,23 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
     -- slice 9g. The moves a Pokemon of the active slot used in the step: the slots whose PP dropped (a use costs 1 PP, or 2 under Pressure, and nothing else
     -- takes PP: 'pressureOk' checks it). `selfdestruct: 'always'` (battle-actions.ts 568) faints the user before the hit steps, hit or miss, whatever the
     -- target does: a user of Explosion, Misty Explosion or Self-Destruct has fainted when the step ends.
-    usedNow = [ (m1, [dxMoves dx V.! msMove ms | (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)), msPP ms' < msPP ms])
+    usedNowP = [ (p, m1, [dxMoves dx V.! msMove ms | (ms, ms') <- zip (SV.toList (monMoves m0)) (SV.toList (monMoves m1)), msPP ms' < msPP ms])
               -- (slice 10x: a Pokemon whose slots a Transform replaced, or a revert gave back, has slots that are not the ones it began the step with)
               | p <- [P1, P2], (m0, m1) <- zip (SV.toList (sMons (sideOf p b))) (SV.toList (sMons (sideOf p b'))), monActive m0, slotsKept dx m0 m1 ]
+    usedNow = [(m1, mvs) | (_, m1, mvs) <- usedNowP]
     boomMove mv = mrSelfDestruct (mvRule mv) == SelfDestructAlways
     -- slice 10d: a Damp holder in play (and not suppressed) stops these moves at TryMove, before the user faints (data/abilities.ts 811-818:
-    -- `onAnyTryMove`, `effect.id` explosion, mindblown, mistyexplosion or selfdestruct -> false). Damp is breakable, so a user with Mold Breaker (the only
-    -- accepted ability that sets `ignoreAbility`) is not stopped; Neutralizing Gas makes the holder's ability inactive ('ignoringAbility').
-    -- (a holder that switched in during the step, before the move, counts too: it is in play at the end of the step; one that was in play at the start but left
-    -- or fainted is covered by the start)
-    -- (a holder that came in during the step and fainted before its end, of the weather's chip or a hazard's, stopped the move all the same: it was alive at the start
-    -- and is fainted at the end, and only a Pokemon in play faints)
-    dampStops u =
-      abilityId dx (monAbility u) /= "moldbreaker"
-        && (or [ monActive x && not (monFainted x) && abilityId dx (monAbility x) == "damp" && not (ignoringAbility dx bb (Actor p' o))
-               | bb <- [b, b'], p' <- [P1, P2], (o, x) <- zip [0 ..] (SV.toList (sMons (sideOf p' bb))) ]
-            || (not gasUp && or [ abilityId dx (monAbility x0) == "damp" && monHp x0 > 0 && monFainted x1
-                                | p' <- [P1, P2], (x0, x1) <- zip (SV.toList (sMons (sideOf p' b))) (SV.toList (sMons (sideOf p' b'))) ]))
-    -- (the gas of a Neutralizing Gas holder in play at the end of the step would have silenced a Damp that came in and fainted: not told apart, so no exemption then)
-    gasUp = or [monActive x && abilityId dx (monAbility x) == "neutralizinggas" | p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' b'))]
-    boomOk = case [(abilityId dx (monAbility m1), monHp m1, [mvId mv | mv <- mvs]) | (m1, mvs) <- usedNow, any boomMove mvs, not (monFainted m1), not (dampStops m1)] of
+    -- `onAnyTryMove`, `effect.id` explosion, mindblown, mistyexplosion or selfdestruct -> false, with `cant|holder|ability: Damp|Explosion|[of] user`). The step runs
+    -- under the log, so the stop is shown by that line, not guessed from who is in play at the start or the end of the step (a Damp holder dragged in after the move
+    -- and fainted by a hazard, or one in play at the end that came in after the user's move, did not stop it). Mold Breaker, Neutralizing Gas and the rest that
+    -- keep Damp from acting leave no line, and the user faints.
+    dampStops p = or [idPlayer i == p | MCant _ es ts <- msgs, any isDamp es, TOf i <- ts]
+    isDamp e = case e of
+      Full (EAbility a) -> abilityId dx a == "damp"
+      _ -> False
+    boomOk = case [(abilityId dx (monAbility m1), monHp m1, [mvId mv | mv <- mvs]) | (p, m1, mvs) <- usedNowP, any boomMove mvs, not (monFainted m1), not (dampStops p)] of
       [] -> Right ()
-      offenders -> Left ("a user of Explosion, Misty Explosion or Self-Destruct had not fainted at the end of the step: " ++ show offenders ++ " (in play at the start: " ++ show [(abilityId dx (monAbility x), monHp x, monStatus x) | p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' b)), monActive x] ++ ")")
+      offenders -> Left ("a user of Explosion, Misty Explosion or Self-Destruct had not fainted at the end of the step, and no Damp line says it was stopped: " ++ show offenders ++ " (in play at the start: " ++ show [(abilityId dx (monAbility x), monHp x, monStatus x) | p' <- [P1, P2], x <- SV.toList (sMons (sideOf p' b)), monActive x] ++ ")")
     usedNamed names = length [() | (_, mvs) <- usedNow, any ((`elem` names) . mvId) mvs]
     seen9g = mempty
       { seenBoom = length [() | (_, mvs) <- usedNow, any boomMove mvs]
@@ -3523,10 +3518,10 @@ playFormes dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
           Finished _ -> pure (Right (b, seen))
           Awaiting _ a1 a2 -> do
             cs <- pickBoth b a1 a2
-            r <- step dx b cs
+            (r, msgs) <- runLogged (const 0) (step dx b cs) -- (logged: 'checkStep' reads the lines it needs)
             case r of
               Left e -> pure (Left ("step rejected legal choices " ++ show cs ++ ": " ++ show e))
-              Right b' -> case checkStep dx b b' cs >> formeStep dx b b' of
+              Right b' -> case checkStep dx msgs b b' cs >> formeStep dx b b' of
                 Left e -> pure (Left e)
                 Right d -> go (n + 1) (seen <> d) b'
 
@@ -3742,10 +3737,10 @@ play10b dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
           Finished _ -> pure (Right (b, seen))
           Awaiting _ a1 a2 -> do
             cs <- pickBoth b a1 a2
-            r <- step dx b cs
+            (r, msgs) <- runLogged (const 0) (step dx b cs) -- (logged: 'checkStep' reads the lines it needs)
             case r of
               Left e -> pure (Left ("step rejected legal choices " ++ show cs ++ ": " ++ show e))
-              Right b' -> case checkStep dx b b' cs >> step10b dx b b' of
+              Right b' -> case checkStep dx msgs b b' cs >> step10b dx b b' of
                 Left e -> pure (Left e)
                 Right d -> go (n + 1) (seen <> state10bSeen dx b' <> d) b'
 
@@ -3939,10 +3934,10 @@ playTraps dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
           Finished _ -> pure (Right (b, seen <> trapState dx b))
           Awaiting _ a1 a2 -> do
             cs <- pickBoth b a1 a2
-            r <- step dx b cs
+            (r, msgs) <- runLogged (const 0) (step dx b cs) -- (logged: 'checkStep' reads the lines it needs)
             case r of
               Left e -> pure (Left ("step rejected legal choices " ++ show cs ++ ": " ++ show e))
-              Right b' -> case checkStep dx b b' cs >> trapStep dx b b' of
+              Right b' -> case checkStep dx msgs b b' cs >> trapStep dx b b' of
                 Left e -> pure (Left e)
                 Right d -> go (n + 1) (seen <> trapState dx b <> d) b'
 
@@ -4153,10 +4148,10 @@ playTenI dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
           Finished _ -> pure (Right (b, seen))
           Awaiting _ a1 a2 -> do
             cs <- pickBoth b a1 a2
-            r <- step dx b cs
+            (r, msgs) <- runLogged (const 0) (step dx b cs) -- (logged: 'checkStep' reads the lines it needs)
             case r of
               Left e -> pure (Left ("step rejected legal choices " ++ show cs ++ ": " ++ show e))
-              Right b' -> case checkStep dx b b' cs of
+              Right b' -> case checkStep dx msgs b b' cs of
                 Left e -> pure (Left e)
                 Right _ -> go (n + 1) (seen <> tenIStep dx b b') b'
 

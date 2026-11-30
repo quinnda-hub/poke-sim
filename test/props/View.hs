@@ -198,7 +198,7 @@ genMsg dx r =
     , MFormeChange <$> ident <*> genIx (dxSpecies dx) <*> Gen.bool <*> tags
     , MTransform <$> ident <*> ident <*> tags
     , MTerastallize <$> ident <*> Gen.int (Range.constant 0 (typeCount dx - 1))
-    , MMove <$> ident <*> mv <*> target <*> tags
+    , MMove <$> ident <*> Gen.frequency [(9, mv), (1, pure rechargeMoveIx)] <*> target <*> tags -- (the recharge placeholder of a recharge turn a Dancer ended)
     , MAnim <$> ident <*> mv <*> target <*> tags
     , MCant <$> ident <*> effs <*> tags
     , MPrepare <$> ident <*> effs <*> tags

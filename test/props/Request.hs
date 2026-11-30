@@ -319,7 +319,9 @@ data Mutation = Mutation
 genMutation :: Dex -> Gen Mutation
 genMutation dx = Mutation
   <$> Gen.int (Range.linear (-1) (V.length (dxItems dx) - 1))
-  <*> Gen.int (Range.linear 0 (V.length (dxAbilities dx) - 1))
+  -- (not Neutralizing Gas: it announces itself when it comes in, so a holder that was never announced is a state no battle reaches; its gas would silence the foe species'
+  -- trapper in the player's `maybeTrapped` without any line telling the player)
+  <*> Gen.filter (/= dxAbNeutralizinggas dx) (Gen.int (Range.linear 0 (V.length (dxAbilities dx) - 1)))
   <*> Gen.list (Range.singleton 4) (Gen.int (Range.linear 0 (V.length (dxMoves dx) - 1)))
   <*> Gen.int (Range.linear 1 40)
   <*> Gen.int (Range.linear 1 400)
