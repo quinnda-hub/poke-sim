@@ -42,7 +42,7 @@ type Claimed = Set.Set Text
 -- and team preview lines, the turn structure, switching, moves (every @|move|@ line and the edits Showdown makes to it), HP changes and faints.
 -- A claimed kind is compared on every line of that kind, whatever adds it.
 claimedKinds :: Claimed
-claimedKinds = claimedVA <> claimedVB <> claimedVC
+claimedKinds = claimedVA <> claimedVB <> claimedVC <> claimedVD
 
 -- | Lane A4's kinds (see 'claimedKinds').
 claimedVA :: Claimed
@@ -64,6 +64,14 @@ claimedVC :: Claimed
 claimedVC = Set.fromList
   [ "-boost", "-unboost", "-setboost", "-swapboost", "-copyboost", "-clearboost", "-clearallboost", "-clearpositiveboost", "-clearnegativeboost", "-invertboost"
   , "-status", "-curestatus", "-start", "-end"
+  ]
+
+-- | Lane v-d's kinds, the field and the activations: side and field conditions starting and ending, the weather, what lasts a turn or a
+-- move, and the activations of moves, abilities and items.
+claimedVD :: Claimed
+claimedVD = Set.fromList
+  [ "-sidestart", "-sideend", "-swapsideconditions", "-fieldstart", "-fieldend", "-fieldactivate", "-weather", "-singleturn", "-singlemove"
+  , "-activate"
   ]
 
 -- | A protocol line's kind: the word between its first two bars (@|move|p1a: X|...@ is @move@); the empty string for

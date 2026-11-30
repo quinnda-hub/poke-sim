@@ -423,7 +423,7 @@ abilityBodies ty wx name = case name of
   -- (priority -1) only logs, onEatItem records a resist berry
   "ripen" ->
     Just [ (POwn, EvTryHeal, BNative NRipenTryHeal), (POwn, EvChangeBoost, BNative NRipenChangeBoost)
-         , (PSource, EvModifyDamage, BNative NRipenSourceModifyDamage), (POwn, EvTryEatItem, BNative NLogOnly)
+         , (PSource, EvModifyDamage, BNative NRipenSourceModifyDamage), (POwn, EvTryEatItem, BNative NActivateOwn)
          , (POwn, EvEatItem, BNative NRipenEatItem) ]
   -- cheekpouch (492): onEatItem; cudchew (742): onEatItem and onResidual (order 28, subOrder 2); harvest (1801): onResidual (order 28, subOrder 2)
   "cheekpouch" -> Just [(POwn, EvEatItem, BNative NCheekPouchEatItem)]
@@ -594,7 +594,7 @@ abilityBodies ty wx name = case name of
   "teraformzero" -> Just [(POwn, EvAfterTerastallization, BNative NTeraformZeroAfterTerastallization)]
   "terashell" -> Just []
   -- zerotohero (5628): onSwitchOut, and onSwitchIn (only the log of the hero message, a handler all the same)
-  "zerotohero" -> Just [(POwn, EvSwitchIn, BNative NLogOnly), (POwn, EvSwitchOut, BNative NZeroToHeroSwitchOut)]
+  "zerotohero" -> Just [(POwn, EvSwitchIn, BNative NZeroToHeroSwitchIn), (POwn, EvSwitchOut, BNative NZeroToHeroSwitchOut)]
   -- slice 10x. imposter (2116): onSwitchIn transforms into the foe in front (ESCAPE HATCH: transform). illusion (2056): onDamagingHit, onEnd and onFaint; its
   -- onBeforeSwitchIn has no event point ('Engine.Turn.switchIn' runs it, ESCAPE HATCH: illusion's mask)
   "imposter" -> Just [(POwn, EvSwitchIn, BNative NImposterSwitchIn)]
@@ -910,7 +910,7 @@ typeItems =
 fieldCondBodies :: T.Text -> Maybe [(Prefix, EventId, Body)]
 fieldCondBodies name = case name of
   -- stealthrock: onSideStart logs; onSwitchIn damages by the Rock effectiveness (Heavy-Duty Boots: none)
-  "stealthrock" -> Just [(PSide, EvStart, BNative NLogOnly), (POwn, EvSwitchIn, BNative NStealthRockSwitchIn)]
+  "stealthrock" -> Just [(PSide, EvStart, BNative (NFieldLog True)), (POwn, EvSwitchIn, BNative NStealthRockSwitchIn)]
   -- spikes: onSideStart layers = 1; onSideRestart fails at 3 layers, else layers++; onSwitchIn damages a grounded
   -- Pokemon by damageAmounts[layers]
   "spikes" ->
@@ -922,7 +922,7 @@ fieldCondBodies name = case name of
     Just [ (PSide, EvStart, BNative NLayerStart), (PSide, EvRestart, BNative NToxicSpikesRestart)
          , (POwn, EvSwitchIn, BNative NToxicSpikesSwitchIn) ]
   -- stickyweb: onSideStart logs; onSwitchIn drops a grounded Pokemon's Speed by 1 stage
-  "stickyweb" -> Just [(PSide, EvStart, BNative NLogOnly), (POwn, EvSwitchIn, BNative NStickyWebSwitchIn)]
+  "stickyweb" -> Just [(PSide, EvStart, BNative (NFieldLog True)), (POwn, EvSwitchIn, BNative NStickyWebSwitchIn)]
   -- reflect, lightscreen: durationCallback (8 turns with Light Clay, else 5), onAnyModifyDamage (halve the damage of
   -- a Physical / Special move that is not a critical hit, against the side), onSideStart and onSideEnd (log lines);
   -- the countdown is the duration key of onSideResidual
@@ -934,12 +934,12 @@ fieldCondBodies name = case name of
   -- tailwind: durationCallback (4), onModifySpe chainModify(2), onSideStart and onSideEnd (log lines)
   "tailwind" ->
     Just [ (POwn, EvDurationCallback, BNative NTailwindDuration), (POwn, EvModifySpe, BRule (RChainModify 2 1 []))
-         , (PSide, EvStart, BNative NLogOnly), (PSide, EvEnd, BNative NLogOnly) ]
+         , (PSide, EvStart, BNative (NFieldLog True)), (PSide, EvEnd, BNative (NFieldLog False)) ]
   -- trickroom: durationCallback (5), onFieldStart and onFieldEnd (log lines), onFieldRestart removes it; its effect
   -- is in getActionSpeed (pokemon.ts 662)
   "trickroom" ->
-    Just [ (POwn, EvDurationCallback, BNative NTrickRoomDuration), (PField, EvStart, BNative NLogOnly)
-         , (PField, EvRestart, BNative NTrickRoomRestart), (PField, EvEnd, BNative NLogOnly) ]
+    Just [ (POwn, EvDurationCallback, BNative NTrickRoomDuration), (PField, EvStart, BNative (NFieldLog True))
+         , (PField, EvRestart, BNative NTrickRoomRestart), (PField, EvEnd, BNative (NFieldLog False)) ]
   -- sunnyday, raindance, sandstorm, snowscape (data/conditions.ts): durationCallback (8 with the setter's rock, else 5),
   -- onFieldStart and onFieldEnd (log lines), onFieldResidual (a log line and eachEvent('Weather'), for sandstorm and
   -- snowscape only while it is the weather), and each weather's own handlers
@@ -968,27 +968,27 @@ fieldCondBodies name = case name of
   -- durationCallback (5; Persistent is not a legal Gen 9 ability), onSetStatus, onTryAddVolatile, the side logs; quickguard (14494), wideguard (20815): onTryHit
   -- (priority 4 from the export), onSideStart logs; magicroom (10761): durationCallback, onFieldStart, onFieldRestart removes it, onFieldEnd logs; wonderroom
   -- (20982): the same with onModifyMove for onFieldStart's log. Their countdowns are the duration key.
-  "mist" -> Just [(POwn, EvTryBoost, BNative NMistTryBoost), (PSide, EvStart, BNative NLogOnly), (PSide, EvEnd, BNative NLogOnly)]
+  "mist" -> Just [(POwn, EvTryBoost, BNative NMistTryBoost), (PSide, EvStart, BNative (NFieldLog True)), (PSide, EvEnd, BNative (NFieldLog False))]
   "safeguard" ->
     Just [ (POwn, EvDurationCallback, BNative NTrickRoomDuration), (POwn, EvSetStatus, BNative NSafeguardSetStatus)
-         , (POwn, EvTryAddVolatile, BNative NSafeguardTryAddVolatile), (PSide, EvStart, BNative NLogOnly), (PSide, EvEnd, BNative NLogOnly) ]
-  "quickguard" -> Just [(POwn, EvTryHit, BNative NQuickGuardTryHit), (PSide, EvStart, BNative NLogOnly)]
-  "wideguard" -> Just [(POwn, EvTryHit, BNative NWideGuardTryHit), (PSide, EvStart, BNative NLogOnly)]
+         , (POwn, EvTryAddVolatile, BNative NSafeguardTryAddVolatile), (PSide, EvStart, BNative (NFieldLog True)), (PSide, EvEnd, BNative (NFieldLog False)) ]
+  "quickguard" -> Just [(POwn, EvTryHit, BNative NQuickGuardTryHit), (PSide, EvStart, BNative (NFieldLog True))]
+  "wideguard" -> Just [(POwn, EvTryHit, BNative NWideGuardTryHit), (PSide, EvStart, BNative (NFieldLog True))]
   "magicroom" ->
     Just [ (POwn, EvDurationCallback, BNative NTrickRoomDuration), (PField, EvStart, BNative NMagicRoomStart)
-         , (PField, EvRestart, BNative NTrickRoomRestart), (PField, EvEnd, BNative NLogOnly) ]
+         , (PField, EvRestart, BNative NTrickRoomRestart), (PField, EvEnd, BNative (NFieldLog False)) ]
   "wonderroom" ->
     Just [ (POwn, EvDurationCallback, BNative NTrickRoomDuration), (POwn, EvModifyMove, BNative NWonderRoomModifyMove)
-         , (PField, EvStart, BNative NLogOnly), (PField, EvRestart, BNative NTrickRoomRestart), (PField, EvEnd, BNative NLogOnly) ]
+         , (PField, EvStart, BNative (NFieldLog True)), (PField, EvRestart, BNative NTrickRoomRestart), (PField, EvEnd, BNative (NFieldLog False)) ]
   -- slice 9c. fairylock (data/moves.ts 5056): onFieldStart logs, onTrapPokemon traps; the countdown is the duration key
-  "fairylock" -> Just [(PField, EvStart, BNative NLogOnly), (POwn, EvTrapPokemon, BNative NFairyLockTrap)]
+  "fairylock" -> Just [(PField, EvStart, BNative (NFieldLog True)), (POwn, EvTrapPokemon, BNative NFairyLockTrap)]
   -- slice 10f. gravity (data/moves.ts 7770): durationCallback (5: Persistent is no legal ability), onFieldStart (grounds the Pokemon in play: removes Fly, Bounce, Magnet
   -- Rise), onModifyAccuracy (x6840/4096), onDisableMove, onBeforeMove and onModifyMove (a move with the `gravity` flag), onFieldEnd (a log line); the countdown is the
   -- duration key. echoedvoice (4409): onFieldStart (multiplier 1) and onFieldRestart (the multiplier grows once a turn).
   "gravity" ->
     Just [ (POwn, EvDurationCallback, BNative NGravityDuration), (PField, EvStart, BNative NGravityStart), (POwn, EvModifyAccuracy, BNative NGravityModifyAccuracy)
          , (POwn, EvDisableMove, BNative NGravityDisableMove), (POwn, EvBeforeMove, BNative NGravityBeforeMove), (POwn, EvModifyMove, BNative NGravityModifyMove)
-         , (PField, EvEnd, BNative NLogOnly) ]
+         , (PField, EvEnd, BNative (NFieldLog False)) ]
   "echoedvoice" -> Just [(PField, EvStart, BNative NEchoedVoiceStart), (PField, EvRestart, BNative NEchoedVoiceRestart)]
   -- slice 9e: the slot conditions (side.slotConditions; their callbacks are the plain on<Event> ones, collected through the Pokemon in the slot).
   -- wish (data/moves.ts condition 20927): onStart stores the amount and the turn, onRestart fails, onResidual (order 4) ends it a turn later, onEnd heals
@@ -1007,15 +1007,15 @@ fieldCondBodies name = case name of
   _ -> Nothing
   where
     terrain own =
-      own ++ [ (POwn, EvDurationCallback, BNative NTerrainDuration), (PField, EvStart, BNative NLogOnly)
-             , (PField, EvEnd, BNative NLogOnly) ]
+      own ++ [ (POwn, EvDurationCallback, BNative NTerrainDuration), (PField, EvStart, BNative (NFieldLog True))
+             , (PField, EvEnd, BNative (NFieldLog False)) ]
     common residual =
-      [ (POwn, EvDurationCallback, BNative NWeatherDuration), (PField, EvStart, BNative NLogOnly)
-      , (PField, EvResidual, BNative residual), (PField, EvEnd, BNative NLogOnly) ]
+      [ (POwn, EvDurationCallback, BNative NWeatherDuration), (PField, EvStart, BNative (NFieldLog True))
+      , (PField, EvResidual, BNative residual), (PField, EvEnd, BNative (NFieldLog False)) ]
     weather dmg residual = (POwn, EvWeatherModifyDamage, BNative dmg) : common residual
     screen dmg =
       Just [ (POwn, EvDurationCallback, BNative NLightClayDuration), (PAny, EvModifyDamage, BNative dmg)
-           , (PSide, EvStart, BNative NLogOnly), (PSide, EvEnd, BNative NLogOnly) ]
+           , (PSide, EvStart, BNative (NFieldLog True)), (PSide, EvEnd, BNative (NFieldLog False)) ]
 
 -- | The bodies of a move's own handlers (data/moves.ts), by its id, or 'Nothing' when the engine does not implement
 -- them. A move with no handler of its own needs no entry. The @condition.*@ handlers are not listed here.
@@ -1121,7 +1121,7 @@ moveBodies name = case name of
   -- thief (19309): onAfterHit takes the target's item when the user has none
   "thief" -> Just [(POwn, EvAfterHit, BNative NThiefAfterHit)]
   -- poltergeist (13600): onTry fails against a target with no item, onTryHit only logs
-  "poltergeist" -> Just [(POwn, EvTry, BNative NPoltergeistTry), (POwn, EvTryHit, BNative NLogOnly)]
+  "poltergeist" -> Just [(POwn, EvTry, BNative NPoltergeistTry), (POwn, EvTryHit, BNative NPoltergeistTryHit)]
   -- slice 9a. hyperspacefury (data/moves.ts 9165-9195): onTry, only Hoopa-Unbound can use it (the self Defense drop is a plain `self.boosts`,
   -- `breaksProtect` the hit step 'Engine.Turn.useMoveWith' runs)
   "hyperspacefury" -> Just [(POwn, EvTry, BNative NHyperspaceFuryTry)]

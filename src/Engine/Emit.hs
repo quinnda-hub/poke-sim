@@ -19,6 +19,9 @@ module Engine.Emit
   , moveBareIx
   , statusEffect
   , immuneMessage
+    -- field and activations (lane v-d)
+  , effNamed
+  , fieldNamed
   ) where
 
 import qualified Data.Map.Strict as M
@@ -34,7 +37,7 @@ import Engine.Monad (Eng, get)
 import Engine.Rule (StatusId (..))
 import Engine.State
 import Engine.View.Msg
-import Engine.View.Names (detailsSpecies, lookupBare, moveName)
+import Engine.View.Names (detailsSpecies, fieldName, lookupBare, moveName, parseEffect)
 
 -- | @pokemon.toString()@ (pokemon.ts 552-554): a Pokemon as a line names it. Under Illusion the line shows the disguise
 -- (@this.illusion.fullname@): the team index is the disguise's, and whether the Pokemon is active is the wearer's own (@this.isActive@).
@@ -150,3 +153,16 @@ immuneMessage dx b a atkType negateImmunity = (identOf b a, [], tags)
 -- | A major status as a line names it (@par@, @tox@: the id of the status condition).
 statusEffect :: StatusId -> EffectName
 statusEffect st = Bare (ECond (case st of Brn -> CBrn; Par -> CPar; Psn -> CPsn; Tox -> CTox; Frz -> CFrz; Slp -> CSlp))
+
+-- ---------------------------------------------------------------------------
+-- Emission helpers of the field and the activations (lane v-d)
+
+-- | An effect argument written as Showdown's call site writes it (@move: Trick Room@, @Reflect@, @item: Safety Goggles@), in the canonical reading
+-- 'Engine.View.Canon' gives that text: for the names that are written in more than one way and the texts that are no dex name at all, the text
+-- decides. A text that reads as nothing (a call site the dex does not know) is the empty literal, which no line has and the parity test shows.
+effNamed :: Dex -> T.Text -> EffectName
+effNamed dx t = fromMaybe (Literal LEmpty) (parseEffect dx t)
+
+-- | The display name of a field condition (a side condition, weather, terrain or pseudo-weather) by its index, written bare.
+fieldNamed :: Dex -> Int -> EffectName
+fieldNamed dx i = effNamed dx (fieldName dx i)
