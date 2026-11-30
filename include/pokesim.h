@@ -1,0 +1,195 @@
+/* pokesim.h: the C ABI of the poke-sim battle engine (Gen 9 OU singles, Pokemon Showdown 0.11.11 semantics).
+ *
+ * The one contract for C and for Python's cffi `cdef` (python/pokesim/_lib.py reads this file). docs/ffi.md describes it at length.
+ *
+ * Conventions
+ *  - Every function returns int32_t, a status: 0 PS_OK, a positive PS_REJECTED_* (not an error), or a negative error.
+ *    ps_exit and the *_free functions return nothing.
+ *  - No Haskell exception crosses the boundary: an export catches it, keeps its message for ps_last_error, returns
+ *    PS_ERR_INTERNAL and leaves the handle as it was. An internal error is an engine bug.
+ *  - A call that returns an error other than PS_ERR_INTERNAL's own leaves the battle, its generator and its pending log unchanged.
+ *  - Handles (ps_dex, ps_team, ps_battle) are opaque. A handle is not thread-safe: use it from one thread at a time. The
+ *    library runs ONE Haskell runtime per process (see ps_init); prefer one process per actor.
+ *  - ps_last_error is one message per process, not per thread.
+ *  - Buffers: a call with `char *buf, size_t len, size_t *needed` always writes `needed` (the size in bytes, without the
+ *    NUL of a text), and writes the bytes (and, for a text, a NUL, so a text needs needed+1 bytes of room) only when `len` is
+ *    large enough; otherwise it returns PS_ERR_ARG and writes nothing else. Call once with len 0 (buf may be NULL) to size.
+ *  - Integers in the binary log encoding are little-endian.
+ */
+#ifndef POKESIM_H
+#define POKESIM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PS_ABI_VERSION 1
+
+/* ---- Status codes ---- */
+#define PS_OK 0
+/* The side's action was offered by its request but Showdown does not accept it (a switch out of a hidden trap, a move that
+ * Imprison disables behind a request that shows it enabled). Not an error: no draws, nothing logged for the other side; the battle
+ * differs only in that side's request (ps_request_json(player) has "update": true, and shows the trap or the disabled move) and
+ * an `|error|[Unavailable choice] ...` line is pending in that player's channel (and the omniscient one) when logging is on.
+ * That side must choose again; send the step again with a new action for it. The other side's action is not applied by the
+ * rejected step and is not stored: send it again (Showdown keeps it; here the caller does), and it may be rejected on the next
+ * step in its turn. When both sides' actions are offered but not accepted, the status names p1 first. */
+#define PS_REJECTED_P1 1
+#define PS_REJECTED_P2 2
+#define PS_ERR_ILLEGAL (-1)    /* an action that the side's request does not offer (and the engine does not accept) */
+#define PS_ERR_FINISHED (-2)   /* the battle is over */
+#define PS_ERR_MISSING (-3)    /* a side that must choose was given -1 */
+#define PS_ERR_UNEXPECTED (-4) /* a side that is not asked was given an action */
+#define PS_ERR_ARG (-5)        /* bad index, NULL, bad length, buffer too small */
+#define PS_ERR_PARSE (-6)      /* a team that is not valid JSON, or that the engine does not accept */
+#define PS_ERR_INTERNAL (-100) /* an exception inside the engine: a bug */
+
+/* ---- The action space (singles) ----
+ * 0..3 Move 1..4; 4..7 MoveTera 1..4 (the move with Terastallization); 8..13 Switch 1..6 (a slot of the side's team in the
+ * order the request lists it). -1 is "no choice": what a side that is not asked is given. Team preview has ps_step_team.
+ * The client's `testfight` probe is not an action. */
+#define PS_NUM_ACTIONS 14
+#define PS_NO_ACTION (-1)
+
+/* Channels of the log: the omniscient stream, a spectator, and each player's. */
+#define PS_CHANNEL_OMNISCIENT 0
+#define PS_CHANNEL_SPECTATOR 1
+#define PS_CHANNEL_P1 2
+#define PS_CHANNEL_P2 3
+
+/* ps_request: out[0] kind */
+#define PS_KIND_PREVIEW 0
+#define PS_KIND_MOVE 1
+#define PS_KIND_SWITCH 2
+#define PS_KIND_FINISHED 3
+/* ps_request: out[3] winner */
+#define PS_WINNER_NONE 0
+#define PS_WINNER_P1 1
+#define PS_WINNER_P2 2
+#define PS_WINNER_TIE 3
+
+typedef struct ps_dex ps_dex;
+typedef struct ps_team ps_team;
+typedef struct ps_battle ps_battle;
+
+/* ---- The runtime ---- */
+
+/* The ABI version this library implements (PS_ABI_VERSION). */
+int32_t ps_abi_version(void);
+
+/* Start the Haskell runtime, once per process, before any other call. `rts_opts` are GHC RTS options as in `+RTS ... -RTS`
+ * (for example "-A64m"), or NULL. The runtime is told not to install signal handlers. A second call is PS_OK and does nothing
+ * (its options are ignored). After ps_exit the runtime cannot be started again: ps_init then returns PS_ERR_INTERNAL. */
+int32_t ps_init(const char *rts_opts);
+
+/* Shut the runtime down. Free every handle first. Optional at process exit. */
+void ps_exit(void);
+
+/* The message of the last error in this process, NUL-terminated and truncated to `len` bytes including the NUL. */
+int32_t ps_last_error(char *buf, size_t len);
+
+/* ---- Data, teams, battles ---- */
+
+/* Load the game data (the engine's data/gen9 directory). */
+int32_t ps_dex_load(const char *dir, ps_dex **out);
+
+/* A team from a Showdown PokemonSet JSON array of 1 to 6 sets (UTF-8, `len` bytes). PS_ERR_PARSE carries the message. */
+int32_t ps_team_parse(ps_dex *dex, const char *json, size_t len, ps_team **out);
+
+/* A battle at team preview. The roster (player names, nicknames from the teams) is fixed here; NULL names are "P1" and "P2",
+ * and avatars and ratings are empty. The randomness is the engine's `Sample` generator seeded with `seed` (no Showdown seed
+ * compatibility). Logging is off, but the messages of creation (the header, the players, the team sizes, the preview) are pending
+ * so that ps_battle_set_logging(b, 1) right after creation gives a log from the first line; ps_battle_set_logging(b, 0) or
+ * ps_log_clear drops them. */
+int32_t ps_battle_new(ps_dex *dex, ps_team *p1, ps_team *p2, uint64_t seed, const char *name1, const char *name2, ps_battle **out);
+
+/* A copy of the battle in O(1): the generator, the log mode and the pending messages are copied. The two evolve independently,
+ * and a fork stepped with the same actions as the original reaches the same state. */
+int32_t ps_battle_fork(ps_battle *b, ps_battle **out);
+
+/* Replace the generator (search branches that must diverge). */
+int32_t ps_battle_reseed(ps_battle *b, uint64_t seed);
+
+/* Log mode, off by default. Off: steps run without logging (the fast path). On: each step appends its messages to the pending list, from
+ * the next step on. Turning it off drops the pending messages. */
+int32_t ps_battle_set_logging(ps_battle *b, int32_t on);
+
+/* The value of the `|t:|` lines of later steps (default 0): the library reads no clock. */
+int32_t ps_battle_set_time(ps_battle *b, int64_t t);
+
+/* ---- The decision point ---- */
+
+/* out[0] kind (PS_KIND_*), out[1] 1 if p1 must choose, out[2] 1 if p2 must choose, out[3] winner (PS_WINNER_*; 0 until the end). */
+int32_t ps_request(ps_battle *b, int32_t out[4]);
+
+/* The player's (1 or 2) request as Showdown's JSON text: `{"active": [...], "side": {...}}`, `{"forceSwitch": [true], ...}`,
+ * `{"teamPreview": true, ...}`, `{"wait": true, ...}`, or `null` once the battle is over. */
+int32_t ps_request_json(ps_battle *b, int32_t player, char *buf, size_t len, size_t *needed);
+
+/* The two masks of the action space (player 1 or 2; mask[i] is 1 when action i is available; both are all zero at team preview and
+ * for a side that is not asked). They differ in who may use them:
+ *  - ps_offered_mask: what the player's request offers. This is what a player sees, and what a bot playing under hidden
+ *    information must choose from. An offered action can be rejected (PS_REJECTED_*).
+ *  - ps_legal_mask: what the engine accepts (omniscient). For self-play and for search over known states, never for a bot's decision
+ *    under hidden information: it leaks what the request hides (a trap, a disable by Imprison). */
+int32_t ps_offered_mask(ps_battle *b, int32_t player, uint8_t mask[PS_NUM_ACTIONS]);
+int32_t ps_legal_mask(ps_battle *b, int32_t player, uint8_t mask[PS_NUM_ACTIONS]);
+
+/* ---- Stepping ---- */
+
+/* One decision: the action of each side (-1 for a side that is not asked). Returns PS_OK, PS_REJECTED_P1 or PS_REJECTED_P2 (see
+ * above), or an error that changes nothing. The battle steps with the dex it was created with; `dex` is only checked for NULL. */
+int32_t ps_step(ps_dex *dex, ps_battle *b, int32_t a1, int32_t a2);
+
+/* The team preview decision: each side's order, 1-based and a permutation of 1..n (the first is the lead); n of 0 is no choice.
+ * Returns what ps_step returns. */
+int32_t ps_step_team(ps_dex *dex, ps_battle *b, const int32_t *order1, size_t n1, const int32_t *order2, size_t n2);
+
+/* ps_step over n battles, one status per battle in `status`. The return value is PS_OK, or PS_ERR_INTERNAL if one of them was, or
+ * PS_ERR_ARG for a NULL array. */
+int32_t ps_step_many(ps_dex *dex, ps_battle **bs, const int32_t *a1, const int32_t *a2, int32_t *status, size_t n);
+
+/* ps_request, ps_offered_mask and ps_legal_mask over n battles into the caller's arrays (out: n x 4 int32_t; masks: n x
+ * PS_NUM_ACTIONS bytes, row-major). A battle that fails leaves its row zero; the return value is the first error, or PS_OK. */
+int32_t ps_request_many(ps_battle **bs, int32_t *out, size_t n);
+int32_t ps_offered_mask_many(ps_battle **bs, int32_t player, uint8_t *masks, size_t n);
+int32_t ps_legal_mask_many(ps_battle **bs, int32_t player, uint8_t *masks, size_t n);
+
+/* ---- The log ---- */
+
+/* The pending messages as a channel sees them, rendered as Showdown's lines byte for byte, joined by '\n', UTF-8. Channel 0
+ * shows everything (exact HP); 1 a spectator's view, 2 and 3 a player's (exact HP for the player's own Pokemon, a percentage for the
+ * foe's, and the player's own `|error|` and `|-hint|` lines). Nothing is removed by reading. */
+int32_t ps_log_text(ps_battle *b, int32_t channel, char *buf, size_t len, size_t *needed);
+
+/* The same messages, typed, in the binary encoding described by ps_msg_schema: u32 count, then each message. A message is a
+ * constructor index (u16), then its fields in order; Int is an i64, Bool a u8, Text a u32 length and its UTF-8, a list a u32
+ * count and its elements, Maybe a u8 tag (0 or 1) and the value; a nested sum is written the same way. No NUL. */
+int32_t ps_log_binary(ps_battle *b, int32_t channel, uint8_t *buf, size_t len, size_t *needed);
+
+/* Drop the pending messages (read every channel you want first). */
+int32_t ps_log_clear(ps_battle *b);
+
+/* A JSON description of every type of the binary encoding, derived from the engine's types, so a decoder can be written once, from
+ * the schema: {"root": "Msg", "types": [{"name": ..., "constructors": [{"name": ..., "fields": [{"name": <selector or null>,
+ * "type": "int" | "bool" | "text" | {"list": t} | {"maybe": t} | {"named": <type name>}}]}]}]}. A constructor's index is its position. */
+int32_t ps_msg_schema(char *buf, size_t len, size_t *needed);
+
+/* ---- Debugging ---- */
+
+/* `show` of the battle state: full information; for debugging and tests only. */
+int32_t ps_battle_debug(ps_battle *b, char *buf, size_t len, size_t *needed);
+
+/* ---- Freeing: a NULL handle is a no-op ---- */
+void ps_dex_free(ps_dex *dex);
+void ps_team_free(ps_team *team);
+void ps_battle_free(ps_battle *b);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

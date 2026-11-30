@@ -97,6 +97,44 @@ library
         base ^>=4.20.1.0,
         poke-sim:internal
 
+-- The C ABI as plain Haskell functions over handles (no foreign exports): the layer under libpokesim.so, public so that another
+-- package can link it into a shared object of its own, with its own exports, and keep one Haskell runtime per process. Uses only
+-- the public Engine module. include/pokesim.h is the contract, docs/ffi.md the description.
+library ffi
+    import:           warnings
+    visibility:       public
+    default-extensions:  StrictData
+    exposed-modules:  PokeSim.FFI,
+                      PokeSim.FFI.Wire
+    hs-source-dirs:   ffi
+    default-language: Haskell2010
+    ghc-options:      -O2
+    build-depends:
+        base ^>=4.20.1.0,
+        poke-sim,
+        aeson >= 2.2.3 && < 2.3,
+        bytestring >= 0.11.5 && < 0.13,
+        splitmix >= 0.1.0.4 && < 0.2,
+        text >= 2.0.2 && < 2.2
+
+-- libpokesim.so: the exports of the C ABI (one module, only `foreign export` declarations, each a call into PokeSim.FFI) and
+-- ps_init / ps_exit in C. The exports sit here, not in the library, because a static archive drops object files that nothing
+-- references, which would lose them from the .so. Check with: nm -D --defined-only libpokesim.so*
+foreign-library pokesim
+    import:           warnings
+    type:             native-shared
+    lib-version-info: 0:0:0
+    default-extensions:  StrictData
+    other-modules:    PokeSim.Export
+    hs-source-dirs:   ffi-export
+    c-sources:        cbits/init.c
+    default-language: Haskell2010
+    ghc-options:      -O2 -threaded
+    build-depends:
+        base ^>=4.20.1.0,
+        poke-sim,
+        poke-sim:ffi
+
 -- Everything behind the public API: private to the package (a named library is private by default).
 -- Tests, tools and the public library depend on it as poke-sim:internal.
 library internal
@@ -195,13 +233,15 @@ test-suite poke-sim-test
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test/props
     main-is:          Main.hs
-    other-modules:    Playout, Request, View
+    other-modules:    Playout, Request, View, FFI
     ghc-options:      -O1
     build-depends:
         base ^>=4.20.1.0,
         poke-sim,
+        poke-sim:ffi,
         poke-sim:internal,
         aeson >= 2.2.3 && < 2.3,
+        bytestring >= 0.11.5 && < 0.13,
         containers >= 0.6.7 && < 0.8,
         filepath >= 1.4 && < 1.6,
         hedgehog >= 1.4 && < 1.8,

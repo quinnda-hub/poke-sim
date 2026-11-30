@@ -1,0 +1,58 @@
+/* ps_init and ps_exit: the two functions of libpokesim.so that are C, because the Haskell runtime must be running before any
+ * Haskell export can be called. See include/pokesim.h. */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <pthread.h>
+
+#include "HsFFI.h"
+#include "Rts.h"
+
+#define PS_OK 0
+#define PS_ERR_INTERNAL (-100)
+
+/* 0: not started, 1: running, 2: shut down (GHC cannot start the runtime again in the same process) */
+static int ps_state = 0;
+static pthread_mutex_t ps_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int32_t ps_init(const char *rts_opts)
+{
+    int32_t status = PS_OK;
+    pthread_mutex_lock(&ps_lock);
+    if (ps_state == 0) {
+        static char progname[] = "pokesim";
+        char *argv_storage[2] = { progname, NULL };
+        char **argv = argv_storage;
+        int argc = 1;
+        /* The runtime must not take the process's signals (SIGINT belongs to the host, such as Python). The caller's options
+         * follow, so that they can still change anything else. */
+        static const char base[] = "--install-signal-handlers=no ";
+        size_t n = sizeof base + (rts_opts ? strlen(rts_opts) : 0);
+        char *opts = (char *) malloc(n);
+        if (opts == NULL) {
+            status = PS_ERR_INTERNAL;
+        } else {
+            snprintf(opts, n, "%s%s", base, rts_opts ? rts_opts : "");
+            RtsConfig conf = defaultRtsConfig;
+            conf.rts_opts_enabled = RtsOptsAll;
+            conf.rts_opts = opts; /* kept for the life of the process: the runtime reads it again */
+            hs_init_ghc(&argc, &argv, conf);
+            ps_state = 1;
+        }
+    } else if (ps_state == 2) {
+        status = PS_ERR_INTERNAL;
+    }
+    pthread_mutex_unlock(&ps_lock);
+    return status;
+}
+
+void ps_exit(void)
+{
+    pthread_mutex_lock(&ps_lock);
+    if (ps_state == 1) {
+        hs_exit();
+        ps_state = 2;
+    }
+    pthread_mutex_unlock(&ps_lock);
+}
