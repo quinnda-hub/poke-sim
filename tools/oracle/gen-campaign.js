@@ -50,6 +50,8 @@ const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const NATURES = dex.natures.all().map(n => n.name);
 const TYPES = ['Normal', 'Fire', 'Water', 'Electric', 'Grass', 'Ice', 'Fighting', 'Poison', 'Ground', 'Flying', 'Psychic', 'Bug', 'Rock',
 	'Ghost', 'Dragon', 'Dark', 'Steel', 'Fairy', 'Stellar'];
+// The set's name (its files are <set>-<seed>.json and <set>-{moves,...}.json) and the recorder's rejectRate. gen-view0.js changes both.
+const config = { set: 'campaign', rejectRate: 0 };
 const SPECIES_ATTEMPTS = 25, SET_ATTEMPTS = 6, POLICY_ATTEMPTS = 15;
 
 function mulberry32(seed) {
@@ -241,6 +243,7 @@ function makeScenario(seed, tally) {
 		tera: true,
 		teraChance: 0.1 + rnd() * 0.4,
 		maxTurns: 300,
+		...(config.rejectRate > 0 ? { rejectRate: config.rejectRate } : {}),
 		teams: [sides[0].team, sides[1].team],
 		sources: [sides[0].source, sides[1].source],
 	};
@@ -360,9 +363,9 @@ function main() {
 	}
 	fs.mkdirSync(outDir, { recursive: true });
 	for (const k of ['moves', 'species', 'abilities', 'items']) {
-		const tmp = path.join(outDir, `.campaign-${k}.${process.pid}.tmp`);
+		const tmp = path.join(outDir, `.${config.set}-${k}.${process.pid}.tmp`);
 		fs.writeFileSync(tmp, JSON.stringify(pool[k]));
-		fs.renameSync(tmp, path.join(outDir, `campaign-${k}.json`));
+		fs.renameSync(tmp, path.join(outDir, `${config.set}-${k}.json`));
 	}
 	const have = {};
 	for (const k of ['moves', 'species', 'abilities', 'items']) have[k] = new Set(pool[k]);
@@ -393,7 +396,7 @@ function main() {
 		if (trace.truncated) tally.truncated++;
 		tally.steps += trace.steps.length;
 		tally.turns += trace.final.turn;
-		fs.writeFileSync(path.join(outDir, `campaign-${seed}.json`), JSON.stringify(trace));
+		fs.writeFileSync(path.join(outDir, `${config.set}-${seed}.json`), JSON.stringify(trace));
 	}
 	for (const k of Object.keys(seen)) tally.seen[k] = [...seen[k]].sort();
 	report(tally, pool, `${count} campaign seeds from ${first}`);
@@ -411,6 +414,8 @@ function merge() {
 	}
 	report(total, pool, `merged ${files.length} shards`);
 }
+
+module.exports = { config, main, makeScenario, newTally };
 
 if (require.main === module) {
 	if (process.argv[2] === '--merge') merge(); else main();

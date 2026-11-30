@@ -83,7 +83,7 @@ module Playout
   , TenISeen (..)
   ) where
 
-import Data.Bits (complement, (.&.))
+import Data.Bits (complement, shiftR, (.&.))
 import Control.Monad.Trans.State.Strict (State, modify', runState)
 import Data.Aeson (Value (..), object, (.=))
 import qualified Data.Aeson.Key as K
@@ -2725,8 +2725,9 @@ checkBattle dx b = do
         if n == "revivalblessing" && not (sHasActive s && maybe False ((== SwitchRevive) . monSwitchFlag) (slotMon s 0)) then Left (who ++ "revivalblessing without a flagged Pokemon") else Right ()
         if n `elem` ["healingwish", "lunardance"] && sLeft s >= SV.length (sMons s) && not (battleRevives dx b {- slice 10x: a revive can bring back the member whose faint the wish waits for -}) then Left (who ++ show n ++ " waits but nobody on the side has fainted") else Right ()
         if n == "wish"
-          then if esA st >= 1 && esB st >= 0 && esB st < 256 && (esB st == 255 || (turn - 1) `mod` 256 `elem` [esB st, (esB st + 1) `mod` 256])
-                 then Right () else Left (who ++ "wish with amount " ++ show (esA st) ++ " from turn " ++ show (esB st) ++ " at turn " ++ show turn)
+          -- (view slice: 'esA' is the amount in its low 10 bits and the wisher's team index above them)
+          then if (esA st .&. 1023) >= 1 && (esA st `shiftR` 10) >= 0 && (esA st `shiftR` 10) < SV.length (sMons s) && esB st >= 0 && esB st < 256 && (esB st == 255 || (turn - 1) `mod` 256 `elem` [esB st, (esB st + 1) `mod` 256])
+                 then Right () else Left (who ++ "wish with amount " ++ show (esA st .&. 1023) ++ " by team member " ++ show (esA st `shiftR` 10) ++ " from turn " ++ show (esB st) ++ " at turn " ++ show turn)
           else Right ()
         if n == "futuremove"
           then if esA st >= 2 && (esA st >= 256 || turn <= esA st + 1) && esB st >= 0 && esB st < 32 && ((esB st `rem` 16) `quot` 8) /= playerIx p && (esB st `rem` 8) < 6 {- slice 10j: +16 is Doom Desire's -}
@@ -3082,7 +3083,8 @@ checkBattle dx b = do
             -- slice 10h: Power Trick and Gastro Acid live on an active Pokemon with HP and have no duration or state
             | i `elem` map fromEnum [CPowerTrick, CGastroAcid] = inPlay' && esDuration st == 0
             -- (slice 10e: 'esB' is its @boundDivisor@, 6 with the source's Binding Band at the start, else 8; the duration is 8 with a Grip Claw)
-            | i == fromEnum CPartiallyTrapped = inPlay' && esDuration st >= 1 && esDuration st <= 8 && (esA st `quot` 8) `elem` [0, 1] && esA st `rem` 8 < 6 && esB st `elem` [6, 8]
+            -- (view slice: the low 4 bits of 'esB' are the divisor; the rest is the move that set the trap plus 1 (0: none), which the `-damage` line names)
+            | i == fromEnum CPartiallyTrapped = inPlay' && esDuration st >= 1 && esDuration st <= 8 && (esA st `quot` 8) `elem` [0, 1] && esA st `rem` 8 < 6 && (esB st .&. 15) `elem` [6, 8] && esB st `quot` 16 <= V.length (dxMoves dx)
             -- slice 9d. lockedmove: duration 2, and 1 after a residual (2 only before it, in a mid-turn request or a finished battle; a
             -- restart sets it to 2 again); `trueDuration` (esA) is 2 or 3 at the start and counts down, never past 0; the move (esB) is one the
             -- Pokemon knows. mustrecharge and twoturnmove: duration 2, or 1 after a residual. The charge moves' volatiles: no duration, except
@@ -3405,6 +3407,9 @@ newtype Counter a = Counter (State Int a)
 
 instance MonadChance Counter where
   roll lo _ = Counter (modify' (+ 1) >> pure lo)
+
+instance MonadLog Counter where
+  emit _ = pure ()
 
 -- | Run, returning the result and the number of draws made.
 runCounter :: Counter a -> (a, Int)

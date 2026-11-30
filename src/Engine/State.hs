@@ -293,6 +293,8 @@ data Mon = Mon
   { monSpecies :: !Int
   , monLevel :: !Int
   , monGender :: !Gender
+  , monShiny :: !Bool
+  -- ^ @pokemon.set.shiny@: the set's shiny flag, which the protocol's details string shows ('Engine.View.Msg.Details'). View slice, Showdown-mirroring (lead-approved state layout).
   , monMaxHp :: !Int
   , monHp :: !Int
   , monStats :: !Stats

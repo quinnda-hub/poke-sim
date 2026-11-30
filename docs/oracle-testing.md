@@ -66,7 +66,7 @@ back to `local/showdown`.
 
 | Tool | Purpose |
 |---|---|
-| `record.js <scenario.json> [out.json]` | Play one battle on Showdown and write its trace. |
+| `record.js <scenario.json> [out.json]` | Play one battle on Showdown and write its trace, with the battle log and each player's request at every decision point ("Trace format v3"). |
 | `gen-slice0.js <outDir> <count> [firstSeed] [format] [profile]` | Generate random slice-0 battles and record each. Deterministic per seed. |
 | `gen-slice1.js <outDir> <count> <poolFile> [firstSeed]` | Generate random slice-1 battles from the engine's own pool and record each, then print a coverage tally from Showdown's log. Deterministic per seed and pool. |
 | `gen-slice3.js <outDir> <count> <poolFile> [firstSeed]` | Slice 1's teams with hazard, screen, Tailwind and Trick Room setters, Light Clay, Flying, Poison and Steel types, Shedinja, low levels, and abilities and items weighted toward Toxic Debris and Heavy-Duty Boots, recorded, then a tally of the hazard outcomes (each hazard's damage and layers, absorption, immunities, Boots blocks, hazard KOs, the order of several hazards on one switch-in, screens against each category and crits, both screens on one side, expiries, Trick Room restarts and speed ties under it, weather setters as moves and abilities, rocks, sand chip and immunities, weather speed abilities and Hydration, terrain setters, Terrain Extender, grounding, Overcoat and Leaf Guard, Protosynthesis and Quark Drive with and without Booster Energy, the seeds and Unburden; about one battle in six pairs a faster Paradox or seed holder against a slower opposing setter, so switch-in priority decides the order). Deterministic per seed and pool. Re-record the whole set when the pool changes. |
@@ -78,6 +78,8 @@ back to `local/showdown`.
 | `gen-slice4.js <outDir> <count> <poolFile> [firstSeed]` | Slice 3's teams, with move slots weighted toward the moves with handler code and the conditions their bodies branch on (weights, statuses, boosts, held and used items, weather, terrain, grounding), recorded, then a tally of each branch from Showdown's own events. Deterministic per seed and pool. |
 | `gen-slice2.js <outDir> <count> <poolFile> [firstSeed] [profile]` | Slice 1's teams (or, with `struggle`, slice 0's Struggle teams) with abilities and items from the engine's pool, recorded, then a tally of the outcomes that distinguish each handler, observed by wrapping Showdown's event methods. Deterministic per seed and pool. |
 | `gen-campaign.js <outDir> <count> <poolFile> [firstSeed]` | The random-team campaign: each side's team drawn from whole-dex random sets that pass `[Gen 9] Anything Goes` validation (an event-only species built from one of its events), Showdown's Gen 9 Random Battle teams or its Battle Factory teams. The pool only fills the side files; it filters nothing, so a legal team the engine rejects fails the parity test. Recorded under `gen9ou` with Tera offered, with 10z's re-records. Deterministic per seed; shards by `firstSeed`. `--merge <pool> <stderr files...>` sums the shards' tallies. |
+| `gen-viewa.js <outDir> <count> <poolFile> [firstSeed]` | The view slice's `viewa` set: the same as `gen-view0.js` under the set name `viewa` (1,000 battles recorded with `firstSeed` 1001, so that none is a `view0` battle). Files are named `viewa-<seed>.json`. |
+| `gen-view0.js <outDir> <count> <poolFile> [firstSeed]` | The small set of the per-player view slice: `gen-campaign.js`'s battles recorded with `rejectRate` 0.2, so the policy sometimes submits a choice Showdown rejects (see "Rejected choices" below). Files are named `view0-<seed>.json`. |
 | `export-dex.js [outDir] [mod]` | Export species, moves, abilities, items, types and natures to `data/gen9/`. |
 
 ### Recording traces
@@ -176,7 +178,11 @@ packed set at the last full run.
 | slice10fix | `gen-slice10fix.js` | 400 | stacked | The four divergences of the Codex review of the slice 10 stack (#65): Enigma Berry, Ice Face under weather suppression, Toxic Thread under Safeguard, Transform types. |
 | campaign | `gen-campaign.js` | 20000 | campaign's (any pool: it only fills the side files) | The random-team campaign (#67): random legal teams across the whole dex. Recorded in 8 shards of 2500 (`firstSeed` 1, 2501, ..., 17501), about 75 s on banana. |
 
-The corpus is 75,669 traces in 45 sets: 37,200 in the 30 sets of slices 0 to 9, 18,469 in the 14 sets of slice 10 and 20,000 in the campaign.
+| view0 | `gen-view0.js` | 300 | view0's (a fresh pool) | The per-player view slice's small set: campaign-style battles with logs, requests and rejected choices (`rejectRate` 0.2; 14 rejections in all: 6 trapped switches, 1 disabled move, 7 testfights). Recorded in one run of 300 (`firstSeed` 1), 12 s on banana's cores 14-19. Packed 12.6 KB a battle. |
+
+| viewa | `gen-viewa.js` | 1,000 | viewa's (a fresh pool) | The battle frame's set: campaign-style battles with logs, requests and rejected choices as in `view0`, recorded for the check of the claimed kinds (see "The parity test and the view fields"). Recorded in 8 shards of 125 (`firstSeed` 1001 + 125 k), about 20 s each; 67,756 decision points, 134,446 draws, 75 rejected choices (41 trapped switches, 2 disabled moves, 32 testfights). Packed 16.7 KB a battle. |
+
+The corpus is 75,669 traces in 45 sets: 37,200 in the 30 sets of slices 0 to 9, 18,469 in the 14 sets of slice 10 and 20,000 in the campaign; `view0` and `viewa` add 300 and 1,000 more (the 46th and 47th sets, 76,969 traces), with the log, request and rejection fields.
 
 Re-recording one set, for example:
 
@@ -278,6 +284,9 @@ A trace recorded with Tera choices offered also has `tera: true`, after
   slice 6 and slice 8g with their seeds gives the same JSON (compared with keys
   sorted, since `trace-pack unpack` rebuilds the objects).
 - **`chosen`**: the choice each side made, or `null`.
+- **`log`, `requests`, `rejected`, `endLog`**: optional, written by every recording
+  from 2026-11-29 on (`traceVersion` 2); see "Trace format v3". A trace without them
+  is checked exactly as before.
 - **`finalDraws`, `final`**: the draws after the last choice, and the end state.
 - **`tera`**: present and true only when the policy was offered
   `move N terastallize` choices. Without it the parity test compares the
@@ -298,7 +307,7 @@ Pokémon switches in. `orig` is the index into the original team.
 
 ### Trace format v2
 
-`record.js` and the generators still write v1 JSON. Format v2 is a compact binary
+`record.js` and the generators write JSON in the v1 shape (extended by format v3, below). Format v2 is a compact binary
 encoding of the same trace, for the parity test to read: decoding the JSON was
 35% of its run and comparing aeson values another 48%. A v2 file,
 `<name>.trace` beside the name of the JSON it came from, encodes every field
@@ -325,6 +334,8 @@ of a v1 trace and nothing else.
   Pokémon with the same `orig` in the previous snapshot is a back-reference, and
   otherwise is written in full. The field, side conditions and the rest are
   always written in full. Teams are kept as JSON.
+- **Format v3** (below) adds optional fields to the file, as version byte 3; a
+  trace without them is still written as version 2, byte for byte as before.
 - **The parity test reads either.** A set directory holds `*.json` or `*.trace`
   traces; a set with both fails loudly. Both load into `Trace` and go through
   the same comparison (`test/parity/Compare.hs`). Sampling is by name without the
@@ -341,6 +352,134 @@ never modifies the source set, and writes `teams.json` in the destination: an
 array of `{"trace": name, "teams": teams}` in name order. Both benchmarks read
 it when it is there, and otherwise the teams of the first 20 traces. `unpack`
 writes the v1 JSON back, for reading a trace with `jq`.
+
+### Trace format v3
+
+The per-player view slice makes the engine produce what Showdown's protocol tells
+each player, and the parity test compares it. For that a trace carries, per
+decision point, the battle log and each player's request. These are optional keys
+of the v1 shape; a trace that has any of them has `traceVersion` 2 (the parity test
+requires 2 exactly when one is present, and 1 otherwise), and the older sets stay
+as recorded, with none of them.
+
+- **`steps[i].log`**: the lines Showdown *streamed* since the previous decision
+  point: omniscient, with the `|split|pN` markers and the secret and shared line
+  of each (an empty shared line is `""`), so `Trace.Channel.extractChannel` can cut
+  out each channel (below). The first step's log starts at the battle's first line,
+  `|t:|...`. **The log is the stream, not `battle.log`.** A server sends
+  `battle.log.slice(sentLogPos)` after each batch of input and never resends
+  (`sendUpdates`, battle.ts 3326-3333; it also flushes by itself, in the middle of a
+  step, when more than 500 lines are unsent, 3088), while `attrLastMove` and
+  `retargetLastMove` edit the last `|move|` or `|-anim|` line in place whenever it was
+  sent (3176-3205: `lastMoveLine` is never reset, so Future Sight missing at a
+  residual with no move line of its own edits the line of an earlier step). The
+  recorder collects the `update` chunks `send` receives, calling `sendUpdates` at each
+  decision point as a server does, so a step's `log` is what the players were told.
+- **`steps[i].lateEdits`**: present (and omitted when empty) when, while the step
+  was played, Showdown edited a line it had already streamed: a list of `{line, text}`
+  (`line` is the line's index in the whole omniscient stream, every step's `log` in
+  order and then the `endLog`, which is `battle.log`'s own index; `text` the line
+  after the edit). The recorder accepts only an edit of a `|move|` or `|-anim|` line
+  that appends tags, blanks the target for `[still]` or retargets; any other
+  difference between the streamed lines and `battle.log`, a lost line included, stops
+  it with an error. The parity test does not compare `lateEdits`: the stream is the
+  contract. The engine follows it: `step` calls `decisionPoint` where it commits the
+  choices, after which `Logged` drops an edit that would reach a move line emitted
+  before (`docs/architecture.md`, "The log"). One edge: an engine edit that reaches
+  behind one of Showdown's own mid-step flushes (more than 500 unsent lines) has no
+  counterpart there and would fail the parity check loudly. In the 1,300 battles of
+  `view0` and `viewa`, re-recorded with the stream recorder, no step has a late edit
+  (the packed files are byte for byte those recorded from `battle.log`), and a probe of
+  2,000 more found none: the case is rare.
+- **`steps[i].requests`**: two values, each side's `side.activeRequest` as JSON at
+  the decision point, before any choice (the object `emitRequest` sends, side.ts
+  523-526), or `null` for a side that has none.
+- **`steps[i].rejected`**: present when a choice was rejected at this point (see
+  below): a list of `{player, choice, error, request}` in submission order.
+- **`endLog`**: the lines after the last decision point (or, in a truncated trace,
+  after the last recorded one).
+- **The clock.** `record.js` replaces `Date.now` with a constant (1700000000000)
+  while it records a battle, so the `|t:|1700000000` lines are the same in every
+  trace. Battle's two `Date.now` calls (battle.ts 194 and 2999) are the only readers
+  of the clock in `sim/`.
+
+**Rejected choices.** A scenario with `rejectRate` p > 0 makes the policy, at a
+decision point where a side's request offers a choice Showdown does not accept,
+submit it with probability p (and again, with probability p, while the updated
+request still offers one), and then choose from the accepted list as before. The
+request offers what a client sees (`offeredChoices` in `record.js`: a move slot the
+request shows enabled, a switch unless the request says `trapped`); `legal` stays
+the accepted choices, so the rejectable ones are the difference. Three kinds, each
+answered by `emitChoiceError` with an update or, for the last, with the request alone:
+
+- `switch N` from a hidden trap: the Pokémon's `trapped` is `'hidden'` (Shadow Tag,
+  Arena Trap, Magnet Pull) and the request shows only `maybeTrapped`. Showdown
+  answers `|error|[Unavailable choice] Can't switch: The active Pokémon is trapped`
+  and a request with `trapped: true` (side.ts 996-1004);
+- a move (with or without `terastallize`) whose slot is disabled `'hidden'`
+  (Imprison) while the request shows it enabled. Showdown answers `|error|[Unavailable
+  choice] Can't move: ...'s ... is disabled` and a request with that move disabled
+  (side.ts 740-770);
+- `testfight`, the client's probe of a `maybeLocked` Pokémon, at most once per side
+  and decision point: no error line, and a request in which the hidden disables are
+  shown (side.ts 719-729).
+
+Every updated request carries `update: true`. An entry's `error` is the `|error|`
+line (`null` for `testfight`), and its `request` the side's request after the
+rejection; the recorder checks that the `sideupdate` traffic is exactly those two
+(the request equal to the side's `activeRequest`), that the rejection drew nothing
+and that the snapshot is unchanged. The rejection policy has a random stream of its
+own, so the accepted choices of a battle do not depend on `rejectRate`: the same
+seed with `rejectRate` 0 and 0.2 records the same trace but for the `rejected` keys
+(checked on the nine `view0` battles that have any).
+
+**The packed file** (version byte 3). What it adds to the v2 body, all through the
+string table: after `truncated`, a byte that says whether the trace has an `endLog`;
+after each step's `chosen`, a flags byte (1 `log`, 2 `requests`, 4 `rejected`, 8 `lateEdits`) and
+each present field; after the final snapshot, the `endLog`. A log is a list of
+strings (a line seen before costs one index); a request is a tagged JSON tree
+(null, false, true, integer, string, array, object with sorted keys, and for a
+number that is not an `Int` its coefficient and exponent), so the strings that
+repeat from one request to the next (a Pokémon's details, moves, stats) are table
+entries. `Trace.V2.encodeV2` writes version 3 exactly when some step has a `log`,
+`requests`, `rejected` or `lateEdits` or the trace has an `endLog`, and version 2 otherwise;
+`decodeV2` reads both. Existing packed sets are not re-packed.
+
+On the 300 battles of `view0` (66 decision points a battle), the fields add about 7.9
+KB a battle, packed: 4.7 KB without them, 8.5 KB with only the logs, 8.8 KB with only
+the requests and rejections, 12.6 KB with all.
+
+**Channels.** `Trace.Channel.extractChannel :: Channel -> [Text] -> [Text]` (the
+channels are omniscient, spectator, player 1 and player 2) is Showdown's
+`extractChannelMessages` (battle.ts 33-58) over a list of lines: a plain non-empty
+line goes to every channel; a `|split|pN` marker with the two lines after it gives
+the secret line to player N and to the omniscient channel and the shared line to the
+rest, skipping an empty one. It follows the regexp's behaviour at the edges (a marker
+without its two following lines is a plain line; a `\r`, U+2028 or U+2029 ends a
+line). It agrees with Showdown's own function on every channel of 4,093 recorded log
+chunks (the first 60 traces of `view0`; checked once with a script, not part of the
+tests), and `test/trace-props` checks it on generated logs in both tiers.
+
+**The parity test and the view fields.** For a step with a `log` or `requests`,
+`test/parity/ViewCheck.hs` derives the four channels' expected lines and the expected
+requests and passes them to `compareView` with the engine's side (`ViewActual`),
+which compares the lines of the *claimed* message kinds (the word after the first
+`|`; `request` stands for the requests). The claimed set is the staging device of
+the view stack, deleted by its last phase: today it is the blank line, `t:`,
+`gametype`, `player`, `teamsize`, `gen`, `tier`, `rated`, `rule`, `clearpoke`, `poke`,
+`teampreview`, `start`, `turn`, `upkeep`, `win`, `tie`, `switch`, `drag`, `move`
+(every `|move|` line, with the edits Showdown makes to it), `-damage`, `-heal`,
+`-sethp` and `faint`, each compared on every line of that kind, whatever adds it.
+The engine runs under `Logged Replay` with the recorder's clock (`t:` is 1700000000,
+`Date.now` stubbed to a constant); the messages it logged since the previous
+decision point (since `newBattle` for the first, since the last point for the end)
+are projected to each channel with `projectChannel` and rendered with a roster built
+from the trace's teams (nicknames and shiny flags) and the recorder's player names
+`P1` and `P2` (empty avatar and rating). A failure names the trace, the step, the channel,
+the first differing line and both versions. The `rejected` entries are decoded and
+counted, not yet checked; the summary prints a `view fields` line per set that has
+any (decision points with logs, lines per channel, requests, rejected choices by
+kind).
 
 ### Exporting data
 
@@ -382,7 +521,7 @@ Besides replaying each trace, it checks that:
 
 - every draw is three integers with a non-empty range, and every snapshot has
   two sides (both enforced when the trace loads);
-- the trace's `traceVersion` field is 1 (a packed v2 trace keeps it), and its format is `gen9ou`;
+- the trace's `traceVersion` field is 1, or 2 for a trace with the log, requests, rejected or endLog fields (a packed trace keeps it), and its format is `gen9ou`;
 - every snapshot field the engine does not model holds its default value, so a
   trace that uses a mechanic outside the current slice fails loudly;
 - each set's `<set>-moves.json`, `<set>-species.json`, `<set>-abilities.json` and

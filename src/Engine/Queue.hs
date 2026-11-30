@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# OPTIONS_GHC -fexpose-all-unfoldings #-}
 -- Unfoldings are exposed so that "Engine.Turn" can specialise every engine function to the concrete chance monads
--- ('Engine.Chance.Sample', 'Engine.Chance.Replay'); without them each call here passes a Monad dictionary.
+-- ('Engine.Chance.Sample', 'Engine.Log.Logged' 'Engine.Chance.Sample', 'Engine.Log.Logged' 'Engine.Chance.Replay'); without them each call here passes a Monad dictionary.
 -- | The action queue (Showdown sim/battle-queue.ts and the sorting parts of battle.ts).
 --
 -- Actions carry Showdown's sort key (order, priority, speed, subOrder, effectOrder);
@@ -19,6 +19,7 @@ module Engine.Queue
 import qualified Data.Vector.Strict as SV
 
 import Engine.Chance (MonadChance (..), speedSortWith)
+import Engine.Log (MonadEngine)
 import Engine.Damage (hasAbility)
 import Engine.Dex
 import Engine.Dispatch (getActionSpeed, movePriorityEvent, runEvent)
@@ -54,12 +55,12 @@ comparePriority a b = compareKey (key a) (key b)
 
 -- | @queue.sort()@ / @battle.speedSort(queue.list)@.
 {-# INLINABLE sortQueue #-}
-sortQueue :: MonadChance m => SV.Vector Action -> m (SV.Vector Action)
+sortQueue :: MonadEngine m => SV.Vector Action -> m (SV.Vector Action)
 sortQueue q = SV.fromList <$> speedSortWith comparePriority (SV.toList q)
 
 -- | @battle.getActionSpeed(action)@: refresh priority (moves) and speed (anything with a Pokemon). Priority is
 -- scaled by 'priorityScale' and speed by 'speedScale'.
-actionSpeedOf :: MonadChance m => Dex -> Action -> Eng m Action
+actionSpeedOf :: MonadEngine m => Dex -> Action -> Eng m Action
 actionSpeedOf dx ac = do
   b <- get
   withPriority <- case (acKind ac, acActor ac) of
@@ -92,7 +93,7 @@ moveInSlot dx m slot
 -- | @queue.resolveAction@ for a freshly built action: fill in order, priority and speed,
 -- and clear the switch flag of a switching Pokemon.
 {-# INLINABLE resolveAction #-}
-resolveAction :: MonadChance m => Dex -> Action -> Eng m Action
+resolveAction :: MonadEngine m => Dex -> Action -> Eng m Action
 resolveAction dx ac0 = do
   b0 <- get
   let ac1' = ac0 {acOrder = orderOf (acKind ac0)}
@@ -123,7 +124,7 @@ resolveAction dx ac0 = do
 -- | @queue.insertChoice@: place a new action where it would have sorted among the existing
 -- ones without re-sorting them; a tie draws the position uniformly.
 {-# INLINABLE insertChoice #-}
-insertChoice :: MonadChance m => Action -> SV.Vector Action -> m (SV.Vector Action)
+insertChoice :: MonadEngine m => Action -> SV.Vector Action -> m (SV.Vector Action)
 insertChoice new queue = do
   let list = SV.toList queue
       compared = [(i, comparePriority new cur) | (i, cur) <- zip [0 ..] list]

@@ -112,9 +112,11 @@ library internal
                       Engine.Dex,
                       Engine.Effects,
                       Engine.Dispatch,
+                      Engine.Emit,
                       Engine.Event,
                       Engine.Format,
                       Engine.Heard,
+                      Engine.Log,
                       Engine.Modifier,
                       Engine.Monad,
                       Engine.Queue,
@@ -122,7 +124,15 @@ library internal
                       Engine.State,
                       Engine.Stats,
                       Engine.Team,
-                      Engine.Turn
+                      Engine.Turn,
+                      Engine.View,
+                      Engine.View.Canon,
+                      Engine.View.Msg,
+                      Engine.View.Names,
+                      Engine.View.Parse,
+                      Engine.View.Project,
+                      Engine.View.Render,
+                      Engine.View.Roster
 
     -- Modules included in this library but not exported.
     other-modules:
@@ -152,12 +162,13 @@ library internal
     if flag(checkmemo)
         cpp-options: -DCHECKMEMO
 
--- The typed model of a recorded trace and its compact binary format (trace format v2). Test infrastructure: the
+-- The typed model of a recorded trace and its compact binary format (trace formats v2 and v3). Test infrastructure: the
 -- parity test, the benchmark and tools/trace-pack use it; the engine does not.
 library trace
     import:           warnings
     default-extensions:  StrictData
     exposed-modules:  Trace,
+                      Trace.Channel,
                       Trace.V2
     hs-source-dirs:   test/trace
     default-language: Haskell2010
@@ -182,7 +193,7 @@ test-suite poke-sim-test
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test/props
     main-is:          Main.hs
-    other-modules:    Playout
+    other-modules:    Playout, View
     ghc-options:      -O1
     build-depends:
         base ^>=4.20.1.0,
@@ -197,6 +208,43 @@ test-suite poke-sim-test
         transformers >= 0.5.6 && < 0.7,
         vector >= 0.13.2 && < 0.14
 
+-- Properties of the trace library: channel extraction from a log, and the packed formats v2 and v3, on generated traces.
+-- POKESIM_TIER=fast|long selects the number of tests (default long).
+test-suite trace-props
+    import:           warnings
+    default-language: Haskell2010
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   test/trace-props
+    main-is:          Main.hs
+    ghc-options:      -O1
+    build-depends:
+        base ^>=4.20.1.0,
+        poke-sim:trace,
+        aeson >= 2.2.3 && < 2.3,
+        bytestring >= 0.11.5 && < 0.13,
+        containers >= 0.6.7 && < 0.8,
+        hedgehog >= 1.4 && < 1.8,
+        scientific >= 0.3.7 && < 0.4,
+        text >= 2.0.2 && < 2.2,
+        vector >= 0.13.2 && < 0.14
+
+-- The protocol vocabulary (Engine.View) against real Showdown logs: every line parses and renders back byte for byte.
+-- POKESIM_TIER=fast|long selects every 10th battle or all; POKESIM_VIEW_LOGS and POKESIM_VIEW_REPLAYS name the fixture directories.
+test-suite view-lines
+    import:           warnings
+    default-language: Haskell2010
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   test/view
+    main-is:          Main.hs
+    ghc-options:      -O1 -rtsopts
+    build-depends:
+        base ^>=4.20.1.0,
+        poke-sim:internal,
+        containers >= 0.6.7 && < 0.8,
+        directory >= 1.3 && < 1.4,
+        filepath >= 1.4 && < 1.6,
+        text >= 2.0.2 && < 2.2
+
 -- Replays recorded Showdown battles (traces) against the engine: draws and state must match.
 test-suite parity
     import:           warnings
@@ -204,7 +252,8 @@ test-suite parity
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test/parity
     main-is:          Main.hs
-    other-modules:    Compare
+    other-modules:    Compare,
+                      ViewCheck
     ghc-options:      -O1 -threaded -rtsopts "-with-rtsopts=-A128m"
     build-depends:
         base ^>=4.20.1.0,

@@ -5,7 +5,8 @@
 -- Environment: @POKESIM_TRACES@ (default @local/traces/slice0@), @POKESIM_DEX@ (default @data/gen9@),
 -- @POKESIM_BENCH_SECONDS@ (default 5, CPU seconds per measurement), @POKESIM_BENCH_BATTLES@ (when set, play exactly
 -- that many battles from the fixed seed instead of timing: deterministic, for @perf stat@), @POKESIM_BENCH_TEAMS@
--- (default 20, how many trace team pairs are cycled through).
+-- (default 20, how many trace team pairs are cycled through), @POKESIM_BENCH_LOGGED=1@ (play under 'Logged' Sample
+-- instead of plain Sample, forcing the message list).
 --
 -- After the two result lines it prints bytes allocated per step and the GC share of CPU time, from GHC.Stats
 -- (the benchmark is built with -T), measured around the playout loop only.
@@ -36,13 +37,13 @@ import Engine
 import Trace (Trace (..))
 import Trace.V2 (decodeV2)
 
--- | Play one battle to the end with uniformly random legal choices; returns the decision steps taken.
-playout :: Dex -> Team -> Team -> Sample Int
-playout dx t1 t2 = do
+-- | Play one battle to the end with uniformly random legal choices; returns the decision steps taken. One definition
+-- for the plain and the logged interpreter ('playout', 'playoutLogged'), inlined into each.
+playoutWith :: MonadEngine m => Dex -> Team -> Team -> m Int
+playoutWith dx t1 t2 = do
   b0 <- newBattle dx gen9ou t1 t2
   go b0 0
   where
-    go :: Battle -> Int -> Sample Int
     go b !n = case request b of
       Finished _ -> pure n
       Awaiting _ a1 a2 -> do
@@ -52,12 +53,19 @@ playout dx t1 t2 = do
         case r of
           Right b' -> go b' (n + 1)
           Left e -> error ("bench: step rejected its input: " ++ show e)
-    pick :: Battle -> Player -> Bool -> Sample (Maybe Choice)
     pick _ _ False = pure Nothing
     pick b p True = do
       let cs = legalChoices b p
       i <- roll 0 (length cs)
       pure (case drop i cs of (c : _) -> Just c; [] -> Nothing)
+{-# INLINE playoutWith #-}
+
+playout :: Dex -> Team -> Team -> Sample Int
+playout = playoutWith
+
+-- | The same under 'Logged' (POKESIM_BENCH_LOGGED=1).
+playoutLogged :: Dex -> Team -> Team -> Logged Sample Int
+playoutLogged = playoutWith
 
 main :: IO ()
 main = do
@@ -66,6 +74,7 @@ main = do
   secs <- maybe 5 read <$> lookupEnv "POKESIM_BENCH_SECONDS"
   fixed <- fmap read <$> lookupEnv "POKESIM_BENCH_BATTLES" :: IO (Maybe Int)
   nTeams <- maybe 20 read <$> lookupEnv "POKESIM_BENCH_TEAMS"
+  logged <- (== Just "1") <$> lookupEnv "POKESIM_BENCH_LOGGED"
   exists <- doesDirectoryExist dir
   names <- if exists then listDirectory dir else pure []
   let packedTeams = dir </> "teams.json"
@@ -92,7 +101,10 @@ main = do
           else do
             g <- readIORef genRef
             let (t1, t2) = matchups V.! (i `mod` V.length matchups)
-                (n, g') = runSample g (playout dex t1 t2)
+                (n, g')
+                  | logged = case runSample g (runLogged (const 0) (playoutLogged dex t1 t2)) of
+                      ((k, msgs), g2) -> length msgs `seq` (k, g2)
+                  | otherwise = runSample g (playout dex t1 t2)
             writeIORef genRef g'
             loop (i + 1) (steps + n)
   (battles, steps) <- loop 0 0

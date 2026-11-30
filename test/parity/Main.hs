@@ -17,7 +17,7 @@ import qualified Data.Aeson.KeyMap as KM
 import Data.Char (isDigit)
 import Data.IORef
 import Data.List (isSuffixOf, nub, sort)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Set as Set
 import qualified Data.Text as T
 import qualified Data.Vector as V
@@ -32,10 +32,12 @@ import Engine
 import Engine.Chance
 import Engine.Dex
 import Engine.State
+import qualified Trace.Channel as TC
 
 import Compare
 import Trace
 import Trace.V2
+import ViewCheck
 -- | A parity failure: where it happened, turn, draw index, message.
 data Failure = Failure String (Maybe Int) Int String
 
@@ -130,6 +132,10 @@ main = do
     putStrLn $
       "parity: set " ++ set ++ ": " ++ show (length oks) ++ "/" ++ show (length rs) ++ " traces passed, "
         ++ show (sum (map fst oks)) ++ " decision points, " ++ show (sum (map snd oks)) ++ " draws checked"
+    -- the view fields are decoded and counted; the log and request comparison is staged (see ViewCheck)
+    forM_ (showViewCount (mconcat [usedView u | (s, _, u) <- results, s == set])) $ \c ->
+      putStrLn ("parity: set " ++ set ++ " view fields: " ++ c ++ "; claimed kinds compared: "
+        ++ show (Set.toList claimedKinds))
   cs <- reverse <$> readIORef counts
   let oks = [x | (_, Right x, _) <- results]
       bad = length [() | (_, Left _, _) <- results]
@@ -240,6 +246,8 @@ data Used = Used
   , usedSpeciesOf :: !(Set.Set T.Text)
   , usedAbilitiesOf :: !(Set.Set T.Text)
   , usedItemsOf :: !(Set.Set T.Text)
+  , usedView :: !ViewCount
+  -- ^ What the trace's view fields (log, requests, rejected choices) hold, for the summary.
   }
 
 -- | Load a trace, as v1 JSON or as a v2 file by its extension.
@@ -253,14 +261,14 @@ runFile :: Dex -> FilePath -> IO (Either Failure (Int, Int), Used)
 runFile dex f = do
   r <- loadTrace f
   case r of
-    Left e -> pure (Left (Failure "load" Nothing 0 e), Used Set.empty Set.empty Set.empty Set.empty)
+    Left e -> pure (Left (Failure "load" Nothing 0 e), Used Set.empty Set.empty Set.empty Set.empty mempty)
     Right t -> do
-      res <- checkTrace dex t
+      res <- checkTrace dex (takeFileName f) t
       let sets' = concatMap arr (arr (trTeams t))
           ids k = Set.fromList [toId x | s <- sets', String x <- [s .: k]]
           moveIds = Set.fromList [toId x | s <- sets', String x <- arr (s .: "moves")]
       let forced xs = Set.foldr' seq () xs `seq` xs
-      u <- evaluate (Used (forced moveIds) (forced (ids "species")) (forced (ids "ability")) (forced (ids "item")))
+      u <- evaluate (Used (forced moveIds) (forced (ids "species")) (forced (ids "ability")) (forced (ids "item")) (countView t))
       res' <- evaluate (case res of Right (a, b) -> a `seq` b `seq` res; Left _ -> res)
       pure (res', u)
 
@@ -281,13 +289,38 @@ arr _ = []
 -- | Structural requirements on a trace beyond the schema 'fromV1' and 'decodeV2' enforce.
 checkShape :: Trace -> Either Failure ()
 checkShape tr = do
-  expect "traceVersion" (trVersion tr == 1) "traceVersion must be 1"
+  expect "traceVersion" (trVersion tr == if hasView then 2 else 1)
+    "traceVersion must be 2 for a trace with log, requests, rejected or endLog fields (trace format v3), and 1 for one without"
   expect "format" (trFormat tr == "gen9ou") "format must be gen9ou"
+  -- a trace with view fields compares its logs at every decision point and at the end: a missing one would silently skip a comparison
+  expect "log" (not hasView || (all (isJust . stLog) (trSteps tr) && isJust (trEndLog tr)))
+    "a trace with view fields (trace format v3) must have a log on every step and an endLog"
   where
     expect w ok msg = if ok then Right () else Left (Failure ("trace shape (" ++ w ++ ")") Nothing 0 msg)
+    hasView = isJust (trEndLog tr) || any (\s -> isJust (stLog s) || isJust (stRequests s) || isJust (stRejected s) || isJust (stLateEdits s)) (trSteps tr)
 
-checkTrace :: Dex -> Trace -> IO (Either Failure (Int, Int))
-checkTrace dex tr = case prepare of
+-- | The clock of the engine's @|t:|@ lines: the recorder stubs @Date.now@ to a constant (record.js @FIXED_NOW@), so every recorded @t:@ is this.
+recordedClock :: Clock
+recordedClock = const 1700000000
+
+-- | The roster of a recorded battle: the recorder names the players @P1@ and @P2@ with no avatar and no rating (record.js @setPlayer@), and the
+-- nicknames and shiny flags are the teams'.
+rosterOf :: Dex -> (Team, Team) -> Roster
+rosterOf dex (t1, t2) = mkRoster dex gen9ou (PlayerInfo "P1" "" "", t1) (PlayerInfo "P2" "" "", t2)
+
+-- | What the engine says at a decision point: the messages it emitted since the previous one, projected to each channel and rendered with the
+-- roster (the requests are not the engine's yet: 'noView').
+engineView :: Roster -> Dex -> [Msg] -> ViewActual
+engineView roster dex msgs = noView {vaLines = \c -> map (renderMsg roster dex) (projectChannel (engineChannel c) msgs)}
+  where
+    engineChannel c = case c of
+      TC.Omniscient -> Omniscient
+      TC.Spectator -> Spectator
+      TC.Player1 -> ForPlayer P1
+      TC.Player2 -> ForPlayer P2
+
+checkTrace :: Dex -> String -> Trace -> IO (Either Failure (Int, Int))
+checkTrace dex traceName tr = case prepare of
   Left e -> pure (Left e)
   Right (steps, teams, allDraws, cumulative) -> do
     ref <- newIORef ("setup" :: String)
@@ -314,19 +347,21 @@ checkTrace dex tr = case prepare of
       writeIORef ref "newBattle"
       case replayed "newBattle" Nothing rs0 (newBattle dex gen9ou (fst teams) (snd teams)) of
         Left e -> pure (Left e)
-        Right (b0, rs1) -> loop total b0 rs1 (0 :: Int) (zip steps cumulative) False
+        Right ((b0, msgs0), rs1) -> loop total b0 rs1 msgs0 (0 :: Int) (zip steps cumulative) False
       where
-        loop total b rs _ [] _ = finish total b rs
-        loop total b rs i ((s, cum) : rest) sawUnasked = do
+        -- @pending@: the messages the engine emitted since the previous decision point
+        roster = rosterOf dex teams
+        loop total b rs pending _ [] _ = finish total b rs pending
+        loop total b rs pending i ((s, cum) : rest) sawUnasked = do
           writeIORef ref ("step " ++ show i)
-          let one = stepOne b rs i s cum sawUnasked
+          let one = stepOne b rs pending i s cum sawUnasked
           r <- evaluate (forceE one)
           case r of
             Left e -> pure (Left e)
-            Right (b', rs', saw') -> loop total b' rs' (i + 1) rest saw'
+            Right (b', rs', msgs', saw') -> loop total b' rs' msgs' (i + 1) rest saw'
 
         -- compare the decision point, self-check step errors, apply the recorded choices
-        stepOne b rs i s cum sawUnasked = do
+        stepOne b rs pending i s cum sawUnasked = do
           let turn = bTurn b
               here = "step " ++ show i
               failWith msg = Left (Failure here (Just turn) (rsConsumed rs) msg)
@@ -342,6 +377,9 @@ checkTrace dex tr = case prepare of
               offered c = teraOffered || not (isTera c)
           when (legalExpected /= legalActual) $
             failWith ("legal choices differ: expected " ++ show legalExpected ++ ", engine " ++ show legalActual)
+          -- the log and the requests: derived from the recording, compared by kind (see ViewCheck)
+          when (isJust (stLog s) || isJust (stRequests s)) $
+            either failWith Right (compareView claimedKinds (traceName ++ ", " ++ here) (expectedView (fromMaybe [] (stLog s)) (stRequests s)) (engineView roster dex pending))
           chosen <- case [parseChoice (fst (stChosen s)), parseChoice (snd (stChosen s))] of
             [Right c1, Right c2] -> Right (c1, c2)
             parsed -> failWith ("cannot parse chosen " ++ show [e | Left e <- parsed])
@@ -352,31 +390,34 @@ checkTrace dex tr = case prepare of
                   ++ [ ((Just (Team [1, 1]), snd chosen), IllegalChoice P1 (Team [1, 1])) | i == 0 ]
                   ++ [ (inputFor p, UnexpectedChoice p (Move 1)) | not sawUnasked, p <- take 1 unasked ]
               inputFor p = if p == P1 then (Just (Move 1), snd chosen) else (fst chosen, Just (Move 1))
-          mapM_ (\(inp, expected) -> case runReplay rs (step dex b inp) of
-                   Right (Left e, rs') | e == expected, rsConsumed rs' == rsConsumed rs -> Right ()
+          mapM_ (\(inp, expected) -> case runLoggedReplay rs (step dex b inp) of
+                   Right ((Left e, _), rs') | e == expected, rsConsumed rs' == rsConsumed rs -> Right ()
                    res -> failWith ("step error self-check: expected " ++ show expected ++ ", got " ++ showStepResult res)) checks
-          (res, rs') <- replayed (here ++ " (applying choices)") (Just turn) rs (step dex b chosen)
+          ((res, msgs'), rs') <- replayed (here ++ " (applying choices)") (Just turn) rs (step dex b chosen)
           b' <- either (\e -> failWith ("step rejected the recorded choices: " ++ show e)) Right res
-          Right (b', rs', sawUnasked || not (null unasked))
+          Right (b', rs', msgs', sawUnasked || not (null unasked))
 
-        finish total bEnd rsEnd = do
+        finish total bEnd rsEnd pending = do
           writeIORef ref "final"
           let endFail msg = Left (Failure "final" (Just (bTurn bEnd)) (rsConsumed rsEnd) msg)
               check = do
                 case diffState dex bEnd (trFinal tr) ++ unmodelled (trFinal tr) of
                   (d : _) -> endFail ("final state differs at " ++ showDiff d)
                   [] -> pure ()
+                -- the lines after the last decision point
+                when (isJust (trEndLog tr)) $
+                  either endFail Right (compareView claimedKinds (traceName ++ ", final") (expectedView (fromMaybe [] (trEndLog tr)) Nothing) (engineView roster dex pending))
                 when (rsConsumed rsEnd /= total) $
                   endFail ("draws consumed at the end: expected " ++ show total ++ ", engine made " ++ show (rsConsumed rsEnd))
                 -- A trace the recorder cut off at its turn limit ends at a decision point (record.js stops at the top of
                 -- the loop, before the choices): the battle is not over (`ended` is compared above), so an empty step
                 -- must be refused for the missing choice, without a draw. Otherwise the battle is over and the step is
                 -- refused as BattleFinished.
-                case (trTruncated tr, runReplay rsEnd (step dex bEnd (Nothing, Nothing))) of
-                  (True, Right (Left e, rs'))
+                case (trTruncated tr, runLoggedReplay rsEnd (step dex bEnd (Nothing, Nothing))) of
+                  (True, Right ((Left e, _), rs'))
                     | isMissing e, rsConsumed rs' == rsConsumed rsEnd -> Right ()
                   (True, res) -> endFail ("empty step on a truncated battle: expected MissingChoice without a draw, got " ++ showStepResult res)
-                  (_, Right (Left BattleFinished, _)) -> Right ()
+                  (_, Right ((Left BattleFinished, _), _)) -> Right ()
                   (_, res) -> endFail ("step on a finished battle: expected BattleFinished, got " ++ showStepResult res)
                 Right (length (trSteps tr), total)
           evaluate (forceE check)
@@ -390,11 +431,14 @@ checkTrace dex tr = case prepare of
       Right _ -> e
 
     showStepResult r = case r of
-      Right (Left e, _) -> show e
-      Right (Right _, _) -> "success"
+      Right ((Left e, _), _) -> show e
+      Right ((Right _, _), _) -> "success"
       Left d -> show d
 
-    replayed what turn rs m = case runReplay rs m of
+    -- the engine runs under 'Logged' 'Replay': the draws are replayed, the messages kept, and each @t:@ takes the recorder's constant
+    runLoggedReplay rs m = runReplay rs (runLogged recordedClock m)
+
+    replayed what turn rs m = case runLoggedReplay rs m of
       Right r -> Right r
       Left d -> Left (Failure what turn (divIx d) (showDivergence d))
     divIx (RangeMismatch i _ _) = i

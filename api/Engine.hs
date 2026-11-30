@@ -34,12 +34,50 @@ module Engine
   , MonadChance (..)
   , Sample
   , runSample
+    -- * Log
+  , MonadLog (..)
+  , MonadEngine
+  , Logged
+  , Clock
+  , runLogged
+    -- * Protocol view (typed battle log lines)
+  , Msg (..)
+  , Channel (..)
+  , Ident (..)
+  , Details (..)
+  , Health (..)
+  , HpShown (..)
+  , EffectName (..)
+  , EffectRef (..)
+  , Lit (..)
+  , Anim (..)
+  , Tag (..)
+  , MoveTarget (..)
+  , Side' (..)
+  , Roster (..)
+  , SideRoster (..)
+  , PlayerInfo (..)
+  , MonInfo (..)
+  , mkRoster
+  , emptyRoster
+  , renderMsg
+  , ParseState
+  , ParseError (..)
+  , newParseState
+  , parseMsg
+  , projectChannel
+  , canonicalMsg
   ) where
 
 import Engine.Chance (MonadChance (..), Sample, runSample)
 import Engine.Choice
 import Engine.Dex (Dex, loadDex)
 import Engine.Format (Format, gen9ou)
+import Engine.Log (Clock, Logged, MonadEngine, MonadLog (..), runLogged)
 import Engine.State (Battle, Gender (..), Player (..))
 import Engine.Team (Team, parseTeam)
 import Engine.Turn (newBattle, step)
+import Engine.View (canonicalMsg, parseMsg, projectChannel, renderMsg)
+import Engine.View.Msg
+import Engine.View.Parse (ParseError (..), ParseState, newParseState)
+import Engine.View.Roster (MonInfo (..), PlayerInfo (..), Roster (..), SideRoster (..), emptyRoster, mkRoster)

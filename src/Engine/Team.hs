@@ -5,7 +5,7 @@
 -- engine never sees an unknown id, an empty team or an unsupported move.
 module Engine.Team
   ( Team
-  , SetSpec
+  , SetSpec (ssName, ssShiny, ssSpecies)
   , parseTeam
   , teamSets
   , buildSide
@@ -26,6 +26,7 @@ import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
 import Engine.Chance (MonadChance (..))
+import Engine.Log (MonadEngine)
 import Engine.Dex
 import Engine.Format (Format)
 import Engine.Heard (refreshMonHeard)
@@ -50,6 +51,11 @@ data SetSpec = SetSpec
   -- ^ 'Nothing' lets the engine draw it, as Showdown does.
   , ssTeraType :: !(Maybe Int)
   -- ^ The set's @teraType@, a type id; 'Nothing' takes the species' first type (pokemon.ts 473).
+  , ssName :: !T.Text
+  -- ^ The Pokemon's name as the protocol writes it (@pokemon.name@, pokemon.ts 343-355): the set's @name@ cut to 20 UTF-16 code units, or the base
+  -- species' name when the set has none or it equals the set's @species@. Not battle state: the view's 'Engine.View.Roster' holds it.
+  , ssShiny :: !Bool
+  -- ^ The set's @shiny@ flag (shown in the details string of the protocol).
   }
   deriving (Eq, Show)
 
@@ -135,7 +141,16 @@ parseSet dx (Object o) = do
     Just (String "") -> Right Nothing
     Just (String t) -> maybe (Left ("unknown teraType " ++ T.unpack t)) (Right . Just) (V.elemIndex t (dxTypeNames dx))
     Just _ -> Left "teraType must be a string"
-  pure (SetSpec species moves nature evs ivs level ability item gender teraType)
+  -- pokemon.ts 343-355: `if (set.name === set.species || !set.name) set.name = this.baseSpecies.baseSpecies`, then `this.name = set.name.substr(0, 20)`
+  -- (UTF-16 code units; a cut through a surrogate pair leaves a lone surrogate, which the UTF-8 log writes as U+FFFD)
+  name <- case KM.lookup "name" o of
+    Just (String t) | not (T.null t), t /= speciesName -> Right (utf16Prefix 20 t)
+    _ -> Right (spBaseSpecies (speciesData dx species))
+  -- acceptance is unchanged: a name or shiny flag of another JSON type reads as absent
+  let shiny = case KM.lookup "shiny" o of
+        Just (Bool b) -> b
+        _ -> False
+  pure (SetSpec species moves nature evs ivs level ability item gender teraType name shiny)
   where
     str k = case KM.lookup k o of
       Just (String t) -> Right t
@@ -155,6 +170,18 @@ parseSet dx (Object o) = do
           Just _ -> Left (K.toString k ++ "." ++ T.unpack s ++ " must be an integer")) statKeys
       Just _ -> Left (K.toString k ++ " must be an object")
 parseSet _ _ = Left "set is not an object"
+
+-- | JavaScript's @substr(0, n)@ of a string: its first @n@ UTF-16 code units. A character outside the BMP counts two; one that would be cut
+-- in half becomes U+FFFD (the lone surrogate JavaScript keeps, as UTF-8 writes it).
+utf16Prefix :: Int -> T.Text -> T.Text
+utf16Prefix n = T.pack . go n . T.unpack
+  where
+    go left (c : cs)
+      | left <= 0 = []
+      | units c <= left = c : go (left - units c) cs
+      | otherwise = ['\xFFFD']
+    go _ [] = []
+    units c = if fromEnum c > 0xFFFF then 2 else 1 :: Int
 
 -- | @battle.spreadModify(species.baseStats, set)@ (battle.ts 2362-2395) for a species and a set's spread: the HP stat and the other five, as
 -- @statModify@ computes them. 'Engine.Team.buildMon' (the constructor's @setSpecies@) and @Engine.Dispatch.setSpecies@ both use it.
@@ -184,7 +211,7 @@ lookupIx what m k = maybe (Left ("unknown " ++ what ++ " " ++ T.unpack k)) Right
 -- | Construct one side's Pokemon (Showdown @new Side@ / @new Pokemon@), drawing genders where unset.
 -- The side starts with every Pokemon in original order and nobody active.
 {-# INLINABLE buildSide #-}
-buildSide :: MonadChance m => Format -> Dex -> Team -> m Side
+buildSide :: MonadEngine m => Format -> Dex -> Team -> m Side
 buildSide fmt dx (Team team) = do
   mons <- traverse (buildMon fmt dx) team
   pure Side
@@ -210,7 +237,7 @@ buildSide fmt dx (Team team) = do
     }
 
 {-# INLINABLE buildMon #-}
-buildMon :: MonadChance m => Format -> Dex -> SetSpec -> m Mon
+buildMon :: MonadEngine m => Format -> Dex -> SetSpec -> m Mon
 buildMon fmt dx s = do
   let sp = speciesData dx (ssSpecies s)
   gender <- case ssGender s of
@@ -232,6 +259,7 @@ buildMon fmt dx s = do
     { monSpecies = ssSpecies s
     , monLevel = level
     , monGender = gender
+    , monShiny = ssShiny s
     , monMaxHp = maxHp
     , monHp = maxHp
     , monStats = stats
