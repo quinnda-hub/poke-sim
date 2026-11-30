@@ -78,6 +78,7 @@ back to `local/showdown`.
 | `gen-slice4.js <outDir> <count> <poolFile> [firstSeed]` | Slice 3's teams, with move slots weighted toward the moves with handler code and the conditions their bodies branch on (weights, statuses, boosts, held and used items, weather, terrain, grounding), recorded, then a tally of each branch from Showdown's own events. Deterministic per seed and pool. |
 | `gen-slice2.js <outDir> <count> <poolFile> [firstSeed] [profile]` | Slice 1's teams (or, with `struggle`, slice 0's Struggle teams) with abilities and items from the engine's pool, recorded, then a tally of the outcomes that distinguish each handler, observed by wrapping Showdown's event methods. Deterministic per seed and pool. |
 | `gen-campaign.js <outDir> <count> <poolFile> [firstSeed]` | The random-team campaign: each side's team drawn from whole-dex random sets that pass `[Gen 9] Anything Goes` validation (an event-only species built from one of its events), Showdown's Gen 9 Random Battle teams or its Battle Factory teams. The pool only fills the side files; it filters nothing, so a legal team the engine rejects fails the parity test. Recorded under `gen9ou` with Tera offered, with 10z's re-records. Deterministic per seed; shards by `firstSeed`. `--merge <pool> <stderr files...>` sums the shards' tallies. |
+| `gen-viewa.js <outDir> <count> <poolFile> [firstSeed]` | The view slice's `viewa` set: the same as `gen-view0.js` under the set name `viewa` (1,000 battles recorded with `firstSeed` 1001, so that none is a `view0` battle). Files are named `viewa-<seed>.json`. |
 | `gen-view0.js <outDir> <count> <poolFile> [firstSeed]` | The small set of the per-player view slice: `gen-campaign.js`'s battles recorded with `rejectRate` 0.2, so the policy sometimes submits a choice Showdown rejects (see "Rejected choices" below). Files are named `view0-<seed>.json`. |
 | `export-dex.js [outDir] [mod]` | Export species, moves, abilities, items, types and natures to `data/gen9/`. |
 
@@ -179,7 +180,9 @@ packed set at the last full run.
 
 | view0 | `gen-view0.js` | 300 | view0's (a fresh pool) | The per-player view slice's small set: campaign-style battles with logs, requests and rejected choices (`rejectRate` 0.2; 14 rejections in all: 6 trapped switches, 1 disabled move, 7 testfights). Recorded in one run of 300 (`firstSeed` 1), 12 s on banana's cores 14-19. Packed 12.6 KB a battle. |
 
-The corpus is 75,669 traces in 45 sets: 37,200 in the 30 sets of slices 0 to 9, 18,469 in the 14 sets of slice 10 and 20,000 in the campaign; `view0` adds 300 more (a 46th set), with the log, request and rejection fields.
+| viewa | `gen-viewa.js` | 1,000 | viewa's (a fresh pool) | The battle frame's set: campaign-style battles with logs, requests and rejected choices as in `view0`, recorded for the check of the claimed kinds (see "The parity test and the view fields"). Recorded in 8 shards of 125 (`firstSeed` 1001 + 125 k), about 20 s each; 67,756 decision points, 134,446 draws, 75 rejected choices (41 trapped switches, 2 disabled moves, 32 testfights). Packed 16.7 KB a battle. |
+
+The corpus is 75,669 traces in 45 sets: 37,200 in the 30 sets of slices 0 to 9, 18,469 in the 14 sets of slice 10 and 20,000 in the campaign; `view0` and `viewa` add 300 and 1,000 more (the 46th and 47th sets, 76,969 traces), with the log, request and rejection fields.
 
 Re-recording one set, for example:
 
@@ -440,9 +443,18 @@ tests), and `test/trace-props` checks it on generated logs in both tiers.
 `test/parity/ViewCheck.hs` derives the four channels' expected lines and the expected
 requests and passes them to `compareView` with the engine's side (`ViewActual`),
 which compares the lines of the *claimed* message kinds (the word after the first
-`|`; `request` stands for the requests). While the engine emits nothing the claimed
-set is empty and `compareView` compares nothing: the staging device of the view
-stack, deleted by its last phase. A failure names the trace, the step, the channel,
+`|`; `request` stands for the requests). The claimed set is the staging device of
+the view stack, deleted by its last phase: today it is the blank line, `t:`,
+`gametype`, `player`, `teamsize`, `gen`, `tier`, `rated`, `rule`, `clearpoke`, `poke`,
+`teampreview`, `start`, `turn`, `upkeep`, `win`, `tie`, `switch`, `drag`, `move`
+(every `|move|` line, with the edits Showdown makes to it), `-damage`, `-heal`,
+`-sethp` and `faint`, each compared on every line of that kind, whatever adds it.
+The engine runs under `Logged Replay` with the recorder's clock (`t:` is 1700000000,
+`Date.now` stubbed to a constant); the messages it logged since the previous
+decision point (since `newBattle` for the first, since the last point for the end)
+are projected to each channel with `projectChannel` and rendered with a roster built
+from the trace's teams (nicknames and shiny flags) and the recorder's player names
+`P1` and `P2` (empty avatar and rating). A failure names the trace, the step, the channel,
 the first differing line and both versions. The `rejected` entries are decoded and
 counted, not yet checked; the summary prints a `view fields` line per set that has
 any (decision points with logs, lines per channel, requests, rejected choices by

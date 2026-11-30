@@ -325,25 +325,55 @@ measurable, and the fused fallback above is still not needed.
 
 **The log (view slice, 2026-11-29): `MonadLog`, a class of its own.** The engine
 writes the protocol messages of `Engine.View.Msg` through
-`class Monad m => MonadLog m where emit :: Msg -> m ()` (`Engine.Log`).
+`class Monad m => MonadLog m` (`Engine.Log`), whose `emit :: Msg -> m ()` is its
+one message method and whose other two, `attrLastMove :: [Tag] -> m ()` and
+`retargetLastMove :: Ident -> m ()`, are the edits Showdown makes to the last
+`|move|` line (battle.ts 3182-3205: a later event marks the line `[still]`,
+`[miss]`, `[notarget]` or `[anim]`, blanks its target, or drops a `|-anim|` line).
 `MonadChance` keeps its one method. Engine functions take both through the
 synonym `type MonadEngine m = (MonadChance m, MonadLog m)`, which replaced
 `MonadChance m =>` in every engine signature (`newBattle` and `step` included).
-`Sample` and `Replay` have `emit _ = pure ()`, `INLINE`, so a plain playout
-carries no trace of it. `Logged m`, a one-shot state function over a reversed
-message list on top of a chance monad (built like `Eng`), keeps the messages;
-`runLogged clock` gives them in emission order and stamps each `MTime` with the
-clock's value (a pure function of the message's position). `Engine.Turn`
-specialises `newBattle` and `step` for `Sample`, `Replay`, `Logged Sample` and
-`Logged Replay`; the plain `Replay` copy goes when the parity test moves to
-`Logged Replay`. Measured on banana with no emission sites yet (campaign set,
-3,600 battles, one core): plain `Sample` playouts are 54,341.7 M instructions on
-main and 54,336.7 M with the class (-0.01%), 54.0 kB allocated per step on both;
-`Logged Sample` is 54,700.9 M (+0.66%) and 54.9 kB per step (+1.6%).
+`Sample` and `Replay` have `pure ()` for all three, `INLINE`, so a plain playout
+carries no trace of them. `Logged m`, a one-shot state function over a reversed
+message list on top of a chance monad (built like `Eng`), keeps the messages; its
+`emit` evaluates the message completely (its fields are strict, but a list field is
+strict in its first cell only, and a tag built from the battle state would keep
+that state alive until the log is read), and the two edits search the list for the
+newest move line (a dropped `|-anim|` line leaves a marker, so that a later edit
+does nothing, as Showdown's `lastMoveLine = -1`). `runLogged clock` gives the
+messages in emission order and stamps each `MTime` with the clock's value (a pure
+function of the message's position). `Engine.Turn` specialises `newBattle` and
+`step` for `Sample`, `Logged Sample` and `Logged Replay`; the parity test runs the
+engine under `Logged Replay`.
+
+*Emission sites.* The engine emits a message where Showdown adds its line, the
+comment at the site citing the Showdown file and function; the messages are
+canonical (`Engine.View.Canon`), the property `a playout under Logged Sample ...`
+checks it and that every message parses back from its own line. `Engine.Emit`
+holds what the sites share (a Pokemon's `Ident` under Illusion, its `Health`,
+`Details`, an effect's name). The frame's kinds are emitted: the header and team
+preview (`newBattle`), the turn structure (`turnLoop`, `endTurn`, the residual
+action, `win`), switches and drags (`switchInWith`), moves (`useMoveInner`) with
+every edit Showdown makes to them (about thirty sites in `Engine.Turn` and
+`Engine.Dispatch`, at the places the move fails or is marked: the `[still]` of a
+`false` result is told from the `null` that explains itself), and the HP
+changes (`damageMon`, `directDamage`, `battleHeal`, Pain Split, Healing Wish,
+Revival Blessing, Wish) and faints. Three bits of Showdown state that only the
+log reads are packed into existing fields (`monShiny` is a new `Mon` field, lead-approved):
+Wish's wisher in the high bits of `esA`, a binding trap's move above the divisor
+in `esB`, and Crash's move in the id of the effect key.
+Measured on banana (campaign set, 3,600 battles, one core, instructions of
+`cpu_core`): plain `Sample` playouts are 54,347.2 M instructions and 54.0 kB per step
+on main (12a5cb3), and 54,487.1 M (+0.26%) and 54.4 kB per step (+0.65%) with the
+emission sites; `Logged Sample`, which now builds the messages, is 55,983.5 M
+(+3.0% over plain `Sample`) and 56.9 kB per step. Forcing the message in `emit`
+beat the lazy cons of the first version: lazy 58,903 M and 57.2 kB with 10% of the
+time in the collector, forced to the head 56,377 M and 56.9 kB (3.9% GC), forced
+through the tags 55,983 M and 56.9 kB (2.5% GC).
 The LLVM build of `Engine.Turn` compiles the engine once per specialisation and
 is at the edge of an 8 GB memory cap with two (main: it finished at the cap);
 with three or four it was killed at 8 GB on banana, so that build needs a higher
-cap from here on.
+cap from here on (16 GB).
 
 ## Data
 
