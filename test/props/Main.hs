@@ -171,6 +171,8 @@ main = do
         -- view slice: the logging class
         , ("a playout under Logged Sample reaches the same battle at every step, with the same draws, as one under Sample, and logs a well-formed, canonical battle frame that parses back",
             withTests (fromIntegral n) (loggedPlayouts dex))
+        , ("an edit of the last move line made after a decision point reaches no line before it; made without one it reaches the last move line",
+            withTests (fromIntegral n) editsStopAtDecisionPoint)
         , ("random playouts over teams heavy in self-switch moves, Rocky Helmet, Shedinja, Regenerator, Natural Cure, Eject Button, Red Card and Eject Pack keep the invariants, switch flags and mid-turn requests included",
             stat (pivotPlayouts dex))
         -- slice 8a
@@ -479,7 +481,7 @@ playouts dex = property $ do
 -- after every step are equal, and so is the generator at the end (the same draws in the same order). The log the engine kept is
 -- well-formed whatever the battle: every message is the canonical form of itself (the engine emits what parsing its text gives), every
 -- omniscient line parses back to its message over the battle's roster, the turn lines count up from 1 by one, the log starts with
--- the header and ends with the result, and no Pokemon is named outside its team.
+-- the header and ends with the result, and no Pokemon is named outside its team; and the scope of the log is no matter ('decisionPoint').
 loggedPlayouts :: Dex -> Property
 loggedPlayouts dex = property $ do
   (t1, t2) <- forAll (genTeams dex)
@@ -492,6 +494,8 @@ loggedPlayouts dex = property $ do
   annotate ("steps: " ++ show (length plain))
   assert (plain == logged)
   assert (show (gPlain :: SMGen) == show gLogged)
+  -- the scope of the log is no matter: an edit never reaches behind a decision point, so one `runLogged` over the playout and one per step give the same messages
+  fst (runSample g0 (scopedPlayout dex t1 t2)) === msgs
   -- canonical, and parsed back from its own line
   [m | m <- msgs, canonicalMsg dex m /= m] === []
   let parseAll _ [] = Right []
@@ -531,6 +535,48 @@ loggedPlayouts dex = property $ do
         _ -> []
   assert (all (\(Ident _ ix _) -> ix >= 0 && ix < 6) (concatMap idents msgs))
   assert (all (\(Health shown _) -> case shown of HpExact hp mx -> hp > 0 && hp <= mx; HpFainted -> True; HpPercent _ -> False) (concatMap healths msgs))
+
+-- | View slice. Under 'Logged', an edit of the last move line ('attrLastMove', 'retargetLastMove') made after a 'decisionPoint' reaches no move line emitted before it,
+-- whatever the messages in between; made without one, it reaches the last move line there is.
+editsStopAtDecisionPoint :: Property
+editsStopAtDecisionPoint = property $ do
+  let ident = Ident <$> Gen.element [P1, P2] <*> Gen.int (Range.linear 0 5) <*> Gen.bool
+      moveLine = Gen.choice
+        [ (\i m -> MMove i m TgtNone []) <$> ident <*> Gen.int (Range.linear 0 50)
+        , (\i m -> MAnim i m TgtNone []) <$> ident <*> Gen.int (Range.linear 0 50) ]
+      other = Gen.choice [MFaint <$> ident, pure MBlank, pure MUpkeep]
+  before <- forAll (Gen.list (Range.linear 0 8) (Gen.choice [moveLine, other]))
+  between <- forAll (Gen.list (Range.linear 0 4) other)
+  tgt <- forAll ident
+  tags <- forAll (Gen.list (Range.linear 1 2) (Gen.element [TStill, TMiss, TNoTarget]))
+  let run act = fst (runSample (mkSMGen 1) (fmap snd (runLogged (const 0) act)))
+      edits = attrLastMove tags >> retargetLastMove tgt
+      emitAll = mapM_ emit
+      isMoveLine m = case m of MMove {} -> True; MAnim {} -> True; _ -> False
+  run (emitAll before >> decisionPoint >> emitAll between >> edits) === run (emitAll before >> decisionPoint >> emitAll between)
+  if any isMoveLine before then assert (run (emitAll before >> edits) /= run (emitAll before)) else success
+
+-- | The same playout as 'tracePlayout', with a 'runLogged' of its own for 'newBattle' and for each 'step': the messages of every scope, in order.
+scopedPlayout :: Dex -> Team -> Team -> Sample [Msg]
+scopedPlayout dex t1 t2 = do
+  (b0, m0) <- runLogged (const 0) (newBattle dex gen9ou t1 t2)
+  go 0 b0 m0
+  where
+    go n b acc
+      | n > stepCap = pure acc
+      | otherwise = case request b of
+          Finished _ -> pure acc
+          Awaiting _ a1 a2 -> do
+            cs <- (,) <$> pick b P1 a1 <*> pick b P2 a2
+            (r, ms) <- runLogged (const 0) (step dex b cs)
+            case r of
+              Left _ -> pure acc
+              Right b' -> go (n + 1 :: Int) b' (acc ++ ms)
+    pick _ _ False = pure Nothing
+    pick b p True = do
+      let cs = legalChoices b p
+      i <- roll 0 (length cs)
+      pure (case drop i cs of (c : _) -> Just c; [] -> Nothing)
 
 -- | The battle after 'newBattle' and after each step of a random playout, whichever the monad.
 tracePlayout :: MonadEngine m => Dex -> Team -> Team -> m [Battle]

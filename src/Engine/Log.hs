@@ -43,6 +43,12 @@ class Monad m => MonadLog m where
   -- | @battle.retargetLastMove(target)@ (sim/battle.ts 3200-3205): the last move line's target becomes this Pokemon.
   retargetLastMove :: Ident -> m ()
   retargetLastMove _ = pure ()
+  -- | A decision point has been reached and the battle is about to go on: whatever has been emitted is what the players have been sent, and Showdown
+  -- never resends a line (sim/battle.ts @sendUpdates@, 3326-3333), so an edit made later to a move line behind this point (Showdown's @lastMoveLine@ is never
+  -- reset, 3176-3205) is not in the stream. 'Logged' stops its search for the last move line here, whatever the scope of the @runLogged@ that holds
+  -- the messages. 'Engine.Turn.step' calls it where it commits the choices.
+  decisionPoint :: m ()
+  decisionPoint = pure ()
 
 -- | What every engine function that draws or may log needs.
 type MonadEngine m = (MonadChance m, MonadLog m)
@@ -54,6 +60,8 @@ instance MonadLog m => MonadLog (StateT s m) where
   {-# INLINE attrLastMove #-}
   retargetLastMove i = lift (retargetLastMove i)
   {-# INLINE retargetLastMove #-}
+  decisionPoint = lift decisionPoint
+  {-# INLINE decisionPoint #-}
 
 -- | The plain interpreters keep no log.
 instance MonadLog Sample where
@@ -63,6 +71,8 @@ instance MonadLog Sample where
   {-# INLINE attrLastMove #-}
   retargetLastMove _ = pure ()
   {-# INLINE retargetLastMove #-}
+  decisionPoint = pure ()
+  {-# INLINE decisionPoint #-}
 
 instance MonadLog Replay where
   emit _ = pure ()
@@ -71,6 +81,8 @@ instance MonadLog Replay where
   {-# INLINE attrLastMove #-}
   retargetLastMove _ = pure ()
   {-# INLINE retargetLastMove #-}
+  decisionPoint = pure ()
+  {-# INLINE decisionPoint #-}
 
 -- | The messages emitted so far, newest first.
 type LogState = [Msg]
@@ -124,6 +136,8 @@ instance Monad m => MonadLog (Logged m) where
   {-# INLINE attrLastMove #-}
   retargetLastMove i = Logged (\s -> pure ((), editLastMove (retarget i) s))
   {-# INLINE retargetLastMove #-}
+  decisionPoint = Logged (\s -> pure ((), tombstone : s))
+  {-# INLINE decisionPoint #-}
 
 -- | Evaluate a message completely: the constructor and its strict fields, and the elements of its tag and effect lists (a list field is strict in its first cell
 -- only, and an element built from the battle state would keep that state alive until the message is read).
@@ -175,22 +189,23 @@ forceMsg m = case m of
     forceTags = foldr seq ()
     forceEffs = foldr seq ()
 
--- | What stands in the log where Showdown dropped a @|-anim|@ line (sim/battle.ts 3185-3188): the last move line is then none, so the search
--- of 'editLastMove' stops there. 'runLogged' removes it. The engine never emits an unknown line, so no message is this one.
+-- | What stands in the log where Showdown dropped a @|-anim|@ line (sim/battle.ts 3185-3188) and at a decision point ('decisionPoint'): the last move line is then none,
+-- so the search of 'editLastMove' stops there. 'runLogged' removes it. The engine never emits an unknown line, so no message is this one.
 tombstone :: Msg
 tombstone = MUnknown T.empty
 
 -- | Apply an edit to the newest move line of the (reversed) log: 'Nothing' from the edit drops the line. A log with no move line, or one
--- whose newest is a tombstone, is left alone.
+-- whose newest is a tombstone, is left alone. The edited message is evaluated completely ('forceMsg'), like an emitted one.
 editLastMove :: (Msg -> Maybe Msg) -> LogState -> LogState
-editLastMove f = go
+editLastMove f = go []
   where
-    go [] = []
-    go (m : ms) = case m of
-      MMove {} -> maybe tombstone id (f m) : ms
-      MAnim {} -> maybe tombstone id (f m) : ms
-      MUnknown t | T.null t -> m : ms
-      _ -> m : go ms
+    go _ [] = []
+    go acc l@(m : ms) = case m of
+      MMove {} -> done acc m ms
+      MAnim {} -> done acc m ms
+      MUnknown t | T.null t -> foldl (flip (:)) l acc
+      _ -> go (m : acc) ms
+    done acc m ms = let m' = maybe tombstone id (f m) in forceMsg m' `seq` foldl (flip (:)) (m' : ms) acc
 
 -- | @attrLastMove@ on a line: tags are appended; @[still]@ blanks a move's target and removes an animation.
 attrMove :: [Tag] -> Msg -> Maybe Msg

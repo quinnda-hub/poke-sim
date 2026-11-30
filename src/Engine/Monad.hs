@@ -82,6 +82,10 @@ instance MonadLog m => MonadLog (Eng m) where
     retargetLastMove i
     pure ((), s))
   {-# INLINE retargetLastMove #-}
+  decisionPoint = Eng (\s -> do
+    decisionPoint
+    pure ((), s))
+  {-# INLINE decisionPoint #-}
 
 -- | Run an engine computation from a state: the result and the final state.
 runEng :: Eng m a -> Battle -> m (a, Battle)

@@ -132,7 +132,10 @@ step dx b (c1, c2) = case request b of
         case (r1, r2) of
           (Left e, _) -> pure (Left e)
           (_, Left e) -> pure (Left e)
-          (Right x1, Right x2) -> Right <$> execEng (commitChoices dx (x1 ++ x2)) b
+          -- A decision point lies behind this call: what was emitted so far is what the players were sent, and an edit made from here on to a move line behind it (Showdown's
+          -- `lastMoveLine` is never reset) is not in the stream ('Engine.Log.decisionPoint'). Here, where the choices are committed, and not at the start: a refused
+          -- choice changes nothing.
+          (Right x1, Right x2) -> decisionPoint >> (Right <$> execEng (commitChoices dx (x1 ++ x2)) b)
     where
       validate _ False Nothing = Right Nothing
       validate p False (Just c) = Left (UnexpectedChoice p c)
@@ -1600,7 +1603,10 @@ statusMoveHit dx user tgt mv0 = do
               -- fail: `moveHit(source, source, move, moveData.self, ..., true)` adds roost's volatile (no draw)
               forM_ (mrSelf (mvRule mv0)) (applyEffect dx user mv0 tgt)
               pure (True, mv0, False)
-            else pure (False, mv0, True)
+            -- battle-actions.ts 1270-1276: `if (!d && d !== 0) { if (d !== null) { this.battle.add('-fail', source); this.battle.attrLastMove('[still]') } ... continue }`. Only a
+            -- `TryHeal` handler can make `heal` return falsy here (the HP and fullness tests are above), and none of the supported ones does (Heal Block is not accepted; Liquid Ooze
+            -- answers drain and Leech Seed, not a move's heal), so this is unreachable: written as Showdown has it for a handler that returns `false`, not `null`.
+            else attrLastMove [TStill] >> pure (False, mv0, True)
     -- (`boost` returns `null` when no stage changed, which `combineResults` keeps: no `-fail`, battle.ts 2062, battle-actions.ts 1260)
     [EBoost bs] -> (\r -> (r, mv0, True)) <$> boostMon dx (Just user) (Just mv0) moveCause tgt bs
     -- slice 10f and 10g (one clause for both): runMoveEffects (battle-actions.ts 1256-1298): `boosts` first, then `volatileStatus` (Charge, Defense Curl, Minimize: on the user; No Retreat;
