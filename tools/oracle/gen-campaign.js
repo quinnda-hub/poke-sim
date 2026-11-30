@@ -52,7 +52,8 @@ const TYPES = ['Normal', 'Fire', 'Water', 'Electric', 'Grass', 'Ice', 'Fighting'
 	'Ghost', 'Dragon', 'Dark', 'Steel', 'Fairy', 'Stellar'];
 // The set's name (its files are <set>-<seed>.json and <set>-{moves,...}.json) and the recorder's rejectRate. gen-view0.js changes both.
 // `transform(scenario, seed, tally)`, when set, may edit a scenario's teams before they are checked and recorded (gen-viewb.js puts targeted sets in).
-const config = { set: 'campaign', rejectRate: 0, transform: null };
+// `makeScenario`, when set, replaces the scenario builder (seed, tally) -> scenario, `sources` included: gen-viewf.js builds its teams itself.
+const config = { set: 'campaign', rejectRate: 0, transform: null, makeScenario: null };
 const SPECIES_ATTEMPTS = 25, SET_ATTEMPTS = 6, POLICY_ATTEMPTS = 15;
 
 function mulberry32(seed) {
@@ -375,7 +376,7 @@ function main() {
 	const seen = { species: new Set(), moves: new Set(), abilities: new Set(), items: new Set() };
 	for (let seed = first; seed < first + count; seed++) {
 		tally.seeds++;
-		const scenario = makeScenario(seed, tally);
+		const scenario = (config.makeScenario || makeScenario)(seed, tally);
 		if (config.transform) config.transform(scenario, seed, tally);
 		const note = (k, id, onTeam) => {
 			seen[k].add(id);

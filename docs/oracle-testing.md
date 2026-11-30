@@ -79,6 +79,7 @@ back to `local/showdown`.
 | `gen-slice2.js <outDir> <count> <poolFile> [firstSeed] [profile]` | Slice 1's teams (or, with `struggle`, slice 0's Struggle teams) with abilities and items from the engine's pool, recorded, then a tally of the outcomes that distinguish each handler, observed by wrapping Showdown's event methods. Deterministic per seed and pool. |
 | `gen-campaign.js <outDir> <count> <poolFile> [firstSeed]` | The random-team campaign: each side's team drawn from whole-dex random sets that pass `[Gen 9] Anything Goes` validation (an event-only species built from one of its events), Showdown's Gen 9 Random Battle teams or its Battle Factory teams. The pool only fills the side files; it filters nothing, so a legal team the engine rejects fails the parity test. Recorded under `gen9ou` with Tera offered, with 10z's re-records. Deterministic per seed; shards by `firstSeed`. `--merge <pool> <stderr files...>` sums the shards' tallies. |
 | `gen-viewa.js <outDir> <count> <poolFile> [firstSeed]` | The view slice's `viewa` set: the same as `gen-view0.js` under the set name `viewa` (1,000 battles recorded with `firstSeed` 1001, so that none is a `view0` battle). Files are named `viewa-<seed>.json`. |
+| `gen-viewf.js <outDir> <count> <poolFile> [firstSeed]` | The view slice's `viewf` set (lane v-f), the requests' own: teams of three to six built for what a request reads, not campaign teams. Trapping abilities (Magnet Pull, Arena Trap, Shadow Tag) on the species that hold them and on those that can, against Steel, Ghost and Flying victims, Shed Shell and the Choice items, Air Balloon and Iron Ball; Imprison with a small kit of shared moves, Taunt, Encore, Disable, Torment; the locking moves; Ditto and Mew with Transform and Reflect Type, Zoroark (Illusion), Terapagos with Tera Starstorm, Revival Blessing. Everything is taken from the engine's pool. Recorded with `rejectRate` 0.5. Files are named `viewf-<seed>.json`. It runs `gen-campaign.js` with a team builder of its own (`config.makeScenario`). |
 | `gen-view0.js <outDir> <count> <poolFile> [firstSeed]` | The small set of the per-player view slice: `gen-campaign.js`'s battles recorded with `rejectRate` 0.2, so the policy sometimes submits a choice Showdown rejects (see "Rejected choices" below). Files are named `view0-<seed>.json`. |
 | `export-dex.js [outDir] [mod]` | Export species, moves, abilities, items, types and natures to `data/gen9/`. |
 
@@ -483,10 +484,23 @@ decision point (since `newBattle` for the first, since the last point for the en
 are projected to each channel with `projectChannel` and rendered with a roster built
 from the trace's teams (nicknames and shiny flags) and the recorder's player names
 `P1` and `P2` (empty avatar and rating). A failure names the trace, the step, the channel,
-the first differing line and both versions. The `rejected` entries are decoded and
-counted, not yet checked; the summary prints a `view fields` line per set that has
-any (decision points with logs, lines per channel, requests, rejected choices by
-kind).
+the first differing line and both versions. The summary prints a `view fields` line per
+set that has any (decision points with logs, lines per channel, requests, rejected
+choices by kind).
+
+The requests and the rejected choices (kinds `request` and `error`, lane v-f) are claimed
+too. At every decision point of a trace with `requests`, `requestView` of each player,
+written by `renderRequest` with the roster, is equal as a JSON value to the recorded
+request (a mismatch prints both), and `parseRequest` reads the recorded request back
+to the same `RequestView` (for a team whose nicknames repeat, which a request cannot
+tell apart, the comparison ignores the team indices). Each `rejected` entry is replayed
+in order on the battle the previous one left, with the other player's recorded choice
+in the other slot of `step`: the answer must be `ChoiceRejected` for that player and
+choice, with no draw consumed and no message emitted, the state unchanged against the
+step's recorded snapshot, the `|error|` line (`null` for `testfight`) equal to the
+recorded one, and the player's request after it equal to the recorded `request`; the
+recorded accepted choices are then applied to the battle that the rejections left, which
+checks that the update goes when the choices are committed.
 
 ### Exporting data
 
