@@ -48,7 +48,7 @@ claimedVF = Set.fromList ["request", "error"]
 -- and team preview lines, the turn structure, switching, moves (every @|move|@ line and the edits Showdown makes to it), HP changes and faints.
 -- A claimed kind is compared on every line of that kind, whatever adds it.
 claimedKinds :: Claimed
-claimedKinds = claimedVA <> claimedVB <> claimedVC <> claimedVD <> claimedVF
+claimedKinds = claimedVA <> claimedVB <> claimedVC <> claimedVD <> claimedVE <> claimedVF
 
 -- | Lane A4's kinds (see 'claimedKinds').
 claimedVA :: Claimed
@@ -78,6 +78,15 @@ claimedVD :: Claimed
 claimedVD = Set.fromList
   [ "-sidestart", "-sideend", "-swapsideconditions", "-fieldstart", "-fieldend", "-fieldactivate", "-weather", "-singleturn", "-singlemove"
   , "-activate"
+  ]
+
+-- | Lane v-e's kinds, items, abilities, formes and text: an item given, used up or taken, an ability announced, changed or ended, Transform, forme and
+-- details changes, Illusion ending, Terastallization, and the hints and messages the sim adds. @message@ and @bigerror@ (the turn limit's lines) are
+-- the server-style lines the sim adds when a battle reaches turn 500 and 1000.
+claimedVE :: Claimed
+claimedVE = Set.fromList
+  [ "-item", "-enditem", "-ability", "-endability", "-transform", "-formechange", "detailschange", "replace", "-terastallize", "-hint", "-message"
+  , "message", "bigerror"
   ]
 
 -- | A protocol line's kind: the word between its first two bars (@|move|p1a: X|...@ is @move@); the empty string for

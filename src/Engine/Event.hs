@@ -2069,6 +2069,8 @@ data NativeId
   -- slice 10g (trapping, side guards, rooms, weather suppression, the wind abilities)
   | NWeatherSuppressStart
   -- ^ airlock, cloudnine @onSwitchIn@ and @onStart@ (data/abilities.ts 90-100, 543-553): `abilityState.ending = false` ('esA' 0), then `eachEvent('WeatherChange')`.
+  | NWeatherSuppressSwitchIn
+  -- ^ airlock, cloudnine @onSwitchIn@ (data/abilities.ts 90-95, 543-548): `-ability`, then @onStart@'s body ('NWeatherSuppressStart': Skill Swap and Neutralizing Gas leaving run only that one).
   | NWeatherSuppressEnd
   -- ^ airlock, cloudnine @onEnd@: `abilityState.ending = true` ('esA' 1), then `eachEvent('WeatherChange')`.
   | NKlutzStart
@@ -2384,6 +2386,8 @@ data NativeId
   -- ^ revelationdance @onModifyType@: the user's first type.
   | NReversalPower
   -- ^ reversal, flail-like @basePowerCallback@ by the user's HP.
+  | NShellSideArmHint
+  -- ^ shellsidearm @onHit@ and @onAfterSubDamage@ (data/moves.ts 16246-16251): `-hint` with the move's category.
   | NShellSideArmModifyMove
   -- ^ shellsidearm @onModifyMove@: the category with the better damage.
   | NSpiteHit

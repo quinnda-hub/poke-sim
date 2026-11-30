@@ -602,7 +602,7 @@ abilityBodies ty wx name = case name of
   _ -> Nothing
   where
     -- slice 10g
-    weatherSuppressor = Just [(POwn, EvSwitchIn, BNative NWeatherSuppressStart), (POwn, EvStart, BNative NWeatherSuppressStart), (POwn, EvEnd, BNative NWeatherSuppressEnd)]
+    weatherSuppressor = Just [(POwn, EvSwitchIn, BNative NWeatherSuppressSwitchIn), (POwn, EvStart, BNative NWeatherSuppressStart), (POwn, EvEnd, BNative NWeatherSuppressEnd)]
     foeTrapper = Just [(PFoe, EvTrapPokemon, BNative NFoeTrapPokemon), (PFoe, EvMaybeTrapPokemon, BNative NFoeMaybeTrapPokemon)]
     speed ws = do
       ids <- traverse wx ws
@@ -1380,7 +1380,7 @@ moveBodies name = case name of
   "shadowforce" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
   "skyattack" -> Just [(POwn, EvTryMove, BNative NPhantomForceTryMove)]
   -- shellsidearm (16218): onModifyMove; onPrepareHit, onHit and onAfterSubDamage only hint (`!source.isAlly(target)`: log lines)
-  "shellsidearm" -> Just [(POwn, EvModifyMove, BNative NShellSideArmModifyMove), (POwn, EvPrepareHit, BNative NLogOnly), (POwn, EvHit, BNative NLogOnly), (POwn, EvAfterSubDamage, BNative NLogOnly)]
+  "shellsidearm" -> Just [(POwn, EvModifyMove, BNative NShellSideArmModifyMove), (POwn, EvPrepareHit, BNative NLogOnly), (POwn, EvHit, BNative NShellSideArmHint), (POwn, EvAfterSubDamage, BNative NShellSideArmHint)]
   -- snore (17156): onTry is sleeptalk's
   "snore" -> Just [(POwn, EvTry, BNative NSleepTalkTry)]
   -- spitup (17669): basePowerCallback, onTry, onAfterMove; swallow (18580): onTry (the same test), onHit
