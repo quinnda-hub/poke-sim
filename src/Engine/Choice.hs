@@ -6,6 +6,8 @@ module Engine.Choice
   , RequestKind (..)
   , Winner (..)
   , StepError (..)
+  , Rejection (..)
+  , ChoiceError (..)
   , isLegal
   , request
   , legalChoices
@@ -31,6 +33,10 @@ data Choice
     MoveTera !Int
   | -- | @switch N@, 1-based slot.
     Switch !Int
+  | -- | @testfight@ (side.ts 1224-1227: read as @move testfight@, 719-729): the client's probe of a Pokemon whose request says @maybeLocked@. It is no choice of the battle: it is
+    -- offered by 'Engine.Request.offeredChoices' exactly when the request says @maybeLocked@, is never in 'legalChoices', and 'Engine.Turn.step' answers it with a 'Rejection'
+    -- without an error line (and an updated request that no longer says @maybeLocked@).
+    TestFight
   deriving (Eq, Show)
 
 -- | Showdown's choice string.
@@ -39,6 +45,7 @@ renderChoice (Team xs) = "team " ++ concatMap show xs
 renderChoice (Move n) = "move " ++ show n
 renderChoice (MoveTera n) = "move " ++ show n ++ " terastallize"
 renderChoice (Switch n) = "switch " ++ show n
+renderChoice TestFight = "testfight"
 
 -- | What a request asks for.
 data RequestKind = TeamPreview | MoveRequest | SwitchRequest
@@ -58,6 +65,29 @@ data StepError
     IllegalChoice !Player Choice
   | -- | A side that is not being asked gave a choice.
     UnexpectedChoice !Player Choice
+  | -- | A side gave a choice that its request offers but Showdown does not accept (a switch out of a trap the request hides, a move that Imprison disables
+    -- behind a request that shows it enabled, @testfight@). Nothing was drawn or emitted; the battle in the 'Rejection' differs only in that side's request, as
+    -- Showdown's @updateRequestForPokemon@ leaves it, and the side chooses again.
+    ChoiceRejected Rejection
+  deriving (Eq, Show)
+
+-- | An offered choice that was not accepted (side.ts @emitChoiceError@ with an update, 529-539, and the @testfight@ path, 719-729).
+data Rejection = Rejection
+  { rejPlayer :: !Player
+  , rejChoice :: !Choice
+  , rejError :: !(Maybe ChoiceError)
+  -- ^ The @|error|@ line, sent to that player only; 'Nothing' for @testfight@, which answers with the request alone.
+  , rejBattle :: Battle
+  -- ^ The battle after the rejection: the same but for the player's request ('Engine.State.sReqUpdate').
+  }
+  deriving (Eq, Show)
+
+-- | What an @|error|[Unavailable choice] ...@ line says (names are the roster's: 'Engine.Request.renderChoiceError').
+data ChoiceError
+  = -- | @Can't switch: The active Pokémon is trapped@ (side.ts 996-1004).
+    TrappedSwitch
+  | -- | @Can't move: <name>'s <move> is disabled@ (side.ts 740-770): the Pokemon (its team index) and the move (its dex index).
+    DisabledMove !Int !Int
   deriving (Eq, Show)
 
 -- | The current decision point.

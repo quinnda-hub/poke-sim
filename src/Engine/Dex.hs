@@ -98,6 +98,10 @@ data SpeciesData = SpeciesData
   -- slice 10 base
   , spNfe :: !Bool
   -- ^ @species.nfe@ (data/pokedex.ts, sim/dex-species.ts): the species can still evolve. Eviolite reads it (10b). The export added the field.
+  -- view slice (v-f)
+  , spAbilitySlots :: ![(T.Text, T.Text)]
+  -- ^ @species.abilities@ (sim/dex-species.ts): the slot key (@0@, @1@, @H@, @S@) and the ability's id, in the export's order. The request's @maybeTrapped@ reads it for the
+  -- foe's displayed species (battle.ts 1751-1773, 'Engine.Turn.endTurn'; that loop also skips an @H@ slot of an @unreleasedHidden@ species, and no gen9 species has the flag).
   }
   deriving (Show)
 
@@ -299,6 +303,8 @@ evMaskSet (EvMask lo hi) i
 data DisplayNames = DisplayNames
   { dnSpecies :: !(V.Vector T.Text)
   , dnMoves :: !(V.Vector T.Text)
+  , dnMoveTargets :: !(V.Vector T.Text)
+  -- ^ The @target@ of each move (@normal@, @self@, @allAdjacentFoes@, ...), indexed like 'dnMoves': what the request's move entries write (@moveSlot.target@).
   , dnAbilities :: !(V.Vector T.Text)
   , dnItems :: !(V.Vector T.Text)
   , dnNatures :: !(V.Vector T.Text)
@@ -784,6 +790,7 @@ loadDex dir = do
     -- view slice: the display names, by the same indices as the tables above
     speciesNameL <- traverse (nameOf "species" . snd) =<< objectEntries speciesV
     moveNameL <- traverse (nameOf "move" . snd) moveEntries
+    moveTargetL <- traverse (\(_, mv) -> field "target" mv >>= asText) moveEntries
     abilityNameL <- traverse (nameOf "ability" . snd) abilityEntries
     itemNameL <- traverse (nameOf "item" . snd) itemEntries
     natureNameL <- traverse (nameOf "nature" . snd) natureEntries
@@ -800,6 +807,7 @@ loadDex dir = do
         names = DisplayNames
           { dnSpecies = V.fromList speciesNameL
           , dnMoves = V.fromList moveNameL
+          , dnMoveTargets = V.fromList moveTargetL
           , dnAbilities = V.fromList abilityNameL
           , dnItems = V.fromList itemNameL
           , dnNatures = V.fromList natureNameL
@@ -1419,7 +1427,10 @@ speciesOf itemOk tix v = do
       battleOnly = case v of
         Object o | Just (String b) <- KM.lookup "battleOnly" o -> T.filter isAlphaNum (T.toLower b)
         _ -> ""
-  pure (SpeciesData ident t1 t2 (U.fromList base) gender maxHp supported weight paradox baseSp ability0 battleOnly (truthyField "nfe" v))
+      abilitySlots = case v of
+        Object o | Just (Object ab) <- KM.lookup "abilities" o -> [(K.toText k, T.filter isAlphaNum (T.toLower a)) | (k, String a) <- KM.toList ab]
+        _ -> []
+  pure (SpeciesData ident t1 t2 (U.fromList base) gender maxHp supported weight paradox baseSp ability0 battleOnly (truthyField "nfe" v) abilitySlots)
 
 typeIx :: M.Map T.Text Int -> T.Text -> Either String Int
 typeIx tix t = maybe (Left ("unknown type " ++ T.unpack t)) Right (M.lookup t tix)

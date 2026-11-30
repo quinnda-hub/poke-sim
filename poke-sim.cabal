@@ -121,6 +121,7 @@ library internal
                       Engine.Modifier,
                       Engine.Monad,
                       Engine.Queue,
+                      Engine.Request,
                       Engine.Rule,
                       Engine.State,
                       Engine.Stats,

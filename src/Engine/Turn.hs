@@ -26,7 +26,7 @@ module Engine.Turn
   ) where
 
 import Control.Monad (forM, forM_, unless, void, when)
-import Data.Bits (setBit)
+import Data.Bits (complement, setBit, (.&.), (.|.))
 import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
 import qualified Data.Vector.Strict as SV
 import qualified Data.Map.Strict as M
@@ -46,6 +46,7 @@ import Engine.Format (Format, FormatLines (..), formatLines, trunc)
 import Engine.Heard (refreshMonHeard, refreshSideConds)
 import Engine.Monad (evalEng, execEng, get, gets, modify')
 import Engine.Queue
+import Engine.Request (rejection)
 import Engine.Rule
 import Engine.State
 import Engine.Stats (boostedStat)
@@ -117,7 +118,9 @@ newBattle dx fmt t1 t2 = do
 -- | Apply the choices of the sides that were asked and run to the next decision point.
 -- Bad input is reported without drawing or changing anything: a finished battle, a missing choice,
 -- an illegal choice (not in 'legalChoices'; at team preview any permutation of 1..n) or a choice
--- from a side that is not being asked.
+-- from a side that is not being asked. A choice that the side's request offers but Showdown does not accept
+-- ('Engine.Request.rejection') is a 'ChoiceRejected' outcome: nothing is drawn or emitted, and the battle it carries has the side's
+-- request updated.
 step :: MonadEngine m => Dex -> Battle -> (Maybe Choice, Maybe Choice) -> m (Either StepError Battle)
 step dx b (c1, c2) = case request b of
   Finished _ -> pure (Left BattleFinished)
@@ -135,13 +138,18 @@ step dx b (c1, c2) = case request b of
           -- A decision point lies behind this call: what was emitted so far is what the players were sent, and an edit made from here on to a move line behind it (Showdown's
           -- `lastMoveLine` is never reset) is not in the stream ('Engine.Log.decisionPoint'). Here, where the choices are committed, and not at the start: a refused
           -- choice changes nothing.
-          (Right x1, Right x2) -> decisionPoint >> (Right <$> execEng (commitChoices dx (x1 ++ x2)) b)
+          (Right x1, Right x2) -> decisionPoint >> (Right <$> execEng (commitChoices dx (x1 ++ x2)) (clearRequestUpdates b))
     where
       validate _ False Nothing = Right Nothing
       validate p False (Just c) = Left (UnexpectedChoice p c)
       validate p True Nothing = Left (MissingChoice p)
       validate p True (Just c)
         | isLegal b p c = Right (Just c)
+        -- `chooseMove` (side.ts 683-716): a locked move, or no move that is not disabled (hidden disables count: Struggle), takes any `move` choice, `testfight` included, before
+        -- the probe's own branch (719)
+        | c == TestFight, kind == MoveRequest, hardLocked (activeMon p b) || mustStruggle b p = Right (Just (Move 1))
+        -- an offered choice that Showdown does not accept: the rejection, with the side's request updated (side.ts 740-770, 996-1004, 719-729)
+        | Just r <- rejection dx b p c = Left (ChoiceRejected r)
         | otherwise = Left (IllegalChoice p c)
       actionsOf _ Nothing = pure (Right [])
       actionsOf p (Just c) = do
@@ -153,6 +161,13 @@ step dx b (c1, c2) = case request b of
 {-# SPECIALIZE step :: Dex -> Battle -> (Maybe Choice, Maybe Choice) -> Sample (Either StepError Battle) #-}
 {-# SPECIALIZE step :: Dex -> Battle -> (Maybe Choice, Maybe Choice) -> Logged Sample (Either StepError Battle) #-}
 {-# SPECIALIZE step :: Dex -> Battle -> (Maybe Choice, Maybe Choice) -> Logged Replay (Either StepError Battle) #-}
+
+-- | The new requests of the next decision point are new objects: what rejected choices changed in the old ones ('Engine.State.sReqUpdate') goes. A test first, so the usual
+-- battle is not copied.
+clearRequestUpdates :: Battle -> Battle
+clearRequestUpdates b
+  | sReqUpdate (bP1 b) == 0 && sReqUpdate (bP2 b) == 0 = b
+  | otherwise = b {bP1 = (bP1 b) {sReqUpdate = 0}, bP2 = (bP2 b) {sReqUpdate = 0}}
 
 -- | Build the actions of a legal choice (Showdown @side.choose@ -> @choice.actions@). @lock@ is the active Pokemon's @getLockedMove()@ for a move
 -- request.
@@ -304,6 +319,7 @@ endTurn dx = do
           , mtStatsLoweredThisTurn = mtStatsLoweredThisTurn tn && t == 1
           , mtHurtThisTurn = if t == 1 then mtHurtThisTurn tn else -1
           , mtHidden = 0 -- (slice 10x: and no slot is hidden-disabled any more)
+          , mtReq = mtReq tn .&. complement reqMaybeDisabled -- view slice: `pokemon.maybeDisabled = false` (battle.ts 1702)
           }) (if SV.any msDisabled (monMoves m) then m {monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)} else m)
         void (runEvent dx EvDisableMove a Nothing Nothing RNone)
         -- slice 9g. battle.ts 1709-1715, for each move slot after the DisableMove event: `this.singleEvent('DisableMove', activeMove, null, pokemon)` (no
@@ -313,25 +329,30 @@ endTurn dx = do
         -- Stuff Cheeks without a berry held disable their slot (`pokemon.disableMove(id)`: `moveSlot.disabled = true`)
         -- battle.ts 1720-1727: from the newest entry back, an attacker that is still active has `thisTurn = false`, any other entry is dropped
         -- battle.ts 1742-1748: `pokemon.trapped = pokemon.maybeTrapped = false; this.runEvent('TrapPokemon', pokemon)`, then
-        -- `if (!pokemon.knownType || this.dex.getImmunity('trapped', pokemon)) this.runEvent('MaybeTrapPokemon', pokemon)`. `maybeTrapped` is not in the
-        -- state: it only reaches the request's `maybeTrapped`, which record.js's legal choices do not read. `knownType` is true for every Pokemon but an Illusion
-        -- holder's (a Pokemon with an Illusion mask: 'mtIllusion'), and the typechart has no `trapped` key, so `getImmunity('trapped', pokemon)` is true for every Pokemon (a Ghost's immunity
-        -- is `runTrappingImmunity`, inside `tryTrap`): the event always runs, and a handler that traps hidden calls `tryTrap` as 'TrapPokemon''s do.
-        -- Slice 10 base: `MaybeTrapPokemon` is an event point (Shadow Tag, Arena Trap and Magnet Pull listen). The `FoeMaybeTrapPokemon` loop over the foes' possible
-        -- abilities (1751-1773: `singleEvent('FoeMaybeTrapPokemon', ability, {}, pokemon, source)` for each of the foe species' other abilities) only writes
-        -- `pokemon.maybeTrapped` (abilities.ts 203, 2523, 4163), which is not in the state and not compared: it is left out.
+        -- `if (!pokemon.knownType || this.dex.getImmunity('trapped', pokemon)) this.runEvent('MaybeTrapPokemon', pokemon)`. `maybeTrapped` is a request field
+        -- ('reqMaybeTrapped', view slice). The typechart has no `trapped` key, so
+        -- `getImmunity('trapped', pokemon)` is true for every Pokemon (a Ghost's immunity is `runTrappingImmunity`, inside `tryTrap`): the event always runs, and a handler that traps hidden
+        -- calls `tryTrapWith` as 'TrapPokemon''s do. `MaybeTrapPokemon` is an event point (Shadow Tag, Arena Trap and Magnet Pull listen). The `FoeMaybeTrapPokemon` loop over the foes' possible
+        -- abilities (1751-1773) is 'speciesMaybeTrap', below the event.
         -- One update does the slots' disabling above, the attackedBy pass and `pokemon.trapped = false` (nothing runs between them, after the DisableMove event), and leaves
         -- each of them alone when it would change nothing.
         modify' $ \bb -> modifyMon a (\m0 ->
           let cantUse ms = mrCantUseTwice (mvRule (moveData dx (msMove ms))) && monLastMove m0 == msMove ms || moveOwnDisable dx m0 (moveData dx (msMove ms))
-              m1 = if SV.any cantUse (monMoves m0) then disableSlots cantUse m0 else m0
+              m1a = if SV.any cantUse (monMoves m0) then disableSlots cantUse m0 else m0
+              -- view slice. battle.ts 1718: `if (pokemon.getLastAttackedBy() && this.gen >= 7) pokemon.knownType = true`
+              m1 = if monTypeUnknown m1a && isJust (lastAttackedBy m1a) then setReqFlag reqTypeUnknown False m1a else m1a
               tn = monTurn m1
               attacked
                 | SV.null (mtAttackedBy tn) = tn
                 | otherwise = tn {mtAttackedBy = SV.mapMaybe (\at -> if monActive (monOf bb (atSource at)) then Just at {atThisTurn = False} else Nothing) (mtAttackedBy tn)}
            in m1 {monTurn = attacked, monTrapped = False}) bb
+        -- view slice. battle.ts 1743: `pokemon.trapped = pokemon.maybeTrapped = false` (the trap is cleared above, with 'monTrapped')
+        modify' (modifyMon a clearReqFlags)
         void (runEvent dx EvTrapPokemon a Nothing Nothing RNone)
         void (runEvent dx EvMaybeTrapPokemon a Nothing Nothing RNone)
+        -- view slice. battle.ts 1751-1773 (`if (this.gen > 2)`): the foe's displayed species' own abilities may set `maybeTrapped` too ('speciesMaybeTrap')
+        bTrap <- get
+        when (speciesMaybeTrap dx bTrap a) (modify' (modifyMon a (setReqFlag reqMaybeTrapped True)))
         m <- gets (`monOf` a)
         -- battle.ts 1730-1740, between the `attackedBy` pass and the trapping events in Showdown (which add no line): the players are told the real types when they differ from the
         -- apparent ones. The test that something can differ is made here, on the Pokemon already read, so that no call is made for the Pokemon that cannot ('apparentTypeLines').
@@ -360,7 +381,8 @@ endTurn dx = do
       when (sHasActive (sideOf p b)) $ do
         let a = activeActor p b
         lock <- getLockedMove dx a
-        when (isJust lock) (modify' (modifyMon a (\m -> m {monTrapped = True})))
+        -- (view slice: `this.trapped = true` is visible, and a hard lock clears `maybeDisabled`, `maybeLocked` and `maybeTrapped`, 1134-1138)
+        when (isJust lock) (modify' (modifyMon a (\m -> (setReqFlag (reqMaybeDisabled .|. reqMaybeTrapped .|. reqTrapHidden) False m) {monTrapped = True})))
 
 -- | @battle.maybeTriggerEndlessBattleClause(trappedBySide, stalenessBySide)@ (battle.ts 1820-1918) for gen9ou, whose @Standard AG@ has
 -- @Endless Battle Clause@ (rulesets.ts 16) and which is not a free-for-all. Returns whether the battle ended (Showdown's @true@).
@@ -513,7 +535,7 @@ terastallize dx a@(Actor p _) = do
     -- battle-actions.ts 1997-1999 (slice 10x): `if (pokemon.illusion && ['Ogerpon', 'Terapagos'].includes(pokemon.illusion.species.baseSpecies)) singleEvent('End', Illusion, ...)`
     when (illusionBase `elem` ["Ogerpon", "Terapagos"]) $
       void (singleEvent dx EvEnd (EffectKey EffAbility (monAbility m)) (OwnMon a) Nothing Nothing RNone)
-    modify' (modifySide p (\s -> s {sTeraUsed = True}) . modifyMon a (\x -> setApparentType (apparentCode (monTeraType x, noType)) {- 2009: `pokemon.apparentType = type` -} x {monTerastallized = True, monAddedType = noType {- battle-actions.ts 2007: `pokemon.addedType = ''` -}}))
+    modify' (modifySide p (\s -> s {sTeraUsed = True}) . modifyMon a (\x -> setApparentType (apparentCode (monTeraType x, noType)) {- 2009: `pokemon.apparentType = type` -} (knowType x) {monTerastallized = True, monAddedType = noType {- battle-actions.ts 2007-2008: `pokemon.addedType = ''`, `pokemon.knownType = true` -}}))
     when ogerpon (formeChangeTera dx a)
     -- slice 10i. battle-actions.ts 2015-2023: `if (pokemon.species.name === 'Terapagos-Terastal') pokemon.formeChange('Terapagos-Stellar', null, true)` (permanent, no
     -- source: Teraform Zero becomes its ability), and for a Morpeko that is not transformed and whose species is not its base species (it is Hangry): `formeRegression =
