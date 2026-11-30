@@ -3272,8 +3272,8 @@ endlessClause dex = property $ do
     -- the sides whose teams started with the means to cycle a restorative berry (battle.ts 1888-1903): some Pokemon of the team, in order, has the berry as its set's
     -- item and itself or an earlier one has Harvest, Pickup or Recycle
     losersOf b = [p | p <- [P1, P2], let team = [(itemId dex (sSetItems (sideOf p b) U.! o), monOf b (Actor p o)) | o <- U.toList (sSlots (sideOf p b))]
-                    , or [hasBerry' it | (k, (it, _)) <- zip [0 :: Int ..] team, any (cycles . snd) (take (k + 1) team)]]
-    cycles m = abilityId dex (monSetAbility m) `elem` ["harvest", "pickup"] || any ((== "recycle") . mvId . moveData dex . msMove) (SV.toList (monMoves m))
+                    , or [hasBerry' it | (k, (it, _)) <- zip [0 :: Int ..] team, any (cycling . snd) (take (k + 1) team)]]
+    cycling m = abilityId dex (monSetAbility m) `elem` ["harvest", "pickup"] || any ((== "recycle") . mvId . moveData dex . msMove) (SV.toList (monMoves m))
     hasBerry' n = n `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry"]
     hasBerry i = itemId dex i `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry"]
 
