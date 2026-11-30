@@ -122,7 +122,8 @@ library internal
                       Engine.State,
                       Engine.Stats,
                       Engine.Team,
-                      Engine.Turn
+                      Engine.Turn,
+                      Engine.View.Msg
 
     -- Modules included in this library but not exported.
     other-modules:
