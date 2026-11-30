@@ -413,6 +413,9 @@ lockstep dex seed mine foeA foeB = go (0 :: Int) gA0 gB0 bA0 bB0 (project' mA0) 
     go i gA gB bA bB logA logB
       | i > 300 = []
       | logA /= logB = []
+      -- The one thing a request tells that no log line does: a Pokemon's current ability, which Transform and Imposter copy from the foe (side.pokemon's `ability`, pokemon.ts
+      -- getSwitchRequestData). The player has been told it by the request itself, so the views may differ from there on and the comparison stops.
+      | ownAbilities bA /= ownAbilities bB = []
       | requestOf bA /= requestOf bB = [Left ("the two battles are at different requests: " ++ show (request bA) ++ " and " ++ show (request bB))]
       | otherwise =
           let rvA = requestView dex bA P1
@@ -434,6 +437,7 @@ lockstep dex seed mine foeA foeB = go (0 :: Int) gA0 gB0 bA0 bB0 (project' mA0) 
                           _ -> [here]
                    _ -> [here]
     requestOf = request
+    ownAbilities b = [monAbility m | m <- SV.toList (sMons (bP1 b))]
     -- a choice both battles accept, picked by a hash of the seed and the step; none when no choice is common (or the side is not asked)
     choice _ False _ _ _ = Just Nothing
     choice p True i bA bB = case [c | c <- legalChoices bA p, c `elem` legalChoices bB p] of

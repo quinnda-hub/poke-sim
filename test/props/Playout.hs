@@ -3564,7 +3564,8 @@ formeStep dx b b' = mconcat <$> mapM one [(p, i) | p <- [P1, P2], i <- [0 .. SV.
               && spBaseSpecies s0 `elem` ["Minior", "Morpeko", "Cramorant", "Meloetta", "Eiscue", "Palafin", "Terapagos", "Shaymin"]
         if changed && not (toTera || busted || regress || tenI || viaTransform || crowned) then Left (who ++ "a species change that is no Tera forme, Disguise break, regression or forme of slice 10i") else Right ()
         if busted && abilityId dx (monAbility m1) /= abilityId dx (monAbility m0) then Left (who ++ "a Disguise break changed the ability") else Right ()
-        if T.isPrefixOf "mimikyubusted" (spId s0) && T.isPrefixOf "mimikyu" (spId s1) && not (T.isPrefixOf "mimikyubusted" (spId s1))
+        -- (a Mimikyu that Transform made a copy of a Busted one is the base species again when it leaves: pokemon.ts 1581, as 'viaTransform' says)
+        if T.isPrefixOf "mimikyubusted" (spId s0) && not (monTransformed m0) && T.isPrefixOf "mimikyu" (spId s1) && not (T.isPrefixOf "mimikyubusted" (spId s1))
           then Left (who ++ "a Busted Mimikyu is not Busted any more") else Right ()
         let held0 = itemOf m0
             held1 = itemOf m1

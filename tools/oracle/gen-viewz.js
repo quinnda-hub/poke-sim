@@ -19,7 +19,9 @@
 //   - Pickup (abilities.ts 3263-3277) holding nothing, against the items a foe uses up in the turn; and Pickup holding a berry that is eaten, which it picks up again;
 //   - Hyperspace Fury (moves.ts 9176-9189): Hoopa, which fails with `[forme]`; Hoopa-Unbound, which uses it; and any other species with the move written in, which fails
 //     without the tag;
-//   - Shaymin-Sky frozen (conditions.ts 92-94: the `-formechange` back to Shaymin on freezing): Ice Beam, Blizzard and the other freezing moves, Serene Grace behind them.
+//   - Shaymin-Sky frozen (conditions.ts 92-94: the `-formechange` back to Shaymin on freezing): Ice Beam, Blizzard and the other freezing moves, Serene Grace behind them;
+//   - Dancer holding a recharge move (Hydro Cannon, Hyper Beam, ...) against the dance moves: the copy runs BeforeMove first and ends the recharge, so the Pokemon's own
+//     recharge action pays no PP and says `cant nopp recharge` (a thirtieth of the set; the other four groups are drawn as before).
 //
 // Usage: node gen-viewz.js <outDir> <count> <poolFile> [firstSeed=1]
 //   Build the pool with `cabal run -v0 engine-pool > local/traces/viewz-pool.json`. The set is seeds 30001 to 40000 (not the seeds of the other sets, whose random
@@ -91,7 +93,7 @@ function candidates(entry) {
 	return r;
 }
 
-const tally = { cover: { moves: 0, species: 0, abilities: 0, items: 0 }, coverValidated: 0, coverWritten: 0, noCandidates: {}, themeRejects: 0, themeGaveUp: {}, groups: [0, 0, 0, 0], replaced: 0 };
+const tally = { cover: { moves: 0, species: 0, abilities: 0, items: 0 }, coverValidated: 0, coverWritten: 0, noCandidates: {}, themeRejects: 0, themeGaveUp: {}, groups: [0, 0, 0, 0, 0], replaced: 0 };
 
 // A set for an entry: { species, ability, item, moves, teraType, speed: 'fast' | 'slow', free }. The campaign's own fields otherwise (random nature, EVs, IVs 31, level 100).
 // An entry that is `free` keeps its moves whatever the species learns and skips the validator (Showdown's `Battle` does not validate).
@@ -183,6 +185,12 @@ const GROUPS = [
 	[[sp('shayminsky', 'airslash', 'seedflare', 'protect'), sp('shayminsky', 'airslash', 'substitute', 'earthpower'), sp('shayminsky', 'leechseed', 'protect', 'recover'), sp('shayminsky', 'airslash')],
 		[m('icebeam', 'blizzard', 'snowscape', 'protect'), m('icebeam', 'icepunch', 'protect', 'recover'), m('freezedry', 'icefang', 'protect', 'recover'), m('powdersnow', 'blizzard', 'protect'), ab('serenegrace', 'icepunch', 'protect', 'recover'),
 			ab('serenegrace', 'icebeam', 'protect', 'recover'), ab('serenegrace', 'freezedry'), sp('jirachi', 'icepunch', 'protect', 'wish'), m('triattack', 'icebeam', 'protect')]],
+	// Dancer copying a dance move while it must recharge (battle-actions.ts 329-342): the copy runs BeforeMove first and ends the recharge, so the Pokemon's own recharge
+	// action then pays no PP and says `cant nopp recharge`; found by a property of the long tier, not by any set before
+	[[free(sp('oricorio', 'hydrocannon', 'protect')), free(sp('oricorio', 'hyperbeam')), free(sp('oricorio', 'gigaimpact', 'protect')), free(sp('oricorio', 'frenzyplant')), free(sp('oricorio', 'blastburn', 'roost')),
+		free(sp('oricorio', 'rockwrecker'))],
+		[m('swordsdance', 'tackle'), m('dragondance', 'protect'), m('quiverdance', 'protect'), m('featherdance'), m('fierydance'), m('petaldance'), m('revelationdance'), m('victorydance'), m('aquastep'), m('teeterdance'),
+			m('swordsdance', 'dragondance', 'quiverdance', 'protect')]],
 ];
 
 // ---------------------------------------------------------------------------
@@ -247,7 +255,10 @@ function transform(scenario, seed) {
 	const i = seed - SET_FIRST_SEED;
 	if (i < 0) throw new Error(`seed ${seed} is below the set's first seed ${SET_FIRST_SEED}`);
 	if (isThemed(i)) {
-		const gi = process.env.VIEWZ_GROUP ? parseInt(process.env.VIEWZ_GROUP, 10) : Math.floor(rnd() * GROUPS.length);
+		// (the Dancer group takes the themed seeds with i % 10 === 2 and an i divided by ten that is a multiple of three: a thirtieth of the set; the other four are drawn
+		// as before the Dancer group was added, so that the traces they gave are the same)
+		const dancer = i % 10 === 2 && Math.floor(i / 10) % 3 === 0;
+		const gi = process.env.VIEWZ_GROUP ? parseInt(process.env.VIEWZ_GROUP, 10) : dancer ? GROUPS.length - 1 : Math.floor(rnd() * (GROUPS.length - 1));
 		tally.groups[gi]++;
 		const flip = rnd() < 0.5;
 		const lists = flip ? [GROUPS[gi][1], GROUPS[gi][0]] : GROUPS[gi];

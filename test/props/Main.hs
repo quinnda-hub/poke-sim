@@ -3029,7 +3029,7 @@ magicBounceHolds dex = property $ do
               -- (slice 10e: a bounced Attract makes the user fall for the holder, and the user's Destiny Knot (items.ts 1402-1410) attracts the holder back: the holder
               -- then carries the one volatile `attract`, and nothing else differs)
               knot = hasItemByName dex b0 "destinyknot" (monOf b0 user) && mvId (dxMoves dex V.! msMove ms) == "attract"
-              withoutAttract x = x {monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CAttract) (monVolatiles x)}
+              withoutAttract x = refreshMonHeard dex x {monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CAttract) (monVolatiles x)} -- (the stored mask is recomputed for the edit)
           if policyUsed
             then assert (bsSpe (monBoosts hAfter) /= bsSpe (monBoosts hBefore) || abs (bsSpe (monBoosts hBefore)) == 6)
             else if knot then bounced (withoutAttract hAfter) === bounced hBefore
@@ -3233,7 +3233,8 @@ healPath dex = property $ do
 endlessClause :: Dex -> Property
 endlessClause dex = property $ do
   b0 <- someBattle dex
-  turn <- forAll (Gen.element [1, 100, 101, 300, 999, 1000, 1001])
+  -- (the turns on either side of each rule of the warnings, battle.ts 1863-1870: every 100 from 500, every 10 from 900, every turn from 990; and of the limit)
+  turn <- forAll (Gen.element [1, 100, 101, 300, 499, 500, 501, 600, 899, 900, 901, 910, 989, 990, 999, 1000, 1001])
   trapped <- forAll (Gen.list (Range.singleton 2) Gen.bool)
   stale <- forAll (Gen.list (Range.singleton 2) (Gen.element [StaleNone, StaleInternal, StaleExternal]))
   marks <- forAll (Gen.list (Range.linear 0 12) (Gen.element [StaleNone, StaleInternal, StaleExternal]))
@@ -3259,13 +3260,21 @@ endlessClause dex = property $ do
       limit = [() | MServer "message" _ <- msgs]
       cycles = [p | MBerryCycling p <- msgs]
       warnTurn = turn > 100 && turn <= 1000 && ((turn >= 500 && turn `mod` 100 == 0) || (turn >= 900 && turn `mod` 10 == 0) || turn >= 990)
+      losers = losersOf b
   length warns === (if warnTurn then 1 else 0)
   length limit === (if turn > 1000 then 1 else 0)
   case bResult b' of
-    Won w | turn <= 1000 -> cycles === [Just (other w)]
-    Tied | turn <= 1000 -> assert (all (== Nothing) cycles && length cycles <= 1)
+    Won w | turn <= 1000 -> cycles === [Just (other w)] >> losers === [other w]
+    -- a tie by the clause has the shared `-message` exactly when both sides' teams have the means (battle.ts 1912-1914), and none when neither has (a win has one loser)
+    Tied | turn <= 1000 -> cycles === [Nothing | length losers == 2]
     _ -> cycles === []
   where
+    -- the sides whose teams started with the means to cycle a restorative berry (battle.ts 1888-1903): some Pokemon of the team, in order, has the berry as its set's
+    -- item and itself or an earlier one has Harvest, Pickup or Recycle
+    losersOf b = [p | p <- [P1, P2], let team = [(itemId dex (sSetItems (sideOf p b) U.! o), monOf b (Actor p o)) | o <- U.toList (sSlots (sideOf p b))]
+                    , or [hasBerry' it | (k, (it, _)) <- zip [0 :: Int ..] team, any (cycles . snd) (take (k + 1) team)]]
+    cycles m = abilityId dex (monSetAbility m) `elem` ["harvest", "pickup"] || any ((== "recycle") . mvId . moveData dex . msMove) (SV.toList (monMoves m))
+    hasBerry' n = n `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry"]
     hasBerry i = itemId dex i `elem` ["leppaberry", "aguavberry", "enigmaberry", "figyberry", "iapapaberry", "magoberry", "sitrusberry", "wikiberry", "oranberry"]
 
 -- | Sucker Punch and Thunderclap (slice 7d). The move's @onTry@ reads only the target's queued @move@ actions (@queue.willMove@), so the
