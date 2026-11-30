@@ -2216,7 +2216,11 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         -- (slice 10x: the member a revive request named, battle.ts 2822-2838)
         if fainted0 && monHp m1 /= 0 && reviveOf p /= Just i then Left (who ++ "a fainted Pokemon regained HP") else Right ()
         -- (slice 10h: a Pokemon under Gastro Acid has its ability ignored, so `singleEvent('SwitchOut', ability)` is skipped by the gate, battle.ts 624-627)
-        let regen = wasOn && benched && abilityIs "regenerator" m0 && isSwitch (chose p) && noGas p && not (SV.any (\(Volatile gi _) -> gi == fromEnum CGastroAcid) (monVolatiles m0))
+        -- (and the ability may be replaced within the step before the holder leaves, by Lingering Aroma on a contact hit or by Skill Swap and kin ('swapMovesIn'): the
+        -- SwitchOut event then runs the new ability, and the switch-out's clearVolatile restores the old one, so neither state shows it: battle-actions.ts 100, 134;
+        -- pokemon.ts 1544)
+        let rewritten = swapMovesIn dx b
+        let regen = wasOn && benched && abilityIs "regenerator" m0 && isSwitch (chose p) && noGas p && not (SV.any (\(Volatile gi _) -> gi == fromEnum CGastroAcid) (monVolatiles m0)) && not rewritten
         -- (slice 10z: a healing berry that the holder eats before it leaves adds its heal first: the foe's Unnerve holder switching out first (or any other block ending in the step)
         -- lets the Update after that switch action eat it, and the holder's own switch-out comes after (battle.ts 2913-2927, items.ts 4423-4433 oranberry onUpdate/onEat, abilities.ts unnerve
         -- onEnd; the Regenerator heal is then of the raised HP, abilities.ts regenerator onSwitchOut). The holder's ability is Regenerator, so no Ripen)
@@ -2232,7 +2236,7 @@ checkStep9 dx b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen <> s
         -- (the ability can change within the step: a Terastallizing Ogerpon takes Embody Aspect before it pivots out, so the
         -- holder must still have Natural Cure after the step)
         -- (slice 10h: Gastro Acid ignores the ability here too: `singleEvent('SwitchOut', ability)` is gated by `ignoringAbility`, battle.ts 624-627)
-        let cure = wasOn && benched && abilityIs "naturalcure" m0 && abilityIs "naturalcure" m1 && noGas p && not (SV.any (\(Volatile gi _) -> gi == fromEnum CGastroAcid) (monVolatiles m0))
+        let cure = wasOn && benched && abilityIs "naturalcure" m0 && abilityIs "naturalcure" m1 && noGas p && not (SV.any (\(Volatile gi _) -> gi == fromEnum CGastroAcid) (monVolatiles m0)) && not rewritten
         if cure && monStatus m1 /= StatusNone then Left (who ++ "Natural Cure holder switched out with the status " ++ show (monStatus m1)) else Right ()
         let ejected = not stealing && wasOn && itemIs "ejectbutton" m0 && monItem m1 == noItem
             -- (slice 8a: a Guard Dog attacker is not forced out: its DragOut returns null, while the Red Card is still used up)
