@@ -1,6 +1,6 @@
 # Engine architecture
 
-This describes the new engine core under `src/Engine/` and the decisions behind
+This describes the engine core under `src/Engine/` and the decisions behind
 it.
 
 Status: slices 0 to 10 are built. The engine accepts
@@ -49,6 +49,13 @@ roll means:
 The battle state has no functions, no text, no maps, no lazy fields and no IO.
 Species, moves and types are small integer ids that index immutable tables in a
 separate `Dex` value. The state derives `Eq` and `Show`.
+
+A few fields are derived: the masks of events each Pokémon, side and the field
+listens to (`monHeard`, `sCondsHeard`, `sSlotHeard`, `fHeard`, decision 5). The
+owner allowed derived fields for the speed pass on two conditions, which they
+meet: a property checks that each stored value equals the recomputed one at
+every decision point, and a debug build (the `checkmemo` flag) checks it at
+every event point. Every write of a field they derive from refreshes them.
 
 This is what makes a position cheap to copy for search, and possible to hash,
 compare and serialise.
@@ -99,7 +106,11 @@ built. Each effect carries a mask of the events it handles, one 128-bit mask
 (two `Word64` words, `EvMask`) overall and one per handler prefix. The
 dispatcher skips an effect with no entry for the event, and skips an event no
 effect in play listens to, because an event with no handlers sorts and draws
-nothing. The speed sort in `eachEvent` is kept even then, because exact speed
+nothing. Whether anything listens is read from masks stored in the state, the
+union of the masks of each Pokémon's, side's and the field's effects
+(`Engine.Heard`, since the speed pass), so that test is a few word operations
+instead of a scan of every effect in play. `docs/profiling.md` describes the
+`checkmemo` flag that checks them. The speed sort in `eachEvent` is kept even then, because exact speed
 ties draw. `EventId` has fewer than 128 constructors, and a property checks it.
 
 Showdown also makes draws that cannot affect the outcome, such as the accuracy
@@ -123,12 +134,13 @@ Moves, abilities and items are described by values of a closed rule type
 handlers where a rule does not fit. Rules contain no functions, so they can be
 listed, compared and counted.
 
-- A rule kind is added only when at least three effects need it. At slice 9 the
-  handler rule vocabulary is `RChainModify` and `RUseItem`, with the conditions
+- A rule kind is added only when at least three effects need it. At slice 10, as at
+  slice 9, the handler rule vocabulary is `RChainModify` and `RUseItem`, with the conditions
   `CMoveType`, `CHolderHpAtMost`, `CWeather` and `CTerrain`
   (`src/Engine/Event.hs`; the justifying table is in `src/Engine/Effects.hs`).
 - Everything else is a named handler, a `NativeId` constructor with its body in
-  `Engine.Dispatch`. There are about 420 of them at slice 9. Their number shows
+  `Engine.Dispatch`. There were about 420 of them at slice 9 and are about 810 at
+  slice 10. Their number shows
   how far the rule vocabulary reaches: most of Showdown's effects are one-off.
 - Rule data generates test scenarios, never expected results. Showdown supplies
   the expected result. Generating both from one source would let a wrong rule

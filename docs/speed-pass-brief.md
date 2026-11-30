@@ -1,5 +1,15 @@
 # Speed pass: implementer brief
 
+**Status: complete (2026-11-29, PRs #70 to #78).** This brief is kept as a
+record and is not rewritten. Work packages 0b, 0 (with the opt-in LLVM build,
+0c) and 1 were done, and so was the first step of work package 2 (stored event
+masks); 1d and work package 2's second step were measured and dropped. On the
+frozen set the engine went from 47,800 to 99,800 steps/s natively and 116,100
+with LLVM, with draws and state unchanged. The results are in
+[roadmap.md](roadmap.md), "Benchmark log" ("The speed pass"), and each phase's
+outcome is in the roadmap's "Plan for the speed pass". Work package 0's
+measurement recipes are now in `docs/profiling.md`.
+
 Written by the lead on 2026-11-28 from a read of the engine at main `2ddc128`
 (top of slice 9), three first profiles on banana (by symbol, by source line,
 and of allocation), one spike, and a research round on high-performance
@@ -54,11 +64,11 @@ is its limit. So the pass is its cheap parts:
 
 | Work package | Status |
 |---|---|
-| 0, measurement | Planned, except its event census (item 6), which waits for work package 2 |
-| 0b, GHC 9.10.3 | Planned, first |
-| 1, cheap wins | Planned |
-| 2, stored event masks | Optional: written up below, not scheduled, started only on the owner's word |
-| 4, handler lookup and collection | Optional, the same |
+| 0, measurement | Planned, except its event census (item 6), which waits for work package 2. Done: #71, #76 |
+| 0b, GHC 9.10.3 | Planned, first. Done: #70 |
+| 1, cheap wins | Planned. Done: #72 to #75; 1d dropped |
+| 2, stored event masks | Optional: written up below, not scheduled, started only on the owner's word. Step 1 done (#77), step 2 dropped |
+| 4, handler lookup and collection | Optional, the same. Not started |
 | 3, volatile bits | Not planned |
 | 5, state representation | Not planned |
 

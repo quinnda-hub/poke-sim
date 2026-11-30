@@ -15,35 +15,30 @@ Showdown's Gen 9 dex, and every ability a legal Pokémon can have. Gen 9 singles
 parity is declared: a campaign of 20,000 battles from random legal teams found no
 engine divergence.
 
-- **Merged (slices 0 to 9):** everything on the whitelist is supported, which is
-  the first 80% of the planned scope: 102 of 102 species, 300 of 300 moves, 85 of
-  85 abilities, 71 of 71 items and 19 of 19 Tera types. In all the engine accepts
-  507 moves, 876 species, 98 abilities and 80 items.
-- **Correctness:** the engine replays 37,200 recorded Showdown battles in 30
-  trace sets. The long test tier checks 3,427,331 decision points and 6,145,760
-  random draws, all identical to Showdown's.
-- **Speed:** about 615 battles/s and 48,000 decision steps/s on one core of the
-  workstation (Core Ultra 7 265K, `cabal bench` on slice 9 teams). That is about
-  20% slower than before slice 9, because more of Showdown's event points now
-  have listeners. A speed pass is planned after the catalog.
-- **Slice 10 (#50 to #63 and #65):** the rest of the Gen 9 dex. With it the
-  engine accepts every species and item legal in Gen 9, every legal move, and
-  every ability a legal Pokémon can have: 896 species, 688 moves, 274 abilities
-  and 250 items. The corpus grows to 55,669 battles in 44 sets, with 5,057,427
-  decision points and 9,514,459 draws checked, and the top of the stack runs
-  about 527 battles/s and 41,300 decision steps/s on slice 9 teams, about 14%
-  slower than slice 9.
-- **Random-team campaign (#67):** 20,000 battles from random legal teams across
-  the whole dex (validated random sets, Showdown's Random Battle and Battle
-  Factory teams), replayed with no engine divergence. The engine accepts 912
-  species, and the corpus is 75,669 battles in 45 sets, with 6,415,206 decision
-  points and 12,180,179 draws checked.
+- **Coverage:** the engine accepts 912 species, 688 moves, 274 abilities and
+  250 items: everything legal in Showdown's Gen 9 dex (Ubers and OU bans
+  included), and every ability a legal Pokémon can have. That includes the whole
+  Gen 9 OU usage whitelist (102 species, 300 moves, 85 abilities, 71 items, 19
+  Tera types).
+- **Correctness:** the engine replays 75,669 recorded Showdown battles in 45
+  trace sets, among them the random-team campaign's 20,000 (validated random
+  sets, Showdown's Random Battle and Battle Factory teams). The long test tier
+  checks 6,415,206 decision points and 12,180,179 random draws, all identical
+  to Showdown's. Released as `v0.1.0.0`.
+- **Speed:** about 1,470 battles/s and 99,800 decision steps/s on one P-core of
+  the workstation (Core Ultra 7 265K), and about 1,710 battles/s and 116,100
+  steps/s with the opt-in LLVM build (`cabal bench`, frozen set: campaign
+  teams, 100 team pairs). Eight processes on eight P-cores run about 9,000
+  battles/s natively. The speed pass (#70 to #78) took the engine to 2.1 times
+  its speed at `v0.1.0.0` (2.4 times with LLVM), with draws and state unchanged.
 - **Scope:** full Gen 9 singles, meaning everything legal in Showdown's Gen 9
   dex, Ubers and OU bans included. Doubles is out of scope.
 - **Not started:** the bot.
 
-Order of work: slice 10, then a broad random-team campaign (done: Gen 9 singles
-parity is declared), then a speed pass, then the bot.
+Order of work: slice 10, a broad random-team campaign and a speed pass are
+done. Next is the bot, starting with its simulator prerequisites (a per-player
+view, Showdown seed compatibility). How each slice got here is in the
+[changelog](CHANGELOG.md).
 
 One recorded exception to the parity test: Metal Burst or Comeuppance into a
 Substitute can leave it at a fractional HP in Showdown. The trace format and the
@@ -67,7 +62,7 @@ it pass.
 Tests come in two tiers. The fast tier replays every 10th trace of each set and
 runs the property tests at 100 cases each. The long tier replays every trace and
 runs the properties at 2,000 cases each. On the workstation the fast tier takes
-22 to 33 s and the long tier about 89 s, with 8 parity threads.
+about 81 s and the long tier about 228 s, with 8 parity threads.
 
 See [docs/oracle-testing.md](docs/oracle-testing.md).
 
@@ -84,7 +79,7 @@ The parity test needs two things under `local/`, which is not committed:
 
 1. **The pinned Showdown checkout** (`local/showdown`). The commands are in
    [docs/oracle-testing.md](docs/oracle-testing.md), "Setting it up".
-2. **The trace corpus** (`local/traces`), about 400 MB on disk once packed. It is not
+2. **The trace corpus** (`local/traces`), about 830 MB on disk once packed. It is not
    distributed. Record it with the generators, one set at a time, following the
    table in [docs/oracle-testing.md](docs/oracle-testing.md), "Recording
    traces", then pack each set with `trace-pack`.
@@ -103,7 +98,15 @@ cabal test parity --test-show-details=direct
 
 # one-core playout benchmark; teams from POKESIM_TRACES, default local/traces/slice0
 POKESIM_TRACES=local/traces/slice9j cabal bench
+
+# the frozen set's fixed-work run (exact instruction and allocation counts)
+POKESIM_TRACES=local/traces/campaign POKESIM_BENCH_TEAMS=100 \
+  POKESIM_BENCH_BATTLES=3600 taskset -c 1 $(cabal list-bin bench:playouts)
 ```
+
+The opt-in LLVM build (`-f llvm`, about 12% faster, needs `llc` and `opt`) and
+the profiling recipes are in `CLAUDE.md` and
+[docs/profiling.md](docs/profiling.md).
 
 Parity checks traces on several threads, by default half the processors and at
 most 8. Set `POKESIM_JOBS` to change that; each thread takes about 150 MB.
@@ -122,6 +125,7 @@ Showdown's own throughput on the same teams:
 | `tools/oracle/` | Node scripts that record Showdown battles, generate trace sets and export its data. |
 | `tools/engine-pool/`, `tools/trace-pack/`, `tools/whitelist-report/` | Haskell tools: the list of what the engine accepts, trace packing, whitelist coverage. |
 | `tools/usage/`, `tools/bench/` | The usage whitelist generator and the Showdown throughput benchmark. |
+| `tools/profile/` | Scripts that aggregate `perf` and ticky profiles of the benchmark. |
 | `data/gen9/` | Game data exported from the pinned Showdown build. |
 | `data/usage/` | The Gen 9 OU usage whitelist. |
 | `docs/` | Design, testing, roadmap and research notes. |
@@ -135,6 +139,9 @@ Showdown's own throughput on the same teams:
 - [Handler design log](docs/handlers.md): how abilities, items, moves and
   conditions run on the event dispatcher, slice by slice.
 - [Roadmap](docs/roadmap.md): done, in progress, next.
+- [Profiling](docs/profiling.md): measuring and profiling the engine.
+- [Speed-pass brief](docs/speed-pass-brief.md): the implementers' brief for the
+  speed pass, kept as a record.
 - [Changelog](CHANGELOG.md): what each merged slice added.
 - [Research notes](docs/research.md): prior work and the planned method for the
   bot.

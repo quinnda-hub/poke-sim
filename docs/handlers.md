@@ -9,14 +9,29 @@ Status: **accepted**, 2026-11-25. These were decided with the owner:
 - a new rule kind needs at least three whitelisted users;
 - slice 2 starts with a port that changes no behaviour (2a).
 
-Built: every slice from 2 to 9 (2a the dispatcher, with statuses and flinch
+Built: every slice from 2 to 10 (2a the dispatcher, with statuses and flinch
 ported onto it; 2b the first abilities and items; then field state, a move's own
-handlers, Terastallization, mid-turn switching, volatile conditions, abilities and
-the rest of the whitelist). Sections 1 to 9 below are the original design; the
+handlers, Terastallization, mid-turn switching, volatile conditions, abilities,
+the rest of the whitelist and the rest of the Gen 9 dex). The random-team
+campaign and the speed pass that followed have no section here: the campaign
+changed only how teams are read (CHANGELOG, #67), and the speed pass changed no
+draw or state (architecture.md, decisions 3, 5 and 9; roadmap.md, "Plan for the
+speed pass"). Sections 1 to 9 below are the original design; the
 sections after them are a log of each slice's design, decisions and findings, and
 are not rewritten when later slices change a detail. Where the log and the code
 disagree, the code and the parity test win. Line numbers are in the pinned
 Showdown under `local/showdown/`.
+
+The code sketches in sections 1 to 9 are the design's, and the names in the code
+have since moved on. The main differences, as of 2026-11-29: `EffectKind`'s
+constructors are `EffStatus`, `EffVolatile`, ..., with more kinds added for
+effects such as recoil; `Prefix` also has `PSide` and `PField`; `hsOrder` is 0
+when absent (read as 4294967296 in the comparison), `hsPriority` is scaled by
+`priorityScale`, `hsBody` is a `Maybe Body` (none for a duration-only `Residual`
+handler) and `HandlerSpec` gained `hsSubDefault`; `Relay` has more constructors (`RText`, `RBoosts`,
+`RMoveEdits` and others), and a body returns an `Outcome` (`Keep`, `Replace`,
+`KeepMarked`); `runEvent` and its variants take the `Dex` and the event's move.
+All of these are in `Engine.Event` and `Engine.Dispatch`.
 
 | Section | Topic |
 |---|---|
@@ -182,6 +197,8 @@ return `Continue | Replace Relay | Stop`.
 **Performance.** Collecting from at most about 20 holders, each a table index,
 is cheap. If benchmarks show it matters, a per-Pokémon bitmask of the events
 its effects handle can skip whole holders later. That would change no draw.
+(Built in the speed pass: each Pokémon, side and the field stores that mask,
+and `Engine.Heard.eventHeard` reads it.)
 
 ## 5. Modifier arithmetic
 

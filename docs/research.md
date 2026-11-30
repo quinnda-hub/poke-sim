@@ -11,6 +11,8 @@ How far each claim was checked:
   re-checked.
 - **[reported]** self-reported by an author on a forum, or seen only in a
   summary or abstract.
+- **[derived]** computed from published figures.
+- **[measured]** measured by this project on its own hardware.
 
 ## Where competitive Pokémon AI stands
 
@@ -129,10 +131,13 @@ What they add to the picture:
 | Pokémon Showdown | TypeScript | Everything | About 16 Gen 1 battles per second in pkmn's benchmark [derived] |
 | [pkmn/engine](https://github.com/pkmn/engine) | Zig | Gen 1 only; matches Showdown exactly | 10,000 Gen 1 battles in 195 ms against 618 s for patched Showdown [read] |
 | [poke-engine](https://github.com/pmariglia/poke-engine) | Rust | Gens 1–9 with Terastallization, per its build features | No published benchmark |
+| [pikapro](https://github.com/spedr/pikapro-engine) | Rust | Gen 9 and Pokémon Champions, singles and doubles, with a `gen9ou` preset; draw-for-draw Showdown parity, fuzzed against a later Showdown commit than this project's pin | About 600,000 Gen 9 decision steps/s on one core of `banana`, 21,100 instructions per step (v0.2.0, `local/research/pikapro-bench/`) [measured] |
 | [advsim](https://github.com/zkingston/advsim) | Python, NVIDIA Warp (GPU) | Gen 3 random battles only | "About 745K decisions/s on an RTX 4070" in a PPO smoke run; zero divergences from Showdown 0.11.11 over 100,000+ battles [checked] |
 
-Two engines show that exact parity with Showdown and high speed are
-compatible. Neither covers Gen 9 OU with explicit chance and a per-player view.
+Three engines show that exact parity with Showdown and high speed are
+compatible. Only pikapro covers Gen 9 OU, and it mutates its state in place;
+whether it exposes chance and a per-player view as this project needs was not
+checked.
 
 ## Data
 
@@ -210,7 +215,10 @@ published in Nature in 2026). [read]
 - **Hardware:** the available machine is one RX 9070 XT (16 GB) and one Core
   Ultra 7 265K (20 cores). That is far below Ataraxos's training budget, and a
   slower GPU than the one H100 Jaxcalibur trained on for a week.
-  Simulator throughput is the main risk, which is why engine speed matters.
+  Simulator throughput was the main risk, which is why engine speed mattered.
+  The roadmap's playout budget (2026-11-28) found that at the engine's speed
+  the GPU, not the engine, limits the candidate method on this hardware, and
+  the speed pass has since doubled the engine's throughput.
 - **What the engine must expose for any of these:**
   - a pure step function, and explicit chance;
   - a per-player view of the state;
@@ -235,7 +243,8 @@ published in Nature in 2026). [read]
   how much hidden information is typically revealed. None were found.
 - Showdown's own Gen 9 throughput as a published figure. The project measured it
   itself with `tools/bench/showdown-bench.js`: about 800 to 1,100 decision
-  steps/s on one laptop core, on slice 3 to slice 5 teams (roadmap, benchmark log).
+  steps/s on one laptop core, and about 3,500 to 3,800 on one workstation core,
+  on slice 3 to slice 5 teams (roadmap, benchmark log).
 - Whether PyTorch or JAX on ROCm works on the RX 9070 XT under Fedora.
 - The exact wording of the Jaxcalibur and PokeRus forum posts. Smogon's forum
   blocks scripted fetches, so they were read through a summariser.
