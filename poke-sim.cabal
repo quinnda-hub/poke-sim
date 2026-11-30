@@ -195,7 +195,7 @@ test-suite poke-sim-test
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test/props
     main-is:          Main.hs
-    other-modules:    Playout, View
+    other-modules:    Playout, Request, View
     ghc-options:      -O1
     build-depends:
         base ^>=4.20.1.0,

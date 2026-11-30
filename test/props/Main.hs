@@ -52,6 +52,7 @@ import Engine.Turn (copyVolatileFrom, endlessBattleClause, getDamage, roundDiv, 
 import Engine.Heard (monHeardMask, refreshHeard, refreshMonHeard)
 import qualified Engine.Monad as EM
 import Playout
+import Request (requestCovered, requestProps)
 import View (viewProps)
 -- slice 9a
 import Engine.Dispatch (eachEvent, revertForme, setSpeciesMon, setSpreadOf, updateMaxHpMon)
@@ -162,7 +163,9 @@ main = do
             -- slice 10k
             , ("random playouts over the slice 10k teams", tenKPlayouts dex)
             -- slice 10x
-            , ("random playouts over the caller teams", callerPlayouts dex) ] ]
+            , ("random playouts over the caller teams", callerPlayouts dex) ]
+            -- view slice, lane v-f
+            ++ requestCovered dex ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   let
    groups =
@@ -431,6 +434,7 @@ main = do
         , ("the STAB and burn modifiers are modify(value, 1.5) and modify(value, 0.5)", withTests (fromIntegral n) propDamageModifiers)
         ]
     , Group "view (the protocol vocabulary)" $ sel (viewProps dex n)
+    , Group "request (the requests, the offered choices and the rejected ones)" $ sel (requestProps dex n stat)
     ]
   -- POKESIM_RECHECK="seed1 seed2 skip" with POKESIM_ONLY=name replays one failure printed as `recheckAt (Seed a b) "skip"` (a debugging aid)
   recheckEnv <- lookupEnv "POKESIM_RECHECK"
