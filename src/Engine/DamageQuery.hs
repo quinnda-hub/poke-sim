@@ -397,10 +397,11 @@ prepareQuery atPoint dx b0 p slot tera = case invalid of
 -- ---------------------------------------------------------------------------
 -- The switch of a hypothetical state
 
--- | The battle as it stands when the Pokemon with team index @e1@ of P1 and @e2@ of P2 (-1 for none) come in, by the engine's own switch, or why it cannot be had
--- (a draw). A side's Pokemon replaces its active one: with 'HowInsta' when that has fainted or is flagged to be replaced (the request's own replacement), else with 'HowSwitch',
--- the chosen switch, the replacement of a Pokemon that a move flagged to switch (U-turn, Baton Pass) passing on what that move passes on; each leaves with its end effects, then the queued @runSwitch@ runs for both together (the battle's start at team preview: both leads, with the Pokemon
--- first in its side's order), and the action tail after it. 'Prep' allows no draw, so a speed tie anywhere in it fails the whole.
+-- | The battle as it stands when the Pokemon with team index @e1@ of P1 and @e2@ of P2 (-1 for none) come in, by the engine's own switch, or why it cannot be had (a draw).
+-- A side's Pokemon replaces its active one: with 'HowInsta' when that has fainted or is flagged to be replaced (the request's own replacement), else with 'HowSwitch', the
+-- chosen switch. The replacement of a Pokemon that a move flagged to switch (U-turn, Baton Pass) passes on what that move passes on. Each leaving Pokemon runs its end effects, then
+-- the queued @runSwitch@ runs for both entering Pokemon together (the battle's start at team preview: both leads, each side with its Pokemon first), and the action tail after it.
+-- 'Prep' allows no draw, so a speed tie anywhere in it fails the whole.
 hypotheticalSwitch :: Dex -> Int -> Int -> Battle -> Either T.Text Battle
 hypotheticalSwitch dx e1 e2 b0 = snd <$> runPrep act b0
   where

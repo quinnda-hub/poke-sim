@@ -65,7 +65,11 @@ damageProps dex n stat =
 
 -- | The property with coverage statements, for the long tier's full count with the statements set aside.
 damageCovered :: Dex -> [(String, Property)]
-damageCovered dex = [("the damage query against a real hit", agreesWithRealHit dex)]
+damageCovered dex =
+  [ ("the damage query against a real hit", agreesWithRealHit dex)
+  , ("the damage batch against a real switch and hit", benchTargetRealHit dex)
+  , ("the damage batch of a bench attacker against the next move request", benchAttackerNextTurn dex)
+  , ("the damage batch against the state the engine's switch builds", batchIsSwitchedRange dex) ]
 
 -- ---------------------------------------------------------------------------
 -- A chance monad that draws from a seeded generator and overrides chosen draws
