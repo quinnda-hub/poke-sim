@@ -1,4 +1,8 @@
-{-# LANGUAGE OverloadedStrings #-}
+{-# OPTIONS_GHC -fspecialise-aggressively #-}
+-- The query runs the engine's own code (the preparation and 'hitDamage') under chance monads of its own, which "Engine.Turn" does not specialise for. With the flag this
+-- module compiles the engine functions it reaches once for each of them ('Prep', 'Script'), instead of calling them through dictionaries ("Engine.Dispatch" and
+-- "Engine.Queue" expose their unfoldings for this). Compiling this module takes about a minute because of it.
+{-# LANGUAGE MagicHash, OverloadedStrings, RankNTypes, UnboxedSums, UnboxedTuples #-}
 -- The result's one record constructor has named fields, which makes their selectors partial: they document the three numbers, and are not meant for use on the other constructors.
 {-# OPTIONS_GHC -Wno-partial-fields #-}
 -- | The damage query: what a move would deal, for every damage roll, with and without a critical hit, computed without a random draw and without
@@ -57,11 +61,15 @@
 module Engine.DamageQuery
   ( DamageResult (..)
   , damageQuery
+    -- the range function: internal to the package, not exported from "Engine"
+  , DamageRange (..)
+  , damageRange
   ) where
 
 import Control.Monad (when)
 import qualified Data.Text as T
 import qualified Data.Vector.Strict as SV
+import GHC.Exts (Int (I#), Int#, andI#, uncheckedIShiftL#, uncheckedIShiftRA#, (+#))
 
 import Engine.Chance (MonadChance (..))
 import Engine.Choice (Request (..), RequestKind (..), hardLocked, mustStruggle, request)
@@ -100,56 +108,113 @@ data DamageResult
 -- ---------------------------------------------------------------------------
 -- The chance monad
 
--- | What the draws answer. 'NoDraws': none may be made. 'Hit': the critical hit draw answers a hit or a miss, the damage roll the value; the last flag is the move's
--- @willCrit@, which makes no crit draw, so that a draw of a crit range is something else.
-data Mode = NoDraws | Hit !Bool !Int !Bool
+-- | What the draws of a hit answer: the critical hit draw a hit or a miss, the damage roll draw forks the run, once for each value in the list; the last flag is the
+-- move's @willCrit@, which makes no crit draw, so that a draw of a crit range is something else.
+data Hit = Hit !Bool !Bool [Int]
 
 -- | How far the damage's draws have come: none yet, the critical hit draw (with the denominator it asked), the damage roll (with the critical denominator, if any).
 data Seen = Seen !Int !(Maybe Int)
 
--- | A chance monad that answers exactly the two draws of @getDamage@ and fails on any other.
-newtype Script a = Script (Mode -> Seen -> Either T.Text (a, Seen))
+-- | 'Seen' packed into the one word a 'Script' passes along: the stage in the bits above the fifth, the critical denominator (1, 2, 8 or 24; 0 for none) in the low five.
+packSeen :: Int -> Int -> Int#
+packSeen (I# stage) (I# crit) = (stage `uncheckedIShiftL#` 5#) +# crit
+
+seenStage :: Int# -> Int
+seenStage s = I# (s `uncheckedIShiftRA#` 5#)
+
+seenCrit :: Int# -> Int
+seenCrit s = I# (s `andI#` 31#)
+
+unpackSeen :: Int# -> Seen
+unpackSeen s = Seen (seenStage s) (if seenCrit s == 0 then Nothing else Just (seenCrit s))
+
+-- | The answers of a run: one for each value of the damage roll that the run forked over, in order, or a single failure.
+type Answers x = [Either T.Text x]
+
+-- | A chance monad that answers exactly the two draws of @getDamage@ and fails on any other, in continuation-passing style: at the damage roll draw it runs the rest
+-- of the computation once for each value it was given, so that everything before the draw (the crit ratio, @BasePower@, the stat events, the weather) runs once
+-- for all the rolls of a pass. A computation takes the mode, the packed 'Seen' and the continuation that receives its result and the new 'Seen'.
+newtype Script a = Script (forall x. Hit -> Int# -> (a -> Int# -> Answers x) -> Answers x)
 
 instance Functor Script where
-  fmap f (Script g) = Script (\m s -> case g m s of
-    Left e -> Left e
-    Right (a, s') -> Right (f a, s'))
+  fmap f (Script g) = Script (\m s c -> g m s (\a s' -> c (f a) s'))
+  {-# INLINE fmap #-}
 
 instance Applicative Script where
-  pure a = Script (\_ s -> Right (a, s))
-  Script f <*> Script g = Script (\m s -> case f m s of
-    Left e -> Left e
-    Right (h, s') -> case g m s' of
-      Left e -> Left e
-      Right (a, s'') -> Right (h a, s''))
+  pure a = Script (\_ s c -> c a s)
+  {-# INLINE pure #-}
+  Script f <*> Script g = Script (\m s c -> f m s (\h s' -> g m s' (\a s'' -> c (h a) s'')))
+  {-# INLINE (<*>) #-}
 
 instance Monad Script where
-  Script g >>= k = Script (\m s -> case g m s of
-    Left e -> Left e
-    Right (a, s') -> let Script h = k a in h m s')
+  Script g >>= k = Script (\m s c -> g m s (\a s' -> case k a of Script h -> h m s' c))
+  {-# INLINE (>>=) #-}
 
 -- | The draws of @getDamage@ are told apart by their range alone: the critical hit draw is @random(d)@ for a denominator @d@ of the crit table (1, 2, 8 or 24)
 -- and comes first; the damage roll is @random(16)@ and comes after it. The first draw with a range of the table is taken for the crit draw, so the draws before
 -- @getDamage@ are not asked of it ('NoDraws'), and any later one fails.
 instance MonadChance Script where
-  roll lo hi = Script (\m s@(Seen stage crit) -> case m of
-    NoDraws -> Left (unexpected lo hi)
-    Hit isCrit r willCrit
-      | lo == 0 && hi == 16 && stage < 2 -> Right (r, Seen 2 crit)
-      | lo == 0 && hi `elem` critDenominators && stage == 0 && not willCrit -> Right (if isCrit || hi == 1 then 0 else 1, Seen 1 (Just hi))
-      | otherwise -> const (Left (unexpected lo hi)) s)
+  roll lo hi = Script (\(Hit isCrit willCrit rolls) s c -> case () of
+    _ | lo == 0 && hi == 16 && seenStage s < 2 -> let s' = packSeen 2 (seenCrit s) in concatMap (\r -> c r s') rolls
+      | lo == 0 && isCritDenominator hi && seenStage s == 0 && not willCrit -> c (if isCrit || hi == 1 then 0 else 1) (packSeen 1 hi)
+      | otherwise -> [Left (unexpectedDraw lo hi)])
     where
-      critDenominators = [1, 2, 8, 24] :: [Int]
-      unexpected a b = "a random draw of range [" <> T.pack (show a) <> ", " <> T.pack (show b) <> ") besides the critical hit and the damage roll"
+      isCritDenominator d = d == 1 || d == 2 || d == 8 || d == 24
+  {-# INLINE roll #-}
+
+unexpectedDraw :: Int -> Int -> T.Text
+unexpectedDraw a b = "a random draw of range [" <> T.pack (show a) <> ", " <> T.pack (show b) <> ") besides the critical hit and the damage roll"
 
 -- | The battle's messages are of no use here.
 instance MonadLog Script where
   emit _ = pure ()
   emitMsgs _ = pure ()
 
--- | Run an engine action under a mode.
-runScript :: Mode -> EM.Eng Script a -> Battle -> Either T.Text ((a, Battle), Seen)
-runScript mode act b = let Script f = EM.runEng act b in f mode (Seen 0 Nothing)
+-- | Run an engine action under a mode: its answers, one for each roll the damage roll draw forked over.
+runScript :: Hit -> EM.Eng Script a -> Battle -> Answers ((a, Battle), Seen)
+runScript mode act b = case EM.runEng act b of
+  Script f -> f mode 0# (\ab s -> [Right (ab, unpackSeen s)])
+
+-- | The chance monad of the preparation, which may make no draw at all: a function from nothing to an unboxed sum (the reason it failed, or the result), in direct
+-- style, which allocates less than the forking monad's continuations where nothing forks.
+newtype Prep a = Prep ((# #) -> (# T.Text | a #))
+
+instance Functor Prep where
+  fmap f (Prep g) = Prep (\v -> case g v of
+    (# e | #) -> (# e | #)
+    (# | a #) -> (# | f a #))
+  {-# INLINE fmap #-}
+
+instance Applicative Prep where
+  pure a = Prep (\_ -> (# | a #))
+  {-# INLINE pure #-}
+  Prep f <*> Prep g = Prep (\v -> case f v of
+    (# e | #) -> (# e | #)
+    (# | h #) -> case g v of
+      (# e | #) -> (# e | #)
+      (# | a #) -> (# | h a #))
+  {-# INLINE (<*>) #-}
+
+instance Monad Prep where
+  Prep g >>= k = Prep (\v -> case g v of
+    (# e | #) -> (# e | #)
+    (# | a #) -> case k a of Prep h -> h v)
+  {-# INLINE (>>=) #-}
+
+instance MonadChance Prep where
+  roll lo hi = Prep (\_ -> (# unexpectedDraw lo hi | #))
+  {-# INLINE roll #-}
+
+instance MonadLog Prep where
+  emit _ = pure ()
+  emitMsgs _ = pure ()
+
+-- | Run an engine action that may draw nothing.
+runPrep :: EM.Eng Prep a -> Battle -> Either T.Text (a, Battle)
+runPrep act b = case EM.runEng act b of
+  Prep f -> case f (# #) of
+    (# why | #) -> Left why
+    (# | r #) -> Right r
 
 -- ---------------------------------------------------------------------------
 -- The query
@@ -157,16 +222,84 @@ runScript mode act b = let Script f = EM.runEng act b in f mode (Seen 0 Nothing)
 -- | The move as the use leaves it for the hit, or why there is no damage to ask for.
 data Prepared = PrepInvalid T.Text | PrepNone | PrepImmune | PrepReady MoveData
 
--- | The damage query; see the module comment.
+-- | What the preparation of a query found: an answer already, or the hit to run for a crit draw's answer and the rolls to fork over (the answers in the order of the rolls).
+data Outcome
+  = OutDone DamageResult
+  | OutHit (Bool -> [Int] -> Answers (Int, Bool, Seen))
+
+-- | The answer of a damage query; see the module comment.
 damageQuery :: Dex -> Battle -> Player -> Int -> Bool -> DamageResult
-damageQuery dx b0 p slot tera = case invalid of
-  Just why -> DamageInvalid why
-  Nothing -> case runScript NoDraws prepare b0 of
-    Left why -> DamageUnsupported why
-    Right ((PrepInvalid why, _), _) -> DamageInvalid why
-    Right ((PrepNone, _), _) -> DamageNone
-    Right ((PrepImmune, _), _) -> DamageImmune
-    Right ((PrepReady mv, bPrep), _) -> rollsOf bPrep mv
+damageQuery dx b0 p slot tera = case prepareQuery dx b0 p slot tera of
+  OutDone r -> r
+  OutHit hit -> rollsOf hit
+  where
+    -- the first answer is the probe (roll 0): its path tells whether the hit draws at all, which then holds for every roll
+    rollsOf hit = case hit False allRolls of
+      [] -> DamageUnsupported "the run gave no answer"
+      (Left why : _) -> DamageUnsupported why
+      plainRuns@(Right (d0, _, Seen stage critD) : _)
+        | d0 == noDamageHit -> DamageNone
+        -- no draw at all: a fixed damage or a damage callback, the same whatever the roll
+        | stage == 0 -> DamageRolls (replicate 16 (max 0 d0)) Nothing (0, 1)
+        | stage == 1 -> DamageUnsupported "the damage has no random factor"
+        | otherwise -> case (rollsOfRuns plainRuns, critD) of
+            (Left why, _) -> DamageUnsupported why
+            (Right plain, Just d) | d >= 2 -> case rollsOfRuns (hit True allRolls) of
+              Left why -> DamageUnsupported why
+              Right crits -> DamageRolls (map fst plain) (critOf crits) (critChanceOf crits d)
+            -- a critical hit that is certain (the draw's range is 1, or `willCrit` makes no draw): the only outcome, which `rolls` holds
+            (Right plain, _) -> DamageRolls (map fst plain) (critOf plain) (critChanceOf plain 1)
+      where
+        allRolls = [0 .. 15]
+        rollsOfRuns = traverse (fmap (\(d, c, _) -> (max 0 d, c)))
+        -- the hit was a critical one in every run (a Shell Armor target drops it after its draw)
+        critOf runs = if all snd runs then Just (map fst runs) else Nothing
+        critChanceOf runs d = if all snd runs then (1, d) else (0, 1)
+
+-- | The answer of a range query: the damage of the highest and the lowest roll without a critical hit.
+data DamageRange
+  = -- | The highest roll (the damage roll draw 0) and the lowest (draw 15); the critical hit's, when it is certain.
+    RangeRolls !Int !Int
+  | RangeNone
+  | RangeImmune
+  | RangeUnsupported T.Text
+  | RangeInvalid T.Text
+  deriving (Eq, Show)
+
+-- | The two ends of 'damageQuery''s @dmgRolls@ (entries 0 and 15), and the same outcome otherwise, from the preparation and two runs of the hit instead of
+-- 33. The critical hit's rolls are not run, so a move whose only unsupported draw comes after a critical hit's draw is answered here where 'damageQuery' says
+-- 'DamageUnsupported'.
+damageRange :: Dex -> Battle -> Player -> Int -> Bool -> DamageRange
+damageRange dx b0 p slot tera = case prepareQuery dx b0 p slot tera of
+  OutDone r -> case r of
+    DamageNone -> RangeNone
+    DamageImmune -> RangeImmune
+    DamageUnsupported why -> RangeUnsupported why
+    DamageInvalid why -> RangeInvalid why
+    -- (the preparation does not answer with rolls)
+    DamageRolls {} -> RangeUnsupported "a range query's preparation answered with rolls"
+  OutHit hit -> case hit False [0, 15] of
+    [] -> RangeUnsupported "the run gave no answer"
+    (Left why : _) -> RangeUnsupported why
+    runs@(Right (d0, _, Seen stage _) : _)
+      | d0 == noDamageHit -> RangeNone
+      | stage == 0 -> RangeRolls (max 0 d0) (max 0 d0)
+      | stage == 1 -> RangeUnsupported "the damage has no random factor"
+      | otherwise -> case runs of
+          [_, Right (d15, _, _)] -> RangeRolls (max 0 d0) (max 0 d15)
+          [_, Left why] -> RangeUnsupported why
+          _ -> RangeUnsupported "the run gave no answer for the lowest roll"
+
+-- | The preparation, steps 1 to 5 of the module comment, on a copy of the battle, and the hit of step 6 as a function of the draws.
+prepareQuery :: Dex -> Battle -> Player -> Int -> Bool -> Outcome
+prepareQuery dx b0 p slot tera = case invalid of
+  Just why -> OutDone (DamageInvalid why)
+  Nothing -> case runPrep prepare b0 of
+    Left why -> OutDone (DamageUnsupported why)
+    Right (PrepInvalid why, _) -> OutDone (DamageInvalid why)
+    Right (PrepNone, _) -> OutDone DamageNone
+    Right (PrepImmune, _) -> OutDone DamageImmune
+    Right (PrepReady mv, bPrep) -> OutHit (hitWith bPrep mv)
   where
     fmt = bFormat b0
     foe = other p
@@ -183,7 +316,7 @@ damageQuery dx b0 p slot tera = case invalid of
     alive m = not (monFainted m) && monHp m > 0
 
     -- steps 1 to 5 of the module comment, with no draw allowed
-    prepare :: EM.Eng Script Prepared
+    prepare :: EM.Eng Prep Prepared
     prepare = do
       when tera (terastallize dx user)
       teraNow <- gets (monTerastallized . (`monOf` user))
@@ -224,23 +357,5 @@ damageQuery dx b0 p slot tera = case invalid of
                     pure (PrepReady mvHit1)
 
     -- step 6, once for each draw the real hit could make
-    hitWith bPrep mv crit r = runScript (Hit crit r (mrWillCrit (mvRule mv))) (hitDamage fmt dx user target mv) bPrep
-    rollsOf bPrep mv = case hitWith bPrep mv False 0 of
-      Left why -> DamageUnsupported why
-      Right (((d0, _), _), Seen stage critD)
-        | d0 == noDamageHit -> DamageNone
-        -- no draw at all: a fixed damage or a damage callback, the same whatever the roll
-        | stage == 0 -> DamageRolls (replicate 16 (max 0 d0)) Nothing (0, 1)
-        | stage == 1 -> DamageUnsupported "the damage has no random factor"
-        | otherwise -> case (allRuns False, critD) of
-            (Left why, _) -> DamageUnsupported why
-            (Right plain, Just d) | d >= 2 -> case allRuns True of
-              Left why -> DamageUnsupported why
-              Right crits -> DamageRolls (map fst plain) (critOf crits) (critChanceOf crits d)
-            -- a critical hit that is certain (the draw's range is 1, or `willCrit` makes no draw): the only outcome, which `rolls` holds
-            (Right plain, _) -> DamageRolls (map fst plain) (critOf plain) (critChanceOf plain 1)
-      where
-        allRuns crit = mapM (\r -> fmap (\(((d, mv'), _), _) -> (max 0 d, mvHitCrit mv')) (hitWith bPrep mv crit r)) [0 .. 15]
-        -- the hit was a critical one in every run (a Shell Armor target drops it after its draw)
-        critOf runs = if all snd runs then Just (map fst runs) else Nothing
-        critChanceOf runs d = if all snd runs then (1, d) else (0, 1)
+    hitWith bPrep mv crit rolls = map (fmap (\(((d, mv'), _), seen) -> (d, mvHitCrit mv', seen)))
+      (runScript (Hit crit (mrWillCrit (mvRule mv)) rolls) (hitDamage fmt dx user target mv) bPrep)

@@ -23,6 +23,7 @@ import System.Random.SplitMix (SMGen, mkSMGen, nextWord64)
 
 import Engine
 import Engine.Damage (hasAbilityByName, hasItemByName, monTypes, moveTypeMod)
+import Engine.DamageQuery (DamageRange (..), damageRange)
 import Engine.Dex (Dex (..), MoveData (..), SpeciesData (..), itemId, moveData, speciesData)
 import Engine.Emit (identOf)
 import Engine.Event (CondId (..))
@@ -39,6 +40,8 @@ damageProps dex n stat =
     , stat (agreesWithRealHit dex) )
   , ( fromString "the damage query's rolls never increase along the roll draw, a crit is at least a plain hit unless the crit chance is certain, a status move deals none, and it is invalid exactly when its conditions fail"
     , withTests (fromIntegral n) (queryInvariants dex) )
+  , ( fromString "the damage range is entries 0 and 15 of the damage query's rolls, with the same outcome otherwise"
+    , withTests (fromIntegral n) (rangeIsEndsOfRolls dex) )
   ]
 
 -- | The property with coverage statements, for the long tier's full count with the statements set aside.
@@ -365,3 +368,30 @@ queryInvariants dex = property $ do
       when (valid && not ogerponCrash) $ do
         let mv = moveData dex (msMove (monMoves am SV.! slot))
         when (not (mrDamaging (mvRule mv))) (result === DamageNone)
+
+-- ---------------------------------------------------------------------------
+-- The range function
+
+-- | 'damageRange' answers the highest and the lowest roll without a critical hit, which are entries 0 and 15 of 'damageQuery''s @dmgRolls@ (the critical hit's when it
+-- is certain, as there); every other answer has the same constructor (and the same reason, for an invalid query). The asks are those of the invariants property: any
+-- slot (out of range too) and any Tera flag, at random move decision points.
+rangeIsEndsOfRolls :: Dex -> Property
+rangeIsEndsOfRolls dex = property $ do
+  mb <- genMovePoint dex
+  who <- forAll Gen.enumBounded
+  slot <- forAll (Gen.int (Range.linear (-1) 4))
+  tera <- forAll Gen.bool
+  case mb of
+    Nothing -> success
+    Just b0 -> do
+      let full = damageQuery dex b0 who slot tera
+          range = damageRange dex b0 who slot tera
+      annotate (show full)
+      annotate (show range)
+      case (full, range) of
+        (DamageRolls rolls _ _, RangeRolls hi lo) -> (take 1 rolls, take 1 (drop 15 rolls)) === ([hi], [lo])
+        (DamageNone, RangeNone) -> success
+        (DamageImmune, RangeImmune) -> success
+        (DamageUnsupported _, RangeUnsupported _) -> success
+        (DamageInvalid a, RangeInvalid b) -> a === b
+        _ -> footnote "the outcomes differ" >> failure

@@ -60,6 +60,47 @@ instructions and 127.1k to 127.5k bytes per step.)
 The steps per battle depend on N because the random seed is fixed and the draws
 continue; compare runs at the same N.
 
+## The damage query benchmark
+
+`bench:damage` (`bench/Damage.hs`) plays seeded random battles on the same teams and, at every move decision point (both players
+choose a move), asks `damageQuery` for every move slot of both players, and for its Tera variant where the request offers one. It
+is fixed work too: `POKESIM_BENCH_BATTLES` (default 1000) battles from the fixed seed, and `POKESIM_BENCH_MODE`: `off` (play and
+build the cells, ask nothing), `full` (`damageQuery`, the default) or `range` (`damageRange`, the internal function that answers the
+highest and the lowest roll; the `range checksum` of the `exact:` line is the same in `full` and in `range`). The queries do not touch the generator, so every mode plays the
+same battles. The playout and the cells of a battle are made outside the timed region; the timed region is the queries alone, and
+the benchmark prints its seconds, queries/s, microseconds and bytes allocated per query (`GHC.Stats`), the queries by outcome, and
+the `exact:` line (counts, a checksum of every number returned, bytes) that two runs of the same N and mode repeat to the digit and
+that must not change under an optimisation of the query.
+
+```
+export POKESIM_TRACES=local/traces/campaign POKESIM_BENCH_TEAMS=100
+D=$(cabal list-bin bench:damage)
+for M in off full range; do
+  perf stat -x, -e cpu_core/instructions/u -o /tmp/pd_$M.txt env POKESIM_BENCH_MODE=$M taskset -c 2 $D
+done
+```
+
+Instructions per query = (instructions of `full` - instructions of `off`) / queries (the `queries` count on the `exact:` line). The
+`off` run holds the start-up and the playouts, which the subtraction removes exactly.
+
+Baseline at main `847600c`, native build, banana, N = 1000: 60,097 decision points, 465,813 queries (281,226 with rolls, 170,247
+none, 14,146 immune, 194 unsupported), 232.3 G instructions over `off`, so 498.7k instructions per query, 319 kB allocated per
+query, 29.4 microseconds per query (an average over the outcomes: a status move leaves before any engine code, a damaging one costs
+about 50).
+
+After the optimisation of the query's path (native build, N = 1000, same 465,813 queries and the same `exact:` line):
+
+| | `full` (`damageQuery`) | `range` (`damageRange`) |
+| --- | --- | --- |
+| baseline `847600c` | 498.7k instructions, 319 kB, 29.4 microseconds | (the function did not exist) |
+| `-fspecialise-aggressively` in `Engine.DamageQuery` | 299.1k, 84.0 kB, 13.6 | 23.7k, 6.9 kB, 1.35 (41.8k, 24.0 kB, 2.80 before) |
+| a chance monad that returns an unboxed sum | 287.3k, 72.7 kB, 12.9 | 22.9k, 6.1 kB, 1.32 |
+| the roll draw forks (the prefix of `getDamage` runs once for the 16 rolls), the preparation in direct style | 124.6k, 73.6 kB, 7.3 | 19.8k, 9.4 kB, 1.29 |
+
+The playout benchmark does not move (125.7k instructions and 53.0 kB per step, the same `exact:` line, before and after). The
+remaining query time, by symbol with the `off` run subtracted: event dispatch (the `eventHeardMasks` scan, the handler lookups and the
+specialised dispatch code) about half of `range` and 55 to 60% of `full`, the damage arithmetic 7 to 14%, the garbage collector 8 to 10%.
+
 ## Line-level profile
 
 A `-g` build in its own build directory (never mix it into `dist-newstyle`;
