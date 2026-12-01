@@ -65,7 +65,8 @@ continue; compare runs at the same N.
 `bench:damage` (`bench/Damage.hs`) plays seeded random battles on the same teams and, at every move decision point (both players
 choose a move), asks `damageQuery` for every move slot of both players, and for its Tera variant where the request offers one. It
 is fixed work too: `POKESIM_BENCH_BATTLES` (default 1000) battles from the fixed seed, and `POKESIM_BENCH_MODE`: `off` (play and
-build the cells, ask nothing) or `full` (`damageQuery`, the default). The queries do not touch the generator, so every mode plays the
+build the cells, ask nothing), `full` (`damageQuery`, the default) or `range` (`damageRange`, the internal function that answers the
+highest and the lowest roll; the `range checksum` of the `exact:` line is the same in `full` and in `range`). The queries do not touch the generator, so every mode plays the
 same battles. The playout and the cells of a battle are made outside the timed region; the timed region is the queries alone, and
 the benchmark prints its seconds, queries/s, microseconds and bytes allocated per query (`GHC.Stats`), the queries by outcome, and
 the `exact:` line (counts, a checksum of every number returned, bytes) that two runs of the same N and mode repeat to the digit and
@@ -74,7 +75,7 @@ that must not change under an optimisation of the query.
 ```
 export POKESIM_TRACES=local/traces/campaign POKESIM_BENCH_TEAMS=100
 D=$(cabal list-bin bench:damage)
-for M in off full; do
+for M in off full range; do
   perf stat -x, -e cpu_core/instructions/u -o /tmp/pd_$M.txt env POKESIM_BENCH_MODE=$M taskset -c 2 $D
 done
 ```
