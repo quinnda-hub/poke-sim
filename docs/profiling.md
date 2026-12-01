@@ -60,6 +60,33 @@ instructions and 127.1k to 127.5k bytes per step.)
 The steps per battle depend on N because the random seed is fixed and the draws
 continue; compare runs at the same N.
 
+## The damage query benchmark
+
+`bench:damage` (`bench/Damage.hs`) plays seeded random battles on the same teams and, at every move decision point (both players
+choose a move), asks `damageQuery` for every move slot of both players, and for its Tera variant where the request offers one. It
+is fixed work too: `POKESIM_BENCH_BATTLES` (default 1000) battles from the fixed seed, and `POKESIM_BENCH_MODE`: `off` (play and
+build the cells, ask nothing) or `full` (`damageQuery`, the default). The queries do not touch the generator, so every mode plays the
+same battles. The playout and the cells of a battle are made outside the timed region; the timed region is the queries alone, and
+the benchmark prints its seconds, queries/s, microseconds and bytes allocated per query (`GHC.Stats`), the queries by outcome, and
+the `exact:` line (counts, a checksum of every number returned, bytes) that two runs of the same N and mode repeat to the digit and
+that must not change under an optimisation of the query.
+
+```
+export POKESIM_TRACES=local/traces/campaign POKESIM_BENCH_TEAMS=100
+D=$(cabal list-bin bench:damage)
+for M in off full; do
+  perf stat -x, -e cpu_core/instructions/u -o /tmp/pd_$M.txt env POKESIM_BENCH_MODE=$M taskset -c 2 $D
+done
+```
+
+Instructions per query = (instructions of `full` - instructions of `off`) / queries (the `queries` count on the `exact:` line). The
+`off` run holds the start-up and the playouts, which the subtraction removes exactly.
+
+Baseline at main `847600c`, native build, banana, N = 1000: 60,097 decision points, 465,813 queries (281,226 with rolls, 170,247
+none, 14,146 immune, 194 unsupported), 232.3 G instructions over `off`, so 498.7k instructions per query, 319 kB allocated per
+query, 29.4 microseconds per query (an average over the outcomes: a status move leaves before any engine code, a damaging one costs
+about 50).
+
 ## Line-level profile
 
 A `-g` build in its own build directory (never mix it into `dist-newstyle`;
