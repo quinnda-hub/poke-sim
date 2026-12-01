@@ -64,7 +64,8 @@
 -- 'damageBatch' answers many questions at once, each a 'DamageCell': the move of one Pokemon against a Pokemon of the other side, both named by their place in the team, on the field
 -- or not, and with either side's sets optionally replaced. It answers the highest and the lowest roll ('damageRange'), and it is valid at every request but the end of the battle.
 -- A cell of the two active Pokemon is the range query's. A Pokemon that is not on the field comes in first, by the engine's own switch on a copy ('hypotheticalSwitch'): the hit is the
--- one right after it, with the foe's Intimidate, the weather and terrain that come in with it, the hazards and the rest of what a switch-in does (and, when both Pokemon of a cell are
+-- one right after it in the same turn where the defender alone comes in at a move request or behind a pivot's switch request, and in the next turn (after the engine's end of turn, with no
+-- residual phase) at team preview, at a replacement that ends a turn and where the attacker comes in at a move request, with the foe's Intimidate, the weather and terrain that come in with it, the hazards and the rest of what a switch-in does (and, when both Pokemon of a cell are
 -- on the bench, both come in together, and at team preview both are leads). The state of each pair of entering Pokemon is made once for a call. A switch that would draw (a speed tie)
 -- is not run: the Pokemon are put in the active slots as they are on the bench, and the cell answers 'BatchStandIn' where it would answer 'BatchOk'.
 --
