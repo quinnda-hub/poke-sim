@@ -35,6 +35,7 @@ module Engine.Turn
   , startAction
   , afterAction
   , endTurn
+  , commitSwitches
   ) where
 
 import Control.Monad (forM, forM_, unless, void, when)
@@ -262,6 +263,18 @@ commitChoices dx choices = do
   modify' (\b -> b {bQueue = sorted SV.++ old, bRequest = ReqNone})
   turnLoop dx
 {-# INLINABLE commitChoices #-}
+
+-- | 'commitChoices' for the switches of the damage query's hypothetical states (a switch request's turn, finished as the engine finishes it), the same steps as a function of its own: exporting
+-- 'commitChoices' itself would change how @step@ is compiled.
+{-# INLINABLE commitSwitches #-}
+commitSwitches :: MonadEngine m => Dex -> [Action] -> Eng m ()
+commitSwitches dx choices = do
+  updateSpeedAll dx
+  old <- gets bQueue
+  resolved <- mapM (resolveAction dx) choices
+  sorted <- sortQueue (SV.fromList resolved)
+  modify' (\b -> b {bQueue = sorted SV.++ old, bRequest = ReqNone})
+  turnLoop dx
 
 -- | @battle.turnLoop@ (battle.ts): run queued actions until a request is made, the battle ends, or the
 -- queue empties (then @endTurn@).

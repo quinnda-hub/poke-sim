@@ -63,11 +63,14 @@
 --
 -- 'damageBatch' answers many questions at once, each a 'DamageCell': the move of one Pokemon against a Pokemon of the other side, both named by their place in the team, on the field
 -- or not, and with either side's sets optionally replaced. It answers the highest and the lowest roll ('damageRange'), and it is valid at every request but the end of the battle.
--- A cell of the two active Pokemon is the range query's. A Pokemon that is not on the field comes in first, by the engine's own switch on a copy ('hypotheticalSwitch'): the hit is the
--- one right after it in the same turn where the defender alone comes in at a move request or behind a pivot's switch request, and in the next turn (after the engine's end of turn, with no
--- residual phase) at team preview, at a replacement that ends a turn and where the attacker comes in at a move request, with the foe's Intimidate, the weather and terrain that come in with it, the hazards and the rest of what a switch-in does (and, when both Pokemon of a cell are
--- on the bench, both come in together, and at team preview both are leads). The state of each pair of entering Pokemon is made once for a call. A switch that would draw (a speed tie)
--- is not run: the Pokemon are put in the active slots as they are on the bench, and the cell answers 'BatchStandIn' where it would answer 'BatchOk'.
+-- A cell of the two active Pokemon is the range query's. A Pokemon that is not on the field comes in first, by the engine's own switch on a copy ('hypotheticalSwitch'), made as a turn
+-- makes its switches (two Pokemon that both come in follow the queue's order), with the foe's Intimidate, the weather and terrain that come in with it, the hazards and the rest of what a
+-- switch-in does, and at team preview both are leads. The hit is the one right after it in the same turn where the defender alone comes in at a move request or behind a pivot's switch request
+-- with the foe's move still queued (the entering Pokemon's own attacking cells there are read in the turn as it stands, an approximation), and in the next turn otherwise: after the engine's end
+-- of turn at team preview and at a move request where the attacker comes in (no residual phase), and after the turn is finished as the engine finishes it at a switch request with no move of the
+-- other side queued. The state of each pair of entering Pokemon is made once for a call. A switch that would draw (a speed tie) is not run: the Pokemon are put in the active slots as they are
+-- on the bench, and the cell answers 'BatchStandIn' where it would answer 'BatchOk'. A switch that leaves the battle at a switch request of its own (an Eject Pack, an Emergency Exit) gives
+-- 'BatchInvalid'.
 --
 -- There is no referee for these states: Showdown has no such question. What the module guarantees is that a cell is the engine's own formula and handlers on a state that
 -- the engine's own switch builds from the battle (and the replaced sets: 'replaceMember'), and that where a real turn makes that switch the damage it deals is the cell's (the properties
@@ -90,7 +93,7 @@ module Engine.DamageQuery
   , hypotheticalSwitch
   ) where
 
-import Control.Monad (forM_, unless, when)
+import Control.Monad (forM, forM_, unless, when)
 import qualified Data.IntMap.Lazy as IM
 import Data.Maybe (fromMaybe)
 import qualified Data.Text as T
@@ -110,6 +113,8 @@ import Engine.Monad (get, gets, modify')
 import Engine.Rule
 import Engine.State
 import Engine.Team (SetSpec (..), Team, spreadStats, teamSets)
+import Engine.DamageQuery.Finish (finishTurn)
+import Engine.Queue (resolveAction, sortQueue)
 import Engine.Turn (SwitchHow (..), afterAction, endTurn, hitDamage, noDamageHit, prepareMoveInUse, runSwitch, startAction, switchInWith, terastallize)
 
 -- | The answer of a damage query.
@@ -402,59 +407,67 @@ prepareQuery atPoint dx b0 p slot tera = case invalid of
 
 -- | The battle as it stands when the Pokemon with team index @e1@ of P1 and @e2@ of P2 (-1 for none) come in, by the engine's own switch, or why it cannot be had (a draw).
 --
--- The turn loop's own order is kept. The cached speeds are refreshed first, as @commitChoices@ does before a turn's actions. A side's Pokemon replaces its active one: with 'HowInsta'
--- when that has fainted or its switch flag is a forced or a move's (the request's own replacement; a replacement for a Pokemon flagged by Baton Pass or Shed Tail passes on what the
--- move passes on), else, a Revival Blessing user's included, with 'HowSwitch', the chosen switch. Each switch is then run as @runAction@ runs a switch action: @switchInWith@, then the
--- action's tail ('afterAction': the faints, and the @Update@ event with the new Pokemon in the slot, which is not run when a replacement follows). When two Pokemon come in, P1's goes
--- first and the tail of the first does not run @Update@, so that both come in together. Then the queued @runSwitch@ runs for both (the battle's start at team preview: both leads, each
--- side with its Pokemon first) with the action tail after it.
+-- The switches are made as a turn makes them. Each entering side gets the action that its choice makes (a chosen switch, or a replacement when its active Pokemon has fainted or its switch
+-- flag is a forced one or a move's: a Revival Blessing user's flag is not one; the source effect of a move's flag passes on what Baton Pass and Shed Tail pass on), resolved and sorted as
+-- @commitChoices@ does (the cached speeds refreshed first, the switch flags cleared, the actions sorted by the speed of the Pokemon that leaves, a tie being a draw) in front of what is
+-- queued. They run in the queue's order, each as @runAction@ runs it: @switchInWith@, then the action's tail ('afterAction': the faints, and the @Update@ event with the new Pokemon in the
+-- slot, which is not run when a replacement follows), and then the @runSwitch@ the switch queued, which sorts before the other side's switch action: of two chosen switches the first one's
+-- entry effects act before the second Pokemon comes in, and two replacements come in together. At team preview the leads are in order, and the battle's start runs.
 --
--- With @nextTurn@ the hit is read in the next turn: when the queue is then empty and every Pokemon that came in is alive and the battle goes on, the engine's @endTurn@ runs, as the
--- turn loop runs it once the queue is exhausted, so that the per-turn state (newly switched, active turns, the stats raised and lowered this turn, the Pokemon that fainted this turn) is
--- the next turn's. No residual phase runs: what the other side does that turn is not known.
+-- With @nextTurn@ the hit is read in the next turn. At a replacement request the turn is then finished as the engine finishes it, whatever is still queued behind the switch (a slow
+-- pivot's residual phase), by the steps of @commitChoices@ ('finishTurn'), which ends with @endTurn@. At team preview and at a move request (where what the other side does is not known, so no residual runs)
+-- the engine's @endTurn@ runs after the switches. Either way the per-turn state (newly switched, active turns, the stats raised and lowered this turn, the Pokemon that fainted this turn)
+-- is the next turn's. Without @nextTurn@ only the switches and the @runSwitch@ actions run, and the actions of the turn stay queued.
+--
+-- The end of turn is not run over a pending request, an entering Pokemon that has fainted, or an ended battle. The state may be left at a switch request, which the switch itself made
+-- (an Eject Pack, an Emergency Exit, a Pokemon that fainted in the residual phase): 'damageBatch' reads no hit from such a state.
 --
 -- 'Prep' allows no draw, so a speed tie anywhere in it fails the whole.
 hypotheticalSwitch :: Dex -> Int -> Int -> Bool -> Battle -> Either T.Text Battle
 hypotheticalSwitch dx e1 e2 nextTurn b0 = snd <$> runPrep act b0
   where
     entering = [(p, e) | (p, e) <- [(P1, e1), (P2, e2)], e >= 0]
+    preview = bRequest b0 == ReqTeamPreview
     act :: EM.Eng Prep ()
-    act = do
-      updateSpeedAll dx
-      if bRequest b0 == ReqTeamPreview
-        then forM_ entering (\(p, e) -> modify' (modifySide p (\s -> s {sSlots = U.cons e (U.filter (/= e) (sSlots s))})))
-        else forM_ (zip entering (map (const True) (drop 1 entering) ++ [False])) (\((p, o), moreFollow) -> enter p o moreFollow)
-      drain
-      when nextTurn $ do
-        b <- get
-        let alive (p, o) = let m = monOf b (Actor p o) in monActive m && not (monFainted m) && monHp m > 0
-        when (bResult b == Ongoing && SV.null (bQueue b) && all alive entering) (endTurn dx)
-    -- a switch action as the queue makes it: the source effect is the move that set the old Pokemon's switch flag (Baton Pass and Shed Tail pass on what they pass on)
-    enter p o moreFollow = do
+    act
+      | preview = do
+          updateSpeedAll dx
+          forM_ entering (\(p, e) -> modify' (modifySide p (\s -> s {sSlots = U.cons e (U.filter (/= e) (sSlots s))})))
+          modify' (\b -> b {bRequest = ReqNone})
+          runQueued
+          finish
+      | bRequest b0 == ReqSwitch && nextTurn = switchActions >>= finishTurn dx
+      | otherwise = do
+          updateSpeedAll dx
+          acs <- switchActions >>= mapM (resolveAction dx)
+          sorted <- sortQueue (SV.fromList acs)
+          modify' (\b -> b {bQueue = sorted SV.++ bQueue b, bRequest = ReqNone})
+          runQueued
+          finish
+    -- the action of each entering side's choice (battle.ts and side.ts: @choiceActions@)
+    switchActions = forM entering $ \(p, o) -> do
       b <- get
       let old = activeMon p b
           replacement = monFainted old || monHp old <= 0 || case monSwitchFlag old of SwitchForced -> True; SwitchMove _ -> True; _ -> False
-          how = if replacement then HowInsta else HowSwitch
-          src = case monSwitchFlag old of
-            SwitchMove ix -> ix
-            _ -> -1
-          ac = Action {acKind = if replacement then KInstaSwitch else KSwitch, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Nothing, acArg = o, acPranksterBoosted = False, acFractional = 0, acSource = src}
-      switchInWith dx how src p o
-      -- (the tail skips Update when the next action is a replacement: a placeholder stands for the other Pokemon's)
-      when moreFollow (modify' (\bb -> bb {bQueue = SV.cons ac {acKind = KInstaSwitch} (bQueue bb)}))
-      afterAction dx ac
-      when moreFollow (modify' (\bb -> bb {bQueue = SV.drop 1 (bQueue bb)}))
-    -- the queued actions of the start and of the switches, as 'runAction' runs them (the turn's own actions stay queued)
-    drain = do
+      pure Action {acKind = if replacement then KInstaSwitch else KSwitch, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just (activeActor p b), acArg = o, acPranksterBoosted = False, acFractional = 0, acSource = -1}
+    -- the switch actions, the start and the @runSwitch@ actions at the head of the queue, as 'runAction' runs them; the turn's own actions stay queued
+    runQueued = do
       q <- gets bQueue
       case SV.uncons q of
-        Just (a, rest) | acKind a == KStart || acKind a == KRunSwitch -> do
+        Just (a, rest) | acKind a `elem` [KStart, KRunSwitch, KSwitch, KInstaSwitch] -> do
           modify' (\b -> b {bQueue = rest})
-          if acKind a == KStart then startAction dx else forM_ (acActor a) (runSwitch dx)
+          case acKind a of
+            KStart -> startAction dx
+            KRunSwitch -> forM_ (acActor a) (runSwitch dx)
+            k -> forM_ (acActor a) (\(Actor p _) -> switchInWith dx (if k == KSwitch then HowSwitch else HowInsta) (acSource a) p (acArg a))
           afterAction dx a
           ended <- gets ((/= Ongoing) . bResult)
-          unless ended drain
+          unless ended runQueued
         _ -> pure ()
+    finish = when nextTurn $ do
+      b <- get
+      let alive (p, o) = let m = monOf b (Actor p o) in monActive m && not (monFainted m) && monHp m > 0
+      when (bResult b == Ongoing && bRequest b /= ReqSwitch && SV.null (bQueue b) && all alive entering) (endTurn dx)
 
 -- | The state of a pair that comes in when the switch draws: each entering Pokemon in the active slot of its side as it is on the bench (the slots swapped, the Pokemon
 -- active), no event run.
@@ -523,8 +536,8 @@ damageBatch dx b0 mt1 mt2 cells
   where
     finished = case request b0 of Finished _ -> True; _ -> False
     preview = bRequest b0 == ReqTeamPreview
-    -- a replacement request with nothing queued behind it: the turn is over once the switch is made
-    endOfTurn = bRequest b0 == ReqSwitch && SV.null (bQueue b0)
+    -- a switch request with a move of the other side still queued behind it (a pivot's): the hit is read in the turn as it stands
+    moveQueued = SV.any ((== KMove) . acKind) (bQueue b0)
     b1 = replaceSets dx mt1 mt2 b0
     invalidRow = BatchResult BatchInvalid 0 0
     -- (once for each Pokemon: the check recomputes a spread)
@@ -533,22 +546,24 @@ damageBatch dx b0 mt1 mt2 cells
     -- the state of each pair that comes in, made when a cell first needs it
     states = IM.fromList [(key e1 e2 nt, build e1 e2 nt) | c <- SV.toList cells, validIndexes c, let (e1, e2, nt) = entering c]
     key e1 e2 nt = ((e1 + 1) * 8 + (e2 + 1)) * 2 + fromEnum nt
+    -- (the state, whether it is the stand-in, whether the switch itself left a switch request pending: no hit is read from that)
     build e1 e2 nt
-      | e1 < 0 && e2 < 0 = (b1, False)
+      | e1 < 0 && e2 < 0 = (b1, False, False)
       | otherwise = case hypotheticalSwitch dx e1 e2 nt b1 of
-          Right bh -> (bh, False)
-          Left _ -> (standIn e1 e2 b1, True)
+          Right bh -> (bh, False, bRequest bh == ReqSwitch)
+          Left _ -> (standIn e1 e2 b1, True, False)
     validIndexes c =
       let p = dcPlayer c
       in dcMon c >= 0 && dcMon c < SV.length (sMons (sideOf p b1)) && dcFoe c >= 0 && dcFoe c < SV.length (sMons (sideOf (other p) b1))
     -- the team index entering on each side (P1's, P2's), -1 for none: a Pokemon that is not active comes in, and at team preview each side's Pokemon is its lead; and whether the hit
-    -- is read in the next turn: at team preview, after a replacement that ends a turn, and when the attacker comes in at a move request (the defender alone comes in in the turn the
-    -- attacker moves)
+    -- is read in the next turn: at team preview, at a switch request with no move of the other side queued behind it (the turn is finished: a replacement that ends it, or a slow pivot's
+    -- residual phase), and at a move request when the attacker comes in (the defender alone comes in in the turn the attacker moves). At a switch request with a move queued the
+    -- turn is the one as it stands, for the entering attacker's cells too.
     entering c =
       let p = dcPlayer c
           need q i = if preview || not (monActive (monOf b1 (Actor q i))) then i else -1
           (a, d) = (need p (dcMon c), need (other p) (dcFoe c))
-          nextTurn = (a >= 0 || d >= 0) && (preview || endOfTurn || (not (bRequest b0 == ReqSwitch) && a >= 0))
+          nextTurn = (a >= 0 || d >= 0) && (preview || (if bRequest b0 == ReqSwitch then not moveQueued else a >= 0))
       in if p == P1 then (a, d, nextTurn) else (d, a, nextTurn)
     answer c
       | not (validIndexes c) || dcSlot c < 0 || dcSlot c > 3 = invalidRow
@@ -556,8 +571,8 @@ damageBatch dx b0 mt1 mt2 cells
       | unsupportedMon p (dcMon c) || unsupportedMon foe (dcFoe c) = BatchResult BatchUnsupported 0 0
       | otherwise = case IM.lookup (key e1 e2 nt) states of
           Nothing -> invalidRow
-          Just (bh, stood)
-            | bResult bh /= Ongoing -> invalidRow
+          Just (bh, stood, pending)
+            | pending || bResult bh /= Ongoing -> invalidRow
             | activeOrig (sideOf p bh) /= dcMon c || activeOrig (sideOf foe bh) /= dcFoe c -> invalidRow
             | otherwise -> case damageRangeAt False dx bh p (dcSlot c) (dcTera c) of
                 RangeRolls hi lo -> BatchResult (if stood then BatchStandIn else BatchOk) hi lo
@@ -670,6 +685,8 @@ replaceMember dx p o s b
         , monMaxHp = maxHp'
         , monHp = hp'
         , monStats = if respread then (if hasPowerTrick x then swapAtkDef stats else stats) else monStats x
+        -- (a Pokemon that is not on the field has its cached speed as the engine makes it for one: the Speed stat)
+        , monSpeed = if respread && not (monActive x) then stSpe stats else monSpeed x
         , monBaseStoredStats = if respread then snd (spreadStats fmt dx new (speciesData dx (monBaseSpecies x))) else monBaseStoredStats x
         , monTeraType = tera
         , monMoves = if sameMoves then monMoves x else SV.fromList (map slotFor (ssMoves s))

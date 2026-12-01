@@ -150,6 +150,7 @@ library internal
                       Engine.Choice,
                       Engine.Damage,
                       Engine.DamageQuery,
+                      Engine.DamageQuery.Finish,
                       Engine.Dex,
                       Engine.Effects,
                       Engine.Dispatch,
