@@ -5,9 +5,11 @@
 -- parity test checks against Showdown; nothing here is a hand-written expected damage.
 module DamageQuery (damageProps, damageCovered, Where (..), teamsGen, genPointWith, genCells, genReplacements, ownSetJson) where
 
-import Control.Monad (forM_, unless, when)
+import Control.Monad (forM, forM_, unless, when)
 import Control.Monad.Trans.State.Strict (State, runState, state)
+import qualified Data.Aeson as A
 import Data.Aeson (Value (..))
+import qualified Data.ByteString.Lazy.Char8 as BL
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Key (fromText)
 import Data.Bits (shiftR)
@@ -27,8 +29,8 @@ import System.Random.SplitMix (SMGen, mkSMGen, nextWord64)
 
 import Engine
 import Engine.Damage (hasAbilityByName, hasItemByName, monTypes, moveTypeMod)
-import Engine.DamageQuery (DamageRange (..), damageRange, damageRangeAt, hypotheticalSwitch, replaceSets)
-import Engine.Team (SetSpec (..), teamSets)
+import Engine.DamageQuery (DamageRange (..), damageRange, damageRangeAt, hypotheticalSwitch, replaceSets, unsupportedReplaced)
+import Engine.Team (SetSpec (..), buildSide, teamSets)
 import Engine.Dex (Dex (..), MoveData (..), SpeciesData (..), abilityId, itemId, moveData, speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
 import Engine.Emit (identOf)
 import Engine.Event (CondId (..))
@@ -59,7 +61,13 @@ damageProps dex n stat =
     , withTests (fromIntegral n) (replacedIsFreshAtPreview dex) )
   , ( fromString "damage batch: at every request kind (replaced sets too) it is total, a row has lowest <= highest and zeros outside the statuses with damage, a status move is none, a bad index, slot, fainted Pokemon or finished battle or wrong-sized team is invalid, and the rows are the cells asked one at a time"
     , withTests (fromIntegral n) (batchInvariants dex) )
-  , ( fromString "damage batch: every cell is the damage range of the state the engine's switch builds from the replaced battle ('hypotheticalSwitch'), or of the stand-in state when that switch would draw, which is the Pokemon placed in the active slots with no event run"
+  , ( fromString "damage batch: a replaced spread, mid-battle, gives the stats and maximum HP of a Pokemon built fresh from the replacement set for the same species (Power Trick's swap kept, HP by the stated rounding), and a Pokemon whose stored stats were altered otherwise is unsupported in its cells"
+    , stat (replacedSpreadMatchesFresh dex) )
+  , ( fromString "damage batch: at team preview the cell of leads (i, j) is the damage range at the turn-1 move request of the real battle started with those leads, where the start made no draw"
+    , stat (previewLeadsAreTurnOne dex) )
+  , ( fromString "damage batch: the cases of the independent review (Stakeout at preview and at a replacement, a berry on Stealth Rock, a replaced spread after Power Trick, Trace on the bench, Lash Out on Sticky Web, a pivot's replacement, a Revival Blessing user)"
+    , withTests 1 (reviewCases dex) )
+  , ( fromString "damage batch: cells are grouped into states as stated (which pairs come in, in which turn), each is the damage range of the state 'hypotheticalSwitch' builds from the replaced battle (this restates the construction, calling the same functions) or of the independently written stand-in state when that switch would draw"
     , stat (batchIsSwitchedRange dex) )
   ]
 
@@ -69,7 +77,9 @@ damageCovered dex =
   [ ("the damage query against a real hit", agreesWithRealHit dex)
   , ("the damage batch against a real switch and hit", benchTargetRealHit dex)
   , ("the damage batch of a bench attacker against the next move request", benchAttackerNextTurn dex)
-  , ("the damage batch against the state the engine's switch builds", batchIsSwitchedRange dex) ]
+  , ("the damage batch against the state the engine's switch builds", batchIsSwitchedRange dex)
+  , ("the damage batch's replaced spreads against Pokemon built fresh", replacedSpreadMatchesFresh dex)
+  , ("the damage batch's leads at team preview against the turn-1 request", previewLeadsAreTurnOne dex) ]
 
 -- ---------------------------------------------------------------------------
 -- A chance monad that draws from a seeded generator and overrides chosen draws
@@ -485,7 +495,7 @@ kitTeams kits needed dex = (,) <$> team <*> team
       ms <- ok <$> genMoves
       sp <- Gen.element (supportedSpecies dex)
       lvl <- Gen.int (Range.linear 50 100)
-      let evs = Object (KM.fromList [(fromText "hp", Number 252), (fromText "atk", Number 252), (fromText "spa", Number 252)])
+      let evs = Object (KM.fromList [(fromText "hp", Number 252), (fromText "atk", Number 252), (fromText "spa", Number 252), (fromText "spe", Number 252)])
       pure (Object (KM.fromList
         [ (fromText "species", String sp), (fromText "moves", Array (V.fromList (map String (ms ++ [m | m <- needed, m `elem` supportedMoves dex, m `notElem` ms] ))))
         , (fromText "ability", String ab), (fromText "item", String it), (fromText "level", Number (fromIntegral lvl)), (fromText "evs", evs) ]))
@@ -511,9 +521,26 @@ attackerTeams = kitTeams
 -- | Entering defenders whose switch-in effect changes the damage of the foe's moves (Intimidate on a physical move, a weather or terrain setter on a move of the type it boosts), with
 -- a foe that has such moves among four drawn from a pool.
 defenderTeams :: Dex -> Gen (Team, Team)
-defenderTeams dex = kitTeams [(ab, "", pool) | (w, ab) <- [(3, "intimidate"), (1, "drizzle"), (1, "drought"), (1, "electricsurge"), (1, "grassysurge"), (1, "psychicsurge")], _ <- [1 .. w :: Int]] [] dex
+defenderTeams dex = kitTeams [(ab, "", pool) | (w, ab) <- [(3, "intimidate"), (1, "drizzle"), (1, "drought"), (1, "electricsurge"), (1, "grassysurge"), (1, "psychicsurge"), (2, "stakeout")], _ <- [1 .. w :: Int]] [] dex
   where
     pool = take 4 <$> Gen.shuffle ["earthquake", "closecombat", "bodyslam", "flamethrower", "surf", "thunderbolt", "energyball", "psychic"]
+
+-- | Sets with an entry ability of the kind above, U-turn and one other damaging move, with the speed EVs the other kits have, so that a side that pivots often moves first and leaves the
+-- foe's damaging move queued behind the switch request.
+pivotTeams :: Dex -> Gen (Team, Team)
+pivotTeams dex = kitTeams [(ab, "", (\m -> ["uturn", m]) <$> Gen.element ["earthquake", "closecombat", "bodyslam", "flamethrower", "surf", "thunderbolt"]) | (w, ab) <- [(3, "intimidate"), (1, "drizzle"), (1, "drought"), (1, "electricsurge"), (1, "stakeout")], _ <- [1 .. w :: Int]] [] dex
+
+-- | Sets that hold a berry or a cure and the hazard moves, so that a Pokemon comes in on Stealth Rock, Spikes or Toxic Spikes with an item that acts on entry.
+hazardTeams :: Dex -> Gen (Team, Team)
+hazardTeams dex = kitTeams [(ab, it, (\m -> ["stealthrock", "spikes", "toxicspikes", m]) <$> Gen.element ["earthquake", "bodyslam", "flamethrower", "surf"]) | ab <- ["intimidate", "pressure"], it <- ["sitrusberry", "sitrusberry", "lumberry", "aguavberry"]] [] dex
+
+-- | Sets of Lash Out and Sticky Web, with Splash: an attacker that comes in on Sticky Web has its speed lowered in the turn it enters.
+webTeams :: Dex -> Gen (Team, Team)
+webTeams dex = kitTeams [(ab, "", pure ["lashout", "stickyweb"]) | ab <- ["pressure", "frisk"]] ["splash"] dex
+
+-- | Sets with Stakeout (and Intimidate, a Download or a weather setter) and damaging moves, for leads at team preview.
+previewTeams :: Dex -> Gen (Team, Team)
+previewTeams dex = Gen.frequency [(1, teamsGen dex), (3, kitTeams [(ab, "", (\m -> [m, "earthquake"]) <$> Gen.element ["bodyslam", "flamethrower", "surf", "thunderbolt", "closecombat"]) | ab <- ["stakeout", "stakeout", "intimidate", "download", "drizzle", "intrepidsword"]] [] dex)]
 
 -- | A set as the JSON of a PokemonSet (the set's own species, spread, ability, item, moves, Tera type and, where it names one, gender).
 setJson :: Dex -> SetSpec -> Value
@@ -677,8 +704,8 @@ healthBeforeMove target msgs = listToMaybe (reverse (mapMaybe shown (takeWhile (
 -- entry included), and the damage taken is min(the cell's roll, that HP).
 benchTargetRealHit :: Dex -> Property
 benchTargetRealHit dex = property $ do
-  w <- forAll (Gen.element [AtMove, AtMove, AtSwitch])
-  b0 <- genPointWith dex (Gen.frequency [(1, entryTeams dex), (3, defenderTeams dex)]) w
+  w <- forAll (Gen.element [AtMove, AtSwitch])
+  b0 <- genPointWith dex (if w == AtSwitch then Gen.frequency [(1, entryTeams dex), (3, pivotTeams dex)] else Gen.frequency [(1, entryTeams dex), (2, defenderTeams dex), (2, hazardTeams dex)]) w
   who <- forAll Gen.enumBounded
   let -- the side that switches (at a move request either, at a switch request the one asked) and the foe's moves, each with the choice that makes it (at a switch request the foe's
       -- move is queued, and none is chosen)
@@ -697,7 +724,7 @@ benchTargetRealHit dex = property $ do
         Awaiting MoveRequest True True -> [(k - 1, Just c) | c@(Move k) <- if null damaging then allMoves else damaging]
         Awaiting SwitchRequest _ _ | null (queuedFor KTerastallize) -> [(acArg ac, Nothing) | ac <- queuedFor KMove, acArg ac >= 0, isJust (monMoves (activeMon o b0) SV.!? acArg ac)]
         _ -> []
-  (checked, mattered) <- if isNothing switcher then label "excluded: not a move request or a switch request of one side" >> pure (False, False) else if null switches || null oMoves then label "excluded: no switch, or no move of the foe" >> pure (False, False) else do
+  (checked, mattered, (hazardBerry, stakeoutFoe)) <- if isNothing switcher then label "excluded: not a move request or a switch request of one side" >> pure (False, False, (False, False)) else if null switches || null oMoves then label "excluded: no switch, or no move of the foe" >> pure (False, False, (False, False)) else do
     n <- forAll (Gen.element switches)
     (slotK, oChoice) <- forAll (Gen.element oMoves)
     r <- forAll (Gen.element [0, 15 :: Int])
@@ -742,54 +769,80 @@ benchTargetRealHit dex = property $ do
         annotate ("draws: " ++ show draws0 ++ " " ++ show (length msgs0))
         annotate ("log: " ++ show msgsB)
         case (moveDamageLines targetId msgsB, hpBefore) of
-          _ | not sameDraws -> label "excluded: pinning the draws changed the turn" >> pure (False, False)
-          _ | overridden -> label "excluded: the first move is not the slot's" >> pure (False, False)
-          ([], _) -> label "excluded: the move did not land" >> pure (False, False)
-          (_, Nothing) -> label "excluded: no HP shown before the move" >> pure (False, False)
+          _ | not sameDraws -> label "excluded: pinning the draws changed the turn" >> pure (False, False, (False, False))
+          _ | overridden -> label "excluded: the first move is not the slot's" >> pure (False, False, (False, False))
+          ([], _) -> label "excluded: the move did not land" >> pure (False, False, (False, False))
+          (_, Nothing) -> label "excluded: no HP shown before the move" >> pure (False, False, (False, False))
           (h : _, Just hp)
-            | survives hp -> label "excluded: the target survives the hit" >> pure (False, False)
-            | gemHolder -> label "excluded: a Gem" >> pure (False, False)
+            | survives hp -> label "excluded: the target survives the hit" >> pure (False, False, (False, False))
+            | gemHolder -> label "excluded: a Gem" >> pure (False, False, (False, False))
             | otherwise -> do
                 hp - hpOfHealth h === min expectedRoll hp
                 -- whether the switch-in mattered: the cell is not what the Pokemon placed in the slot with no event would give
                 let ents = if s == P1 then (target, -1) else (-1, target)
                     bare = rangeCell (damageRangeAt False dex (standInRef b0 ents) o slotK False)
-                pure (True, bare /= result)
-      (BatchResult BatchOk _ _, Nothing) -> label "excluded: a draw other than accuracy and the crit before the roll" >> pure (False, False)
-      (BatchResult st _ _, _) -> label (fromString ("excluded: the cell is " ++ show st)) >> pure (False, False)
+                pure (True, bare /= result, (itemId dex (monItem tm) `elem` ["sitrusberry", "lumberry", "aguavberry"] && not (SV.null (sConds (sideOf s b0))), abilityId dex (monAbility am) == "stakeout"))
+      (BatchResult BatchOk _ _, Nothing) -> label "excluded: a draw other than accuracy and the crit before the roll" >> pure (False, False, (False, False))
+      -- a cell with no damage to give (none, immune, or invalid: the target fainted of the hazards as it came in) is checked against the real turn too: the foe's move deals the target no damage
+      -- (a move that calls another, and a first move that is not the slot's, are the exclusions of 'agreesWithRealHit')
+      (BatchResult st _ _, _) | st `elem` [BatchNone, BatchImmune, BatchInvalid] -> do
+        let ((_, msgsFull), _) = run M.empty
+            msgsB = beforeResidual msgsFull
+            movesOf = [ix' | MMove i ix' _ _ <- msgsB, i == attackerId]
+        annotate ("log: " ++ show msgsB)
+        if take 1 movesOf /= [mvIx slotMove] then label "excluded: the first move is not the slot's" >> pure (False, False, (False, False))
+          else if length movesOf > 1 then label "excluded: the move calls another" >> pure (False, False, (False, False))
+          else do
+            moveDamageLines targetId msgsB === []
+            label (fromString ("checked: no damage, the cell is " ++ show st))
+            pure (True, False, (False, False))
+      (BatchResult st _ _, _) -> label (fromString ("excluded: the cell is " ++ show st)) >> pure (False, False, (False, False))
   when checked (label (fromString ("checked at a " ++ (if w == AtSwitch then "switch" else "move") ++ " request")))
   cover 10 "the damage taken was checked against the cell" checked
   cover 2 "the damage taken was checked where the switch-in changed the damage" mattered
+  -- (the classes this property exists for)
+  cover 2 "checked at a switch request" (checked && w == AtSwitch)
+  cover 1 "checked where the entering Pokemon came in on hazards holding a berry" (checked && hazardBerry)
+  cover 1 "checked where the foe's Stakeout met the entering Pokemon" (checked && stakeoutFoe)
 
--- | What the damage formula reads of the two active Pokemon and the field, for 'benchAttackerNextTurn': both sides' active Pokemon (species, level, stats, stages, status, volatile
--- ids, ability, item, types, Tera, HP, whether the side can Terastallize and must Struggle), the side conditions' ids, and the weather, terrain and pseudo-weathers' ids (no durations).
-formulaView :: Battle -> [[Int]] 
-formulaView b = [monView p | p <- [P1, P2]] ++ [sideConds p | p <- [P1, P2]] ++ [[fWeather f, fTerrain f] ++ [i | CondEntry i _ <- SV.toList (fPseudo f)]]
+-- | What the damage formula reads of the two active Pokemon and the field, for 'benchAttackerNextTurn' (the attacker's side is @att@): both sides' active Pokemon (species, level, stats,
+-- stages, status, volatile ids, ability, item, types, Tera, HP, whether the side can Terastallize and must Struggle), the side conditions' ids, the weather, terrain and pseudo-weathers'
+-- ids (no durations), and the per-turn state that the handlers read: the turn, each active Pokemon's active turns, whether it is newly switched, its stats raised and lowered this turn, the
+-- HP it lost to the last hit, the times it was attacked and the Pokemon that attacked it (Lash Out, Stakeout, Bolt Beak and Fishious Rend, Assurance, Rage Fist, Revenge and Avalanche),
+-- the attacker's last two move results (Stomping Tantrum), each side's Pokemon fainted this turn and the last, the number fainted (Retaliate, Last Respects) and the last successful move.
+formulaView :: Player -> Battle -> String
+formulaView att b = show (map monView [P1, P2], map sideConds [P1, P2], [fWeather f, fTerrain f] ++ [i | CondEntry i _ <- SV.toList (fPseudo f)], perTurn)
   where
     f = bField b
     sideConds p = [i | CondEntry i _ <- SV.toList (sConds (sideOf p b))]
+    perTurn =
+      ( bTurn b, bLastSuccessfulMoveThisTurn b
+      , [ (monActiveTurns m, monNewlySwitched m, monStatsRaisedThisTurn m, monStatsLoweredThisTurn m, monHurtThisTurn m, monTimesAttacked m, SV.length (monAttackedBy m)) | p <- [P1, P2], let m = activeMon p b ]
+      , (monMoveLastTurnResult (activeMon att b), monMoveThisTurnResult (activeMon att b))
+      , [(sFaintedThisTurn s, sFaintedLastTurn s, sTotalFainted s) | p <- [P1, P2], let s = sideOf p b] )
     monView p =
       let m = activeMon p b
           st = monStats m
           bo = monBoosts m
-      in [ monSpecies m, monLevel m, monMaxHp m, monHp m, stAtk st, stDef st, stSpa st, stSpd st, stSpe st
-         , bsAtk bo, bsDef bo, bsSpa bo, bsSpd bo, bsSpe bo, bsAccuracy bo, bsEvasion bo
-         , fromEnum (monStatus m == StatusNone), monAbility m, monItem m, monType1 m, monType2 m, monTeraType m, fromEnum (monTerastallized m), monAddedType m
-         , fromEnum (sTeraUsed (sideOf p b)), fromEnum (mustStruggle b p), fromEnum (monFainted m)
-         ] ++ [i | Volatile i _ <- SV.toList (monVolatiles m)]
+      in ( [ monSpecies m, monLevel m, monMaxHp m, monHp m, stAtk st, stDef st, stSpa st, stSpd st, stSpe st
+           , bsAtk bo, bsDef bo, bsSpa bo, bsSpd bo, bsSpe bo, bsAccuracy bo, bsEvasion bo
+           , fromEnum (monStatus m == StatusNone), monAbility m, monItem m, monType1 m, monType2 m, monTeraType m, fromEnum (monTerastallized m), monAddedType m
+           , fromEnum (sTeraUsed (sideOf p b)), fromEnum (mustStruggle b p), fromEnum (monFainted m) ]
+         , [i | Volatile i _ <- SV.toList (monVolatiles m)] )
 
--- | A bench Pokemon's cell against the foe's active Pokemon, and a real step in which its side switches to it and the foe uses a status move: at the next move request, when the foe's
--- Pokemon is the same, both are alive and the switch and the status move left everything the formula reads as the cell's own switch does ('formulaView' of the state the cell
--- reads, 'hypotheticalSwitch', against the real one), the cell is the damage range of the attacker's slot there. The exclusions are counted: no switch, no status move, a cell
--- that is a stand-in, a request that is not a move request, and a difference in what the formula reads (the foe's move set a stage, a hazard, a status; a residual changed an HP).
+-- | A bench Pokemon's cell against the foe's active Pokemon, and a real step in which its side switches to it and the foe uses a status move: the hit is in the next turn, so at the next
+-- move request, when the foe's Pokemon is the same, both are alive and the switch and the status move left everything the formula reads as the cell's own switch and end of turn
+-- do ('formulaView', with the per-turn state, of the state the cell reads, 'hypotheticalSwitch' with its end of turn, against the real one), the cell is the damage range of the attacker's
+-- slot there. The exclusions are counted: no switch, no status move, a cell that is a stand-in, a request that is not a move request, and a difference in what the formula reads (the
+-- foe's move set a stage, a hazard, a status; a residual changed an HP). The residual phase is the one thing the cell does not run, which this property therefore does not check.
 benchAttackerNextTurn :: Dex -> Property
 benchAttackerNextTurn dex = property $ do
-  b0 <- genPointWith dex (Gen.frequency [(1, startTeams dex), (3, attackerTeams dex)]) AtMove
+  b0 <- genPointWith dex (Gen.frequency [(1, startTeams dex), (2, attackerTeams dex), (2, webTeams dex)]) AtMove
   s <- forAll Gen.enumBounded
   let o = other s
       switches = [n | Switch n <- legalChoices b0 s]
       statusMoves = [c | c@(Move k) <- legalChoices b0 o, Just ms <- [monMoves (activeMon o b0) SV.!? (k - 1)], not (mrDamaging (mvRule (moveData dex (msMove ms))))]
-  (checked, mattered) <- if not (isMovePoint b0) then label "excluded: not a move point" >> pure (False, False) else if null switches || null statusMoves then label "excluded: no switch or no status move" >> pure (False, False) else do
+  (checked, mattered, webbed) <- if not (isMovePoint b0) then label "excluded: not a move point" >> pure (False, False, False) else if null switches || null statusMoves then label "excluded: no switch or no status move" >> pure (False, False, False) else do
     n <- forAll (Gen.element switches)
     mc <- forAll (Gen.element statusMoves)
     let attackerMon = monOf b0 (Actor s (sSlots (sideOf s b0) U.! (n - 1)))
@@ -802,22 +855,24 @@ benchAttackerNextTurn dex = property $ do
         cell = DamageCell s target slot tera foeOrig
         result = fromMaybe (BatchResult BatchInvalid 0 0) (listToMaybe (batchOf dex b0 Nothing Nothing [cell]))
         choices = if s == P1 then (Just (Switch n), Just mc) else (Just mc, Just (Switch n))
-        hyp = if s == P1 then hypotheticalSwitch dex target (-1) b0 else hypotheticalSwitch dex (-1) target b0
+        hyp = if s == P1 then hypotheticalSwitch dex target (-1) True b0 else hypotheticalSwitch dex (-1) target True b0
+        lashOutOnWeb = maybe False (\ms -> mvId (moveData dex (msMove ms)) == "lashout") (monMoves attackerMon SV.!? slot) && not (SV.null (sConds (sideOf s b0)))
     case (fst (runSample (mkSMGen seed) (step dex b0 choices)), hyp) of
       (Right b1, Right bh)
-        | brStatus result == BatchStandIn -> label "excluded: stand-in" >> pure (False, False)
-        | not (isMovePoint b1) -> label "excluded: the next request is not a move request" >> pure (False, False)
-        | activeOrig (sideOf s b1) /= target || activeOrig (sideOf o b1) /= foeOrig -> label "excluded: a Pokemon left the field" >> pure (False, False)
-        | formulaView b1 /= formulaView bh -> label "excluded: the turn changed what the formula reads" >> pure (False, False)
+        | brStatus result == BatchStandIn -> label "excluded: stand-in" >> pure (False, False, False)
+        | not (isMovePoint b1) -> label "excluded: the next request is not a move request" >> pure (False, False, False)
+        | activeOrig (sideOf s b1) /= target || activeOrig (sideOf o b1) /= foeOrig -> label "excluded: a Pokemon left the field" >> pure (False, False, False)
+        | formulaView s b1 /= formulaView s bh -> label "excluded: the turn changed what the formula reads" >> pure (False, False, False)
         | otherwise -> do
             annotate ("result: " ++ show result)
             result === rangeCell (damageRange dex b1 s slot tera)
             let ents = if s == P1 then (target, -1) else (-1, target)
-            pure (True, rangeCell (damageRangeAt False dex (standInRef b0 ents) s slot tera) /= result)
-      (Left e, _) -> footnote (show e) >> failure >> pure (False, False)
-      (_, Left _) -> label "excluded: the switch draws" >> pure (False, False)
+            pure (True, rangeCell (damageRangeAt False dex (standInRef b0 ents) s slot tera) /= result, lashOutOnWeb)
+      (Left e, _) -> footnote (show e) >> failure >> pure (False, False, False)
+      (_, Left _) -> label "excluded: the switch draws" >> pure (False, False, False)
   cover 10 "the cell was checked against the next move request" checked
-  cover 5 "the cell was checked where the switch-in changed the damage" mattered
+  cover 3 "the cell was checked where the switch-in changed the damage" mattered
+  cover 1 "checked: Lash Out on a side with Sticky Web" (checked && webbed)
 
 -- ---------------------------------------------------------------------------
 -- The batch: replaced sets
@@ -916,9 +971,11 @@ standInRef b0 (e1, e2) = foldl place b0 [(P1, e1), (P2, e2)]
               mons = SV.imap (\i m -> if i == e then m {monActive = True} else if sHasActive s && i == front then m {monActive = False} else m) (sMons s)
           in modifySide p (\sd -> sd {sSlots = U.fromList newSlots, sMons = mons, sHasActive = True}) b
 
--- | Every cell, over battles at every request kind with sets replaced at times, is the damage range ('damageRangeAt') of the state the engine's own switch builds from the replaced
--- battle for the pair that comes in, read as the cell's attacker and defender being the active Pokemon and alive; where that switch would draw (it fails under the chance monad that
--- allows no draw) the state is the stand-in of 'standInRef' and the row's status is the stand-in's. Mirror teams at team preview, whose two leads tie in speed, make the draws.
+-- | The grouping of cells and the stand-in. Every cell, over battles at every request kind with sets replaced at times, is the damage range ('damageRangeAt') of the state the engine's own switch
+-- builds from the replaced battle for the pair that comes in ('hypotheticalSwitch' on 'replaceSets', with the end of turn where the cell is read in the next turn), read as the cell's
+-- attacker and defender being the active Pokemon and alive; where that switch would draw (it fails under the chance monad that allows no draw) the state is the stand-in of 'standInRef' and
+-- the row's status is the stand-in's. This restates the construction (it calls the same functions): it checks how cells are grouped into states, which turn each is read in, the statuses
+-- and the stand-in, not the states themselves; the real-step properties above check those. Mirror teams at team preview, whose two leads tie in speed, make the draws.
 batchIsSwitchedRange :: Dex -> Property
 batchIsSwitchedRange dex = property $ do
   mirror <- forAll (Gen.frequency [(2, pure True), (1, pure False)])
@@ -934,18 +991,21 @@ batchIsSwitchedRange dex = property $ do
       preview = bRequest b == ReqTeamPreview
       enters p i = if preview || not (monActive (monOf b1 (Actor p i))) then i else -1
       alive m = not (monFainted m) && monHp m > 0
+      endOfTurn = bRequest b == ReqSwitch && SV.null (bQueue b)
       expectedFor c = case () of
         _ | finished -> (BatchResult BatchInvalid 0 0, False, False)
           | not (alive (monOf b1 (Actor p (dcMon c))) && alive (monOf b1 (Actor foe (dcFoe c)))) -> (BatchResult BatchInvalid 0 0, False, False)
-          | (isJust (if p == P1 then r1 else r2) && transformedIn b1 p (dcMon c)) || (isJust (if foe == P1 then r1 else r2) && transformedIn b1 foe (dcFoe c)) -> (BatchResult BatchUnsupported 0 0, False, False)
+          | unsupportedReplaced dex r1 r2 b p (dcMon c) || unsupportedReplaced dex r1 r2 b foe (dcFoe c) -> (BatchResult BatchUnsupported 0 0, False, False)
           | otherwise ->
-              let e = (if p == P1 then enters P1 (dcMon c) else enters P1 (dcFoe c), if p == P1 then enters P2 (dcFoe c) else enters P2 (dcMon c))
+              let e@(e1, e2) = (if p == P1 then enters P1 (dcMon c) else enters P1 (dcFoe c), if p == P1 then enters P2 (dcFoe c) else enters P2 (dcMon c))
+                  attackerEnters = (if p == P1 then e1 else e2) >= 0
+                  nextTurn = e /= (-1, -1) && (preview || endOfTurn || (bRequest b /= ReqSwitch && attackerEnters))
                   (bh, stood)
                     | e == (-1, -1) = (b1, False)
-                    | otherwise = case hypotheticalSwitch dex (fst e) (snd e) b1 of
+                    | otherwise = case hypotheticalSwitch dex e1 e2 nextTurn b1 of
                         Right x -> (x, False)
                         Left _ -> (standInRef b1 e, True)
-                  active = activeOrig (sideOf p bh) == dcMon c && activeOrig (sideOf foe bh) == dcFoe c
+                  active = activeOrig (sideOf p bh) == dcMon c && activeOrig (sideOf foe bh) == dcFoe c && bResult bh == Ongoing
                   r = rangeCell (damageRangeAt False dex bh p (dcSlot c) (dcTera c))
               in if not active then (BatchResult BatchInvalid 0 0, False, False)
                  else (if stood && brStatus r == BatchOk then r {brStatus = BatchStandIn} else r, stood, e /= (-1, -1) && not stood)
@@ -957,3 +1017,183 @@ batchIsSwitchedRange dex = property $ do
   cover 3 "a stand-in state was read" (any (\(_, stood, _) -> stood) expected)
   cover 20 "a cell had damage" (any (\r -> brStatus r == BatchOk) got)
   cover 15 "a Pokemon came in by the engine's own switch" (any (\(_, _, switched) -> switched) expected)
+
+-- ---------------------------------------------------------------------------
+-- The batch: a replaced spread mid-battle, and the leads at team preview
+
+-- | A Pokemon built fresh by the engine's own builder from a set's moves and ability with the species it has now and the given level, nature, EVs and IVs; 'Nothing' where the engine
+-- does not accept that species as a set.
+freshMon :: Dex -> Int -> (Int, Int, U.Vector Int, U.Vector Int) -> SetSpec -> Maybe Mon
+freshMon dex species (level, nature, evs, ivs) set = case setJson dex set of
+  Object o ->
+    let stats v = Object (KM.fromList [(fromText k, Number (fromIntegral x)) | (k, x) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] (U.toList v)])
+        o' = KM.insert (fromText "species") (String (spId (speciesData dex species)))
+           (KM.insert (fromText "level") (Number (fromIntegral level))
+           (KM.insert (fromText "nature") (String (fromMaybe "hardy" (listToMaybe [k | (k, i) <- M.toList (dxNatureIx dex), i == nature])))
+           (KM.insert (fromText "evs") (stats evs) (KM.insert (fromText "ivs") (stats ivs) o))))
+    in case parseTeam dex (Array (V.fromList [Object o'])) of
+         Right t -> listToMaybe (SV.toList (sMons (fst (runSample (mkSMGen 0) (buildSide gen9ou dex t)))))
+         Left _ -> Nothing
+  _ -> Nothing
+
+powerTrickOn :: Mon -> Bool
+powerTrickOn m = any (\(Volatile i _) -> i == fromEnum CPowerTrick) (SV.toList (monVolatiles m))
+
+swapAtkDefRef :: Stats -> Stats
+swapAtkDefRef st = st {stAtk = stDef st, stDef = stAtk st}
+
+-- | A spread replaced in the middle of a battle, over battles at any request with Power Trick and altered stored stats (Power Split, Guard Split, Speed Swap leave the stats so) put on some of
+-- the Pokemon: for each replaced Pokemon that has not transformed and whose spread differs, either its stored stats are not what its old spread gives for its current species (Power
+-- Trick's swap allowed for) and every cell it takes part in is unsupported, or its stats and maximum HP are those of a Pokemon the engine's own builder makes from the replacement set for
+-- the same species (with the swap again where it holds Power Trick) and its HP follows the stated rounding rule (the same fraction of the new maximum, rounded up, at least 1, 0 for a
+-- Pokemon that fainted). A Pokemon whose spread is not replaced keeps its stats, maximum HP and HP.
+replacedSpreadMatchesFresh :: Dex -> Property
+replacedSpreadMatchesFresh dex = property $ do
+  w <- forAll (Gen.element [AtMove, AtSwitch, AtAny])
+  b0 <- genPointAt dex w
+  injects <- forAll (Gen.list (Range.linear 0 3) ((,,) <$> Gen.enumBounded <*> Gen.int (Range.linear 0 5) <*> Gen.element [True, False]))
+  let sizeOf p bb = SV.length (sMons (sideOf p bb))
+      inject bb (p, i, trick)
+        | i >= sizeOf p bb || monTransformed m = bb
+        | trick = if powerTrickOn m then bb else modifyMon a (\x -> x {monStats = swapAtkDefRef (monStats x), monVolatiles = SV.snoc (monVolatiles x) (Volatile (fromEnum CPowerTrick) noEffectState)}) bb
+        | otherwise = modifyMon a (\x -> x {monStats = (monStats x) {stSpa = stSpa (monStats x) + 1}}) bb
+        where a = Actor p i
+              m = monOf bb a
+      b = foldl inject b0 injects
+      finished = case request b of Finished _ -> True; _ -> False
+  (r1, r2) <- forAll (genReplacements dex b)
+  let b1 = replaceSets dex r1 r2 b
+      alive m = not (monFainted m) && monHp m > 0
+      one p mt = case mt of
+        Nothing -> pure []
+        Just t -> forM (zip [0 ..] (teamSets t)) $ \(i, set) -> do
+          let a = Actor p i
+              m = monOf b a
+              m1 = monOf b1 a
+              old = sSetSpreads (sideOf p b) SV.! i
+              oldTuple = (spLevel old, spNature old, spEvs old, spIvs old)
+              newTuple = (ssLevel set, ssNature set, ssEvs set, ssIvs set)
+              respread = oldTuple /= newTuple
+              foes = [j | j <- [0 .. sizeOf (other p) b - 1], alive (monOf b (Actor (other p) j))]
+          case (monTransformed m, respread, freshMon dex (monSpecies m) oldTuple set, freshMon dex (monSpecies m) newTuple set) of
+            (True, _, _, _) -> pure (False, False, False)
+            (_, False, _, _) -> do
+              (monStats m1, monMaxHp m1, monHp m1) === (monStats m, monMaxHp m, monHp m)
+              pure (False, False, False)
+            (_, True, Just fOld, Just fNew) -> do
+              let expectedOld = if powerTrickOn m then swapAtkDefRef (monStats fOld) else monStats fOld
+                  altered = monStats m /= expectedOld
+              if altered
+                then do
+                  -- every cell it takes part in is unsupported (while both Pokemon of the cell are alive)
+                  when (alive m && not finished) $ forM_ (take 1 foes) $ \j ->
+                    map brStatus (batchOf dex b r1 r2 [DamageCell p i 0 False j]) === [BatchUnsupported]
+                  pure (False, True, False)
+                else do
+                  monStats m1 === (if powerTrickOn m then swapAtkDefRef (monStats fNew) else monStats fNew)
+                  monMaxHp m1 === monMaxHp fNew
+                  monHp m1 === (if monHp m <= 0 then 0 else max 1 ((monHp m * monMaxHp fNew + monMaxHp m - 1) `div` monMaxHp m))
+                  pure (True, False, powerTrickOn m)
+            _ -> label "excluded: the engine does not accept the Pokemon's species as a set" >> pure (False, False, False)
+  rs <- (++) <$> one P1 r1 <*> one P2 r2
+  cover 15 "a spread was recomputed and checked against a fresh Pokemon" (or [x | (x, _, _) <- rs])
+  cover 2 "a Pokemon with Power Trick had its spread replaced" (or [x | (_, _, x) <- rs])
+  cover 2 "a Pokemon with altered stored stats had its spread replaced" (or [x | (_, x, _) <- rs])
+
+-- | At team preview, for every pair of leads (i, j), the cells of that pair (every slot, both Tera flags, both directions) are the damage range at the turn-1 move request of the real battle
+-- started with those leads, where that start made no draw: the leads' switch-in effects and the end of turn that opens turn 1 are the engine's own, and the per-turn state (Stakeout's
+-- newly switched, Lash Out's stats lowered) is turn 1's.
+previewLeadsAreTurnOne :: Dex -> Property
+previewLeadsAreTurnOne dex = property $ do
+  (t1, t2) <- forAll (previewTeams dex)
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  let b0 = fst (runSample (mkSMGen seed) (startBattle dex t1 t2))
+      size p = SV.length (sMons (sideOf p b0))
+  i <- forAll (Gen.int (Range.linear 0 (size P1 - 1)))
+  j <- forAll (Gen.int (Range.linear 0 (size P2 - 1)))
+  let order n k = (k + 1) : [x | x <- [1 .. n], x /= k + 1]
+      choices = (Just (Team (order (size P1) i)), Just (Team (order (size P2) j)))
+      ((r, _), draws) = runPin M.empty (mkSMGen 0) (runLogged (const 0) (step dex b0 choices))
+      cells = [DamageCell p (if p == P1 then i else j) sl t (if p == P1 then j else i) | p <- [P1, P2], sl <- [0 .. 3], t <- [False, True]]
+      stakeout p k = abilityId dex (monAbility (monOf b0 (Actor p k))) == "stakeout"
+  checked <- case r of
+    Right b1 | null draws && isMovePoint b1 -> do
+      batchOf dex b0 Nothing Nothing cells === [rangeCell (damageRange dex b1 (dcPlayer c) (dcSlot c) (dcTera c)) | c <- cells]
+      pure True
+    Right _ -> label "excluded: the start made a draw" >> pure False
+    Left e -> footnote (show e) >> failure >> pure False
+  cover 30 "a pair of leads was checked" checked
+  cover 5 "checked with a Stakeout lead" (checked && (stakeout P1 i || stakeout P2 j))
+
+-- ---------------------------------------------------------------------------
+-- The cases of the independent review
+
+reviewCases :: Dex -> Property
+reviewCases dex = property $ do
+  let team str = either (\e -> error ("a review team was rejected: " ++ e)) id (parseTeam dex (fromMaybe Null (A.decode (BL.pack str))))
+      start t1 t2 = fst (runSample (mkSMGen 1) (newBattle dex gen9ou t1 t2))
+      stp b c = either (error . show) id (fst (runSample (mkSMGen 7) (step dex b c)))
+      stpLog b c = fst (runSample (mkSMGen 7) (runLogged (const 0) (step dex b c)))
+      one b r1 r2 c = fromMaybe (BatchResult BatchInvalid 0 0) (listToMaybe (batchOf dex b r1 r2 [c]))
+      real b p slot = rangeCell (damageRange dex b p slot False)
+  -- Stakeout at team preview: the turn-1 request's damage, not the entry turn's double
+  let st1 = team "[{\"species\":\"garchomp\",\"ability\":\"stakeout\",\"moves\":[\"earthquake\"],\"evs\":{\"atk\":252},\"nature\":\"Adamant\",\"level\":100}]"
+      st2 = team "[{\"species\":\"blissey\",\"ability\":\"naturalcure\",\"moves\":[\"softboiled\"],\"level\":100}]"
+      sb0 = start st1 st2
+      sb1 = stp sb0 (Just (Team [1]), Just (Team [1]))
+  one sb0 Nothing Nothing (DamageCell P1 0 0 False 0) === real sb1 P1 0
+  -- Stakeout at a replacement that ends a turn
+  let rt1 = team "[{\"species\":\"garchomp\",\"ability\":\"stakeout\",\"moves\":[\"earthquake\",\"splash\"],\"evs\":{\"atk\":252},\"nature\":\"Adamant\",\"level\":100}]"
+      rt2 = team "[{\"species\":\"pikachu\",\"ability\":\"static\",\"moves\":[\"splash\"],\"level\":50},{\"species\":\"blissey\",\"ability\":\"naturalcure\",\"moves\":[\"softboiled\"],\"level\":100}]"
+      rb2 = stp (stp (start rt1 rt2) (Just (Team [1]), Just (Team [1, 2]))) (Just (Move 1), Just (Move 1))
+      rb3 = stp rb2 (Nothing, Just (Switch 2))
+  request rb2 === Awaiting SwitchRequest False True
+  one rb2 Nothing Nothing (DamageCell P1 0 0 False 1) === real rb3 P1 0
+  -- a Sitrus Berry eaten on entry before Stealth Rock, which the Pokemon then survives
+  let v1 = team "[{\"species\":\"garchomp\",\"ability\":\"roughskin\",\"moves\":[\"stealthrock\",\"earthquake\"],\"evs\":{\"atk\":252},\"nature\":\"Adamant\",\"level\":100}]"
+      v2 = team "[{\"species\":\"blissey\",\"ability\":\"naturalcure\",\"moves\":[\"softboiled\"],\"level\":100},{\"species\":\"volcarona\",\"ability\":\"flamebody\",\"item\":\"sitrusberry\",\"moves\":[\"quiverdance\"],\"evs\":{\"hp\":252},\"level\":100}]"
+      vc2 = stp (stp (start v1 v2) (Just (Team [1]), Just (Team [1, 2]))) (Just (Move 1), Just (Move 1))
+      vc3 = modifyMon (Actor P2 1) (\m -> m {monHp = monMaxHp m * 40 `div` 100}) vc2
+      (vr, vmsgs) = stpLog vc3 (Just (Move 2), Just (Switch 2))
+  brStatus (one vc3 Nothing Nothing (DamageCell P1 0 1 False 1)) === BatchOk
+  assert (either (const False) (const True) vr)
+  assert (not (null (moveDamageLines (Ident P2 1 True) (beforeResidual vmsgs))))
+  -- a replaced spread after Power Trick: only the HP EVs differ, so the Stone Edge cell is the same
+  let dz e = team ("[{\"species\":\"dondozo\",\"ability\":\"unaware\",\"moves\":[\"powertrick\",\"stoneedge\"],\"nature\":\"Hardy\",\"evs\":{\"hp\":" ++ show (e :: Int) ++ "},\"level\":100}]")
+      db2 = stp (stp (start (dz 252) st2) (Just (Team [1]), Just (Team [1]))) (Just (Move 1), Just (Move 1))
+      dcell = DamageCell P1 0 1 False 0
+  one db2 (Just (dz 248)) Nothing dcell === one db2 Nothing Nothing dcell
+  one db2 (Just (dz 252)) Nothing dcell === one db2 Nothing Nothing dcell
+  -- Trace on the bench: the draw among one target is no draw, so the cell is not a stand-in
+  let tr1 = team "[{\"species\":\"garchomp\",\"ability\":\"roughskin\",\"moves\":[\"earthquake\"],\"level\":100}]"
+      tr2 = team "[{\"species\":\"blissey\",\"ability\":\"naturalcure\",\"moves\":[\"softboiled\"],\"level\":100},{\"species\":\"porygon2\",\"ability\":\"trace\",\"item\":\"eviolite\",\"moves\":[\"recover\"],\"level\":100}]"
+      trb = stp (start tr1 tr2) (Just (Team [1]), Just (Team [1, 2]))
+  assert (brStatus (one trb Nothing Nothing (DamageCell P1 0 0 False 1)) /= BatchStandIn)
+  -- Lash Out entering on Sticky Web: the next request's damage, not the entry turn's double
+  let lo1 = team "[{\"species\":\"garchomp\",\"ability\":\"roughskin\",\"moves\":[\"splash\"],\"level\":100},{\"species\":\"grimmsnarl\",\"ability\":\"frisk\",\"moves\":[\"lashout\",\"splash\"],\"level\":100}]"
+      lo2 = team "[{\"species\":\"ribombee\",\"ability\":\"shielddust\",\"moves\":[\"stickyweb\",\"splash\"],\"level\":100}]"
+      lb2 = stp (stp (start lo1 lo2) (Just (Team [1, 2]), Just (Team [1]))) (Just (Move 1), Just (Move 1))
+      lb3 = stp lb2 (Just (Switch 2), Just (Move 2))
+  one lb2 Nothing Nothing (DamageCell P1 1 0 False 0) === real lb3 P1 0
+  -- a U-turn user's replacement, with the foe's Earthquake queued behind it: Intimidate counts
+  let pv1 = team "[{\"species\":\"weavile\",\"ability\":\"pressure\",\"moves\":[\"uturn\"],\"evs\":{\"spe\":252},\"level\":100},{\"species\":\"arcanine\",\"ability\":\"intimidate\",\"moves\":[\"splash\"],\"level\":100}]"
+      pv2 = team "[{\"species\":\"clodsire\",\"ability\":\"waterabsorb\",\"moves\":[\"earthquake\"],\"evs\":{\"atk\":252},\"level\":100}]"
+      pb2 = stp (stp (start pv1 pv2) (Just (Team [1, 2]), Just (Team [1]))) (Just (Move 1), Just (Move 1))
+      pcell = one pb2 Nothing Nothing (DamageCell P2 0 0 False 1)
+      (_, pmsgs) = stpLog pb2 (Just (Switch 2), Nothing)
+      pmsgs' = beforeResidual pmsgs
+      pTarget = Ident P1 1 True
+  request pb2 === Awaiting SwitchRequest True False
+  assert (brStatus pcell == BatchOk)
+  case (moveDamageLines pTarget pmsgs', healthBeforeMove pTarget pmsgs', null [() | MCrit _ <- pmsgs']) of
+    (h : _, Just hp, True) -> assert (let d = hp - hpOfHealth h in d >= brLow pcell && d <= brHigh pcell)
+    _ -> success
+  -- a Revival Blessing user is not replaced by the switch: the Pokemon leaving eats its Sitrus Berry at the Update before it goes (a chosen switch), as it does not when its flag is a
+  -- forced one or a move's (a replacement)
+  let rv1 = team "[{\"species\":\"garchomp\",\"ability\":\"roughskin\",\"item\":\"sitrusberry\",\"moves\":[\"earthquake\",\"splash\"],\"level\":100},{\"species\":\"arcanine\",\"ability\":\"intimidate\",\"moves\":[\"splash\"],\"level\":100}]"
+      rb1 = stp (start rv1 st2) (Just (Team [1, 2]), Just (Team [1]))
+      lowered flag = modifyMon (Actor P1 0) (\m -> m {monHp = monMaxHp m * 40 `div` 100, monSwitchFlag = flag}) rb1
+      leaverItem flag = either (const Nothing) (\bb -> Just (monItem (monOf bb (Actor P1 0)))) (hypotheticalSwitch dex 1 (-1) False (lowered flag))
+  leaverItem SwitchRevive === Just noItem
+  leaverItem NoSwitch === Just noItem
+  assert (leaverItem SwitchForced /= Just noItem && isJust (leaverItem SwitchForced))
