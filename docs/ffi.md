@@ -271,31 +271,34 @@ the end of the battle: at team preview and at a switch request too.
 
 **A Pokemon that is not on the field comes in by the engine's own switch**, on a copy of the battle, before its cells are read, so that what a switch-in does
 to the damage counts: the foe's Intimidate, a weather or terrain setter, an entry hazard, a berry or a cure that acts on entry, Download, Supreme Overlord's
-count, Protosynthesis or Quark Drive with Booster Energy, the Seeds, and what stays on the field while it stands there (the Ruin abilities, the auras). Each switch
-is run as the turn loop runs a switch action: the cached speeds are refreshed first (as a turn does before its actions), the engine's `switchIn`, then the action's tail (the
-faints, and the `Update` event with the new Pokemon in the slot, which is where a Sitrus Berry is eaten before the hazards hit), then the queued `runSwitch` (the entry
-hazards, the abilities and items that start) and its tail:
+count, Protosynthesis or Quark Drive with Booster Energy, the Seeds, and what stays on the field while it stands there (the Ruin abilities, the auras). The switches are made
+as a turn makes them: the cached speeds are refreshed, each entering side gets the action its choice makes (a chosen switch, or a replacement when its active Pokemon has fainted
+or its switch flag is a forced one or a move's: a Baton Pass or Shed Tail user passes on what the move passes; a Revival Blessing user's flag is not one), the actions are
+resolved and sorted as the engine sorts a turn's choices, and they run in the queue's order, each as the turn loop runs a switch action: the engine's `switchIn`, then the action's tail (the
+faints, and the `Update` event with the new Pokemon in the slot, where a Sitrus Berry is eaten before the hazards hit), then the `runSwitch` the switch queued (the entry hazards, the
+abilities and items that start) and its tail:
 
-* one side's Pokemon on the bench and the other's active: the bench Pokemon replaces its side's active one, as a chosen switch, or as a replacement when the active
-  Pokemon has fainted or its switch flag is a forced one or a move's (as at a pivot's request: a Baton Pass or Shed Tail user passes on what the move passes; a
-  Revival Blessing user's flag is not a replacement), with the leaving Pokemon's end effects, the hazards and the entering Pokemon's ability and item start;
-* both Pokemon of a cell on the bench (at a move request, a cell whose two Pokemon are both on the bench): both are switched in, P1's first, as two chosen switches, and
-  the entry effects of both run together afterwards (the first switch's tail does not run `Update`, as the tail of a replacement does not when another follows); at a
-  replacement request that is two replacements;
+* one side's Pokemon on the bench and the other's active: the bench Pokemon replaces its side's active one, with the leaving Pokemon's end effects, the hazards and the entering
+  Pokemon's ability and item start;
+* both Pokemon of a cell on the bench: both sides switch. At a move request these are two chosen switches, which the queue orders by the speed of the Pokemon that leaves, and
+  the first one's `runSwitch` runs before the second switch: the first entrant's Intimidate acts on the Pokemon that is leaving, not on the second entrant. At a replacement request
+  (both active Pokemon fainted) they are two replacements, which come in together because that is what the queue does with them;
 * at team preview both Pokemon are leads (the order of each side puts the cell's Pokemon first), and the battle's start runs.
 
-**Which turn the hit is in.** The answer is the hit as the first of its move in a turn. Where the Pokemon that comes in is the defender at a move request (its side
-switches as the other side attacks), or at a switch request with actions still queued (a pivot's: the foe's move waits behind it), the hit is in the same turn, and the
-turn's state is the turn as it stands. Where the attacker comes in at a move request (and so when both do), at team preview, and at a replacement request that ends
-a turn (nothing is queued behind the switch), the hit is in the next turn: after the switch the engine's own end of turn runs, as the turn loop runs it once the queue is
-exhausted, so that the per-turn state (a Pokemon newly switched in, its active turns, the stats raised or lowered this turn, the Pokemon fainted this turn) is the next
-turn's: Stakeout does not double for a Pokemon that has been in a turn, Lash Out does not double for a stat that was lowered on entry. No residual phase runs in that
-turn (what the other side does is not known), so weather and status damage, Leftovers and the like are not applied. A pair with one Pokemon entering at a move request
-therefore has two states, one for each direction. If an entering Pokemon faints on entry, or the battle ends, the end of turn is not run and the cells are
-`PS_DAMAGE_INVALID`. The cached speeds are the battle's, refreshed as above; a side with replaced sets has the speed of an active Pokemon whose stats, ability or item changed
-recomputed.
+**Which turn the hit is in.** The answer is the hit as the first of its move in a turn.
+* Same turn: where the defender alone comes in at a move request (its side switches as the other side attacks), and at a switch request with a move of the other side still queued behind
+  it (a pivot's), the turn is the one as it stands, and only the switches and what they queue run. At that pivot's request the entering Pokemon's own attacking cells are read in the
+  same turn too, although its hit would come in the next turn: an approximation, as the foe's move is still to come.
+* Next turn: at team preview, at a switch request with no move of the other side queued, and at a move request where the attacker comes in (so when both do). At a move request the
+  engine's own end of turn runs after the switches, with no residual phase, since what the other side does is not known; at a switch request everything still queued is known, so the
+  engine finishes the turn as it does (a slow pivot's residual phase runs, a replacement that ends a turn has nothing left), and the cell is the damage range at the next move request.
+  The per-turn state (a Pokemon newly switched in, its active turns, the stats raised or lowered this turn, the Pokemon fainted this turn) is then the next turn's: Stakeout does not
+  double for a Pokemon that has been in a turn, Lash Out does not double for a stat that was lowered on entry. A weather or status damage of the residual phase, Leftovers and the like
+  are not applied where no residual phase runs.
 
-A Pokemon that faints of the hazards as it comes in makes its cells `PS_DAMAGE_INVALID`. The state is made once for each pair of entering Pokemon (and turn) in a call,
+A pair with one Pokemon entering at a move request therefore has two states, one for each direction. A cell is `PS_DAMAGE_INVALID` if an entering Pokemon faints on entry, if the battle
+ends, or if the switches leave the battle at a switch request of their own (an Eject Pack or an Emergency Exit set off by the entry, a Pokemon that fainted in the residual phase of a slow
+pivot's turn): the hit that was assumed cannot happen, and the end of turn is not run over a pending request. The state is made once for each pair of entering Pokemon (and turn) in a call,
 and every cell and move of that pair reads it.
 
 **The stand-in.** The hypothetical switch makes no random draw. A switch that would (a speed tie between the two entering Pokemon's handlers, a draw anywhere in the
@@ -313,7 +316,7 @@ the types, status, stat stages, volatiles, Terastallization, gender, fainted, th
 stays as it is, and the set's ability is the base one; an ability or item that the set leaves as it was keeps its state, a new one starts fresh, and no start
 event runs for an active Pokemon's new ability or item. The stats are recomputed for the Pokemon's current species and, where it holds Power Trick, swapped again. A Pokemon
 that has transformed, on a replaced side, gives `PS_DAMAGE_UNSUPPORTED` (the transformation has no set to replace), and so does one whose spread is replaced while the stats
-it stores are not what its old spread gives for its current species (Power Split, Guard Split and Speed Swap rewrite them). A side whose own sets are given as its replacement
+it stores are not what its old spread gives for its current species (Power Split, Guard Split and Speed Swap rewrite them; a Pokemon that held Power Trick and then changed forme reads so too, as the forme change recomputes the stats without the swap while the volatile stays). A side whose own sets are given as its replacement
 (as the battle holds them now) answers as it did.
 
 **What is exact.** Nothing here has a referee: Showdown has no such question, and these states are not ones a battle reaches (a bench Pokemon that is hit by a
@@ -322,7 +325,10 @@ state that the engine's own switch builds from the replaced battle, as stated ab
 
 * a cell of the two active Pokemon, with nothing replaced, is the damage range (and the first and last entries of `ps_damage`'s rolls);
 * a Pokemon that a side really switches to, in a `step`, and that the foe's move then hits, loses the damage of the cell (the draws of the turn pinned to
-  the hit the cell assumes), at a move request and at a pivot's switch request (and a cell with no damage to give is checked against the real turn too);
+  the hit the cell assumes), at a move request and at a pivot's switch request (and a cell with no damage to give is checked against the real turn too, with its reason: the target
+  fainted on entry, or the turn ended at a switch request);
+* at a switch request with no move of the foe queued, the cells of the Pokemon that really switch in are the damage range at the next move request exactly (a slow pivot's residual
+  phase included); both sides really switching at a move request give the damage range at the next move request where the turn changed nothing the formula reads;
 * a bench attacker's cell is the damage range of the next move request after a real switch, where the turn changed nothing the formula reads (the per-turn state
   included); at team preview the cell of leads (i, j) is the damage range at the turn-1 request of a real battle started with those leads, where the start made no draw;
   the residual phase is the one thing a next-turn cell does not run, and is not checked;

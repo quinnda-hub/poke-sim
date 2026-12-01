@@ -48,7 +48,7 @@ import Text.Printf (printf)
 import Engine
 import Engine.DamageQuery (DamageRange (..), damageRange, hypotheticalSwitch)
 import Engine.Dex (Dex (..), abilityId, moveData, mvId, speciesData, spId, supportedAbilities, supportedItems)
-import Engine.State (Battle (..), RequestState (..), activeMon, monActive, monFainted, monHp, monMoves, other, sMons, sideOf)
+import Engine.State (ActionKind (..), Action (..), Battle (..), RequestState (..), activeMon, monActive, monFainted, monHp, monMoves, other, sMons, sideOf)
 import Engine.Team (SetSpec (..), teamSets)
 import Trace (Trace (..))
 import Trace.V2 (decodeV2)
@@ -208,15 +208,15 @@ viewCells b =
   where
     living p = [i | (i, m) <- zip [0 :: Int ..] (SV.toList (sMons (sideOf p b))), not (monFainted m), monHp m > 0]
 
--- | The states 'damageBatch' builds for a view: each pair of entering Pokemon (P1's, P2's; -1 for none) with whether the hit is read in the next turn (the engine's end of turn runs
--- after the switch): at team preview, after a replacement that ends a turn, and where the attacker comes in at a move request, so a pair with one Pokemon coming in at a move request has a
--- state for each direction.
+-- | The states 'damageBatch' builds for a view: each pair of entering Pokemon (P1's, P2's; -1 for none) with whether the hit is read in the next turn (the turn is finished after the
+-- switches): at team preview, at a switch request with no move of the other side queued behind it (the engine finishes the turn, a slow pivot's residual phase included), and where the
+-- attacker comes in at a move request (the engine's end of turn, no residual), so a pair with one Pokemon coming in at a move request has a state for each direction.
 viewSwitches :: Battle -> [(Int, Int, Bool)]
 viewSwitches b = S.toList (S.fromList [(e1, e2, nt) | a <- living P1, d <- living P2, let e1 = enters P1 a, let e2 = enters P2 d, (e1, e2) /= (-1, -1), nt <- [next e1 e2 e1, next e1 e2 e2]])
   where
     preview = bRequest b == ReqTeamPreview
-    endOfTurn = bRequest b == ReqSwitch && SV.null (bQueue b)
-    next e1 e2 attacker = (e1, e2) /= (-1, -1) && (preview || endOfTurn || (bRequest b /= ReqSwitch && attacker >= 0))
+    moveQueued = SV.any ((== KMove) . acKind) (bQueue b)
+    next e1 e2 attacker = (e1, e2) /= (-1, -1) && (preview || (if bRequest b == ReqSwitch then not moveQueued else attacker >= 0))
     living p = [i | (i, m) <- zip [0 :: Int ..] (SV.toList (sMons (sideOf p b))), not (monFainted m), monHp m > 0]
     enters p i = if preview || not (monActive (sMons (sideOf p b) SV.! i)) then i else -1
 
@@ -271,6 +271,8 @@ data Totals = Totals
   , tSwitchDraws :: !Int
   , tSwitchSum :: !Word64
   , tSwitchEnds :: !Int
+  , tSwitchResiduals :: !Int
+  , tSwitchPending :: !Int
   , tCpuReal :: !Integer
   , tCpuRepl :: !Integer
   , tCpuSwitch :: !Integer
@@ -296,16 +298,18 @@ batchMain dex nSources matchups battlesWanted genRef statsOn = do
             _ <- evaluate (sum [SV.length cs + length sw | (_, cs, sw) <- views])
             (real, cpuR, bytesR) <- timedRegion statsOn (foldl' (\a (b, cs, sw) -> (addRows a (damageBatch dex b Nothing Nothing cs)) { bViews = bViews a + 1, bSwitches = bSwitches a + length sw }) (tReal tot) views)
             (repl, cpuP, bytesP) <- timedRegion statsOn (foldl' (\a (b, cs, sw) -> (addRows a (damageBatch dex b (Just r1) (Just r2) cs)) { bViews = bViews a + 1, bSwitches = bSwitches a + length sw }) (tRepl tot) views)
-            ((nSw, nDraw, sumHp, nEnd), cpuS, _) <- timedRegion statsOn (foldl' (\acc (b, _, sw) -> foldl' (switchOne b) acc sw) (tSwitches tot, tSwitchDraws tot, tSwitchSum tot, tSwitchEnds tot) views)
+            ((nSw, nDraw, sumHp, nEnd, nRes, nPend), cpuS, _) <- timedRegion statsOn (foldl' (\acc (b, _, sw) -> foldl' (switchOne b) acc sw) (tSwitches tot, tSwitchDraws tot, tSwitchSum tot, tSwitchEnds tot, tSwitchResiduals tot, tSwitchPending tot) views)
             loop (i + 1) tot
-              { tPoints = tPoints tot + length pts, tReal = real, tRepl = repl, tSwitches = nSw, tSwitchDraws = nDraw, tSwitchSum = sumHp, tSwitchEnds = nEnd
+              { tPoints = tPoints tot + length pts, tReal = real, tRepl = repl, tSwitches = nSw, tSwitchDraws = nDraw, tSwitchSum = sumHp, tSwitchEnds = nEnd, tSwitchResiduals = nRes, tSwitchPending = nPend
               , tCpuReal = tCpuReal tot + cpuR, tCpuRepl = tCpuRepl tot + cpuP, tCpuSwitch = tCpuSwitch tot + cpuS
               , tBytesReal = tBytesReal tot + bytesR, tBytesRepl = tBytesRepl tot + bytesP }
-      -- (the end of turn ran where the turn counter moved)
-      switchOne b (!n, !d, !h, !e) (e1, e2, nt) = case hypotheticalSwitch dex e1 e2 nt b of
-        Left _ -> (n + 1, d + 1, h, e)
-        Right b' -> (n + 1, d, mix h (sum [monHp m | p <- [P1, P2], m <- SV.toList (sMons (sideOf p b'))]), e + fromEnum (bTurn b' /= bTurn b))
-  tot <- loop 0 (Totals 0 zeroBatch zeroBatch 0 0 0 0 0 0 0 0 0)
+      -- (the end of turn ran where the turn counter moved; the residual phase ran at a switch request with something queued that was not a move of the other side; a state that the
+      -- switch left at a switch request of its own is the cells' invalid one)
+      switchOne b (!n, !d, !h, !e, !r, !pn) (e1, e2, nt) = case hypotheticalSwitch dex e1 e2 nt b of
+        Left _ -> (n + 1, d + 1, h, e, r, pn)
+        Right b' -> ( n + 1, d, mix h (sum [monHp m | p <- [P1, P2], m <- SV.toList (sMons (sideOf p b'))]), e + fromEnum (bTurn b' /= bTurn b)
+                    , r + fromEnum (nt && bRequest b == ReqSwitch && not (SV.null (bQueue b))), pn + fromEnum (bRequest b' == ReqSwitch) )
+  tot <- loop 0 (Totals 0 zeroBatch zeroBatch 0 0 0 0 0 0 0 0 0 0 0)
   let secs c = fromIntegral c / 1e12 :: Double
       real = tReal tot
       repl = tRepl tot
@@ -313,8 +317,8 @@ batchMain dex nSources matchups battlesWanted genRef statsOn = do
       perView c = secs c * 1e6 / fromIntegral views
       outcomes a = printf "outcomes: ok %d, stand-in %d, none %d, immune %d, unsupported %d, invalid %d\n" (bOk a) (bStandIn a) (bNone a) (bImmune a) (bUnsupported a) (bInvalid a) :: IO ()
   printf "damage batch, 1 core, %d trace team pairs, -O2\n" nSources
-  printf "battles: %d, decision points (a full view each, of every request kind): %d, cells: %d per run (%.1f per view), switch states: %d (%.1f per view, %d of them drew: stand-ins, %d ran the end of turn)\n"
-    battlesWanted views (bCells real) (fromIntegral (bCells real) / fromIntegral views :: Double) (tSwitches tot) (fromIntegral (tSwitches tot) / fromIntegral views :: Double) (tSwitchDraws tot) (tSwitchEnds tot)
+  printf "battles: %d, decision points (a full view each, of every request kind): %d, cells: %d per run (%.1f per view), switch states: %d (%.1f per view, %d of them drew: stand-ins, %d ran the end of turn, %d of those with the residual phase, %d ended at a switch request)\n"
+    battlesWanted views (bCells real) (fromIntegral (bCells real) / fromIntegral views :: Double) (tSwitches tot) (fromIntegral (tSwitches tot) / fromIntegral views :: Double) (tSwitchDraws tot) (tSwitchEnds tot) (tSwitchResiduals tot) (tSwitchPending tot)
   putStr "real sets, "
   outcomes real
   putStr "replaced sets, "
@@ -322,8 +326,8 @@ batchMain dex nSources matchups battlesWanted genRef statsOn = do
   printf "real sets:     cpu %.3fs, us/view: %.1f, us/cell: %.3f%s\n" (secs (tCpuReal tot)) (perView (tCpuReal tot)) (secs (tCpuReal tot) * 1e6 / fromIntegral (bCells real)) (bytesPer statsOn (tBytesReal tot) views)
   printf "replaced sets: cpu %.3fs, us/view: %.1f, us/cell: %.3f%s\n" (secs (tCpuRepl tot)) (perView (tCpuRepl tot)) (secs (tCpuRepl tot) * 1e6 / fromIntegral (bCells repl)) (bytesPer statsOn (tBytesRepl tot) views)
   printf "switches alone (hypotheticalSwitch): cpu %.3fs, us/switch: %.2f\n" (secs (tCpuSwitch tot)) (secs (tCpuSwitch tot) * 1e6 / fromIntegral (tSwitches tot))
-  printf "exact: battles %d, views %d, cells %d, switches %d, switch draws %d, end of turn %d, switch checksum %d, real: ok %d standin %d none %d immune %d unsupported %d invalid %d checksum %d, replaced: ok %d standin %d none %d immune %d unsupported %d invalid %d checksum %d, allocated bytes %d %d\n"
-    battlesWanted views (bCells real) (tSwitches tot) (tSwitchDraws tot) (tSwitchEnds tot) (tSwitchSum tot)
+  printf "exact: battles %d, views %d, cells %d, switches %d, switch draws %d, end of turn %d, residual %d, pending %d, switch checksum %d, real: ok %d standin %d none %d immune %d unsupported %d invalid %d checksum %d, replaced: ok %d standin %d none %d immune %d unsupported %d invalid %d checksum %d, allocated bytes %d %d\n"
+    battlesWanted views (bCells real) (tSwitches tot) (tSwitchDraws tot) (tSwitchEnds tot) (tSwitchResiduals tot) (tSwitchPending tot) (tSwitchSum tot)
     (bOk real) (bStandIn real) (bNone real) (bImmune real) (bUnsupported real) (bInvalid real) (bSum real)
     (bOk repl) (bStandIn repl) (bNone repl) (bImmune repl) (bUnsupported repl) (bInvalid repl) (bSum repl)
     (tBytesReal tot) (tBytesRepl tot)
