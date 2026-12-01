@@ -5,11 +5,11 @@
 --
 -- Three layers:
 --
--- * 'DamageCell, the value a battle handle holds, and pure functions over it ('newDamageCell, 'stepChoices', 'stepActions',
+-- * 'Cell', the value a battle handle holds, and pure functions over it ('newCell', 'stepChoices', 'stepActions',
 --   'offeredMask', 'logText', ...): what the properties check against the engine;
 -- * 'psStep' and the other @ps*@ functions: the C ABI over 'StablePtr's and raw buffers. Each catches every exception, keeps it
 --   for 'psLastError' and returns 'psErrInternal', and leaves the handle as it was;
--- * the handle: an 'IORef' of a 'DamageCell, so a fork is a copy of one immutable value.
+-- * the handle: an 'IORef' of a 'Cell', so a fork is a copy of one immutable value.
 --
 -- Only the public "Engine" module is used.
 module PokeSim.FFI

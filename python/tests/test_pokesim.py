@@ -281,6 +281,8 @@ class ProtocolParser(unittest.TestCase):
 
     def test_abi_version(self):
         self.assertEqual(pokesim.PS_ABI_VERSION, 4)
+        # the built library reports the header's version (a stale cbits/init.c object would not)
+        self.assertEqual(pokesim.core._raw_lib().ps_abi_version(), pokesim.PS_ABI_VERSION)
 
     def test_a_channel_text_parses_to_the_channel_messages(self):
         for i in range(3):
