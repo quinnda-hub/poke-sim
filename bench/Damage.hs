@@ -4,8 +4,13 @@
 --
 -- Environment: @POKESIM_TRACES@, @POKESIM_DEX@ and @POKESIM_BENCH_TEAMS@ as in @bench/Main.hs@; @POKESIM_BENCH_BATTLES@ (default
 -- 1000) the number of battles played from the fixed seed; @POKESIM_BENCH_MODE@ what is asked at a decision point: @off@ (nothing:
--- the playouts alone, to subtract), @full@ ('damageQuery'; the default), @range@ ('damageRange': the highest and the lowest roll). The
+-- the playouts alone, to subtract), @full@ ('damageQuery'; the default), @range@ ('damageRange': the highest and the lowest roll), @batch@ (below). The
 -- @range checksum@ of the exact line covers the two numbers of each answer with rolls, so a full run and a range run repeat it.
+--
+-- The @batch@ mode asks 'damageBatch' for a full view at every decision point of the playouts, of every request kind (team preview and switch requests too): every move
+-- of every Pokemon of each side that has not fainted against every foe Pokemon that has not, 288 cells at most. It does so with the sides as they are, and again with each
+-- side's sets replaced by its own with the nature and EVs of every set, the item of every set and the ability of a third of them changed by a rule of the pair and the member.
+-- It times both, and, alone, the engine's switch ('hypotheticalSwitch') for each pair of entering Pokemon that a view has.
 --
 -- The playout of a battle and the cells to ask are made first, outside the timed region; the timed region is the queries alone
 -- (seconds, allocated bytes), accumulated over the battles. The playouts do not depend on the mode (the queries do not touch the
@@ -19,6 +24,10 @@ import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as BL
 import Data.Bits (xor)
+import Control.Exception (evaluate)
+import Control.Monad (when)
+import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Data.IORef
 import Data.List (isSuffixOf, sort)
 import Data.Maybe (fromMaybe)
@@ -30,22 +39,24 @@ import GHC.Stats (RTSStats (..), getRTSStats, getRTSStatsEnabled)
 import System.CPUTime (getCPUTime)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.Environment (lookupEnv)
-import System.Exit (die)
+import System.Exit (die, exitSuccess)
 import System.FilePath ((</>))
 import System.Mem (performMajorGC)
-import System.Random.SplitMix (mkSMGen)
+import System.Random.SplitMix (SMGen, mkSMGen)
 import Text.Printf (printf)
 
 import Engine
-import Engine.DamageQuery (DamageRange (..), damageRange)
-import Engine.State (activeMon, monMoves)
+import Engine.DamageQuery (DamageRange (..), damageRange, hypotheticalSwitch)
+import Engine.Dex (Dex (..), abilityId, moveData, mvId, speciesData, spId, supportedAbilities, supportedItems)
+import Engine.State (Battle (..), RequestState (..), activeMon, monActive, monFainted, monHp, monMoves, other, sMons, sideOf)
+import Engine.Team (SetSpec (..), teamSets)
 import Trace (Trace (..))
 import Trace.V2 (decodeV2)
 
 -- | A query to ask at a decision point: the attacker, the move slot, Terastallization.
 type Cell = (Player, Int, Bool)
 
-data Mode = AskOff | AskFull | AskRange
+data Mode = AskOff | AskFull | AskRange | AskBatch
   deriving (Eq)
 
 -- | Counts by outcome and the checksums of the numbers returned.
@@ -116,6 +127,7 @@ askAll mode dx acc0 (b, cells) = foldl' one acc0 cells
   where
     one !acc (p, s, t) = case mode of
       AskOff -> acc
+      AskBatch -> acc
       AskFull -> case damageQuery dx b p s t of
         DamageRolls rs cs (cn, cd) ->
           let h1 = foldl' mix (mix (mix (aSum acc) cn) cd) rs
@@ -136,6 +148,182 @@ askAll mode dx acc0 (b, cells) = foldl' one acc0 cells
         RangeUnsupported _ -> acc { aUnsupported = aUnsupported acc + 1 }
         RangeInvalid _ -> acc { aInvalid = aInvalid acc + 1 }
 
+-- ---------------------------------------------------------------------------
+-- The batch mode
+
+-- | Every decision point of a playout with uniformly random legal choices, of every request kind, newest first.
+playoutAll :: Dex -> Team -> Team -> Sample [Battle]
+playoutAll dx t1 t2 = newBattle dx gen9ou t1 t2 >>= \b0 -> go b0 []
+  where
+    go b acc = case request b of
+      Finished _ -> pure acc
+      Awaiting _ a1 a2 -> do
+        c1 <- pick b P1 a1
+        c2 <- pick b P2 a2
+        r <- step dx b (c1, c2)
+        case r of
+          Right b' -> go b' (b : acc)
+          Left e -> error ("bench: step rejected its input: " ++ show e)
+    pick _ _ False = pure Nothing
+    pick b p True = do
+      let cs = legalChoices b p
+      i <- roll 0 (length cs)
+      pure (case drop i cs of (c : _) -> Just c; [] -> Nothing)
+
+-- | A team's own sets with nature, EVs and item changed by a rule of the pair's index, the side and the member, and the ability of every third member.
+replaceTeam :: Dex -> Int -> Int -> Team -> Either String Team
+replaceTeam dx k side t = parseTeam dx (Array (V.fromList (zipWith set [0 :: Int ..] (teamSets t))))
+  where
+    natures = M.keys (dxNatureIx dx)
+    items = [i | i <- ["leftovers", "lifeorb", "choicescarf", "assaultvest", "boosterenergy", "focussash", "heavydutyboots", ""], i `elem` supportedItems dx]
+    abilities = [a | a <- ["intimidate", "drought", "download", "pressure", "swordofruin", "intrepidsword", "levitate"], a `elem` supportedAbilities dx]
+    pickFrom xs n = xs !! (n `mod` length xs)
+    stat k' v = (K.fromString k', Number (fromIntegral (v :: Int)))
+    set i s =
+      let n = k * 7 + side * 3 + i
+          physical = even n
+          evs = Object (KM.fromList [stat "hp" 4, stat (if physical then "atk" else "spa") 252, stat "spe" 252])
+          ability = if i `mod` 3 == 0 then pickFrom abilities n else abilityId dx (ssAbility s)
+      in Object (KM.fromList
+           ([ (K.fromString "species", String (spId (speciesData dx (ssSpecies s))))
+            , (K.fromString "moves", Array (V.fromList [String (mvId (moveData dx m)) | m <- ssMoves s]))
+            , (K.fromString "nature", String (pickFrom natures n))
+            , (K.fromString "evs", evs)
+            , (K.fromString "level", Number (fromIntegral (ssLevel s)))
+            , (K.fromString "ability", String ability)
+            , (K.fromString "item", String (pickFrom items n))
+            ]
+            ++ [(K.fromString "teraType", String (dxTypeNames dx V.! tt)) | Just tt <- [ssTeraType s]]
+            ++ [(K.fromString "gender", String (case g of GenderM -> "M"; GenderF -> "F"; GenderNone -> "N")) | Just g <- [ssGender s]]))
+
+-- | The cells of a full view: every move of every living Pokemon of each side against every living Pokemon of the other.
+viewCells :: Battle -> [DamageCell]
+viewCells b =
+  [ DamageCell p a s False d
+  | p <- [P1, P2]
+  , a <- living p
+  , s <- [0 .. SV.length (monMoves (sMons (sideOf p b) SV.! a)) - 1]
+  , d <- living (other p)
+  ]
+  where
+    living p = [i | (i, m) <- zip [0 :: Int ..] (SV.toList (sMons (sideOf p b))), not (monFainted m), monHp m > 0]
+
+-- | The pairs of entering Pokemon (P1's, P2's; -1 for none) that a view has: the states 'damageBatch' builds.
+viewSwitches :: Battle -> [(Int, Int)]
+viewSwitches b = S.toList (S.fromList [e | a <- living P1, d <- living P2, let e = (enters P1 a, enters P2 d), e /= (-1, -1)])
+  where
+    preview = bRequest b == ReqTeamPreview
+    living p = [i | (i, m) <- zip [0 :: Int ..] (SV.toList (sMons (sideOf p b))), not (monFainted m), monHp m > 0]
+    enters p i = if preview || not (monActive (sMons (sideOf p b) SV.! i)) then i else -1
+
+-- | What a batch of views came to.
+data BatchAcc = BatchAcc
+  { bViews :: !Int
+  , bCells :: !Int
+  , bSwitches :: !Int
+  , bOk :: !Int
+  , bStandIn :: !Int
+  , bNone :: !Int
+  , bImmune :: !Int
+  , bUnsupported :: !Int
+  , bInvalid :: !Int
+  , bSum :: !Word64
+  }
+
+addRows :: BatchAcc -> SV.Vector BatchResult -> BatchAcc
+addRows acc rows = SV.foldl' one acc rows
+  where
+    one a (BatchResult st hi lo) =
+      let h = mix (mix (mix (bSum a) (fromEnum' st)) hi) lo
+          a' = a { bCells = bCells a + 1, bSum = h }
+      in case st of
+           BatchOk -> a' { bOk = bOk a' + 1 }
+           BatchStandIn -> a' { bStandIn = bStandIn a' + 1 }
+           BatchNone -> a' { bNone = bNone a' + 1 }
+           BatchImmune -> a' { bImmune = bImmune a' + 1 }
+           BatchUnsupported -> a' { bUnsupported = bUnsupported a' + 1 }
+           BatchInvalid -> a' { bInvalid = bInvalid a' + 1 }
+    fromEnum' st = case st of BatchOk -> 0; BatchStandIn -> 1; BatchNone -> 2; BatchImmune -> 3; BatchUnsupported -> 4; BatchInvalid -> 5
+
+-- | A strict computation timed: its value, the cpu picoseconds and the bytes allocated.
+timedRegion :: Bool -> a -> IO (a, Integer, Integer)
+timedRegion statsOn x = do
+  s0 <- if statsOn then Just <$> getRTSStats else pure Nothing
+  c0 <- getCPUTime
+  r <- evaluate x
+  c1 <- getCPUTime
+  s1 <- if statsOn then Just <$> getRTSStats else pure Nothing
+  let db = case (s0, s1) of
+        (Just a, Just b) -> fromIntegral (allocated_bytes b - allocated_bytes a)
+        _ -> 0
+  pure (r, c1 - c0, db)
+
+-- | Everything a batch run adds up.
+data Totals = Totals
+  { tPoints :: !Int
+  , tReal :: !BatchAcc
+  , tRepl :: !BatchAcc
+  , tSwitches :: !Int
+  , tSwitchDraws :: !Int
+  , tSwitchSum :: !Word64
+  , tCpuReal :: !Integer
+  , tCpuRepl :: !Integer
+  , tCpuSwitch :: !Integer
+  , tBytesReal :: !Integer
+  , tBytesRepl :: !Integer
+  }
+
+batchMain :: Dex -> Int -> V.Vector (Team, Team) -> Int -> IORef SMGen -> Bool -> IO ()
+batchMain dex nSources matchups battlesWanted genRef statsOn = do
+  replaced <- V.imapM (\k (t1, t2) -> either (die . ("bench: a replacement team was rejected: " ++)) pure ((,) <$> replaceTeam dex k 0 t1 <*> replaceTeam dex k 1 t2)) matchups
+  let zeroBatch = BatchAcc 0 0 0 0 0 0 0 0 0 0
+      loop !i !tot
+        | i >= battlesWanted = pure tot
+        | otherwise = do
+            g <- readIORef genRef
+            let k = i `mod` V.length matchups
+                (t1, t2) = matchups V.! k
+                (r1, r2) = replaced V.! k
+                (pts, g') = runSample g (playoutAll dex t1 t2)
+                views = [(b, SV.fromList (viewCells b), viewSwitches b) | b <- pts]
+            writeIORef genRef g'
+            -- the cells and switch lists are made outside the timed regions
+            _ <- evaluate (sum [SV.length cs + length sw | (_, cs, sw) <- views])
+            (real, cpuR, bytesR) <- timedRegion statsOn (foldl' (\a (b, cs, sw) -> (addRows a (damageBatch dex b Nothing Nothing cs)) { bViews = bViews a + 1, bSwitches = bSwitches a + length sw }) (tReal tot) views)
+            (repl, cpuP, bytesP) <- timedRegion statsOn (foldl' (\a (b, cs, sw) -> (addRows a (damageBatch dex b (Just r1) (Just r2) cs)) { bViews = bViews a + 1, bSwitches = bSwitches a + length sw }) (tRepl tot) views)
+            ((nSw, nDraw, sumHp), cpuS, _) <- timedRegion statsOn (foldl' (\acc (b, _, sw) -> foldl' (switchOne b) acc sw) (tSwitches tot, tSwitchDraws tot, tSwitchSum tot) views)
+            loop (i + 1) tot
+              { tPoints = tPoints tot + length pts, tReal = real, tRepl = repl, tSwitches = nSw, tSwitchDraws = nDraw, tSwitchSum = sumHp
+              , tCpuReal = tCpuReal tot + cpuR, tCpuRepl = tCpuRepl tot + cpuP, tCpuSwitch = tCpuSwitch tot + cpuS
+              , tBytesReal = tBytesReal tot + bytesR, tBytesRepl = tBytesRepl tot + bytesP }
+      switchOne b (!n, !d, !h) (e1, e2) = case hypotheticalSwitch dex e1 e2 b of
+        Left _ -> (n + 1, d + 1, h)
+        Right b' -> (n + 1, d, mix h (sum [monHp m | p <- [P1, P2], m <- SV.toList (sMons (sideOf p b'))]))
+  tot <- loop 0 (Totals 0 zeroBatch zeroBatch 0 0 0 0 0 0 0 0)
+  let secs c = fromIntegral c / 1e12 :: Double
+      real = tReal tot
+      repl = tRepl tot
+      views = bViews real
+      perView c = secs c * 1e6 / fromIntegral views
+      outcomes a = printf "outcomes: ok %d, stand-in %d, none %d, immune %d, unsupported %d, invalid %d\n" (bOk a) (bStandIn a) (bNone a) (bImmune a) (bUnsupported a) (bInvalid a) :: IO ()
+  printf "damage batch, 1 core, %d trace team pairs, -O2\n" nSources
+  printf "battles: %d, decision points (a full view each, of every request kind): %d, cells: %d per run (%.1f per view), switch states: %d (%.1f per view, %d of them drew: stand-ins)\n"
+    battlesWanted views (bCells real) (fromIntegral (bCells real) / fromIntegral views :: Double) (tSwitches tot) (fromIntegral (tSwitches tot) / fromIntegral views :: Double) (tSwitchDraws tot)
+  putStr "real sets, "
+  outcomes real
+  putStr "replaced sets, "
+  outcomes repl
+  printf "real sets:     cpu %.3fs, us/view: %.1f, us/cell: %.3f%s\n" (secs (tCpuReal tot)) (perView (tCpuReal tot)) (secs (tCpuReal tot) * 1e6 / fromIntegral (bCells real)) (bytesPer statsOn (tBytesReal tot) views)
+  printf "replaced sets: cpu %.3fs, us/view: %.1f, us/cell: %.3f%s\n" (secs (tCpuRepl tot)) (perView (tCpuRepl tot)) (secs (tCpuRepl tot) * 1e6 / fromIntegral (bCells repl)) (bytesPer statsOn (tBytesRepl tot) views)
+  printf "switches alone (hypotheticalSwitch): cpu %.3fs, us/switch: %.2f\n" (secs (tCpuSwitch tot)) (secs (tCpuSwitch tot) * 1e6 / fromIntegral (tSwitches tot))
+  printf "exact: battles %d, views %d, cells %d, switches %d, switch draws %d, switch checksum %d, real: ok %d standin %d none %d immune %d unsupported %d invalid %d checksum %d, replaced: ok %d standin %d none %d immune %d unsupported %d invalid %d checksum %d, allocated bytes %d %d\n"
+    battlesWanted views (bCells real) (tSwitches tot) (tSwitchDraws tot) (tSwitchSum tot)
+    (bOk real) (bStandIn real) (bNone real) (bImmune real) (bUnsupported real) (bInvalid real) (bSum real)
+    (bOk repl) (bStandIn repl) (bNone repl) (bImmune repl) (bUnsupported repl) (bInvalid repl) (bSum repl)
+    (tBytesReal tot) (tBytesRepl tot)
+  where
+    bytesPer on b n = if on then printf ", allocated %.0f bytes/view" (fromIntegral b / fromIntegral n :: Double) else "" :: String
+
 main :: IO ()
 main = do
   dir <- fromMaybe "local/traces/slice0" <$> lookupEnv "POKESIM_TRACES"
@@ -147,7 +335,8 @@ main = do
     "off" -> pure AskOff
     "full" -> pure AskFull
     "range" -> pure AskRange
-    _ -> die ("bench: POKESIM_BENCH_MODE is off, full or range, not " ++ modeName)
+    "batch" -> pure AskBatch
+    _ -> die ("bench: POKESIM_BENCH_MODE is off, full, range or batch, not " ++ modeName)
   exists <- doesDirectoryExist dir
   names <- if exists then listDirectory dir else pure []
   let packedTeams = dir </> "teams.json"
@@ -161,6 +350,7 @@ main = do
   let matchups = V.fromList teams
   genRef <- newIORef (mkSMGen 20240601)
   statsOn <- getRTSStatsEnabled
+  when (mode == AskBatch) (batchMain dex (length sources) matchups battlesWanted genRef statsOn >> exitSuccess)
   let loop :: Int -> Int -> Acc -> Integer -> Integer -> IO (Int, Acc, Integer, Integer)
       loop !i !points !acc !cpu !bytes
         | i >= battlesWanted = pure (points, acc, cpu, bytes)
