@@ -90,6 +90,8 @@ module Engine.DamageQuery
   , damageRangeAt
   , replaceSets
   , unsupportedReplaced
+  , beingReplaced
+  , movePending
   , hypotheticalSwitch
   ) where
 
@@ -448,7 +450,7 @@ hypotheticalSwitch dx e1 e2 nextTurn b0 = snd <$> runPrep act b0
     switchActions = forM entering $ \(p, o) -> do
       b <- get
       let old = activeMon p b
-          replacement = monFainted old || monHp old <= 0 || case monSwitchFlag old of SwitchForced -> True; SwitchMove _ -> True; _ -> False
+          replacement = beingReplaced old
       pure Action {acKind = if replacement then KInstaSwitch else KSwitch, acOrder = 0, acPriority = 0, acSpeed = 0, acActor = Just (activeActor p b), acArg = o, acPranksterBoosted = False, acFractional = 0, acSource = -1}
     -- the switch actions, the start and the @runSwitch@ actions at the head of the queue, as 'runAction' runs them; the turn's own actions stay queued
     runQueued = do
@@ -461,8 +463,9 @@ hypotheticalSwitch dx e1 e2 nextTurn b0 = snd <$> runPrep act b0
             KRunSwitch -> forM_ (acActor a) (runSwitch dx)
             k -> forM_ (acActor a) (\(Actor p _) -> switchInWith dx (if k == KSwitch then HowSwitch else HowInsta) (acSource a) p (acArg a))
           afterAction dx a
-          ended <- gets ((/= Ongoing) . bResult)
-          unless ended runQueued
+          -- (the turn loop stops after an action that ends the battle or leaves a request)
+          stop <- gets (\b -> bResult b /= Ongoing || bRequest b /= ReqNone)
+          unless stop runQueued
         _ -> pure ()
     finish = when nextTurn $ do
       b <- get
@@ -527,7 +530,7 @@ damageBatchFits b mt1 mt2 = fits P1 mt1 && fits P2 mt2
 -- | The answers to many cells over one battle, which it leaves as it is. With @Just team@ for a side, the team's set @i@ replaces the set of the side's Pokemon @i@ first (see
 -- 'replaceMember'); a team of another size than the side leaves every cell 'BatchInvalid'. A cell whose two Pokemon are the active ones answers as 'damageRange' does; a Pokemon that is not on the
 -- field comes in by the engine's own switch on a copy ('hypotheticalSwitch'), and the cell reads the state after it. The state is made once for each pair of entering Pokemon. Every cell
--- is 'BatchInvalid' for a finished battle, a bad index, slot or Terastallization flag, a fainted Pokemon (one that fainted of the hazards as it came in included) and for
+-- is 'BatchInvalid' for a finished battle, a bad index, slot or Terastallization flag, a fainted Pokemon (one that fainted of the hazards as it came in included), an active Pokemon that the request replaces (a pivot's user, an Eject Button's holder: it leaves before any hit), a state that the switch itself left at a switch request and for
 -- what 'damageRange' calls invalid; it is 'BatchUnsupported' where a Pokemon of a replaced side has transformed.
 damageBatch :: Dex -> Battle -> Maybe Team -> Maybe Team -> SV.Vector DamageCell -> SV.Vector BatchResult
 damageBatch dx b0 mt1 mt2 cells
@@ -536,8 +539,9 @@ damageBatch dx b0 mt1 mt2 cells
   where
     finished = case request b0 of Finished _ -> True; _ -> False
     preview = bRequest b0 == ReqTeamPreview
-    -- a switch request with a move of the other side still queued behind it (a pivot's): the hit is read in the turn as it stands
-    moveQueued = SV.any ((== KMove) . acKind) (bQueue b0)
+    -- a switch request with a move of the other side still queued behind it (a pivot's): the hit is read in the turn as it stands. A move of a Pokemon that is itself being replaced
+    -- (an Eject Button's holder that was hit before it moved) is not one: its switch cancels it
+    moveQueued = movePending b0
     b1 = replaceSets dx mt1 mt2 b0
     invalidRow = BatchResult BatchInvalid 0 0
     -- (once for each Pokemon: the check recomputes a spread)
@@ -568,6 +572,8 @@ damageBatch dx b0 mt1 mt2 cells
     answer c
       | not (validIndexes c) || dcSlot c < 0 || dcSlot c > 3 = invalidRow
       | not (alive am0 && alive fm0) = invalidRow
+      -- (a Pokemon that the request replaces leaves before any hit)
+      | (monActive am0 && beingReplaced am0) || (monActive fm0 && beingReplaced fm0) = invalidRow
       | unsupportedMon p (dcMon c) || unsupportedMon foe (dcFoe c) = BatchResult BatchUnsupported 0 0
       | otherwise = case IM.lookup (key e1 e2 nt) states of
           Nothing -> invalidRow
@@ -587,6 +593,14 @@ damageBatch dx b0 mt1 mt2 cells
         fm0 = monOf b1 (Actor foe (dcFoe c))
         (e1, e2, nt) = entering c
     alive m = not (monFainted m) && monHp m > 0
+
+-- | A side's active Pokemon that its request replaces: it has fainted, or a forced switch or a move's set its switch flag (a Revival Blessing user's flag is not one: it stays).
+beingReplaced :: Mon -> Bool
+beingReplaced m = monFainted m || monHp m <= 0 || case monSwitchFlag m of SwitchForced -> True; SwitchMove _ -> True; _ -> False
+
+-- | A move is queued for a Pokemon that stays on the field: at a switch request, the other side's move that waits behind a pivot's switch.
+movePending :: Battle -> Bool
+movePending b = SV.any (\a -> acKind a == KMove && maybe False (\(Actor p _) -> not (beingReplaced (activeMon p b))) (acActor a)) (bQueue b)
 
 -- | Whether a Pokemon of a replaced side has no answer: it has transformed, or its spread is replaced while the stats it stores are not what its old spread gives for its current species
 -- (a Power Trick's swap aside, which a replaced spread keeps): Power Split, Guard Split and Speed Swap rewrite them, and what the new spread gives would not be what the Pokemon has. Takes the

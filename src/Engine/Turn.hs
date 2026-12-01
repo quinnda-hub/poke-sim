@@ -254,6 +254,7 @@ choiceActions dx b kind lock p c = case (kind, c) of
 
 -- | @battle.commitChoices@ (battle.ts): refresh speeds, queue the sorted choice actions in front of any
 -- saved mid-turn queue, then run the turn loop.
+-- ('commitSwitches' below repeats these steps for the damage query: a change here is a change there.)
 commitChoices :: MonadEngine m => Dex -> [Action] -> Eng m ()
 commitChoices dx choices = do
   updateSpeedAll dx

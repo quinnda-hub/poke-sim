@@ -46,9 +46,9 @@ import System.Random.SplitMix (SMGen, mkSMGen)
 import Text.Printf (printf)
 
 import Engine
-import Engine.DamageQuery (DamageRange (..), damageRange, hypotheticalSwitch)
+import Engine.DamageQuery (DamageRange (..), damageRange, hypotheticalSwitch, beingReplaced, movePending)
 import Engine.Dex (Dex (..), abilityId, moveData, mvId, speciesData, spId, supportedAbilities, supportedItems)
-import Engine.State (ActionKind (..), Action (..), Battle (..), RequestState (..), activeMon, monActive, monFainted, monHp, monMoves, other, sMons, sideOf)
+import Engine.State (Battle (..), RequestState (..), activeMon, monActive, monFainted, monHp, monMoves, other, sMons, sideOf)
 import Engine.Team (SetSpec (..), teamSets)
 import Trace (Trace (..))
 import Trace.V2 (decodeV2)
@@ -215,9 +215,10 @@ viewSwitches :: Battle -> [(Int, Int, Bool)]
 viewSwitches b = S.toList (S.fromList [(e1, e2, nt) | a <- living P1, d <- living P2, let e1 = enters P1 a, let e2 = enters P2 d, (e1, e2) /= (-1, -1), nt <- [next e1 e2 e1, next e1 e2 e2]])
   where
     preview = bRequest b == ReqTeamPreview
-    moveQueued = SV.any ((== KMove) . acKind) (bQueue b)
+    moveQueued = movePending b
     next e1 e2 attacker = (e1, e2) /= (-1, -1) && (preview || (if bRequest b == ReqSwitch then not moveQueued else attacker >= 0))
-    living p = [i | (i, m) <- zip [0 :: Int ..] (SV.toList (sMons (sideOf p b))), not (monFainted m), monHp m > 0]
+    -- (a Pokemon that the request replaces has no state: its cells are invalid)
+    living p = [i | (i, m) <- zip [0 :: Int ..] (SV.toList (sMons (sideOf p b))), not (monFainted m), monHp m > 0, not (monActive m && beingReplaced m)]
     enters p i = if preview || not (monActive (sMons (sideOf p b) SV.! i)) then i else -1
 
 -- | What a batch of views came to.
