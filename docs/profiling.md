@@ -88,6 +88,19 @@ none, 14,146 immune, 194 unsupported), 232.3 G instructions over `off`, so 498.7
 query, 29.4 microseconds per query (an average over the outcomes: a status move leaves before any engine code, a damaging one costs
 about 50).
 
+After the optimisation of the query's path (native build, N = 1000, same 465,813 queries and the same `exact:` line):
+
+| | `full` (`damageQuery`) | `range` (`damageRange`) |
+| --- | --- | --- |
+| baseline `847600c` | 498.7k instructions, 319 kB, 29.4 microseconds | (the function did not exist) |
+| `-fspecialise-aggressively` in `Engine.DamageQuery` | 299.1k, 84.0 kB, 13.6 | 23.7k, 6.9 kB, 1.35 (41.8k, 24.0 kB, 2.80 before) |
+| a chance monad that returns an unboxed sum | 287.3k, 72.7 kB, 12.9 | 22.9k, 6.1 kB, 1.32 |
+| the roll draw forks (the prefix of `getDamage` runs once for the 16 rolls), the preparation in direct style | 124.6k, 73.6 kB, 7.3 | 19.8k, 9.4 kB, 1.29 |
+
+The playout benchmark does not move (125.7k instructions and 53.0 kB per step, the same `exact:` line, before and after). The
+remaining query time, by symbol with the `off` run subtracted: event dispatch (the `eventHeardMasks` scan, the handler lookups and the
+specialised dispatch code) about half of `range` and 55 to 60% of `full`, the damage arithmetic 7 to 14%, the garbage collector 8 to 10%.
+
 ## Line-level profile
 
 A `-g` build in its own build directory (never mix it into `dist-newstyle`;
