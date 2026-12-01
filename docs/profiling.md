@@ -121,25 +121,26 @@ Native code generator, banana, N = 1000 (69,527 views: 10,233,889 cells, 147.2 p
 
 | | real sets | replaced sets |
 | --- | --- | --- |
-| microseconds per full view | 257.5 | 257.2 |
-| microseconds per cell | 1.75 | 1.75 |
-| bytes allocated per view | 1.87 MB | 1.87 MB |
-| outcomes (cells) | ok 6,143,544, stand-in 118,744, none 3,604,081, immune 293,489, unsupported 4,519, invalid 69,512 | ok 6,092,439, stand-in 156,452, none 3,586,951, immune 324,208, unsupported 9,328, invalid 64,511 |
+| microseconds per full view | 305.6 | 316.1 |
+| microseconds per cell | 2.08 | 2.15 |
+| bytes allocated per view | 2.16 MB | 2.18 MB |
+| outcomes (cells) | ok 6,186,373, stand-in 75,903, none 3,604,072, immune 293,489, unsupported 4,519, invalid 69,533 | ok 6,123,929, stand-in 121,997, none 3,584,708, immune 324,053, unsupported 14,670, invalid 64,532 |
 
-The engine's switch on a copy under `Prep`: 19.4 switch states per view (1,345,956 in all, 29,347 of them drew: 2.2%, the cells of those are the stand-in), 2.12 microseconds
-per switch (single switch against an active Pokemon 1.75 microseconds and 13 kB, two Pokemon coming in 2.7 microseconds and 24 kB, measured on 300 battles before the
-batch existed), so the switches are 41 microseconds of a view's 257, 16%. The rest is the cells: 216 microseconds, 1.47 per cell over all outcomes, which is `damageRange`'s cost
-(1.29 microseconds per query in `range` mode on the move decision points, 1.31 at the start of the series) on cells that are mostly damaging. The replaced sets cost
-nothing measurable: `replaceSets` runs once per call.
+The engine's switch on a copy under `Prep` (the switch action with its tail, the queued `runSwitch`, and the engine's end of turn where the hit is read in the next turn): 25.3 switch
+states per view (1,760,110 in all: a pair with one Pokemon coming in at a move request has a state for each direction), of which 1,302,376 ran the end of turn and 21,350
+drew (1.2%; the cells of those are the stand-in); 3.04 microseconds per switch alone, so the switches are about 77 microseconds of a view's 306, a quarter. Before the end of turn and the
+switch action's tail were run, a state took 2.12 microseconds, there were 19.4 per view and a view took 257 microseconds. The rest is the cells, about 1.55 microseconds each over all
+outcomes, which is `damageRange`'s cost (1.29 microseconds per query in `range` mode on the move decision points) on cells that are mostly damaging. The replaced sets cost 10
+microseconds a view: `replaceSets` and the check of each Pokemon's stored stats run once per call.
 
-The budget was 150 microseconds per full view. A view of the average 147 cells is 257, 1.7 times over; a view of six Pokemon against six (288 cells, 36 switch states) would be about 500,
-3.3 times over. Where the time goes, a `-g` build (`--builddir=dist-g`, `cabal build bench:damage ... --ghc-options="-g -fexpose-internal-symbols"`) of the same run at N = 300 under `perf record`
-and `tools/profile/agg.py`: 74.6% engine code, 18.6% the runtime system (the garbage collector: `evacuate` 7.8%, `scavenge_block` 2.7%, `stg_gc_noregs` 2.1%), the rest libc and
-containers. By symbol: `Engine.Heard.eventHeardMasks` (the scan that decides whether an event has a handler on the field) 14.2%, handler collection (`pokemonHandlersOnto` 5.6%,
-`sideHandlersOnto` 1.3%, `activeHandlersOnto` 0.7%, `monHandler` 0.7%, `fieldHandlersOnto` 0.7%, `findEventHandlers` 0.7%) about 9.7%, `prepareQuery` 3.1%, `moveTryHit` 2.5%, the batch's own
-`damageBatch` 2.4% (the grouping and the rows). The damage arithmetic (`Engine.Damage`: `typeMod`, `baseDamage`, `hitTypeMod`, `monTypes` and the like) is under 4% together. That
-is the event dispatch of the turn loop's structure, as the `range` profile above found: further gains need the dispatch itself (lever 4's shared prefix does not apply across cells,
-whose attacker, defender or move differ), which is not part of the batch.
+The target is 150 microseconds per full view. A view of the average 147 cells is 306, twice that; a view of six Pokemon against six (288 cells, about 36 switch states with their end of turn)
+would be about 600, 4 times over. Where the time goes, a `-g` build (`--builddir=dist-g`, `cabal build bench:damage ... --ghc-options="-g -fexpose-internal-symbols"`) of the run at N = 300 under
+`perf record` and `tools/profile/agg.py`, taken before the end of turn was added: 74.6% engine code, 18.6% the runtime system (the garbage collector: `evacuate` 7.8%, `scavenge_block` 2.7%,
+`stg_gc_noregs` 2.1%), the rest libc and containers. By symbol: `Engine.Heard.eventHeardMasks` (the scan that decides whether an event has a handler on the field) 14.2%, handler collection
+(`pokemonHandlersOnto` 5.6%, `sideHandlersOnto` 1.3%, `activeHandlersOnto` 0.7%, `monHandler` 0.7%, `fieldHandlersOnto` 0.7%, `findEventHandlers` 0.7%) about 9.7%, `prepareQuery` 3.1%,
+`moveTryHit` 2.5%, the batch's own `damageBatch` 2.4% (the grouping and the rows). The damage arithmetic (`Engine.Damage`: `typeMod`, `baseDamage`, `hitTypeMod`, `monTypes` and the like)
+is under 4% together. That is the event dispatch of the turn loop's structure, as the `range` profile above found: further gains need the dispatch itself, since the work of a cell (its
+attacker, defender and move) is not shared with another cell's, which is not part of the batch.
 
 ## Line-level profile
 

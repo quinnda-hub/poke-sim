@@ -183,9 +183,12 @@ int32_t ps_damage(ps_battle *b, int32_t player, int32_t slot, int32_t tera, int3
  * changed in the battle (Skill Swap, Mummy, ...) stays; the set's item is the Pokemon's item, held or not. A Pokemon that has transformed on a replaced side gives PS_DAMAGE_UNSUPPORTED.
  *
  * A Pokemon that is not on the field comes in by the engine's own switch, on a copy, before its cells are read (the foe's Intimidate, a weather or terrain setter, an entry hazard,
- * Download, Protosynthesis with Booster Energy and the rest happen), so that the answer is the hit right after that switch; two Pokemon that are both on the bench come in together,
- * and at team preview both are leads. A Pokemon that faints of the hazards as it comes in gives PS_DAMAGE_INVALID. A switch that would make a random draw (a speed tie) is not run:
- * the Pokemon are placed in the active slots as they are on the bench and no switch event runs, and PS_DAMAGE_OK_STANDIN replaces PS_OK in the rows read there.
+ * a berry that acts on entry, Download, Protosynthesis with Booster Energy and the rest happen), as the turn loop runs a switch action. Where the defender comes in at a move request, or at
+ * a switch request with the foe's move still queued, the hit is in the same turn. Where the attacker comes in at a move request, at team preview (both are leads) and at a replacement request
+ * that ends a turn, it is the hit of the next turn: the engine's end of turn runs after the switch (no residual phase), so per-turn state such as Stakeout's newly switched is the next turn's.
+ * Two Pokemon that are both on the bench come in together, P1's first. A Pokemon that faints of the hazards as it comes in gives PS_DAMAGE_INVALID. A switch that would make a random draw
+ * (a speed tie) is not run: the Pokemon are placed in the active slots as they are on the bench and no switch event or end of turn runs, and PS_DAMAGE_OK_STANDIN replaces PS_OK in the rows read there.
+ * A Pokemon whose spread is replaced while the stats it stores are not its old spread's (Power Split, Guard Split, Speed Swap; Power Trick's swap is kept) gives PS_DAMAGE_UNSUPPORTED.
  *
  * It draws nothing and changes nothing (the battle, the generator and the log are as they were). `n` of 0 writes nothing; a NULL `cells` or `out` with `n` above 0, or a negative `n`, is
  * PS_ERR_ARG. The hypothetical states have no referee: they are the engine's own formula and handlers on a state the engine builds as stated here (docs/ffi.md). */
