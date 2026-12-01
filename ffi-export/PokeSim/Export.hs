@@ -26,6 +26,7 @@ foreign export ccall "ps_request_json" psRequestJson :: StablePtr BattleRef -> I
 foreign export ccall "ps_offered_mask" psOfferedMask :: StablePtr BattleRef -> Int32 -> Ptr Word8 -> IO Int32
 foreign export ccall "ps_legal_mask" psLegalMask :: StablePtr BattleRef -> Int32 -> Ptr Word8 -> IO Int32
 foreign export ccall "ps_damage" psDamage :: StablePtr BattleRef -> Int32 -> Int32 -> Int32 -> Ptr Int32 -> IO Int32
+foreign export ccall "ps_damage_batch" psDamageBatch :: StablePtr BattleRef -> StablePtr Team -> StablePtr Team -> Int32 -> Ptr Int32 -> Ptr Int32 -> IO Int32
 foreign export ccall "ps_step" psStep :: StablePtr Dex -> StablePtr BattleRef -> Int32 -> Int32 -> IO Int32
 foreign export ccall "ps_step_team" psStepTeam :: StablePtr Dex -> StablePtr BattleRef -> Ptr Int32 -> CSize -> Ptr Int32 -> CSize -> IO Int32
 foreign export ccall "ps_step_many" psStepMany :: StablePtr Dex -> Ptr (StablePtr BattleRef) -> Ptr Int32 -> Ptr Int32 -> Ptr Int32 -> CSize -> IO Int32
