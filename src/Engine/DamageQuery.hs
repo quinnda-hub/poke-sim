@@ -2,7 +2,7 @@
 -- The query runs the engine's own code (the preparation and 'hitDamage') under its own chance monad, which "Engine.Turn" does not specialise for. With the flag this
 -- module compiles the engine functions it reaches once for 'Script', instead of calling them through dictionaries ("Engine.Dispatch" and "Engine.Queue" expose their
 -- unfoldings for this): a third fewer instructions and a quarter of the bytes per query, about 33 s more to compile this module.
-{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE MagicHash, OverloadedStrings, UnboxedSums, UnboxedTuples #-}
 -- The result's one record constructor has named fields, which makes their selectors partial: they document the three numbers, and are not meant for use on the other constructors.
 {-# OPTIONS_GHC -Wno-partial-fields #-}
 -- | The damage query: what a move would deal, for every damage roll, with and without a critical hit, computed without a random draw and without
@@ -69,6 +69,7 @@ module Engine.DamageQuery
 import Control.Monad (when)
 import qualified Data.Text as T
 import qualified Data.Vector.Strict as SV
+import GHC.Exts (Int (I#), Int#, andI#, uncheckedIShiftL#, uncheckedIShiftRA#, (+#))
 
 import Engine.Chance (MonadChance (..))
 import Engine.Choice (Request (..), RequestKind (..), hardLocked, mustStruggle, request)
@@ -114,40 +115,59 @@ data Mode = NoDraws | Hit !Bool !Int !Bool
 -- | How far the damage's draws have come: none yet, the critical hit draw (with the denominator it asked), the damage roll (with the critical denominator, if any).
 data Seen = Seen !Int !(Maybe Int)
 
--- | A chance monad that answers exactly the two draws of @getDamage@ and fails on any other.
-newtype Script a = Script (Mode -> Seen -> Either T.Text (a, Seen))
+-- | 'Seen' packed into the one word a 'Script' passes along: the stage in the bits above the fifth, the critical denominator (1, 2, 8 or 24; 0 for none) in the low five.
+packSeen :: Int -> Int -> Int#
+packSeen (I# stage) (I# crit) = (stage `uncheckedIShiftL#` 5#) +# crit
+
+seenStage :: Int# -> Int
+seenStage s = I# (s `uncheckedIShiftRA#` 5#)
+
+seenCrit :: Int# -> Int
+seenCrit s = I# (s `andI#` 31#)
+
+unpackSeen :: Int# -> Seen
+unpackSeen s = Seen (seenStage s) (if seenCrit s == 0 then Nothing else Just (seenCrit s))
+
+-- | A chance monad that answers exactly the two draws of @getDamage@ and fails on any other. A function from the mode and the packed 'Seen' to an unboxed sum
+-- (the reason it failed, or the result and the new 'Seen'), so that a bind allocates neither an @Either@ nor a pair.
+newtype Script a = Script (Mode -> Int# -> (# T.Text | (# a, Int# #) #))
 
 instance Functor Script where
   fmap f (Script g) = Script (\m s -> case g m s of
-    Left e -> Left e
-    Right (a, s') -> Right (f a, s'))
+    (# e | #) -> (# e | #)
+    (# | (# a, s' #) #) -> (# | (# f a, s' #) #))
+  {-# INLINE fmap #-}
 
 instance Applicative Script where
-  pure a = Script (\_ s -> Right (a, s))
+  pure a = Script (\_ s -> (# | (# a, s #) #))
+  {-# INLINE pure #-}
   Script f <*> Script g = Script (\m s -> case f m s of
-    Left e -> Left e
-    Right (h, s') -> case g m s' of
-      Left e -> Left e
-      Right (a, s'') -> Right (h a, s''))
+    (# e | #) -> (# e | #)
+    (# | (# h, s' #) #) -> case g m s' of
+      (# e | #) -> (# e | #)
+      (# | (# a, s'' #) #) -> (# | (# h a, s'' #) #))
+  {-# INLINE (<*>) #-}
 
 instance Monad Script where
   Script g >>= k = Script (\m s -> case g m s of
-    Left e -> Left e
-    Right (a, s') -> let Script h = k a in h m s')
+    (# e | #) -> (# e | #)
+    (# | (# a, s' #) #) -> let Script h = k a in h m s')
+  {-# INLINE (>>=) #-}
 
 -- | The draws of @getDamage@ are told apart by their range alone: the critical hit draw is @random(d)@ for a denominator @d@ of the crit table (1, 2, 8 or 24)
 -- and comes first; the damage roll is @random(16)@ and comes after it. The first draw with a range of the table is taken for the crit draw, so the draws before
 -- @getDamage@ are not asked of it ('NoDraws'), and any later one fails.
 instance MonadChance Script where
-  roll lo hi = Script (\m s@(Seen stage crit) -> case m of
-    NoDraws -> Left (unexpected lo hi)
+  roll lo hi = Script (\m s -> case m of
+    NoDraws -> (# unexpected lo hi | #)
     Hit isCrit r willCrit
-      | lo == 0 && hi == 16 && stage < 2 -> Right (r, Seen 2 crit)
-      | lo == 0 && hi `elem` critDenominators && stage == 0 && not willCrit -> Right (if isCrit || hi == 1 then 0 else 1, Seen 1 (Just hi))
-      | otherwise -> const (Left (unexpected lo hi)) s)
+      | lo == 0 && hi == 16 && seenStage s < 2 -> (# | (# r, packSeen 2 (seenCrit s) #) #)
+      | lo == 0 && isCritDenominator hi && seenStage s == 0 && not willCrit -> (# | (# if isCrit || hi == 1 then 0 else 1, packSeen 1 hi #) #)
+      | otherwise -> (# unexpected lo hi | #))
     where
-      critDenominators = [1, 2, 8, 24] :: [Int]
+      isCritDenominator d = d == 1 || d == 2 || d == 8 || d == 24
       unexpected a b = "a random draw of range [" <> T.pack (show a) <> ", " <> T.pack (show b) <> ") besides the critical hit and the damage roll"
+  {-# INLINE roll #-}
 
 -- | The battle's messages are of no use here.
 instance MonadLog Script where
@@ -156,7 +176,10 @@ instance MonadLog Script where
 
 -- | Run an engine action under a mode.
 runScript :: Mode -> EM.Eng Script a -> Battle -> Either T.Text ((a, Battle), Seen)
-runScript mode act b = let Script f = EM.runEng act b in f mode (Seen 0 Nothing)
+runScript mode act b = case EM.runEng act b of
+  Script f -> case f mode 0# of
+    (# why | #) -> Left why
+    (# | (# a, s #) #) -> Right (a, unpackSeen s)
 
 -- ---------------------------------------------------------------------------
 -- The query
