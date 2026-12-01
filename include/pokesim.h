@@ -189,7 +189,8 @@ int32_t ps_damage(ps_battle *b, int32_t player, int32_t slot, int32_t tera, int3
  * the entering Pokemon's own attacking cells are read in the turn as it stands too, although its hit would come next turn: an approximation). Where the attacker comes in at a move request, at team
  * preview (both are leads) and at a switch request with no move of the other side queued, it is the hit of the next turn: the engine's end of turn runs after the switch (at a move request with no residual
  * phase, at a switch request after everything still queued, a slow pivot's residual phase included), so per-turn state such as Stakeout's newly switched is the next turn's. A Pokemon that faints of the
- * hazards as it comes in, a switch that the entry itself forces (Eject Pack, Emergency Exit) and a battle that ends give PS_DAMAGE_INVALID. A switch that would make a random draw (a speed tie) is not
+ * hazards as it comes in, a switch that the entry itself forces (Eject Pack, Emergency Exit), a battle that ends, and an active Pokemon that the request replaces (fainted, or flagged to switch
+ * out by a pivoting move, an Eject Button and the like: it leaves before any hit) give PS_DAMAGE_INVALID. A switch that would make a random draw (a speed tie) is not
  * run: the Pokemon are placed in the active slots as they are on the bench and no switch event or end of turn runs, and PS_DAMAGE_OK_STANDIN replaces PS_OK in the rows read there.
  * A Pokemon whose spread is replaced while the stats it stores are not its old spread's (Power Split, Guard Split, Speed Swap; Power Trick's swap is kept, but a forme change after it reads so too)
  * gives PS_DAMAGE_UNSUPPORTED.

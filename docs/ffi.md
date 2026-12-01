@@ -287,7 +287,8 @@ abilities and items that start) and its tail:
 
 **Which turn the hit is in.** The answer is the hit as the first of its move in a turn.
 * Same turn: where the defender alone comes in at a move request (its side switches as the other side attacks), and at a switch request with a move of the other side still queued behind
-  it (a pivot's), the turn is the one as it stands, and only the switches and what they queue run. At that pivot's request the entering Pokemon's own attacking cells are read in the
+  it (a pivot's), the turn is the one as it stands, and only the switches and what they queue run. A queued move of a Pokemon that the request replaces is not such a move (an Eject
+  Button's holder that was hit before it moved: its switch cancels the move), so that request is a next-turn one. At that pivot's request the entering Pokemon's own attacking cells are read in the
   same turn too, although its hit would come in the next turn: an approximation, as the foe's move is still to come.
 * Next turn: at team preview, at a switch request with no move of the other side queued, and at a move request where the attacker comes in (so when both do). At a move request the
   engine's own end of turn runs after the switches, with no residual phase, since what the other side does is not known; at a switch request everything still queued is known, so the
@@ -296,7 +297,12 @@ abilities and items that start) and its tail:
   double for a Pokemon that has been in a turn, Lash Out does not double for a stat that was lowered on entry. A weather or status damage of the residual phase, Leftovers and the like
   are not applied where no residual phase runs.
 
-A pair with one Pokemon entering at a move request therefore has two states, one for each direction. A cell is `PS_DAMAGE_INVALID` if an entering Pokemon faints on entry, if the battle
+At a switch request, a Pokemon of the side that was not asked to switch comes in as a chosen switch in the turn that is being finished (after the replacement and its entry effects, by
+the queue's order), not at the start of the next turn as a real choice would bring it in: an approximation that shows where its turns on the field are read (Stakeout).
+
+A pair with one Pokemon entering at a move request therefore has two states, one for each direction. An active Pokemon that the request replaces (it has fainted, or a pivoting move,
+an Eject Button, an Eject Pack or an Emergency Exit has flagged it to switch out; not a Revival Blessing user, which stays) leaves before any hit, and every cell it takes part in is
+`PS_DAMAGE_INVALID`. A cell is also `PS_DAMAGE_INVALID` if an entering Pokemon faints on entry, if the battle
 ends, or if the switches leave the battle at a switch request of their own (an Eject Pack or an Emergency Exit set off by the entry, a Pokemon that fainted in the residual phase of a slow
 pivot's turn): the hit that was assumed cannot happen, and the end of turn is not run over a pending request. The state is made once for each pair of entering Pokemon (and turn) in a call,
 and every cell and move of that pair reads it.

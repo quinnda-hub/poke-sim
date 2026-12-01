@@ -121,19 +121,19 @@ Native code generator, banana, N = 1000 (69,527 views: 10,233,889 cells, 147.2 p
 
 | | real sets | replaced sets |
 | --- | --- | --- |
-| microseconds per full view | 354.6 | 369.1 |
-| microseconds per cell | 2.41 | 2.51 |
+| microseconds per full view | 353.5 | 369.1 |
+| microseconds per cell | 2.40 | 2.51 |
 | bytes allocated per view | 2.49 MB | 2.56 MB |
-| outcomes (cells) | ok 6,168,992, stand-in 78,351, none 3,596,902, immune 292,886, unsupported 4,520, invalid 92,238 | ok 6,103,334, stand-in 127,868, none 3,577,744, immune 323,523, unsupported 14,670, invalid 86,750 |
+| outcomes (cells) | ok 6,165,164, stand-in 78,361, none 3,594,884, immune 292,714, unsupported 4,520, invalid 98,246 | ok 6,099,513, stand-in 127,797, none 3,575,657, immune 323,308, unsupported 14,616, invalid 92,998 |
 
 (Other runs on this machine, partly loaded by other jobs, gave 339 and 350 microseconds before the turn-finishing path was moved out of the specialised module; the figures move by several
 percent with the load, the counts do not.)
 
 The engine's switch on a copy under `Prep` (the switch actions sorted as a turn sorts them, each with its tail, the queued `runSwitch`, and the engine's end of turn where the hit is read in the
-next turn): 25.3 switch states per view (1,760,110 in all: a pair with one Pokemon coming in at a move request has a state for each direction), of which 1,311,829 ran the end of turn,
-12,167 of those the residual phase as well (a slow pivot's request, finished by the engine's own turn loop, which runs through the monad's dictionary), 13,609 (0.8%) were left at a switch request of
-their own by the entry (their cells are invalid) and 21,982 drew (1.2%; the cells of those are the stand-in). A switch alone costs 4.79 microseconds on average (3.04 before the actions were
-queued and sorted, and the slow pivot's residual phase was run), so the switches are about 120 microseconds of a view's 355. The rest is the cells, about 1.6 microseconds each over all outcomes,
+next turn): 25.3 switch states per view (1,757,159 in all: a pair with one Pokemon coming in at a move request has a state for each direction, and an active Pokemon that the request replaces has none), of which 1,312,367 ran the end of turn,
+10,603 of those the residual phase as well (a slow pivot's request, finished by the engine's own turn loop, which runs through the monad's dictionary), 10,675 (0.6%) were left at a switch request of
+their own by the entry (their cells are invalid) and 21,985 drew (1.2%; the cells of those are the stand-in). A switch alone costs 4.77 microseconds on average (3.04 before the actions were
+queued and sorted, and the slow pivot's residual phase was run), so the switches are about 120 microseconds of a view's 354. The rest is the cells, about 1.6 microseconds each over all outcomes,
 which is `damageRange`'s cost (1.29 microseconds per query in `range` mode on the move decision points) on cells that are mostly damaging. The replaced sets cost 15 microseconds a view:
 `replaceSets` and the check of each Pokemon's stored stats run once per call.
 
