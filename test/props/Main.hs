@@ -3433,7 +3433,9 @@ damageAbilities dex = property $ do
       -- (slice 10z: and the unwrapped damage can pass 65535 while its wrapped value stays small: an offensive stage of +5 or more against a defensive one of -5 or less, 12 times the stat
       -- ratio or more, so that a Sniper critical hit (1.5 times) of 91288 comes out as 25752 -> 5860: the same truncation, `tr(baseDamage, 16)`, battle-actions.ts 1899, 1917)
       extremeStages = max (bsAtk boostsU) (bsSpa boostsU) >= 5 && min (bsDef boostsT) (bsSpd boostsT) <= -5
-      wrapRisk d0 d1 = d0 >= 32768 || d1 >= 32768 || extremeStages
+      -- (and one ability can move the unwrapped damage by more than a factor of two: Guts on a burned holder is 3 times, the Attack at 1.5 times and the burn's halving
+      -- gone, so 23570 becomes 70710 and comes out as 5168; so a damage of a quarter of 65536 or more, on either side, may have wrapped on the other)
+      wrapRisk d0 d1 = d0 >= 16384 || d1 >= 16384 || extremeStages
       atLeast st a name = let (d0, d1) = (dmg st, dmg (with a name st)) in footnote (T.unpack name ++ ": " ++ show d0 ++ " -> " ++ show d1) >> assert (d1 >= d0 || wrapRisk d0 d1)
       atMost st a name = let (d0, d1) = (dmg st, dmg (with a name st)) in footnote (T.unpack name ++ ": " ++ show d0 ++ " -> " ++ show d1) >> assert (d1 <= d0 || wrapRisk d0 d1)
       same st a name = let (d0, d1) = (dmg st, dmg (with a name st)) in footnote (T.unpack name ++ ": " ++ show d0 ++ " -> " ++ show d1) >> d1 === d0
