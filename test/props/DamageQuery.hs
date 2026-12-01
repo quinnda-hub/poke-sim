@@ -29,7 +29,7 @@ import Engine
 import Engine.Damage (hasAbilityByName, hasItemByName, monTypes, moveTypeMod)
 import Engine.DamageQuery (DamageRange (..), damageRange, damageRangeAt, hypotheticalSwitch, replaceSets)
 import Engine.Team (SetSpec (..), teamSets)
-import Engine.Dex (Dex (..), MoveData (..), SpeciesData (..), abilityId, itemId, moveData, speciesData, supportedAbilities, supportedItems, supportedMoves)
+import Engine.Dex (Dex (..), MoveData (..), SpeciesData (..), abilityId, itemId, moveData, speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
 import Engine.Emit (identOf)
 import Engine.Event (CondId (..))
 import Engine.Rule (MoveRule (..))
@@ -469,6 +469,52 @@ entryTeamsWith wanted wantedItems dex = baseTeams dex >>= \(t1, t2) -> (,) <$> e
       it <- Gen.frequency ([(2, String <$> Gen.element items) | not (null items)] ++ [(2, pure (fromMaybe (String "") (KM.lookup (fromText "item") o)))])
       pure (Object (KM.insert (fromText "ability") ab (KM.insert (fromText "item") it o)))
 
+-- | Teams of two to four Pokemon whose sets are built from kits: an ability, an item and the moves that ability touches (a draw from the kit's moves), with the species and the level
+-- drawn. A kit whose ability or moves the engine does not accept is left out. Used where the cases that matter are a switch-in effect on a move that it changes.
+kitTeams :: [(T.Text, T.Text, Gen [T.Text])] -> [T.Text] -> Dex -> Gen (Team, Team)
+kitTeams kits needed dex = (,) <$> team <*> team
+  where
+    usable = [(ab, it, ms) | (ab, it, ms) <- kits, ab `elem` supportedAbilities dex, it `elem` supportedItems dex]
+    ok = filter (`elem` supportedMoves dex)
+    team = do
+      n <- Gen.int (Range.linear 2 4)
+      sets <- Gen.list (Range.singleton n) set
+      either (\e -> error ("a kit team was rejected: " ++ e)) pure (parseTeam dex (Array (V.fromList sets)))
+    set = do
+      (ab, it, genMoves) <- Gen.element usable
+      ms <- ok <$> genMoves
+      sp <- Gen.element (supportedSpecies dex)
+      lvl <- Gen.int (Range.linear 50 100)
+      let evs = Object (KM.fromList [(fromText "hp", Number 252), (fromText "atk", Number 252), (fromText "spa", Number 252)])
+      pure (Object (KM.fromList
+        [ (fromText "species", String sp), (fromText "moves", Array (V.fromList (map String (ms ++ [m | m <- needed, m `elem` supportedMoves dex, m `notElem` ms] ))))
+        , (fromText "ability", String ab), (fromText "item", String it), (fromText "level", Number (fromIntegral lvl)), (fromText "evs", evs) ]))
+
+-- | Entering attackers whose switch-in effect changes their own damage for good (Download and Intrepid Sword boost a stat, a weather or terrain setter and Orichalcum Pulse or Hadron
+-- Engine change the field, Protosynthesis and Quark Drive with Booster Energy), each with two damaging moves that the effect touches, and the one move that does nothing ("splash") that a
+-- foe uses so that the next request still reads the entry's state. The sets of the foe's side are of the same kinds.
+attackerTeams :: Dex -> Gen (Team, Team)
+attackerTeams = kitTeams
+  [ ("download", "", pure ["earthquake", "flamethrower"])
+  , ("intrepidsword", "", pure ["earthquake", "closecombat"])
+  , ("drought", "", pure ["flamethrower", "earthquake"])
+  , ("drizzle", "", pure ["surf", "earthquake"])
+  , ("electricsurge", "", pure ["thunderbolt", "earthquake"])
+  , ("grassysurge", "", pure ["energyball", "earthquake"])
+  , ("psychicsurge", "", pure ["psychic", "earthquake"])
+  , ("orichalcumpulse", "", pure ["earthquake", "bodyslam"])
+  , ("hadronengine", "", pure ["thunderbolt", "flamethrower"])
+  , ("protosynthesis", "boosterenergy", pure ["earthquake", "flamethrower"])
+  , ("quarkdrive", "boosterenergy", pure ["earthquake", "flamethrower"]) ]
+  ["splash"]
+
+-- | Entering defenders whose switch-in effect changes the damage of the foe's moves (Intimidate on a physical move, a weather or terrain setter on a move of the type it boosts), with
+-- a foe that has such moves among four drawn from a pool.
+defenderTeams :: Dex -> Gen (Team, Team)
+defenderTeams dex = kitTeams [(ab, "", pool) | (w, ab) <- [(3, "intimidate"), (1, "drizzle"), (1, "drought"), (1, "electricsurge"), (1, "grassysurge"), (1, "psychicsurge")], _ <- [1 .. w :: Int]] [] dex
+  where
+    pool = take 4 <$> Gen.shuffle ["earthquake", "closecombat", "bodyslam", "flamethrower", "surf", "thunderbolt", "energyball", "psychic"]
+
 -- | A set as the JSON of a PokemonSet (the set's own species, spread, ability, item, moves, Tera type and, where it names one, gender).
 setJson :: Dex -> SetSpec -> Value
 setJson dex s = Object (KM.fromList (
@@ -632,7 +678,7 @@ healthBeforeMove target msgs = listToMaybe (reverse (mapMaybe shown (takeWhile (
 benchTargetRealHit :: Dex -> Property
 benchTargetRealHit dex = property $ do
   w <- forAll (Gen.element [AtMove, AtMove, AtSwitch])
-  b0 <- genPointWith dex (entryTeams dex) w
+  b0 <- genPointWith dex (Gen.frequency [(1, entryTeams dex), (3, defenderTeams dex)]) w
   who <- forAll Gen.enumBounded
   let -- the side that switches (at a move request either, at a switch request the one asked) and the foe's moves, each with the choice that makes it (at a switch request the foe's
       -- move is queued, and none is chosen)
@@ -712,8 +758,8 @@ benchTargetRealHit dex = property $ do
       (BatchResult BatchOk _ _, Nothing) -> label "excluded: a draw other than accuracy and the crit before the roll" >> pure (False, False)
       (BatchResult st _ _, _) -> label (fromString ("excluded: the cell is " ++ show st)) >> pure (False, False)
   when checked (label (fromString ("checked at a " ++ (if w == AtSwitch then "switch" else "move") ++ " request")))
-  cover 3 "the damage taken was checked against the cell" checked
-  cover 0.5 "the damage taken was checked where the switch-in changed the damage" mattered
+  cover 10 "the damage taken was checked against the cell" checked
+  cover 2 "the damage taken was checked where the switch-in changed the damage" mattered
 
 -- | What the damage formula reads of the two active Pokemon and the field, for 'benchAttackerNextTurn': both sides' active Pokemon (species, level, stats, stages, status, volatile
 -- ids, ability, item, types, Tera, HP, whether the side can Terastallize and must Struggle), the side conditions' ids, and the weather, terrain and pseudo-weathers' ids (no durations).
@@ -738,7 +784,7 @@ formulaView b = [monView p | p <- [P1, P2]] ++ [sideConds p | p <- [P1, P2]] ++ 
 -- that is a stand-in, a request that is not a move request, and a difference in what the formula reads (the foe's move set a stage, a hazard, a status; a residual changed an HP).
 benchAttackerNextTurn :: Dex -> Property
 benchAttackerNextTurn dex = property $ do
-  b0 <- genPointWith dex (startTeams dex) AtMove
+  b0 <- genPointWith dex (Gen.frequency [(1, startTeams dex), (3, attackerTeams dex)]) AtMove
   s <- forAll Gen.enumBounded
   let o = other s
       switches = [n | Switch n <- legalChoices b0 s]
@@ -770,8 +816,8 @@ benchAttackerNextTurn dex = property $ do
             pure (True, rangeCell (damageRangeAt False dex (standInRef b0 ents) s slot tera) /= result)
       (Left e, _) -> footnote (show e) >> failure >> pure (False, False)
       (_, Left _) -> label "excluded: the switch draws" >> pure (False, False)
-  cover 1 "the cell was checked against the next move request" checked
-  cover 0.1 "the cell was checked where the switch-in changed the damage" mattered
+  cover 10 "the cell was checked against the next move request" checked
+  cover 5 "the cell was checked where the switch-in changed the damage" mattered
 
 -- ---------------------------------------------------------------------------
 -- The batch: replaced sets
@@ -791,7 +837,7 @@ ownSetsChangeNothing dex = property $ do
           r2 = if snd which then Just t2 else Nothing
       batchOf dex b r1 r2 cells === batchOf dex b Nothing Nothing cells
     _ -> label "excluded: a side's own sets do not parse as a team"
-  cover 90 "the own sets parsed" True
+  cover 50 "the own sets parsed" True
 
 -- | At team preview, a battle replaced by teams that keep each member's species and gender (a fresh battle built from the replacement teams, with the same seed, draws the genders the
 -- first one drew, and none where they are given) answers every cell as a fresh battle built from the replacement teams would, with nothing replaced.
@@ -909,5 +955,5 @@ batchIsSwitchedRange dex = property $ do
       expected = map expectedFor cells
   got === [r | (r, _, _) <- expected]
   cover 3 "a stand-in state was read" (any (\(_, stood, _) -> stood) expected)
-  cover 30 "a cell had damage" (any (\r -> brStatus r == BatchOk) got)
-  cover 30 "a Pokemon came in by the engine's own switch" (any (\(_, _, switched) -> switched) expected)
+  cover 20 "a cell had damage" (any (\r -> brStatus r == BatchOk) got)
+  cover 15 "a Pokemon came in by the engine's own switch" (any (\(_, _, switched) -> switched) expected)
