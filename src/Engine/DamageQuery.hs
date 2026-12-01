@@ -399,7 +399,7 @@ prepareQuery atPoint dx b0 p slot tera = case invalid of
 
 -- | The battle as it stands when the Pokemon with team index @e1@ of P1 and @e2@ of P2 (-1 for none) come in, by the engine's own switch, or why it cannot be had
 -- (a draw). A side's Pokemon replaces its active one: with 'HowInsta' when that has fainted or is flagged to be replaced (the request's own replacement), else with 'HowSwitch',
--- the chosen switch; each leaves with its end effects, then the queued @runSwitch@ runs for both together (the battle's start at team preview: both leads, with the Pokemon
+-- the chosen switch, the replacement of a Pokemon that a move flagged to switch (U-turn, Baton Pass) passing on what that move passes on; each leaves with its end effects, then the queued @runSwitch@ runs for both together (the battle's start at team preview: both leads, with the Pokemon
 -- first in its side's order), and the action tail after it. 'Prep' allows no draw, so a speed tie anywhere in it fails the whole.
 hypotheticalSwitch :: Dex -> Int -> Int -> Battle -> Either T.Text Battle
 hypotheticalSwitch dx e1 e2 b0 = snd <$> runPrep act b0
@@ -413,13 +413,18 @@ hypotheticalSwitch dx e1 e2 b0 = snd <$> runPrep act b0
           when (e1 >= 0) (enter P1 e1)
           when (e2 >= 0) (enter P2 e2)
           drain
+    -- as the queue makes the action of a replacement (battle-queue.ts, @resolveAction@): the source effect of the switch is the move that set the old Pokemon's switch flag
+    -- (Baton Pass and Shed Tail pass on what they pass on)
     enter p o = do
       b <- get
       let old = activeMon p b
           how
             | monFainted old || monHp old <= 0 || monSwitchFlag old /= NoSwitch = HowInsta
             | otherwise = HowSwitch
-      switchInWith dx how (-1) p o
+          src = case monSwitchFlag old of
+            SwitchMove ix -> ix
+            _ -> -1
+      switchInWith dx how src p o
     -- the queued actions of the start and of the switches, as 'runAction' runs them (the turn's own actions stay queued)
     drain = do
       q <- gets bQueue

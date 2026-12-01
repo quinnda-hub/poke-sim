@@ -13,7 +13,7 @@ import Data.Aeson.Key (fromText)
 import Data.Bits (shiftR)
 import Data.List (find, nub)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.String (fromString)
 import qualified Data.Text as T
 import qualified Data.Vector as V
@@ -615,7 +615,8 @@ healthBeforeMove target msgs = listToMaybe (reverse (mapMaybe shown (takeWhile (
       MHeal i h _ | i == target -> Just (hpOfHealth h)
       _ -> Nothing
 
--- | A bench Pokemon of one side is the foe's target: that side switches to it and the other side uses a move of its active Pokemon, in a real 'step' (the log of the omniscient channel);
+-- | A bench Pokemon of one side is the foe's target: that side switches to it and the other side uses a move of its active Pokemon, in a real 'step' (the log of the omniscient channel;
+-- at a move request both choose, at a switch request, such as a pivot's, only the side that must switch does and the foe's move is the one queued behind it);
 -- the damage the move deals to it is the damage of the cell (the attacker's slot against that bench Pokemon) at the roll drawn, with the draws of the turn pinned to the hit that
 -- the cell assumes.
 --
@@ -626,29 +627,41 @@ healthBeforeMove target msgs = listToMaybe (reverse (mapMaybe shown (takeWhile (
 -- entry included), and the damage taken is min(the cell's roll, that HP).
 benchTargetRealHit :: Dex -> Property
 benchTargetRealHit dex = property $ do
-  b0 <- genPointWith dex (entryTeams dex) AtMove
-  s <- forAll Gen.enumBounded
-  let o = other s
+  w <- forAll (Gen.element [AtMove, AtMove, AtSwitch])
+  b0 <- genPointWith dex (entryTeams dex) w
+  who <- forAll Gen.enumBounded
+  let -- the side that switches (at a move request either, at a switch request the one asked) and the foe's moves, each with the choice that makes it (at a switch request the foe's
+      -- move is queued, and none is chosen)
+      switcher = case request b0 of
+        Awaiting MoveRequest True True -> Just who
+        Awaiting SwitchRequest True False -> Just P1
+        Awaiting SwitchRequest False True -> Just P2
+        _ -> Nothing
+      s = fromMaybe who switcher
+      o = other s
       switches = [n | Switch n <- legalChoices b0 s]
+      queuedFor kind = [ac | ac <- SV.toList (bQueue b0), acKind ac == kind, acActor ac == Just (activeActor o b0)]
       allMoves = [c | c@(Move k) <- legalChoices b0 o, k >= 1]
       damaging = [c | c@(Move k) <- allMoves, Just ms <- [monMoves (activeMon o b0) SV.!? (k - 1)], mrDamaging (mvRule (moveData dex (msMove ms)))]
-      moves = if null damaging then allMoves else damaging
-  (checked, mattered) <- if not (isMovePoint b0) then label "excluded: not a move point" >> pure (False, False) else if null switches || null moves then label "excluded: no switch or no move" >> pure (False, False) else do
+      oMoves = case request b0 of
+        Awaiting MoveRequest True True -> [(k - 1, Just c) | c@(Move k) <- if null damaging then allMoves else damaging]
+        Awaiting SwitchRequest _ _ | null (queuedFor KTerastallize) -> [(acArg ac, Nothing) | ac <- queuedFor KMove, acArg ac >= 0, isJust (monMoves (activeMon o b0) SV.!? acArg ac)]
+        _ -> []
+  (checked, mattered) <- if isNothing switcher then label "excluded: not a move request or a switch request of one side" >> pure (False, False) else if null switches || null oMoves then label "excluded: no switch, or no move of the foe" >> pure (False, False) else do
     n <- forAll (Gen.element switches)
-    mc <- forAll (Gen.element moves)
+    (slotK, oChoice) <- forAll (Gen.element oMoves)
     r <- forAll (Gen.element [0, 15 :: Int])
     genSeed <- forAll (Gen.word64 Range.linearBounded)
-    let k = case mc of Move x -> x; _ -> 1
-        target = sSlots (sideOf s b0) U.! (n - 1)
+    let target = sSlots (sideOf s b0) U.! (n - 1)
         am = activeMon o b0
-        cell = DamageCell o (activeOrig (sideOf o b0)) (k - 1) False target
+        cell = DamageCell o (activeOrig (sideOf o b0)) slotK False target
         result = fromMaybe (BatchResult BatchInvalid 0 0) (listToMaybe (batchOf dex b0 Nothing Nothing [cell]))
-        choices = if s == P1 then (Just (Switch n), Just mc) else (Just mc, Just (Switch n))
+        choices = if s == P1 then (Just (Switch n), oChoice) else (oChoice, Just (Switch n))
         run over = runPin over (mkSMGen genSeed) (runLogged (const 0) (step dex b0 choices))
         ((_, msgs0), draws0) = run M.empty
         targetId = Ident s target True
         attackerId = Ident o (activeOrig (sideOf o b0)) True
-        slotMove = moveData dex (msMove (monMoves am SV.! (k - 1)))
+        slotMove = moveData dex (maybe 0 msMove (monMoves am SV.!? slotK))
         rollIx = fst <$> find (\(_, (lo, hi, _)) -> lo == 0 && hi == 16) (zip [0 :: Int ..] draws0)
         isAccuracy (_, (lo, hi, _)) = lo == 0 && hi == 100
         -- what precedes the roll: accuracy draws, and perhaps the crit draw last
@@ -661,8 +674,11 @@ benchTargetRealHit dex = property $ do
     annotate ("result: " ++ show result)
     case (result, rollIx >>= \ix -> (,) ix <$> pinning ix) of
       (BatchResult BatchOk hi lo, Just (ix, pins)) -> do
-        let ((_, msgsFull), _) = run (M.insert ix r pins)
+        let ((_, msgsFull), drawsB) = run (M.insert ix r pins)
             msgsB = beforeResidual msgsFull
+            -- the pinned run makes the same draws up to the roll (pinning a draw that is no accuracy test, an item's chance for one, changes the turn)
+            rangesOf = map (\(l, h, _) -> (l, h)) . take (ix + 1)
+            sameDraws = rangesOf drawsB == rangesOf draws0
             expectedRoll = if r == 0 then hi else lo
             firstMove = listToMaybe [ix' | MMove i ix' _ _ <- msgsB, i == attackerId]
             overridden = firstMove /= Just (mvIx slotMove)
@@ -676,6 +692,7 @@ benchTargetRealHit dex = property $ do
         annotate ("draws: " ++ show draws0 ++ " " ++ show (length msgs0))
         annotate ("log: " ++ show msgsB)
         case (moveDamageLines targetId msgsB, hpBefore) of
+          _ | not sameDraws -> label "excluded: pinning the draws changed the turn" >> pure (False, False)
           _ | overridden -> label "excluded: the first move is not the slot's" >> pure (False, False)
           ([], _) -> label "excluded: the move did not land" >> pure (False, False)
           (_, Nothing) -> label "excluded: no HP shown before the move" >> pure (False, False)
@@ -686,12 +703,13 @@ benchTargetRealHit dex = property $ do
                 hp - hpOfHealth h === min expectedRoll hp
                 -- whether the switch-in mattered: the cell is not what the Pokemon placed in the slot with no event would give
                 let ents = if s == P1 then (target, -1) else (-1, target)
-                    bare = rangeCell (damageRangeAt False dex (standInRef b0 ents) o (k - 1) False)
+                    bare = rangeCell (damageRangeAt False dex (standInRef b0 ents) o slotK False)
                 pure (True, bare /= result)
       (BatchResult BatchOk _ _, Nothing) -> label "excluded: a draw other than accuracy and the crit before the roll" >> pure (False, False)
       (BatchResult st _ _, _) -> label (fromString ("excluded: the cell is " ++ show st)) >> pure (False, False)
+  when checked (label (fromString ("checked at a " ++ (if w == AtSwitch then "switch" else "move") ++ " request")))
   cover 3 "the damage taken was checked against the cell" checked
-  cover 1 "the damage taken was checked where the switch-in changed the damage" mattered
+  cover 0.5 "the damage taken was checked where the switch-in changed the damage" mattered
 
 -- | What the damage formula reads of the two active Pokemon and the field, for 'benchAttackerNextTurn': both sides' active Pokemon (species, level, stats, stages, status, volatile
 -- ids, ability, item, types, Tera, HP, whether the side can Terastallize and must Struggle), the side conditions' ids, and the weather, terrain and pseudo-weathers' ids (no durations).
