@@ -340,16 +340,19 @@ mutateFoe dex muts p = modifySide foe (\s -> s {sMons = SV.imap mut (sMons s)})
       [] -> m
 
 mutateMon :: Dex -> Mutation -> Mon -> Mon
-mutateMon _ mu m = m
+mutateMon dx mu m = m
   { monItem = muItem mu
-  , monAbility = muAbility mu
-  , monBaseAbility = muAbility mu
+  -- (a Neutralizing Gas holder keeps its ability: the gas announced itself when it came in, so it is not hidden, and taking it away would bring back the player's own
+  -- Pokemon's ability, which the species loop of `maybeTrapped` reads: battle.ts 619, a victim whose ability is ignored gets nothing from it)
+  , monAbility = if gas then monAbility m else muAbility mu
+  , monBaseAbility = if gas then monBaseAbility m else muAbility mu
   , monMoves = SV.fromList [MoveSlot mv (muPP mu) (muPP mu) (msDisabled s) False | (mv, s) <- zip (muMoves mu) (SV.toList (monMoves m))]
   , monStats = (monStats m) {stAtk = muStat mu}
   , monBaseStoredStats = (monBaseStoredStats m) {stAtk = muStat mu}
   , monTeraType = if monTerastallized m then monTeraType m else muTera mu
   , monHp = if monActive m || monHp m <= 0 then monHp m else 1 + (muHpPart mu * monMaxHp m `div` 101) `min` (monMaxHp m - 1)
   }
+  where gas = monAbility m == dxAbNeutralizinggas dx
 
 -- | Two battles that differ in what the foe's request would reveal only if Showdown leaked it: the foe's hidden ability and its item. They are played in
 -- lockstep with the same choices (both sides choose among the choices that both battles accept, so neither player is ever told "no" in one and not in the
