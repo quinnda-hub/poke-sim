@@ -19,11 +19,12 @@ import Data.Int (Int32, Int64)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.List (intercalate, isInfixOf, isPrefixOf, nub, sort, sortOn)
 import qualified Data.Map.Strict as M
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import Data.String (fromString)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Vector as V
+import qualified Data.Vector.Strict as SV
 import Data.Word (Word64, Word8)
 import Foreign.C.String (withCString)
 import Foreign.C.Types (CSize)
@@ -41,10 +42,12 @@ import Text.Show (showListWith)
 
 import Engine
 import Engine.Team (SetSpec (ssName), teamSets)
+import Engine.State (sMons, sideOf)
 import Engine.Dex (Dex (..), supportedAbilities, supportedMoves, supportedSpecies)
 
 import PokeSim.FFI
 import PokeSim.FFI.Wire (msgSchema)
+import DamageQuery (Where (..), genCells, genPointWith, genReplacements, ownSetJson, teamsGen)
 import Playout (checkBattle, genTeams)
 
 -- ---------------------------------------------------------------------------
@@ -63,6 +66,8 @@ ffiProps dex n stat =
     , stat (parserRoundTrip dex (genIllusionTeams dex) True) )
   , ( fromString "C ABI parser: a malformed line or a buffer too small leaves the parser as it was, and a fork evolves independently of its original"
     , withTests (fromIntegral n) (parserAtomicity dex) )
+  , ( fromString "C ABI: ps_damage_batch writes exactly the rows of damageBatch for any cells (bad players, indexes, slots and Tera flags included), with the sides' sets replaced or not, at every request kind, and leaves the handle as it was; a bad argument (a negative count, a NULL array or handle, a team of the wrong size) is PS_ERR_ARG and writes nothing"
+    , withTests (fromIntegral n) (damageBatchCall dex) )
   , ( fromString "C ABI: logging on or off gives the same battles and draws, and the text of every channel is renderMsg of projectChannel of the messages and the binary encoding decodes (by the schema) to the same messages"
     , withTests (fromIntegral n) (logging dex) )
   ]
@@ -955,3 +960,74 @@ showD d v = case v of
   DCon n fs
     | all (isJust . fst) fs -> showParen (d >= 11) (showString (T.unpack n) . showString " {" . showString (intercalate ", " [maybe "" T.unpack f ++ " = " ++ showD 0 x "" | (f, x) <- fs]) . showString "}")
     | otherwise -> showParen (d >= 11) (showString (T.unpack n) . foldr (\(_, x) k -> showString " " . showD 11 x . k) id fs)
+
+-- ---------------------------------------------------------------------------
+-- ps_damage_batch
+
+-- | The call against 'damageBatch' on the handle's battle, at a request of any kind, with replacement teams as handles, and the argument errors.
+damageBatchCall :: Dex -> Property
+damageBatchCall dex = property $ do
+  w <- forAll (Gen.element [AtPreview, AtMove, AtSwitch, AtAny])
+  b <- genPointWith dex (teamsGen dex) w
+  cells <- forAll (genCells b)
+  (r1, r2) <- forAll (genReplacements dex b)
+  -- the teams of the handle (its battle is replaced by the point below), and cells the generator does not make: a player or a Tera flag that is not 0, 1 or 2, and indexes far out of range
+  teams <- forAll (genTeams dex)
+  extra <- forAll (Gen.list (Range.linear 0 4) (Gen.list (Range.singleton 5) (Gen.int32 (Range.linear (-3) 9))))
+  let rows = [[if dcPlayer c == P1 then 1 else 2, fromIntegral (dcMon c), fromIntegral (dcSlot c), if dcTera c then 1 else 0, fromIntegral (dcFoe c)] | c <- cells] ++ extra
+      n = length rows
+      flat = concat rows
+      expectedOut = concatMap batchRow (SV.toList (damageBatch dex b r1 r2 (SV.fromList (map batchCell rows))))
+      sentinel = 0x5A5A5A5A :: Int32
+      sizeOf p = SV.length (sMons (sideOf p b))
+      nullTeam = castPtrToStablePtr nullPtr :: StablePtr Team
+  verdict (withWorld dex teams $ \wd -> do
+    sp <- newBattleH wd 1
+    ref <- deRefStablePtr sp
+    modifyIORef' ref (\c -> c {cBattle = b})
+    before <- snapshot <$> cellOf sp
+    s1 <- traverse newStablePtr r1
+    s2 <- traverse newStablePtr r2
+    let h1 = fromMaybe nullTeam s1
+        h2 = fromMaybe nullTeam s2
+    allocaBytes (4 * max 1 (3 * n)) $ \outRaw -> do
+      let out = castPtr outRaw :: Ptr Int32
+          clear = forM_ [0 .. 3 * n - 1] (\i -> pokeByteOff out (4 * i) sentinel)
+          untouched what = do
+            vals <- peekArray (3 * n) out
+            expect (all (== sentinel) vals) (what ++ " wrote to out")
+      clear
+      -- the rows are the engine's
+      r <- withArray flat (\cellPtr -> psDamageBatch sp h1 h2 (fromIntegral n) cellPtr out)
+      expect (r == psOk) ("ps_damage_batch returned " ++ show r)
+      got <- peekArray (3 * n) out
+      expect (got == expectedOut) ("the rows differ from damageBatch's: " ++ show (take 12 got) ++ " against " ++ show (take 12 expectedOut))
+      after <- snapshot <$> cellOf sp
+      expect (after == before) "ps_damage_batch changed the handle"
+      -- bad arguments are PS_ERR_ARG and write nothing
+      clear
+      rn <- withArray flat (\cellPtr -> psDamageBatch sp h1 h2 (-1) cellPtr out)
+      expect (rn == psErrArg) ("a negative n returned " ++ show rn)
+      when (n > 0) $ do
+        rc <- psDamageBatch sp h1 h2 (fromIntegral n) nullPtr out
+        expect (rc == psErrArg) ("NULL cells returned " ++ show rc)
+        ro <- withArray flat (\cellPtr -> psDamageBatch sp h1 h2 (fromIntegral n) cellPtr nullPtr)
+        expect (ro == psErrArg) ("NULL out returned " ++ show ro)
+      rb <- withArray flat (\cellPtr -> psDamageBatch (castPtrToStablePtr nullPtr) h1 h2 (fromIntegral n) cellPtr out)
+      expect (rb == psErrArg) ("a NULL battle returned " ++ show rb)
+      untouched "a call with a bad argument"
+      -- no cells need no arrays
+      r0 <- psDamageBatch sp h1 h2 0 nullPtr nullPtr
+      expect (r0 == psOk) ("n of 0 with NULL arrays returned " ++ show r0)
+      -- a team of another size than the side's
+      forM_ [P1, P2] $ \p -> when (sizeOf p >= 2) $ case parseTeam dex (Array (V.fromList [ownSetJson dex b p o | o <- [0 .. sizeOf p - 2]])) of
+        Left _ -> pure ()
+        Right short -> do
+          ss <- newStablePtr short
+          rw <- withArray flat (\cellPtr -> psDamageBatch sp (if p == P1 then ss else nullTeam) (if p == P2 then ss else nullTeam) (fromIntegral n) cellPtr out)
+          psTeamFree ss
+          expect (rw == psErrArg) ("a team of the wrong size returned " ++ show rw)
+          untouched "a team of the wrong size"
+          msg <- allocaBytes 256 $ \buf -> fillBytes buf 0 256 >> psLastError buf 256 >> BS.packCString (castPtr buf)
+          expect (not (BS.null msg)) "no error message after a bad argument"
+    mapM_ psTeamFree (maybe [] pure s1 ++ maybe [] pure s2))

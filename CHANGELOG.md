@@ -10,6 +10,16 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 ## Unreleased
 
+### The damage batch
+
+`damageBatch` (`Engine`; `Engine.DamageQuery`) answers many damage questions at once: each a move of one side's Pokemon against a Pokemon of the other, both named by their
+team index, on the field or not, for the highest and the lowest roll, valid at every request but the end of the battle, and with either side's sets optionally replaced (nature,
+EVs, IVs, level, ability, item, Tera type, moves; what the battle has made public stays). A Pokemon that is not on the field comes in by the engine's own switch on a copy,
+under a chance monad that allows no draw, so a foe's Intimidate, a weather setter or a hazard counts; a switch that would draw leaves the Pokemon placed in the active slots with
+no event run, and the row says so (`PS_DAMAGE_OK_STANDIN`). The C ABI gains `ps_damage_batch` and `PS_DAMAGE_OK_STANDIN` (`PS_ABI_VERSION` is 4), Python `Battle.damage_batch`
+over numpy arrays without copies. `Engine.Turn` gains exports only. Properties check the cells against a real switch followed by the foe's move, against the damage range and against
+a battle built from the replacement teams (`docs/ffi.md`, "The damage batch"); `bench:damage` has a `batch` mode (`docs/profiling.md`).
+
 ### The protocol parser export
 
 `parseMsg` is exported through the C ABI and Python, so that a program can turn Showdown's text lines (a live battle stream, a saved log) into the typed messages the

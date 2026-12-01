@@ -31,6 +31,9 @@ abilities 85/85, items 71/71, Tera types 19/19.
 - **Damage query (2026-11-30):** `damageQuery` (`Engine.DamageQuery`, `ps_damage`, `Battle.damage`) answers what a move slot would deal at a
   decision point, for all 16 damage rolls with and without a critical hit, with no draw and no change to the battle. It runs the engine's own
   `getDamage` on a copy under a chance monad that answers only the crit and roll draws; a property checks it against a real hit (`docs/ffi.md`, "The damage query").
+- **Damage batch (2026-12-01):** `damageBatch` (`Engine.DamageQuery`, `ps_damage_batch`, `Battle.damage_batch`, ABI version 4) answers many what-if damage cells at once, for
+  Pokemon on the field or not (a Pokemon not on the field comes in by the engine's own switch on a copy, with no draw) and optionally with a side's sets replaced, at every request
+  but the end of the battle; it has no referee, and the properties tie it to real switches and hits (`docs/ffi.md`, "The damage batch"; speed in `docs/profiling.md`).
 - **Protocol parser export (2026-11-30):** `parseMsg` through the C ABI (`ps_parser_*`, ABI version 3) and Python (`pokesim.Parser`): Showdown's text lines from outside
   the engine as the same typed messages the engine's log gives, per channel, with each side's team given or learned from the log (`docs/ffi.md`, "The protocol parser").
 - **Scope (owner decision 2026-11-27):** full Gen 9 singles, meaning everything

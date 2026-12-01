@@ -5,7 +5,7 @@
 -- engine never sees an unknown id, an empty team or an unsupported move.
 module Engine.Team
   ( Team
-  , SetSpec (ssName, ssShiny, ssSpecies)
+  , SetSpec (ssName, ssShiny, ssSpecies, ssMoves, ssNature, ssEvs, ssIvs, ssLevel, ssAbility, ssItem, ssGender, ssTeraType)
   , parseTeam
   , teamSets
   , buildSide

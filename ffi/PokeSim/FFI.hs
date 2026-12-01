@@ -15,7 +15,7 @@
 module PokeSim.FFI
   ( -- * Status codes and the action space
     psOk, psRejectedP1, psRejectedP2
-  , psDamageNone, psDamageImmune, psDamageUnsupported, psDamageInvalid
+  , psDamageNone, psDamageImmune, psDamageUnsupported, psDamageInvalid, psDamageOkStandIn
   , psErrIllegal, psErrFinished, psErrMissing, psErrUnexpected, psErrArg, psErrParse, psErrInternal
   , numActions
   , actionChoice
@@ -35,6 +35,8 @@ module PokeSim.FFI
   , legalMask
   , damageOf
   , damageBuffer
+  , batchCell
+  , batchRow
   , requestSummary
   , requestJsonBytes
   , channelOf
@@ -61,6 +63,7 @@ module PokeSim.FFI
   , psOfferedMask
   , psLegalMask
   , psDamage
+  , psDamageBatch
   , psStep
   , psStepTeam
   , psStepMany
@@ -83,7 +86,7 @@ module PokeSim.FFI
 
 import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, readMVar)
 import Control.Exception (SomeException, catch, evaluate, try)
-import Control.Monad (forM_, when)
+import Control.Monad (forM, forM_, when)
 import qualified Data.Aeson as A
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
@@ -94,6 +97,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Encoding.Error as TE
 import Data.Maybe (fromMaybe)
+import qualified Data.Vector.Strict as SV
 import Data.Word (Word64, Word8)
 import Foreign.C.String (CString)
 import Foreign.C.Types (CSize (..))
@@ -124,11 +128,13 @@ psErrParse = -6
 psErrInternal = -100
 
 -- | The statuses of @ps_damage@ besides 'psOk' (rolls written): not errors, so the battle is as it was and the call is made again with another question.
-psDamageNone, psDamageImmune, psDamageUnsupported, psDamageInvalid :: Int32
+-- @ps_damage_batch@ writes them in its rows, with 'psOk' and 'psDamageOkStandIn' for a row with damage.
+psDamageNone, psDamageImmune, psDamageUnsupported, psDamageInvalid, psDamageOkStandIn :: Int32
 psDamageNone = 3
 psDamageImmune = 4
 psDamageUnsupported = 5
 psDamageInvalid = 6
+psDamageOkStandIn = 7
 
 -- | @PS_NUM_ACTIONS@: moves 1-4 (0-3), the same with Terastallization (4-7), switches 1-6 (8-13).
 numActions :: Int
@@ -288,6 +294,29 @@ damageBuffer r = case r of
   DamageUnsupported why -> (psDamageUnsupported, zeros, "ps_damage: unsupported: " ++ T.unpack why)
   DamageInvalid why -> (psDamageInvalid, zeros, "ps_damage: invalid: " ++ T.unpack why)
   where zeros = replicate 34 0
+
+-- | The cell of a row of @ps_damage_batch@'s @cells@ (player, attacker's team index, move slot, tera, defender's team index). A player other than 1 or 2 and a Terastallization
+-- flag other than 0 and 1 make a cell that no Pokemon has (a team index of -1), which the batch answers 'psDamageInvalid'.
+batchCell :: [Int32] -> DamageCell
+batchCell row = case row of
+  [pl, a, sl, t, d] -> case (playerOf pl, t) of
+    (Just p, 0) -> DamageCell p (fromIntegral a) (fromIntegral sl) False (fromIntegral d)
+    (Just p, 1) -> DamageCell p (fromIntegral a) (fromIntegral sl) True (fromIntegral d)
+    (Just p, _) -> DamageCell p (-1) (fromIntegral sl) False (fromIntegral d)
+    (Nothing, _) -> DamageCell P1 (-1) (fromIntegral sl) False (fromIntegral d)
+  _ -> DamageCell P1 (-1) 0 False 0
+
+-- | The row of @ps_damage_batch@'s @out@ for an answer: status, the damage of the highest roll, of the lowest.
+batchRow :: BatchResult -> [Int32]
+batchRow (BatchResult st hi lo) = [code, fromIntegral hi, fromIntegral lo]
+  where
+    code = case st of
+      BatchOk -> psOk
+      BatchStandIn -> psDamageOkStandIn
+      BatchNone -> psDamageNone
+      BatchImmune -> psDamageImmune
+      BatchUnsupported -> psDamageUnsupported
+      BatchInvalid -> psDamageInvalid
 
 -- | Kind (0 preview, 1 move, 2 switch, 3 finished), p1 asked, p2 asked, winner (0 none, 1 p1, 2 p2, 3 tie).
 requestSummary :: Cell -> [Int32]
@@ -572,6 +601,33 @@ psDamage sp player slot tera out
         when (code == psOk) (evaluate (foldl' (+) 0 vals) >> pokeList out vals)
         when (code == psDamageUnsupported || code == psDamageInvalid) (setLastError why)
         pure code
+
+-- | @ps_damage_batch@: the answers of 'damageBatch' to @n@ cells (5 integers each: see 'batchCell') into @n@ rows of 3 ('batchRow'). A team handle that is NULL leaves its side as
+-- it is; a team of another size than its side has, a negative @n@, and a NULL @cells@ or @out@ with @n@ above 0 are 'psErrArg' and write nothing. A bad cell is an answer
+-- ('psDamageInvalid'), not an error. Every row is computed before the first is written.
+psDamageBatch :: StablePtr BattleRef -> StablePtr Team -> StablePtr Team -> Int32 -> Ptr Int32 -> Ptr Int32 -> IO Int32
+psDamageBatch sp st1 st2 n cells out
+  | n < 0 = failWith psErrArg ("ps_damage_batch: n must not be negative, got " ++ show n)
+  | n > 0 && (cells == nullPtr || out == nullPtr) = failWith psErrArg "ps_damage_batch: NULL cells or out"
+  | otherwise = guarded $ readCell sp $ \c -> do
+      t1 <- optionalHandle st1
+      t2 <- optionalHandle st2
+      if not (damageBatchFits (cBattle c) t1 t2)
+        then failWith psErrArg "ps_damage_batch: a team does not have as many sets as its side has Pokemon"
+        else do
+          let count = fromIntegral n :: Int
+          rows <- forM [0 .. count - 1] $ \i -> batchCell <$> mapM (\j -> peekElemOff cells (5 * i + j)) [0 .. 4]
+          let answers = damageBatch (cDex c) (cBattle c) t1 t2 (SV.fromList rows)
+              flat = concatMap batchRow (SV.toList answers)
+          _ <- evaluate (foldl' (+) 0 flat)
+          pokeList out flat
+          pure psOk
+
+-- | A handle that may be NULL: 'Nothing' for NULL.
+optionalHandle :: StablePtr a -> IO (Maybe a)
+optionalHandle sp
+  | castStablePtrToPtr sp == nullPtr = pure Nothing
+  | otherwise = Just <$> deRefStablePtr sp
 
 -- | A log read: the channel's index and the bytes.
 logCall :: Bool -> (Cell -> Channel -> BS.ByteString) -> StablePtr BattleRef -> Int32 -> Ptr Word8 -> CSize -> Ptr CSize -> IO Int32

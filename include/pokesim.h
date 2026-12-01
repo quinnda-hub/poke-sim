@@ -26,7 +26,7 @@
 extern "C" {
 #endif
 
-#define PS_ABI_VERSION 3
+#define PS_ABI_VERSION 4
 
 /* ---- Status codes ---- */
 #define PS_OK 0
@@ -39,11 +39,13 @@ extern "C" {
  * step in its turn. When both sides' actions are offered but not accepted, the status names p1 first. */
 #define PS_REJECTED_P1 1
 #define PS_REJECTED_P2 2
-/* ps_damage only (not errors: the battle is as it was, and nothing is written to `out`): */
+/* ps_damage and ps_damage_batch (not errors: the battle is as it was; ps_damage writes nothing to `out`, ps_damage_batch has them in its rows): */
 #define PS_DAMAGE_NONE 3        /* no damage: a status move, a move with no power in this use, a move that fails before the hit */
 #define PS_DAMAGE_IMMUNE 4      /* the target is immune to the move's type */
 #define PS_DAMAGE_UNSUPPORTED 5 /* the hit makes a random draw besides the critical hit and the damage roll (Present, Fickle Beam, ...); the reason is in ps_last_error */
 #define PS_DAMAGE_INVALID 6     /* not a move decision point, an active Pokemon missing or fainted, no such move slot, or a Terastallization that cannot happen; the reason is in ps_last_error */
+/* ps_damage_batch only, in a row of `out` (the others above are used there too, without a reason): the row has damage, as for PS_OK, but on the stand-in state (see ps_damage_batch). */
+#define PS_DAMAGE_OK_STANDIN 7
 #define PS_ERR_ILLEGAL (-1)    /* an action that the side's request does not offer (and the engine does not accept) */
 #define PS_ERR_FINISHED (-2)   /* the battle is over */
 #define PS_ERR_MISSING (-3)    /* a side that must choose was given -1 */
@@ -163,6 +165,39 @@ int32_t ps_legal_mask(ps_battle *b, int32_t player, uint8_t mask[PS_NUM_ACTIONS]
  * Otherwise returns PS_DAMAGE_NONE, PS_DAMAGE_IMMUNE, PS_DAMAGE_UNSUPPORTED or PS_DAMAGE_INVALID and writes nothing (the last two leave their reason in
  * ps_last_error). A player other than 1 or 2, a slot outside 0..3 or a NULL `out` is PS_ERR_ARG. docs/ffi.md has the rest. */
 int32_t ps_damage(ps_battle *b, int32_t player, int32_t slot, int32_t tera, int32_t *out);
+
+/* The damage of many moves at once, for Pokemon that are on the field or not, optionally with a side's sets replaced. `cells` is `n` rows of 5 int32_t: the
+ * attacker's player (1 or 2), its team index on its side (0 to 5: the order of the team handle the battle was made from, whatever the current order on the field),
+ * the move slot (0 to 3), tera (0 or 1: the attacker Terastallizes first, as for ps_damage), and the defender's team index on the other side. `out` is `n` rows of 3
+ * int32_t: a status, the damage of the highest roll, and of the lowest roll, each without a critical hit (a hit that is certain to crit gives the critical hit's damage:
+ * the first and the last of ps_damage's out[0..15]); the damage is 0 unless the status is PS_OK or PS_DAMAGE_OK_STANDIN.
+ *
+ * A status is PS_OK, PS_DAMAGE_OK_STANDIN, PS_DAMAGE_NONE, PS_DAMAGE_IMMUNE, PS_DAMAGE_UNSUPPORTED or PS_DAMAGE_INVALID, with the meanings of ps_damage's; there is no reason text for a
+ * row. A bad cell (a player, index, slot or tera flag out of range, a Pokemon that has fainted, a Tera that cannot happen) is a PS_DAMAGE_INVALID row and does not fail the call or
+ * change the other rows: each row is the answer to its cell alone. The call is valid at every request but the end of the battle (team preview and a switch request
+ * included: every row is PS_DAMAGE_INVALID once the battle is over).
+ *
+ * `as_p1`, `as_p2`: NULL for the side as it is, or a team (ps_team_parse) with as many sets as the side has Pokemon (otherwise PS_ERR_ARG), whose set i replaces the set of the
+ * side's Pokemon i: its nature, EVs, IVs and level (so its stats and maximum HP: the HP is the same fraction of the new maximum), ability, item, Tera type (unless the Pokemon has
+ * Terastallized) and moves. What the battle has made public stays: species and forme, HP as a fraction, status, stat stages, volatiles, types, Terastallization. An ability
+ * changed in the battle (Skill Swap, Mummy, ...) stays; the set's item is the Pokemon's item, held or not. A Pokemon that has transformed on a replaced side gives PS_DAMAGE_UNSUPPORTED.
+ *
+ * A Pokemon that is not on the field comes in by the engine's own switch, on a copy, before its cells are read (the foe's Intimidate, a weather or terrain setter, an entry hazard,
+ * a berry that acts on entry, Download, Protosynthesis with Booster Energy and the rest happen), as a turn makes its switches: the switch actions are sorted as the engine sorts a
+ * turn's choices and run in the queue's order. Of two Pokemon that both come in at a move request the first one's entry effects act before the second comes in; two replacements come in
+ * together. Where the defender comes in at a move request, or at a switch request with a move of the other side still queued (a pivot's), the hit is in the same turn (at that pivot's request
+ * the entering Pokemon's own attacking cells are read in the turn as it stands too, although its hit would come next turn: an approximation). Where the attacker comes in at a move request, at team
+ * preview (both are leads) and at a switch request with no move of the other side queued, it is the hit of the next turn: the engine's end of turn runs after the switch (at a move request with no residual
+ * phase, at a switch request after everything still queued, a slow pivot's residual phase included), so per-turn state such as Stakeout's newly switched is the next turn's. A Pokemon that faints of the
+ * hazards as it comes in, a switch that the entry itself forces (Eject Pack, Emergency Exit), a battle that ends, and an active Pokemon that the request replaces (fainted, or flagged to switch
+ * out by a pivoting move, an Eject Button and the like: it leaves before any hit) give PS_DAMAGE_INVALID. A switch that would make a random draw (a speed tie) is not
+ * run: the Pokemon are placed in the active slots as they are on the bench and no switch event or end of turn runs, and PS_DAMAGE_OK_STANDIN replaces PS_OK in the rows read there.
+ * A Pokemon whose spread is replaced while the stats it stores are not its old spread's (Power Split, Guard Split, Speed Swap; Power Trick's swap is kept, but a forme change after it reads so too)
+ * gives PS_DAMAGE_UNSUPPORTED.
+ *
+ * It draws nothing and changes nothing (the battle, the generator and the log are as they were). `n` of 0 writes nothing; a NULL `cells` or `out` with `n` above 0, or a negative `n`, is
+ * PS_ERR_ARG. The hypothetical states have no referee: they are the engine's own formula and handlers on a state the engine builds as stated here (docs/ffi.md). */
+int32_t ps_damage_batch(ps_battle *b, const ps_team *as_p1, const ps_team *as_p2, int32_t n, const int32_t *cells, int32_t *out);
 
 /* ---- Stepping ---- */
 

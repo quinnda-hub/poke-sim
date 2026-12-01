@@ -11,6 +11,10 @@
 
 #include "pokesim.h"
 
+/* cabal does not rebuild this file when only include/pokesim.h changes, so a library built after a version bump would keep reporting the old one. Bumping
+ * PS_ABI_VERSION therefore means editing this line too (the new number), which recompiles the file and states the version this source was written for. */
+_Static_assert(PS_ABI_VERSION == 4, "edit this assertion together with PS_ABI_VERSION in include/pokesim.h");
+
 /* 0: not started, 1: running, 2: shut down (GHC cannot start the runtime again in the same process) */
 static int ps_state = 0;
 static pthread_mutex_t ps_lock = PTHREAD_MUTEX_INITIALIZER;

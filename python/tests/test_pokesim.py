@@ -280,7 +280,9 @@ class ProtocolParser(unittest.TestCase):
         return b
 
     def test_abi_version(self):
-        self.assertEqual(pokesim.PS_ABI_VERSION, 3)
+        self.assertEqual(pokesim.PS_ABI_VERSION, 4)
+        # the built library reports the header's version (a stale cbits/init.c object would not)
+        self.assertEqual(pokesim.core._raw_lib().ps_abi_version(), pokesim.PS_ABI_VERSION)
 
     def test_a_channel_text_parses_to_the_channel_messages(self):
         for i in range(3):
@@ -508,6 +510,143 @@ class DamageQuery(unittest.TestCase):
         t = b.damage(2, 0, tera=True)
         self.assertEqual(t.status, "ok")
         self.assertGreater(t.rolls[0], d.rolls[0])
+
+
+class DamageBatch(unittest.TestCase):
+    """`Battle.damage_batch` over numpy arrays: shapes, errors, `out=`, and agreement with `Battle.damage` on the active pair."""
+
+    STATUS = {"ok": CONSTS["PS_OK"], "none": CONSTS["PS_DAMAGE_NONE"], "immune": CONSTS["PS_DAMAGE_IMMUNE"],
+              "unsupported": CONSTS["PS_DAMAGE_UNSUPPORTED"], "invalid": CONSTS["PS_DAMAGE_INVALID"]}
+
+    @staticmethod
+    def turn_one(i, seed=1):
+        """A battle at the first move request with both teams in their own order (so the active Pokemon are team index 0)."""
+        b = make(i, seed=seed)
+        n1, n2 = len(PAIRS[i % len(PAIRS)][0]), len(PAIRS[i % len(PAIRS)][1])
+        b.step_team(list(range(1, n1 + 1)), list(range(1, n2 + 1)))
+        assert b.request().kind == "move"
+        return b, n1, n2
+
+    @staticmethod
+    def all_cells(n1, n2):
+        return np.array([[p, a, s, 0, d] for p, na, nd in ((1, n1, n2), (2, n2, n1)) for a in range(na) for s in range(4) for d in range(nd)], np.int32)
+
+    def snapshot(self, b):
+        return (b.request(), [b.offered_mask(p).tolist() for p in (1, 2)], [b.legal_mask(p).tolist() for p in (1, 2)], b.debug())
+
+    def test_constants_and_shapes(self):
+        self.assertEqual(pokesim.PS_DAMAGE_OK_STANDIN, 7)
+        b, n1, n2 = self.turn_one(0)
+        cells = self.all_cells(n1, n2)
+        out = b.damage_batch(cells)
+        self.assertEqual((out.dtype, out.shape), (np.int32, (len(cells), 3)))
+        statuses = set(out[:, 0].tolist())
+        self.assertTrue(statuses <= {0, 3, 4, 5, 6, 7}, statuses)
+        ok = out[out[:, 0] == 0]
+        self.assertTrue((ok[:, 1] >= ok[:, 2]).all() and (ok[:, 2] >= 0).all())
+        self.assertTrue((out[~np.isin(out[:, 0], (0, 7))][:, 1:] == 0).all())
+        empty = b.damage_batch(np.zeros((0, 5), np.int32))
+        self.assertEqual((empty.dtype, empty.shape), (np.int32, (0, 3)))
+
+    def test_active_cells_are_the_single_query(self):
+        seen = Counter()
+        for i in range(12):
+            b, n1, n2 = self.turn_one(i, seed=i)
+            before = self.snapshot(b)
+            cells = np.array([[p, 0, s, t, 0] for p in (1, 2) for s in range(4) for t in (0, 1)], np.int32)
+            out = b.damage_batch(cells)
+            for (p, _, s, t, _), row in zip(cells.tolist(), out.tolist()):
+                d = b.damage(p, s, tera=bool(t))
+                seen[d.status] += 1
+                self.assertEqual(row[0], self.STATUS[d.status])
+                if d.status == "ok":
+                    self.assertEqual(row[1:], [d.rolls[0], d.rolls[15]])
+                else:
+                    self.assertEqual(row[1:], [0, 0])
+            self.assertEqual(self.snapshot(b), before)  # the battle is as it was
+        self.assertGreater(seen["ok"], 20)
+
+    def test_bench_cells_and_a_team_of_its_own_sets(self):
+        for i in range(6):
+            b, n1, n2 = self.turn_one(i, seed=i)
+            cells = self.all_cells(n1, n2)
+            plain = b.damage_batch(cells)
+            # a replacement that is the side's own team changes nothing at the first request
+            t1, t2 = (Team(DEX, PAIRS[i % len(PAIRS)][0]), Team(DEX, PAIRS[i % len(PAIRS)][1]))
+            self.assertTrue((b.damage_batch(cells, as_p1=t1, as_p2=t2) == plain).all())
+            # the rows are the cells asked one at a time
+            for k in range(0, len(cells), 7):
+                self.assertTrue((b.damage_batch(cells[k:k + 1]) == plain[k:k + 1]).all())
+
+    def test_bad_cells_are_invalid_rows_and_bad_arguments_are_errors(self):
+        b, n1, n2 = self.turn_one(1)
+        good = [1, 0, 0, 0, 0]
+        bad = [[0, 0, 0, 0, 0], [3, 0, 0, 0, 0], [1, 6, 0, 0, 0], [1, -1, 0, 0, 0], [1, 0, 4, 0, 0], [1, 0, -1, 0, 0], [1, 0, 0, 2, 0], [1, 0, 0, 0, 6], [1, 0, 0, 0, -1]]
+        out = b.damage_batch(np.array([good] + bad + [good], np.int32))
+        self.assertTrue((out[1:-1] == [CONSTS["PS_DAMAGE_INVALID"], 0, 0]).all())
+        self.assertTrue((out[0] == out[-1]).all() and out[0][0] != CONSTS["PS_DAMAGE_INVALID"])
+        # a team with another number of sets than the side has Pokemon is an argument error that writes nothing
+        a1, a2 = PAIRS[1]
+        resized = lambda a: a[:-1] if len(a) > 1 else a + a[:1]  # one set fewer, or one more for a team of one
+        wrong = [("as_p1", Team(DEX, resized(a1))), ("as_p2", Team(DEX, resized(a2)))]
+        for name, team in wrong:
+            sentinel = np.full((1, 3), 4242, np.int32)
+            with self.assertRaises(EngineError) as cm:
+                b.damage_batch(np.array([good], np.int32), out=sentinel, **{name: team})
+            self.assertEqual(cm.exception.code, CONSTS["PS_ERR_ARG"])
+            self.assertTrue((sentinel == 4242).all())
+
+    def test_dtype_shape_and_out_errors(self):
+        b, n1, n2 = self.turn_one(0)
+        cells = self.all_cells(n1, n2)
+        with self.assertRaises(TypeError):
+            b.damage_batch(cells.astype(np.int64))
+        with self.assertRaises(TypeError):
+            b.damage_batch(cells.tolist())
+        with self.assertRaises(ValueError):
+            b.damage_batch(cells[:, :4])
+        with self.assertRaises(ValueError):
+            b.damage_batch(np.asfortranarray(cells))
+        n = len(cells)
+        for bad in (np.zeros((n, 3), np.int64), np.zeros((n - 1, 3), np.int32), np.zeros((n, 2), np.int32), np.zeros((3, n), np.int32).T):
+            with self.assertRaises((TypeError, ValueError)):
+                b.damage_batch(cells, out=bad)
+        readonly = np.zeros((n, 3), np.int32)
+        readonly.flags.writeable = False
+        with self.assertRaises(ValueError):
+            b.damage_batch(cells, out=readonly)
+
+    def test_out_is_filled_in_place_and_reused(self):
+        b, n1, n2 = self.turn_one(2)
+        cells = self.all_cells(n1, n2)
+        expected = b.damage_batch(cells)
+        out = np.full((len(cells), 3), 12345, np.int32)
+        returned = b.damage_batch(cells, out=out)
+        self.assertIs(returned, out)
+        self.assertTrue((out == expected).all())
+        out[:] = -7
+        b.damage_batch(cells, out=out)
+        self.assertTrue((out == expected).all())
+
+    def test_a_finished_battle_has_only_invalid_rows(self):
+        b = make(0, seed=4)
+        support.play(b, random.Random(4))
+        self.assertEqual(b.request().kind, "finished")
+        out = b.damage_batch(np.array([[1, 0, 0, 0, 0], [2, 0, 1, 0, 0]], np.int32))
+        self.assertTrue((out == [CONSTS["PS_DAMAGE_INVALID"], 0, 0]).all())
+
+    def test_every_request_kind_answers(self):
+        b = make(3, seed=3)
+        n1, n2 = len(PAIRS[3][0]), len(PAIRS[3][1])
+        cells = self.all_cells(n1, n2)
+        kinds = set()
+        rng = random.Random(3)
+        while b.request().kind != "finished":
+            kinds.add(b.request().kind)
+            out = b.damage_batch(cells)
+            self.assertEqual(out.shape, (len(cells), 3))
+            support.play(b, rng, stop_after=1)
+        self.assertTrue({"preview", "move"} <= kinds)
 
 
 class Boundaries(unittest.TestCase):
