@@ -246,6 +246,36 @@ class Battle:
         reason = last_error() if _DAMAGE_STATUSES[code] in ("unsupported", "invalid") else ""
         return Damage(_DAMAGE_STATUSES[code], [], None, (0, 1), reason)
 
+    def damage_batch(self, cells, as_p1=None, as_p2=None, out=None):
+        """The damage of many moves at once (`ps_damage_batch`): `cells` is an int32 array of shape (n, 5), one row for each question: the attacker's player (1 or 2), its team
+        index on its side (0 to 5, in the order of the team it was built from, on the field or not), the move slot (0 to 3), tera (0 or 1) and the defender's team index on
+        the other side. Returns an int32 array of shape (n, 3): the status (`PS_OK`, `PS_DAMAGE_OK_STANDIN`, `PS_DAMAGE_NONE`, `PS_DAMAGE_IMMUNE`, `PS_DAMAGE_UNSUPPORTED`
+        or `PS_DAMAGE_INVALID`), then the damage of the highest and of the lowest roll without a critical hit (0 unless the status is `PS_OK` or `PS_DAMAGE_OK_STANDIN`).
+        A bad row is an invalid row and the others are as they would be alone. `as_p1` and `as_p2` are a `Team` with as many sets as the side has Pokemon, whose set i replaces
+        the set of the side's Pokemon i, or None for the side as it is. Pokemon that are not on the field come in by the engine's own switch on a copy. Nothing is copied: `cells`
+        must be a C-contiguous int32 array (a TypeError or ValueError otherwise), and a given `out` an int32 array of shape (n, 3) that is C-contiguous and writable, which is filled and
+        returned. The battle is as it was. See docs/ffi.md."""
+        if not isinstance(cells, np.ndarray) or cells.dtype != np.int32:
+            raise TypeError("cells must be a numpy array of dtype int32")
+        if cells.ndim != 2 or cells.shape[1] != 5:
+            raise ValueError("cells must have shape (n, 5)")
+        if not cells.flags["C_CONTIGUOUS"]:
+            raise ValueError("cells must be C-contiguous")
+        n = cells.shape[0]
+        if out is None:
+            out = np.zeros((n, 3), np.int32)
+        else:
+            if not isinstance(out, np.ndarray) or out.dtype != np.int32:
+                raise TypeError("out must be a numpy array of dtype int32")
+            if out.shape != (n, 3):
+                raise ValueError("out must have shape (%d, 3)" % n)
+            if not out.flags["C_CONTIGUOUS"] or not out.flags["WRITEABLE"]:
+                raise ValueError("out must be C-contiguous and writable")
+        cp = ffi.from_buffer("int32_t[]", cells) if n else ffi.NULL
+        op = ffi.from_buffer("int32_t[]", out, require_writable=True) if n else ffi.NULL
+        _check(lib().ps_damage_batch(self._p, ffi.NULL if as_p1 is None else as_p1._p, ffi.NULL if as_p2 is None else as_p2._p, n, cp, op))
+        return out
+
     def step(self, a1, a2):
         """One decision: the action of each side (None for a side that is not asked). Returns "ok", or "rejected_p1" / "rejected_p2"
         when that side's action was offered but not accepted (it must choose again; send both actions again). Raises EngineError
