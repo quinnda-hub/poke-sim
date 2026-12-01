@@ -101,6 +101,46 @@ The playout benchmark does not move (125.7k instructions and 53.0 kB per step, t
 remaining query time, by symbol with the `off` run subtracted: event dispatch (the `eventHeardMasks` scan, the handler lookups and the
 specialised dispatch code) about half of `range` and 55 to 60% of `full`, the damage arithmetic 7 to 14%, the garbage collector 8 to 10%.
 
+## The damage batch benchmark
+
+`POKESIM_BENCH_MODE=batch` of `bench:damage` plays the same seeded battles and asks `damageBatch` for a full view at every decision point of every request
+kind (team preview and switch requests included): every move of every Pokemon not fainted, of each side, against every foe Pokemon not fainted (288 cells at
+most). It asks twice, with the sides as they are and with each side's own sets with the nature and EVs of every set, the item of every set and the ability of a
+third of them changed by a rule of the pair and the member (`replaceTeam` in the benchmark), and it times the engine's switch (`hypotheticalSwitch`) alone for
+every pair of entering Pokemon a view has. The playouts, the cells and the replacement teams are made outside the timed regions. It prints microseconds and
+bytes per view and per cell, the switch states per view (the states `damageBatch` builds: one for each distinct pair of entering Pokemon, from `viewSwitches`), the
+number of those that drew (stand-ins), microseconds per switch, the outcomes, and an `exact:` line with the counts and a checksum of every row that two runs of the
+same N repeat to the digit.
+
+```
+export POKESIM_TRACES=local/traces/campaign POKESIM_BENCH_TEAMS=100
+POKESIM_BENCH_MODE=batch taskset -c 2 $(cabal list-bin bench:damage)
+```
+
+Native code generator, banana, N = 1000 (69,527 views: 10,233,889 cells, 147.2 per view on average because Pokemon faint and teams are not always of six):
+
+| | real sets | replaced sets |
+| --- | --- | --- |
+| microseconds per full view | 257.5 | 257.2 |
+| microseconds per cell | 1.75 | 1.75 |
+| bytes allocated per view | 1.87 MB | 1.87 MB |
+| outcomes (cells) | ok 6,143,544, stand-in 118,744, none 3,604,081, immune 293,489, unsupported 4,519, invalid 69,512 | ok 6,092,439, stand-in 156,452, none 3,586,951, immune 324,208, unsupported 9,328, invalid 64,511 |
+
+The engine's switch on a copy under `Prep`: 19.4 switch states per view (1,345,956 in all, 29,347 of them drew: 2.2%, the cells of those are the stand-in), 2.12 microseconds
+per switch (single switch against an active Pokemon 1.75 microseconds and 13 kB, two Pokemon coming in 2.7 microseconds and 24 kB, measured on 300 battles before the
+batch existed), so the switches are 41 microseconds of a view's 257, 16%. The rest is the cells: 216 microseconds, 1.47 per cell over all outcomes, which is `damageRange`'s cost
+(1.29 microseconds per query in `range` mode on the move decision points, 1.31 at the start of the series) on cells that are mostly damaging. The replaced sets cost
+nothing measurable: `replaceSets` runs once per call.
+
+The budget was 150 microseconds per full view. A view of the average 147 cells is 257, 1.7 times over; a view of six Pokemon against six (288 cells, 36 switch states) would be about 500,
+3.3 times over. Where the time goes, a `-g` build (`--builddir=dist-g`, `cabal build bench:damage ... --ghc-options="-g -fexpose-internal-symbols"`) of the same run at N = 300 under `perf record`
+and `tools/profile/agg.py`: 74.6% engine code, 18.6% the runtime system (the garbage collector: `evacuate` 7.8%, `scavenge_block` 2.7%, `stg_gc_noregs` 2.1%), the rest libc and
+containers. By symbol: `Engine.Heard.eventHeardMasks` (the scan that decides whether an event has a handler on the field) 14.2%, handler collection (`pokemonHandlersOnto` 5.6%,
+`sideHandlersOnto` 1.3%, `activeHandlersOnto` 0.7%, `monHandler` 0.7%, `fieldHandlersOnto` 0.7%, `findEventHandlers` 0.7%) about 9.7%, `prepareQuery` 3.1%, `moveTryHit` 2.5%, the batch's own
+`damageBatch` 2.4% (the grouping and the rows). The damage arithmetic (`Engine.Damage`: `typeMod`, `baseDamage`, `hitTypeMod`, `monTypes` and the like) is under 4% together. That
+is the event dispatch of the turn loop's structure, as the `range` profile above found: further gains need the dispatch itself (lever 4's shared prefix does not apply across cells,
+whose attacker, defender or move differ), which is not part of the batch.
+
 ## Line-level profile
 
 A `-g` build in its own build directory (never mix it into `dist-newstyle`;

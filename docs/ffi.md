@@ -61,7 +61,8 @@ All functions return an `int32_t` status (the `*_free` functions and `ps_exit` r
 | --- | --- | --- |
 | `PS_OK` | 0 | |
 | `PS_REJECTED_P1`, `PS_REJECTED_P2` | 1, 2 | not an error: that side's action was offered but not accepted, see below |
-| `PS_DAMAGE_NONE`, `PS_DAMAGE_IMMUNE`, `PS_DAMAGE_UNSUPPORTED`, `PS_DAMAGE_INVALID` | 3, 4, 5, 6 | `ps_damage` only, not errors: see *The damage query* |
+| `PS_DAMAGE_NONE`, `PS_DAMAGE_IMMUNE`, `PS_DAMAGE_UNSUPPORTED`, `PS_DAMAGE_INVALID` | 3, 4, 5, 6 | `ps_damage` and the rows of `ps_damage_batch`, not errors: see *The damage query* |
+| `PS_DAMAGE_OK_STANDIN` | 7 | a row of `ps_damage_batch` with damage, read on the stand-in state: see *The damage batch* |
 | `PS_ERR_ILLEGAL` | -1 | an action that is not offered and not accepted |
 | `PS_ERR_FINISHED` | -2 | the battle is over |
 | `PS_ERR_MISSING` | -3 | a side that must choose was given no action |
@@ -75,7 +76,7 @@ battle, its generator, its log mode, its pending messages, and the dex it was ma
 a no-op. A `ps_battle` keeps what it needs of the dex and teams, so they may be freed first. (`ps_step`'s `dex` argument is only checked
 for NULL: a battle always steps, renders and reads with the dex it was created with.)
 
-* `ps_abi_version` (returns `PS_ABI_VERSION`, 3 since version 3 added the parser, 2 since version 2 added `ps_damage`; a version changes whenever a function or constant is added or changed; plain C, so it can be asked before the runtime starts), `ps_init`, `ps_exit` (also C), `ps_last_error`.
+* `ps_abi_version` (returns `PS_ABI_VERSION`, 4 since version 4 added `ps_damage_batch`, 3 since version 3 added the parser, 2 since version 2 added `ps_damage`; a version changes whenever a function or constant is added or changed; plain C, so it can be asked before the runtime starts), `ps_init`, `ps_exit` (also C), `ps_last_error`.
 * `ps_dex_load(dir, &dex)` loads `data/gen9`. `ps_team_parse(dex, json, len, &team)` reads a Showdown PokemonSet JSON array.
 * `ps_battle_new(dex, p1, p2, seed, name1, name2, &battle)` makes a battle at team preview. The roster (player names, nicknames from the
   teams) is fixed here; NULL names are `P1` and `P2`, avatars and ratings are empty (as the recorder writes them). The randomness is the
@@ -88,7 +89,7 @@ for NULL: a battle always steps, renders and reads with the dex it was created w
 * `ps_offered_mask`, `ps_legal_mask`: see *Actions*.
 * `ps_step(dex, b, a1, a2)`, `ps_step_team(dex, b, order1, n1, order2, n2)`, `ps_step_many(dex, bs, a1, a2, status, n)`, and
   `ps_request_many`, `ps_offered_mask_many`, `ps_legal_mask_many` over `n` handles into caller arrays (row-major, masks `n x 14`).
-* `ps_damage(b, player, slot, tera, out)`: see *The damage query*.
+* `ps_damage(b, player, slot, tera, out)`: see *The damage query*. `ps_damage_batch(b, as_p1, as_p2, n, cells, out)`: see *The damage batch*.
 * `ps_parser_new`, `ps_parser_feed`, `ps_parser_fork`, `ps_parser_free`: see *The protocol parser*.
 * `ps_log_text`, `ps_log_binary`, `ps_log_clear`, `ps_msg_schema`; `ps_battle_debug` (`show` of the `Battle`, full information, for tests).
 
@@ -249,6 +250,74 @@ The numbers. They are `getDamage`'s value, so:
 The property `the damage query agrees with a real hit` (`test/props/DamageQuery.hs`) checks the answer against the engine's own hit with the same crit
 and roll draws; the parity test checks that hit against Showdown.
 
+## The damage batch
+
+`ps_damage_batch(b, as_p1, as_p2, n, cells, out)` (Haskell: `damageBatch dex battle replaced1 replaced2 cells`, Python:
+`Battle.damage_batch(cells, as_p1=None, as_p2=None, out=None)`) answers many what-if damage questions in one call, for Pokemon that are on the field or
+not, and optionally with a side's sets replaced. It is the damage query's formula, asked for the highest and the lowest roll only, over a state that the
+engine builds from the battle as this section states.
+
+**Cells and rows.** `cells` is `n` rows of 5 `int32_t`: the attacker's player (1 or 2), its team index on its side (0 to 5: its place in the team the
+battle was made from, whatever the order on the field), the move slot (0 to 3), `tera` (0 or 1: the attacker Terastallizes first, as for `ps_damage`)
+and the defender's team index on the other side. `out` is `n` rows of 3 `int32_t`: a status, the damage of the highest roll, and of the lowest roll,
+each without a critical hit (the damage of a hit that is certain to crit is the critical hit's: the first and the last of `ps_damage`'s `out[0..15]`).
+The damage is 0 unless the status is `PS_OK` or `PS_DAMAGE_OK_STANDIN`. The statuses are `ps_damage`'s (`PS_OK`, `PS_DAMAGE_NONE`,
+`PS_DAMAGE_IMMUNE`, `PS_DAMAGE_UNSUPPORTED`, `PS_DAMAGE_INVALID`, with the same meanings; no reason text is kept for a row) and
+`PS_DAMAGE_OK_STANDIN`. A bad cell (a player, team index, slot or tera flag out of range, a Pokemon that has fainted, a Terastallization that cannot
+happen, a battle that is over) is a `PS_DAMAGE_INVALID` row; each row is the answer to its cell alone, so a bad cell changes no other row and the
+rows of a batch are the rows of the same cells asked one at a time. A `NULL` `cells` or `out` with `n` above 0, a negative `n` and a team of the wrong size are
+`PS_ERR_ARG` (nothing is written); `n` of 0 writes nothing. The call draws nothing and changes nothing, as `ps_damage` does. It is valid at every request but
+the end of the battle: at team preview and at a switch request too.
+
+**A Pokemon that is not on the field comes in by the engine's own switch**, on a copy of the battle, before its cells are read, so that what a switch-in does
+to the damage counts: the foe's Intimidate, a weather or terrain setter, an entry hazard, Download, Supreme Overlord's count, Protosynthesis or Quark Drive
+with Booster Energy, the Seeds, and what stays on the field while it stands there (the Ruin abilities, the auras). The answer is the hit right after that
+switch, with the turn as it then stands (the turn queue as the battle has it). The switch is the engine's `switchIn` and `runSwitch` and the action tail,
+run as the turn loop runs them:
+
+* one side's Pokemon on the bench and the other's active: the bench Pokemon replaces its side's active one (`switchIn` as a chosen switch, or as a
+  replacement when the active Pokemon has fainted or is flagged to switch, as at a pivot's request: a Baton Pass user passes on what it passes),
+  with the leaving Pokemon's end effects, the hazards and the entering Pokemon's ability and item start;
+* both Pokemon of a cell on the bench: both come in together, as two replacements do after a double faint, so their entry effects run in Showdown's
+  order;
+* at team preview both Pokemon are leads (the order of each side puts the cell's Pokemon first), and the battle's start runs.
+
+A Pokemon that faints of the hazards as it comes in makes its cells `PS_DAMAGE_INVALID`. The state is made once for each pair of entering Pokemon in a
+call, and every cell and move of that pair reads it.
+
+**The stand-in.** The hypothetical switch makes no random draw. A switch that would (a speed tie between the two entering Pokemon's handlers, or any
+other tie that the engine sorts by a draw) is not run: the Pokemon that come in are placed in the active slots as they are on the bench, with no switch
+event run, and the cells of that pair read that state. Their `PS_OK` is `PS_DAMAGE_OK_STANDIN`, so that a reader can tell the numbers do not include the
+switch-in effects (the other statuses stay as they are).
+
+**Replaced sets.** `as_p1` and `as_p2` are `NULL` for a side as it is, or a team (`ps_team_parse`) with as many sets as the side has Pokemon (otherwise
+`PS_ERR_ARG`), whose set `i` replaces the set of the side's Pokemon `i`, applied before any switch, to every Pokemon of the side. From the set: its
+nature, EVs, IVs and level (so the stats, as the engine computes them for the Pokemon's current species, and the maximum HP, with the HP kept as the same
+fraction of the new maximum, rounded up and at least 1 for a Pokemon that is alive), its ability and item (the set's own: a set with no item gives a
+Pokemon with none, held or not before), its Tera type (unless the Pokemon has Terastallized) and its moves, in the set's order (a move the Pokemon has keeps
+its PP and flags, another starts at full PP; the cell's move slot indexes the replaced moves). What the battle has made public stays: the species and forme,
+the types, status, stat stages, volatiles, Terastallization, gender, fainted, the field. An ability that the battle changed (Skill Swap, Mummy, ...)
+stays as it is, and the set's ability is the base one; an ability or item that the set leaves as it was keeps its state, a new one starts fresh, and no start
+event runs for an active Pokemon's new ability or item. A Pokemon that has transformed, on a replaced side, gives `PS_DAMAGE_UNSUPPORTED` (the
+transformation has no set to replace). A side whose own sets are given as its replacement (as the battle holds them now) answers as it did.
+
+**What is exact.** Nothing here has a referee: Showdown has no such question, and these states are not ones a battle reaches (a bench Pokemon that is hit by a
+move before it has come in, a side whose set differs from what it brought). What is guaranteed is that a cell is the engine's own formula and handlers on a
+state that the engine's own switch builds from the replaced battle, as stated above; the properties (`test/props/DamageQuery.hs`) check that
+
+* a cell of the two active Pokemon, with nothing replaced, is the damage range (and the first and last entries of `ps_damage`'s rolls);
+* a Pokemon that a side really switches to, in a `step`, and that the foe's move then hits, loses the damage of the cell (the draws of the turn pinned to
+  the hit the cell assumes), at a move request and at a switch request, and a bench attacker's cell is the damage range of the next request where the turn
+  changed nothing the formula reads;
+* at team preview, replaced sets answer as a battle built from the replacement teams would;
+* the side's own sets as the replacement change no cell, at every request kind, and the other invariants above hold at every request kind;
+* `ps_damage_batch` writes exactly what `damageBatch` returns.
+
+Python: `Battle.damage_batch(cells, as_p1=None, as_p2=None, out=None)` takes an `(n, 5)` C-contiguous `int32` numpy array and returns an `(n, 3)` `int32`
+array (or fills `out`, which must be that shape, dtype and layout, and writable, and returns it), with `ffi.from_buffer` and no copy; another dtype,
+shape or layout is a `TypeError` or `ValueError` before the library is called. `as_p1` and `as_p2` are `Team`s or `None`. Microseconds per full view are in
+`docs/profiling.md` ("The damage batch benchmark").
+
 ## Python
 
 ```python
@@ -276,6 +345,7 @@ tree; Python builds nothing). Any entry point starts the runtime with the defaul
   `"immune"`, `"unsupported"` or `"invalid"`), `.log_text(channel)`, `.messages(channel)`, `.log_binary(channel)`, `.clear_log()`, `.debug()`, `.close()`. Channels are `0..3`
   or `"omniscient"`, `"spectator"`, `"p1"`, `"p2"`.
 * `Parser(dex, channel, p1=None, p2=None)`: see *The protocol parser*. `.feed(text)`, `.fork()`, `.close()`.
+* `Battle.damage_batch(cells, as_p1=None, as_p2=None, out=None)`: see *The damage batch*.
 * `BattleBatch(battles)`: `.step(a1, a2)` over int32 arrays returns the int32 status of each battle (the codes above); `.requests()` (`n x 4`),
   `.offered_masks(player)` and `.legal_masks(player)` (`n x 14`), `.replace(i, battle)`. One C call each. Do not close a member battle
   while the batch is in use.
