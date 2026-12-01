@@ -1,3 +1,7 @@
+{-# OPTIONS_GHC -fspecialise-aggressively #-}
+-- The query runs the engine's own code (the preparation and 'hitDamage') under its own chance monad, which "Engine.Turn" does not specialise for. With the flag this
+-- module compiles the engine functions it reaches once for 'Script', instead of calling them through dictionaries ("Engine.Dispatch" and "Engine.Queue" expose their
+-- unfoldings for this): a third fewer instructions and a quarter of the bytes per query, about 33 s more to compile this module.
 {-# LANGUAGE OverloadedStrings #-}
 -- The result's one record constructor has named fields, which makes their selectors partial: they document the three numbers, and are not meant for use on the other constructors.
 {-# OPTIONS_GHC -Wno-partial-fields #-}
