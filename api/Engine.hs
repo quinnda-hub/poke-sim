@@ -6,7 +6,7 @@
 -- then repeatedly ask 'request' / 'legalChoices' and apply choices with 'step'. A player who sees only what Showdown sends
 -- chooses from 'offeredChoices' ('requestView' dex battle player); 'step' answers an offered choice that Showdown does not accept
 -- with 'ChoiceRejected'. 'damageQuery' answers what a move would deal at a decision point, for every damage roll, without a draw and without
--- changing the battle.
+-- changing the battle; 'damageBatch' answers many such questions at once, for Pokemon on the field or not and optionally with a side's sets replaced.
 module Engine
   ( -- * Static data
     Dex
@@ -38,6 +38,11 @@ module Engine
     -- * The damage query
   , DamageResult (..)
   , damageQuery
+  , DamageCell (..)
+  , BatchStatus (..)
+  , BatchResult (..)
+  , damageBatch
+  , damageBatchFits
     -- * The request each player is sent
   , RequestView (..)
   , SideView (..)
@@ -92,7 +97,7 @@ module Engine
 
 import Engine.Chance (MonadChance (..), Sample, runSample)
 import Engine.Choice
-import Engine.DamageQuery (DamageResult (..), damageQuery)
+import Engine.DamageQuery (BatchResult (..), BatchStatus (..), DamageCell (..), DamageResult (..), damageBatch, damageBatchFits, damageQuery)
 import Engine.Dex (Dex, loadDex)
 import Engine.Format (Format, gen9ou)
 import Engine.Request (ActiveView (..), MonView (..), ReqDisabled (..), ReqMove (..), ReqTarget (..), RequestView (..), SideView (..), offeredChoices, renderChoiceError, renderRequest, requestView)

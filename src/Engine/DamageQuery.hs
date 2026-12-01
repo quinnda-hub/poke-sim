@@ -58,17 +58,42 @@
 -- callback), or the target cancels the hit (Shell Armor, Battle Armor: the draw succeeds and the @CriticalHit@ event drops it).
 --
 -- A move whose path makes any other draw (Present, Fickle Beam, a speed tie between two handlers, ...) is 'DamageUnsupported', with the draw's range.
+--
+-- == The batch
+--
+-- 'damageBatch' answers many questions at once, each a 'DamageCell': the move of one Pokemon against a Pokemon of the other side, both named by their place in the team, on the field
+-- or not, and with either side's sets optionally replaced. It answers the highest and the lowest roll ('damageRange'), and it is valid at every request but the end of the battle.
+-- A cell of the two active Pokemon is the range query's. A Pokemon that is not on the field comes in first, by the engine's own switch on a copy ('hypotheticalSwitch'): the hit is the
+-- one right after it, with the foe's Intimidate, the weather and terrain that come in with it, the hazards and the rest of what a switch-in does (and, when both Pokemon of a cell are
+-- on the bench, both come in together, and at team preview both are leads). The state of each pair of entering Pokemon is made once for a call. A switch that would draw (a speed tie)
+-- is not run: the Pokemon are put in the active slots as they are on the bench, and the cell answers 'BatchStandIn' where it would answer 'BatchOk'.
+--
+-- There is no referee for these states: Showdown has no such question. What the module guarantees is that a cell is the engine's own formula and handlers on a state that
+-- the engine's own switch builds from the battle (and the replaced sets: 'replaceMember'), and that where a real turn makes that switch the damage it deals is the cell's (the properties
+-- check both against 'Engine.Turn.step').
 module Engine.DamageQuery
   ( DamageResult (..)
   , damageQuery
     -- the range function: internal to the package, not exported from "Engine"
   , DamageRange (..)
   , damageRange
+    -- the batch
+  , DamageCell (..)
+  , BatchStatus (..)
+  , BatchResult (..)
+  , damageBatch
+  , damageBatchFits
+  , damageRangeAt
+  , replaceSets
+  , hypotheticalSwitch
   ) where
 
-import Control.Monad (when)
+import Control.Monad (forM_, unless, when)
+import qualified Data.IntMap.Lazy as IM
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Text as T
 import qualified Data.Vector.Strict as SV
+import qualified Data.Vector.Unboxed as U
 import GHC.Exts (Int (I#), Int#, andI#, uncheckedIShiftL#, uncheckedIShiftRA#, (+#))
 
 import Engine.Chance (MonadChance (..))
@@ -76,12 +101,14 @@ import Engine.Choice (Request (..), RequestKind (..), hardLocked, mustStruggle, 
 import Engine.Dex
 import Engine.Dispatch
 import Engine.Event
+import Engine.Heard (refreshMonHeard)
 import Engine.Log (MonadLog (..))
 import qualified Engine.Monad as EM
-import Engine.Monad (gets, modify')
+import Engine.Monad (get, gets, modify')
 import Engine.Rule
 import Engine.State
-import Engine.Turn (hitDamage, noDamageHit, prepareMoveInUse, terastallize)
+import Engine.Team (SetSpec (..), Team, spreadStats, teamSets)
+import Engine.Turn (SwitchHow (..), afterAction, hitDamage, noDamageHit, prepareMoveInUse, runSwitch, startAction, switchInWith, terastallize)
 
 -- | The answer of a damage query.
 data DamageResult
@@ -229,7 +256,7 @@ data Outcome
 
 -- | The answer of a damage query; see the module comment.
 damageQuery :: Dex -> Battle -> Player -> Int -> Bool -> DamageResult
-damageQuery dx b0 p slot tera = case prepareQuery dx b0 p slot tera of
+damageQuery dx b0 p slot tera = case prepareQuery True dx b0 p slot tera of
   OutDone r -> r
   OutHit hit -> rollsOf hit
   where
@@ -270,7 +297,13 @@ data DamageRange
 -- 33. The critical hit's rolls are not run, so a move whose only unsupported draw comes after a critical hit's draw is answered here where 'damageQuery' says
 -- 'DamageUnsupported'.
 damageRange :: Dex -> Battle -> Player -> Int -> Bool -> DamageRange
-damageRange dx b0 p slot tera = case prepareQuery dx b0 p slot tera of
+damageRange = damageRangeAt True
+{-# INLINE damageRange #-}
+
+-- | 'damageRange' for a battle that is not at a move decision point (the batch's hypothetical states) when the first argument is 'False': every other condition of the
+-- query is kept.
+damageRangeAt :: Bool -> Dex -> Battle -> Player -> Int -> Bool -> DamageRange
+damageRangeAt atPoint dx b0 p slot tera = case prepareQuery atPoint dx b0 p slot tera of
   OutDone r -> case r of
     DamageNone -> RangeNone
     DamageImmune -> RangeImmune
@@ -290,9 +323,10 @@ damageRange dx b0 p slot tera = case prepareQuery dx b0 p slot tera of
           [_, Left why] -> RangeUnsupported why
           _ -> RangeUnsupported "the run gave no answer for the lowest roll"
 
--- | The preparation, steps 1 to 5 of the module comment, on a copy of the battle, and the hit of step 6 as a function of the draws.
-prepareQuery :: Dex -> Battle -> Player -> Int -> Bool -> Outcome
-prepareQuery dx b0 p slot tera = case invalid of
+-- | The preparation, steps 1 to 5 of the module comment, on a copy of the battle, and the hit of step 6 as a function of the draws. With @atPoint@ 'False' the
+-- battle need not be at a move decision point.
+prepareQuery :: Bool -> Dex -> Battle -> Player -> Int -> Bool -> Outcome
+prepareQuery atPoint dx b0 p slot tera = case invalid of
   Just why -> OutDone (DamageInvalid why)
   Nothing -> case runPrep prepare b0 of
     Left why -> OutDone (DamageUnsupported why)
@@ -308,7 +342,7 @@ prepareQuery dx b0 p slot tera = case invalid of
     am = activeMon p b0
     canTera = not (sTeraUsed (sideOf p b0) || monNoTera am || hardLocked am || mustStruggle b0 p)
     invalid
-      | request b0 /= Awaiting MoveRequest True True = Just "not at a move decision point"
+      | atPoint && request b0 /= Awaiting MoveRequest True True = Just "not at a move decision point"
       | not (all (\q -> sHasActive (sideOf q b0) && alive (activeMon q b0)) [p, foe]) = Just "an active Pokemon is missing or has fainted"
       | slot < 0 || slot >= SV.length (monMoves am) = Just ("the attacker has no move slot " <> T.pack (show slot))
       | tera && not canTera = Just "the attacker cannot Terastallize now"
@@ -359,3 +393,232 @@ prepareQuery dx b0 p slot tera = case invalid of
     -- step 6, once for each draw the real hit could make
     hitWith bPrep mv crit rolls = map (fmap (\(((d, mv'), _), seen) -> (d, mvHitCrit mv', seen)))
       (runScript (Hit crit (mrWillCrit (mvRule mv)) rolls) (hitDamage fmt dx user target mv) bPrep)
+
+-- ---------------------------------------------------------------------------
+-- The switch of a hypothetical state
+
+-- | The battle as it stands when the Pokemon with team index @e1@ of P1 and @e2@ of P2 (-1 for none) come in, by the engine's own switch, or why it cannot be had
+-- (a draw). A side's Pokemon replaces its active one: with 'HowInsta' when that has fainted or is flagged to be replaced (the request's own replacement), else with 'HowSwitch',
+-- the chosen switch; each leaves with its end effects, then the queued @runSwitch@ runs for both together (the battle's start at team preview: both leads, with the Pokemon
+-- first in its side's order), and the action tail after it. 'Prep' allows no draw, so a speed tie anywhere in it fails the whole.
+hypotheticalSwitch :: Dex -> Int -> Int -> Battle -> Either T.Text Battle
+hypotheticalSwitch dx e1 e2 b0 = snd <$> runPrep act b0
+  where
+    act :: EM.Eng Prep ()
+    act
+      | bRequest b0 == ReqTeamPreview = do
+          forM_ [(P1, e1), (P2, e2)] $ \(p, e) -> when (e >= 0) (modify' (modifySide p (\s -> s {sSlots = U.cons e (U.filter (/= e) (sSlots s))})))
+          drain
+      | otherwise = do
+          when (e1 >= 0) (enter P1 e1)
+          when (e2 >= 0) (enter P2 e2)
+          drain
+    enter p o = do
+      b <- get
+      let old = activeMon p b
+          how
+            | monFainted old || monHp old <= 0 || monSwitchFlag old /= NoSwitch = HowInsta
+            | otherwise = HowSwitch
+      switchInWith dx how (-1) p o
+    -- the queued actions of the start and of the switches, as 'runAction' runs them (the turn's own actions stay queued)
+    drain = do
+      q <- gets bQueue
+      case SV.uncons q of
+        Just (a, rest) | acKind a == KStart || acKind a == KRunSwitch -> do
+          modify' (\b -> b {bQueue = rest})
+          if acKind a == KStart then startAction dx else forM_ (acActor a) (runSwitch dx)
+          afterAction dx a
+          ended <- gets ((/= Ongoing) . bResult)
+          unless ended drain
+        _ -> pure ()
+
+-- | The state of a pair that comes in when the switch draws: each entering Pokemon in the active slot of its side as it is on the bench (the slots swapped, the Pokemon
+-- active), no event run.
+standIn :: Int -> Int -> Battle -> Battle
+standIn e1 e2 b0 = foldl place b0 [(P1, e1), (P2, e2)]
+  where
+    place b (p, e)
+      | e < 0 = b
+      | otherwise =
+          let s = sideOf p b
+              slots = case U.elemIndex e (sSlots s) of
+                Just i | i /= 0 -> sSlots s U.// [(0, e), (i, U.head (sSlots s))]
+                _ -> sSlots s
+              leaving = if sHasActive s then modifyMon (activeActor p b) (\m -> m {monActive = False}) else id
+          in modifySide p (\sd -> sd {sSlots = slots, sHasActive = True}) (modifyMon (Actor p e) (\m -> m {monActive = True}) (leaving b))
+
+-- ---------------------------------------------------------------------------
+-- The batch
+
+-- | One question of a batch: the move in slot 'dcSlot' (0 to 3) of the Pokemon with team index 'dcMon' of 'dcPlayer', hitting the Pokemon with team index 'dcFoe' of the other
+-- side, with the attacker Terastallizing first when 'dcTera'. Both Pokemon are named by their place in the team, on the field or not.
+data DamageCell = DamageCell
+  { dcPlayer :: !Player
+  , dcMon :: !Int
+  , dcSlot :: !Int
+  , dcTera :: !Bool
+  , dcFoe :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | How a cell was answered.
+data BatchStatus
+  = -- | the damage of the highest and the lowest roll
+    BatchOk
+  | -- | as 'BatchOk', on the stand-in state: a switch that would have drawn did not run (the Pokemon that come in are placed in the active slot as they are)
+    BatchStandIn
+  | BatchNone
+  | BatchImmune
+  | BatchUnsupported
+  | BatchInvalid
+  deriving (Eq, Show)
+
+-- | The answer to a cell: the status and, for 'BatchOk' and 'BatchStandIn', the damage of the highest and the lowest roll without a critical hit (the critical hit's when that is
+-- certain: 'damageRange'); both 0 otherwise.
+data BatchResult = BatchResult
+  { brStatus :: !BatchStatus
+  , brHigh :: !Int
+  , brLow :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | Whether the replacement teams have as many sets as the sides have Pokemon, which 'damageBatch' needs.
+damageBatchFits :: Battle -> Maybe Team -> Maybe Team -> Bool
+damageBatchFits b mt1 mt2 = fits P1 mt1 && fits P2 mt2
+  where fits p = maybe True (\t -> length (teamSets t) == SV.length (sMons (sideOf p b)))
+
+-- | The answers to many cells over one battle, which it leaves as it is. With @Just team@ for a side, the team's set @i@ replaces the set of the side's Pokemon @i@ first (see
+-- 'replaceMember'); a team of another size than the side leaves every cell 'BatchInvalid'. A cell whose two Pokemon are the active ones answers as 'damageRange' does; a Pokemon that is not on the
+-- field comes in by the engine's own switch on a copy ('hypotheticalSwitch'), and the cell reads the state after it. The state is made once for each pair of entering Pokemon. Every cell
+-- is 'BatchInvalid' for a finished battle, a bad index, slot or Terastallization flag, a fainted Pokemon (one that fainted of the hazards as it came in included) and for
+-- what 'damageRange' calls invalid; it is 'BatchUnsupported' where a Pokemon of a replaced side has transformed.
+damageBatch :: Dex -> Battle -> Maybe Team -> Maybe Team -> SV.Vector DamageCell -> SV.Vector BatchResult
+damageBatch dx b0 mt1 mt2 cells
+  | finished || not (damageBatchFits b0 mt1 mt2) = SV.map (const invalidRow) cells
+  | otherwise = SV.map answer cells
+  where
+    finished = case request b0 of Finished _ -> True; _ -> False
+    preview = bRequest b0 == ReqTeamPreview
+    b1 = replaceSets dx mt1 mt2 b0
+    replaced p = isJust (if p == P1 then mt1 else mt2)
+    invalidRow = BatchResult BatchInvalid 0 0
+    -- the state of each pair that comes in, made when a cell first needs it
+    states = IM.fromList [(key e1 e2, build e1 e2) | c <- SV.toList cells, validIndexes c, let (e1, e2) = entering c]
+    key e1 e2 = (e1 + 1) * 8 + (e2 + 1)
+    build e1 e2
+      | e1 < 0 && e2 < 0 = (b1, False)
+      | otherwise = case hypotheticalSwitch dx e1 e2 b1 of
+          Right bh -> (bh, False)
+          Left _ -> (standIn e1 e2 b1, True)
+    validIndexes c =
+      let p = dcPlayer c
+      in dcMon c >= 0 && dcMon c < SV.length (sMons (sideOf p b1)) && dcFoe c >= 0 && dcFoe c < SV.length (sMons (sideOf (other p) b1))
+    -- the team index entering on each side (P1's, P2's), -1 for none: a Pokemon that is not active comes in, and at team preview each side's Pokemon is its lead
+    entering c =
+      let p = dcPlayer c
+          mine = dcMon c
+          theirs = dcFoe c
+          need q i = if preview || not (monActive (monOf b1 (Actor q i))) then i else -1
+          (a, d) = (need p mine, need (other p) theirs)
+      in if p == P1 then (a, d) else (d, a)
+    answer c
+      | not (validIndexes c) || dcSlot c < 0 || dcSlot c > 3 = invalidRow
+      | not (alive am0 && alive fm0) = invalidRow
+      | replaced p && monTransformed am0 || replaced foe && monTransformed fm0 = BatchResult BatchUnsupported 0 0
+      | otherwise = case IM.lookup (key e1 e2) states of
+          Nothing -> invalidRow
+          Just (bh, stood)
+            | activeOrig (sideOf p bh) /= dcMon c || activeOrig (sideOf foe bh) /= dcFoe c -> invalidRow
+            | otherwise -> case damageRangeAt False dx bh p (dcSlot c) (dcTera c) of
+                RangeRolls hi lo -> BatchResult (if stood then BatchStandIn else BatchOk) hi lo
+                RangeNone -> BatchResult BatchNone 0 0
+                RangeImmune -> BatchResult BatchImmune 0 0
+                RangeUnsupported _ -> BatchResult BatchUnsupported 0 0
+                RangeInvalid _ -> invalidRow
+      where
+        p = dcPlayer c
+        foe = other p
+        am0 = monOf b1 (Actor p (dcMon c))
+        fm0 = monOf b1 (Actor foe (dcFoe c))
+        (e1, e2) = entering c
+    alive m = not (monFainted m) && monHp m > 0
+
+-- | The battle with the teams' sets in place of the sides' own, member by member ('replaceMember'). The cached speed of an active Pokemon whose stats, ability or item the set
+-- changed is refreshed (when that draws, it is left as it was); every other Pokemon keeps the speed the battle cached.
+replaceSets :: Dex -> Maybe Team -> Maybe Team -> Battle -> Battle
+replaceSets dx mt1 mt2 b0 = case [(p, t) | (p, Just t) <- [(P1, mt1), (P2, mt2)]] of
+  [] -> b0
+  ts -> refresh [p | (p, _) <- ts] (foldl (\b (p, t) -> foldl (\bb (o, s) -> replaceMember dx p o s bb) b (zip [0 ..] (teamSets t))) b0 ts)
+  where
+    refresh ps b = case runPrep (forM_ [a | p <- ps, sHasActive (sideOf p b), let a = activeActor p b, monActive (monOf b a), changed a b] speed) b of
+      Right (_, b') -> b'
+      Left _ -> b
+    inputs m = (monStats m, monAbility m, monItem m)
+    changed a b = inputs (monOf b a) /= inputs (monOf b0 a)
+    speed a = getActionSpeed dx a >>= \sp -> modify' (modifyMon a (\m -> m {monSpeed = sp}))
+
+-- | One member of a side with its set replaced, as 'damageBatch' documents it. From the set: nature, EVs, IVs and level (the stats and the maximum HP are those of the
+-- Pokemon's current species with them, HP the same fraction of the new maximum rounded up and at least 1 for a Pokemon alive), the ability and item (the set's own; the state of
+-- an ability or item that stays the same is kept, a new one starts fresh), the Tera type (unless the Pokemon has Terastallized), and the moves (in the set's order: a move the Pokemon
+-- has keeps its slot's PP and flags, another starts at full PP). Everything else is the battle's. The ability the set names is the Pokemon's base ability; the current ability follows it
+-- unless the battle changed it (a Pokemon whose set names the ability it was built with is left as it is). A transformed Pokemon is left alone.
+replaceMember :: Dex -> Player -> Int -> SetSpec -> Battle -> Battle
+replaceMember dx p o s b
+  | monTransformed m = b
+  | otherwise = modifySide p (\sd -> sd {sSetSpreads = sSetSpreads sd SV.// [(o, new)]}) (modifyMon a update bItem)
+  where
+    fmt = bFormat b
+    a = Actor p o
+    m = monOf b a
+    old = setSpreadOf b a
+    new = old {spLevel = ssLevel s, spNature = ssNature s, spEvs = ssEvs s, spIvs = ssIvs s}
+    respread = new /= old
+    cur = speciesData dx (monSpecies m)
+    (hpStat', stats) = spreadStats fmt dx new cur
+    maxHp'
+      | not respread = monMaxHp m
+      | spMaxHp cur /= 0 = spMaxHp cur
+      | otherwise = hpStat'
+    hp'
+      | monHp m <= 0 = 0
+      | maxHp' == monMaxHp m = monHp m
+      | otherwise = min maxHp' (max 1 ((monHp m * maxHp' + monMaxHp m - 1) `quot` max 1 (monMaxHp m)))
+    -- the ability: the set's, as the base ability; the current one follows unless the battle changed it
+    ab = ssAbility s
+    sameAbility = ab == monSetAbility m
+    abilityNow
+      | sameAbility || monAbility m /= monBaseAbility m = monAbility m
+      | otherwise = ab
+    freshAbility = abilityNow /= monAbility m
+    item' = ssItem s
+    freshItem = item' /= monItem m
+    -- a fresh state of an active Pokemon takes the next effect order, as the switch-in's does
+    active = monActive m
+    (abilityOrder, bAbility) = if active && freshAbility && abilityId dx abilityNow /= "" then takeEffectOrder b else (0, b)
+    (itemOrder, bItem) = if active && freshItem && item' /= noItem then takeEffectOrder bAbility else (0, bAbility)
+    tera
+      | monTerastallized m = monTeraType m
+      | otherwise = fromMaybe (spType1 (speciesData dx (spSpecies old))) (ssTeraType s)
+    sameMoves = SV.map msMove (monMoves m) == SV.fromList (ssMoves s)
+    slotFor mv = case SV.find ((== mv) . msMove) (monMoves m) of
+      Just sl -> sl
+      Nothing ->
+        let md = moveData dx mv
+            pp = if mvNoPPBoosts md || mvId md == "trumpcard" then mvPP md else mvPP md * 8 `quot` 5
+        in MoveSlot mv pp pp False False
+    update x =
+      refreshMonHeard dx ((if sameMoves then id else modTurn (\t -> t {mtBaseMoves = SV.empty, mtMimicMask = 0})) x
+        { monLevel = ssLevel s
+        , monMaxHp = maxHp'
+        , monHp = hp'
+        , monStats = if respread then stats else monStats x
+        , monBaseStoredStats = if respread then snd (spreadStats fmt dx new (speciesData dx (monBaseSpecies x))) else monBaseStoredStats x
+        , monTeraType = tera
+        , monMoves = if sameMoves then monMoves x else SV.fromList (map slotFor (ssMoves s))
+        , monSetAbility = ab
+        , monBaseAbility = if sameAbility then monBaseAbility x else ab
+        , monAbility = abilityNow
+        , monAbilityState = if freshAbility then noEffectState {esOrder = abilityOrder} else monAbilityState x
+        , monItem = item'
+        , monItemState = if freshItem then noEffectState {esOrder = itemOrder} else monItemState x
+        })

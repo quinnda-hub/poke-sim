@@ -28,6 +28,12 @@ module Engine.Turn
   , noDamageHit
   , prepareMoveInUse
   , terastallize
+    -- the switch of the damage query's hypothetical states (the pieces of 'runAction''s cases for the start and for a queued switch)
+  , SwitchHow (..)
+  , switchInWith
+  , runSwitch
+  , startAction
+  , afterAction
   ) where
 
 import Control.Monad (forM, forM_, unless, void, when)
