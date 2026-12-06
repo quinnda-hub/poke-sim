@@ -235,6 +235,7 @@ buildSide fmt dx (Team team) = do
     -- speed pass 2: no conditions yet
     , sCondsHeard = EvMask 0 0
     , sSlotHeard = EvMask 0 0
+    , sReach = EvMask 0 0 -- nobody active, no conditions: 'sideUnion' of this side
     }
 
 {-# INLINABLE buildMon #-}

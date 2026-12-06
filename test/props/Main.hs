@@ -93,7 +93,7 @@ fresh dex b
   | otherwise = error ("stale event masks after an engine action:\n  stored     " ++ show (masks b) ++ "\n  recomputed " ++ show (masks b'))
   where
     b' = refreshHeard dex b
-    masks x = (fHeard (bField x), [(sCondsHeard s, sSlotHeard s, map monHeard (SV.toList (sMons s))) | s <- [bP1 x, bP2 x]])
+    masks x = (fHeard (bField x), [(sCondsHeard s, sSlotHeard s, sReach s, map monHeard (SV.toList (sMons s))) | s <- [bP1 x, bP2 x]])
 
 main :: IO ()
 main = do
@@ -4607,8 +4607,8 @@ slotBattle dex = fmap (\(b0, who) -> (cleaned b0, who)) <$> reachedBattle dex
   where
     cleaned b0 =
       let strip m = refreshMonHeard dex (withAbility dex "noability" m) {monStatus = if monFainted m then monStatus m else StatusNone, monStatusState = noEffectState}
-          side s = s {sConds = SV.empty, sSlotConds = SV.empty, sCondsHeard = EvMask 0 0, sSlotHeard = EvMask 0 0, sMons = SV.map strip (sMons s)}
-       in b0 {bField = noField, bP1 = side (bP1 b0), bP2 = side (bP2 b0)}
+          side s = s {sConds = SV.empty, sSlotConds = SV.empty, sMons = SV.map strip (sMons s)}
+       in refreshHeard dex b0 {bField = noField, bP1 = side (bP1 b0), bP2 = side (bP2 b0)}
 
 -- | The slot condition with this id, as the state holds it for a side: the key of its state.
 slotKey :: Dex -> T.Text -> EffectKey
