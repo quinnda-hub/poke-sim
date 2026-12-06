@@ -745,8 +745,9 @@ data Side = Side
   -- write of 'sSlotConds' ('Engine.Heard.refreshSlotConds').
   , sReach :: {-# UNPACK #-} !EvMask
   -- ^ A cache of 'sideUnion', what 'Engine.Heard.eventHeard' reads of a side: the side's conditions and, once it has an active Pokemon, that Pokemon's own mask and the slot
-  -- conditions. A function of 'sCondsHeard', 'sSlotHeard', 'sHasActive', the head of 'sSlots' and 'monHeard' of the Pokemon there. 'modifySide' (and so 'modifyMon') recomputes it
-  -- on the side it returns, 'Engine.Team.buildSide' and 'Engine.Heard.refreshHeard' set it, so no other site has to.
+  -- conditions. A function of 'sCondsHeard', 'sSlotHeard', 'sHasActive', the head of 'sSlots' and 'monHeard' of the Pokemon there. 'modifySide' recomputes it on the side
+  -- it returns, 'modifyMon' when the Pokemon it changes is the one in the slot (no other Pokemon enters it), 'Engine.Team.buildSide' and 'Engine.Heard.refreshHeard' set it, so no
+  -- other site has to.
   }
   deriving (Eq, Show)
 

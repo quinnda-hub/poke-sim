@@ -51,7 +51,10 @@ Species, moves and types are small integer ids that index immutable tables in a
 separate `Dex` value. The state derives `Eq` and `Show`.
 
 A few fields are derived: the masks of events each Pokémon, side and the field
-listens to (`monHeard`, `sCondsHeard`, `sSlotHeard`, `fHeard`, decision 5). The
+listens to (`monHeard`, `sCondsHeard`, `sSlotHeard`, `fHeard`, decision 5),
+and `sReach`, the union of a side's masks that the event-heard test reads (its
+conditions and, once it has an active Pokémon, that Pokémon's mask and the slot
+conditions), recomputed by `modifySide` and `modifyMon`. The
 owner allowed derived fields for the speed pass on two conditions, which they
 meet: a property checks that each stored value equals the recomputed one at
 every decision point, and a debug build (the `checkmemo` flag) checks it at
