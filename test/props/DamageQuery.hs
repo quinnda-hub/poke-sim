@@ -71,6 +71,8 @@ damageProps dex n stat =
     , stat (finishedTurnSwitch dex) )
   , ( fromString "damage batch: both sides really switching at a move request, the cells of the two new Pokemon are the damage range at the next move request, where the turn changed nothing the formula reads"
     , stat (bothSwitchNextTurn dex) )
+  , ( fromString "damage batch: the states a replacement and a hypothetical switch build hold each side's stored reach (sReach) as recomputed from the side"
+    , withTests (fromIntegral n) (switchedStatesHoldReach dex) )
   , ( fromString "damage batch: cells are grouped into states as stated (which pairs come in, in which turn), each is the damage range of the state 'hypotheticalSwitch' builds from the replaced battle (this restates the construction, calling the same functions) or of the independently written stand-in state when that switch would draw"
     , stat (batchIsSwitchedRange dex) )
   ]
@@ -1084,6 +1086,24 @@ batchIsSwitchedRange dex = property $ do
   cover 3 "a stand-in state was read" (any (\(_, stood, _) -> stood) expected)
   cover 20 "a cell had damage" (any (\r -> brStatus r == BatchOk) got)
   cover 15 "a Pokemon came in by the engine's own switch" (any (\(_, _, switched) -> switched) expected)
+
+-- | The cache 'sReach' of each side ('sideUnion') in the states the batch builds without the engine's own refreshes at every write: the replaced battle ('replaceSets', which rebuilds
+-- a side's Pokemon) and the state after 'hypotheticalSwitch' (which edits the slots and the active flag directly), from any request kind, for any pair that may come in.
+switchedStatesHoldReach :: Dex -> Property
+switchedStatesHoldReach dex = property $ do
+  w <- forAll (Gen.element [AtPreview, AtMove, AtSwitch, AtAny])
+  b <- genPointAt dex w
+  (r1, r2) <- forAll (genReplacements dex b)
+  let b1 = replaceSets dex r1 r2 b
+      size p = SV.length (sMons (sideOf p b1))
+  e1 <- forAll (Gen.int (Range.linear (-1) (size P1 - 1)))
+  e2 <- forAll (Gen.int (Range.linear (-1) (size P2 - 1)))
+  nextTurn <- forAll Gen.bool
+  let states = b : b1 : [x | Right x <- [hypotheticalSwitch dex e1 e2 nextTurn b1]]
+      held x = [(p, sReach (sideOf p x) == sideUnion (sideOf p x)) | p <- [P1, P2]]
+  annotateShow [(sReach (sideOf p x), sideUnion (sideOf p x)) | x <- states, p <- [P1, P2]]
+  assert (all (all snd . held) states)
+  cover 50 "a switch state was built" (length states == 3)
 
 -- ---------------------------------------------------------------------------
 -- The batch: a replaced spread mid-battle, and the leads at team preview

@@ -112,7 +112,7 @@ refreshFieldHeard dx f = f {fHeard = fieldHeardMask dx f}
 refreshHeard :: Dex -> Battle -> Battle
 refreshHeard dx b = b {bP1 = side (bP1 b), bP2 = side (bP2 b), bField = refreshFieldHeard dx (bField b)}
   where
-    side s = refreshSlotConds dx (refreshSideConds dx s {sMons = SV.map (refreshMonHeard dx) (sMons s)})
+    side s = withReach (refreshSlotConds dx (refreshSideConds dx s {sMons = SV.map (refreshMonHeard dx) (sMons s)}))
 
 -- ---------------------------------------------------------------------------
 -- The test
@@ -172,14 +172,9 @@ reachOf b (Actor p o) =
         else EvMask l h
 {-# INLINE reachOf #-}
 
--- | A side's conditions, and its active Pokemon once it has one.
+-- | A side's conditions, and its active Pokemon once it has one: the side's stored 'sReach'.
 sideReach :: Battle -> Player -> EvMask
-sideReach b p =
-  let !s = sideOf p b
-      !(EvMask cl ch) = sCondsHeard s
-   in if sHasActive s
-        then let !(EvMask l h) = reachOf b (Actor p (activeOrig s)) in EvMask (cl .|. l) (ch .|. h)
-        else EvMask cl ch
+sideReach b p = sReach (sideOf p b)
 {-# INLINE sideReach #-}
 
 -- | The scan the masks stand for: the effects are loaded from the dex and their 'cnEvents' tested one by one. Kept for the

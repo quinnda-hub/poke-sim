@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveGeneric #-}
 -- | The battle state: plain strict data (no functions, names, maps or IO).
 --
@@ -102,6 +103,8 @@ module Engine.State
   , takeEffectOrder
   , sideOf
   , modifySide
+  , sideUnion
+  , withReach
   , monOf
   , modifyMon
   , activeOrig
@@ -740,8 +743,29 @@ data Side = Side
   , sSlotHeard :: {-# UNPACK #-} !EvMask
   -- ^ Derived: the union over 'sSlotConds'. Only the Pokemon in the slot reads them ('Engine.Heard.eventHeard' adds it for the Pokemon whose orig is 'activeOrig'). Refreshed by every
   -- write of 'sSlotConds' ('Engine.Heard.refreshSlotConds').
+  , sReach :: {-# UNPACK #-} !EvMask
+  -- ^ A cache of 'sideUnion', what 'Engine.Heard.eventHeard' reads of a side: the side's conditions and, once it has an active Pokemon, that Pokemon's own mask and the slot
+  -- conditions. A function of 'sCondsHeard', 'sSlotHeard', 'sHasActive', the head of 'sSlots' and 'monHeard' of the Pokemon there. 'modifySide' (and so 'modifyMon') recomputes it
+  -- on the side it returns, 'Engine.Team.buildSide' and 'Engine.Heard.refreshHeard' set it, so no other site has to.
   }
   deriving (Eq, Show)
+
+-- | What 'sReach' must equal: the union of the side's condition mask and, when it has an active Pokemon, that Pokemon's mask and the slot conditions' mask.
+sideUnion :: Side -> EvMask
+sideUnion s =
+  let !(EvMask cl ch) = sCondsHeard s
+   in if sHasActive s
+        then
+          let !(EvMask ml mh) = monHeard (sMons s SV.! activeOrig s)
+              !(EvMask sl sh) = sSlotHeard s
+           in EvMask (cl .|. ml .|. sl) (ch .|. mh .|. sh)
+        else EvMask cl ch
+{-# INLINE sideUnion #-}
+
+-- | The side with 'sReach' recomputed.
+withReach :: Side -> Side
+withReach s = s {sReach = sideUnion s}
+{-# INLINE withReach #-}
 
 
 -- | Showdown's @battle.requestState@.
@@ -895,22 +919,35 @@ sideOf P1 = bP1
 sideOf P2 = bP2
 {-# INLINE sideOf #-}
 
--- | Update a side.
+-- | Update a side, and recompute its 'sReach' (a cache of what the update may have changed).
 modifySide :: Player -> (Side -> Side) -> Battle -> Battle
-modifySide P1 f b = b {bP1 = f (bP1 b)}
-modifySide P2 f b = b {bP2 = f (bP2 b)}
+modifySide P1 f b = b {bP1 = withReach (f (bP1 b))}
+modifySide P2 f b = b {bP2 = withReach (f (bP2 b))}
 {-# INLINE modifySide #-}
+
+-- | Update a side with an update that keeps 'sReach' right itself ('modifyMon').
+modifySideKeep :: Player -> (Side -> Side) -> Battle -> Battle
+modifySideKeep P1 f b = b {bP1 = f (bP1 b)}
+modifySideKeep P2 f b = b {bP2 = f (bP2 b)}
+{-# INLINE modifySideKeep #-}
 
 -- | A Pokemon by owner and orig. Origs are valid by construction.
 monOf :: Battle -> Actor -> Mon
 monOf b (Actor p o) = sMons (sideOf p b) SV.! o
 {-# INLINE monOf #-}
 
--- | Update a Pokemon.
+-- | Update a Pokemon. Only the Pokemon in the slot enters its side's 'sReach', so the cache is recomputed for that one and left alone for the others.
 modifyMon :: Actor -> (Mon -> Mon) -> Battle -> Battle
-modifyMon (Actor p o) f = modifySide p $ \s ->
+modifyMon (Actor p o) f = modifySideKeep p $ \s ->
   let m = f (sMons s SV.! o)
-   in m `seq` s {sMons = sMons s SV.// [(o, m)]}
+      mons = sMons s SV.// [(o, m)]
+   in if sHasActive s && activeOrig s == o
+        then
+          let !(EvMask cl ch) = sCondsHeard s
+              !(EvMask ml mh) = monHeard m
+              !(EvMask sl sh) = sSlotHeard s
+           in m `seq` s {sMons = mons, sReach = EvMask (cl .|. ml .|. sl) (ch .|. mh .|. sh)}
+        else m `seq` s {sMons = mons}
 {-# INLINE modifyMon #-}
 
 -- | Orig of the Pokemon in slot 0 of a side.

@@ -2519,14 +2519,15 @@ checkBattle dx b = do
   transformRules -- slice 10x
   heardMasks -- speed pass 2
   where
-    -- speed pass 2 (work package 2). The event masks stored on every Pokemon, side and the field ('Engine.State.monHeard', 'sCondsHeard', 'sSlotHeard', 'fHeard') are the unions of
+    -- speed pass 2 (work package 2). The event masks stored on every Pokemon, side and the field ('Engine.State.monHeard', 'sCondsHeard', 'sSlotHeard', 'sReach', 'fHeard') are the unions of
     -- the 'Engine.Dex.cnEvents' of the effects the state holds: each equals the mask recomputed from the state. And what they exist for: 'eventHeard' (which ORs them) agrees with
     -- 'eventHeardScan' (which loads each effect) for every event, for each active Pokemon as the target, with no source, its own side's active Pokemon and the foe's as the source.
     heardMasks = do
       mapM_ (\(p, s) -> do
         mapM_ (\(i, m) -> same (show p ++ " member " ++ show i ++ ": monHeard") (monHeard m) (monHeardMask dx m)) (zip [0 :: Int ..] (SV.toList (sMons s)))
         same (show p ++ ": sCondsHeard") (sCondsHeard s) (sideCondsHeardMask dx s)
-        same (show p ++ ": sSlotHeard") (sSlotHeard s) (slotCondsHeardMask dx s)) [(P1, bP1 b), (P2, bP2 b)]
+        same (show p ++ ": sSlotHeard") (sSlotHeard s) (slotCondsHeardMask dx s)
+        same (show p ++ ": sReach") (sReach s) (sideUnion s)) [(P1, bP1 b), (P2, bP2 b)]
       same "fHeard" (fHeard (bField b)) (fieldHeardMask dx (bField b))
       mapM_ (\(t, src, ev) ->
         let fast = eventHeard dx b ev t src
