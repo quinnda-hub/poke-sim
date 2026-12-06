@@ -166,6 +166,14 @@ moveDamageLines target msgs = [h | MDamage i h tags <- afterMove, i == target, n
   where afterMove = drop 1 (dropWhile (not . isMoveLine) msgs)
         isMoveLine m = case m of MMove {} -> True; _ -> False
 
+-- | Whether the target's Disguise or Ice Face took the hit of the real use: the ability's @-activate@ line for the target after the user's @|move|@ line. The ability's
+-- @onDamage@ returns 0 (abilities.ts, disguise and iceface) and @spreadDamage@ still prints the move's @-damage@ line, with the HP unchanged (battle.ts), so the line is
+-- there and reports no damage from the move. The query answers the raw damage, before this: such a use is @didNotLand@.
+tookByAbility :: Dex -> Ident -> [Msg] -> Bool
+tookByAbility dex target msgs = not (null [() | MActivate (Just i) (Full (EAbility a) : _) _ <- afterMove, i == target, abilityId dex a `elem` ["disguise", "iceface"]])
+  where afterMove = drop 1 (dropWhile (not . isMoveLine) msgs)
+        isMoveLine m = case m of MMove {} -> True; _ -> False
+
 hpOfHealth :: Health -> Int
 hpOfHealth (Health s _) = case s of
   HpExact hp _ -> hp
@@ -262,6 +270,8 @@ agreesWithRealHit dex = property $ do
             ((lo, hi, _) : _) | k >= 1, lo == 0, hi `elem` [1, 2, 8, 24 :: Int], not willCritMove -> Just hi
             _ -> Nothing
           calledAnother = length [() | MMove {} <- msgs0] > 1
+          -- the damage lines of a use that landed: none when the target's Disguise or Ice Face took the hit ('tookByAbility')
+          landedLines ms = if tookByAbility dex targetId ms then [] else moveDamageLines targetId ms
           -- the move the real use announced is not the slot's: Encore (or a lock) overrides the choice
           overridden = case [ix | MMove _ ix _ _ <- msgs0] of
             (ix : _) -> ix /= mvIx (moveData dex (msMove (monMoves (monOf b0 user) SV.! slot)))
@@ -276,7 +286,7 @@ agreesWithRealHit dex = property $ do
             | tera && spBaseSpecies (speciesData dex (monSpecies (monOf b0 user))) == "Ogerpon" && not (teraTypeOk dex (monOf b0 user)) -> pure (excluded "ogerpon")
             | otherwise -> footnote (T.unpack why) >> failure >> pure noFlags
           _ | overridden -> pure (excluded "overridden")
-          DamageUnsupported why -> case moveDamageLines targetId msgs0 of
+          DamageUnsupported why -> case landedLines msgs0 of
             [] -> pure (excluded "didNotLand")
             _ -> do
               -- the draw the answer names is one the real use made
@@ -312,7 +322,7 @@ agreesWithRealHit dex = property $ do
                   , fReason = Nothing }
             case rollIx of
               -- no damage roll is drawn: a fixed damage or a damage callback, which the query answers with 16 equal entries and no crit
-              Nothing -> case moveDamageLines targetId msgs0 of
+              Nothing -> case landedLines msgs0 of
                 [] -> pure (excluded "didNotLand")
                 (h : _) -> do
                   let expected = fromMaybe 0 (listToMaybe rolls)
@@ -328,7 +338,7 @@ agreesWithRealHit dex = property $ do
                     -- the crit draw: 0 hits, 1 does not (a draw of range 1 is always 0)
                     over = M.fromList ((k, r) : [(k - 1, if crit || hi == 1 then 0 else 1) | Just hi <- [critDraw k]])
                     (((_, _), msgsB), _) = real over
-                case moveDamageLines targetId msgsB of
+                case landedLines msgsB of
                   [] -> pure (excluded "didNotLand") -- (a confused user's hit on itself has a damage roll too: the draw found is that one)
                   (h : _) -> do
                     -- the crit draw's range is the query's crit chance, when a crit is possible and uncertain

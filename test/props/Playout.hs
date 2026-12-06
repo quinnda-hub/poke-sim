@@ -4200,11 +4200,12 @@ statEditsAllowed dx b m expected = null differing || (monActive m && not (monFai
     differing = [n | (n, f) <- [("atk", stAtk), ("def", stDef), ("spa", stSpa), ("spd", stSpd), ("spe", stSpe)], f (monStats m) /= f expected] :: [T.Text]
 
 -- | slice 10h (shared at stacking by 'tenIRules' and the Dauntless Shield rule). Whether an ability can move between the Pokemon of the battle: a member knows Skill Swap, Role Play,
--- Entrainment or Doodle (moves.ts 15328, 4865, 3819), or has Trace as its base ability (abilities.ts 5120).
+-- Entrainment or Doodle (moves.ts 15328, 4865, 3819), or has Trace as its base ability or its set's (abilities.ts 5120; the set's too, because a permanent forme change replaces
+-- the base ability, pokemon.ts 1502-1511: an Ogerpon whose set has Trace has Embody Aspect as its base ability once it has Terastallized, and what it traced before stays done).
 abilityMoverIn :: Dex -> Battle -> Bool
 abilityMoverIn dx b =
   or [mvId (dxMoves dx V.! msMove ms) `elem` ["skillswap", "roleplay", "entrainment", "doodle", "metronome" {- slice 10z: calls Skill Swap, Role Play, moves.ts 11804-11815 -}] | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
-    || or [abilityId dx (monBaseAbility x) == "trace" | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd)]
+    || or [abilityId dx (f x) == "trace" | sd <- [bP1 b, bP2 b], x <- SV.toList (sMons sd), f <- [monBaseAbility, monSetAbility]]
     -- (slice 10x: a Transform or an Imposter copies the ability, whose Start spends the boost on the copy (pokemon.ts 1363, abilities.ts 855); the flag outlives the copy)
     || transformIn dx b
 
