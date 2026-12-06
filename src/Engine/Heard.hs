@@ -137,17 +137,30 @@ eventHeard _ b ev target source = eventHeardMasks b ev target source
 {-# INLINE eventHeard #-}
 #endif
 
+-- Each side's reach is read once. The union is the same as reading the target's and the source's reach as well: 'sideReach' of a
+-- side holds 'reachOf' of the Pokemon @Actor p (activeOrig s)@ exactly when 'sHasActive' is set, so a target or source @Actor p o@
+-- with @sHasActive s && activeOrig s == o@ is already in the union, and its own reach is left out. Every other one adds its
+-- own reach: a benched or fainted Pokemon (its own mask only), a Pokemon of a side without an active one (whose 'reachOf' still
+-- adds the slot conditions when its orig is the slot's, which 'sideReach' does not), and so on. A target and a source that are the same Pokemon, or on the
+-- same side, only repeat a term of the union. No source adds nothing.
 eventHeardMasks :: Battle -> EventId -> Actor -> Maybe Actor -> Bool
 eventHeardMasks b ev target source =
   let !(EvMask qlo qhi) = evBit (fromEnum ev)
-      !(EvMask l1 h1) = reachOf b target
+      !(EvMask l1 h1) = extraReach b target
       !(EvMask l2 h2) = case source of
-        Just a -> reachOf b a
+        Just a -> extraReach b a
         Nothing -> noMask
       !(EvMask l3 h3) = sideReach b P1
       !(EvMask l4 h4) = sideReach b P2
       !(EvMask l5 h5) = fHeard (bField b)
    in ((l1 .|. l2 .|. l3 .|. l4 .|. l5) .&. qlo) .|. ((h1 .|. h2 .|. h3 .|. h4 .|. h5) .&. qhi) /= 0
+
+-- | 'reachOf' of a Pokemon that 'sideReach' does not already hold: none for its side's active Pokemon.
+extraReach :: Battle -> Actor -> EvMask
+extraReach b a@(Actor p o) =
+  let !s = sideOf p b
+   in if sHasActive s && activeOrig s == o then noMask else reachOf b a
+{-# INLINE extraReach #-}
 
 -- | What 'pokemonHandlersOnto' reads for a Pokemon: its own effects and, when it is in the slot, the slot conditions.
 reachOf :: Battle -> Actor -> EvMask
