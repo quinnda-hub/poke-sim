@@ -96,9 +96,9 @@ module Engine.DamageQuery
   ) where
 
 import Control.Monad (forM, forM_, unless, when)
-import qualified Data.IntMap.Lazy as IM
 import Data.Maybe (fromMaybe)
 import qualified Data.Text as T
+import qualified Data.Vector as V
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 import GHC.Exts (Int (I#), Int#, andI#, uncheckedIShiftL#, uncheckedIShiftRA#, (+#))
@@ -544,11 +544,13 @@ damageBatch dx b0 mt1 mt2 cells
     moveQueued = movePending b0
     b1 = replaceSets dx mt1 mt2 b0
     invalidRow = BatchResult BatchInvalid 0 0
-    -- (once for each Pokemon: the check recomputes a spread)
-    unsupportedTable = [SV.generate (SV.length (sMons (sideOf p b0))) (unsupportedReplaced dx mt1 mt2 b0 p) | p <- [P1, P2]]
-    unsupportedMon p i = (unsupportedTable !! playerIx p) SV.! i
-    -- the state of each pair that comes in, made when a cell first needs it
-    states = IM.fromList [(key e1 e2 nt, build e1 e2 nt) | c <- SV.toList cells, validIndexes c, let (e1, e2, nt) = entering c]
+    -- (once for each Pokemon: the check recomputes a spread; each side's table is made when a cell first needs it)
+    unsupported1 = SV.generate (SV.length (sMons (sideOf P1 b0))) (unsupportedReplaced dx mt1 mt2 b0 P1)
+    unsupported2 = SV.generate (SV.length (sMons (sideOf P2 b0))) (unsupportedReplaced dx mt1 mt2 b0 P2)
+    unsupportedMon p i = (if p == P1 then unsupported1 else unsupported2) SV.! i
+    -- the state of each pair that comes in, made when a cell first needs it: a lazy vector over the keys (a side has at most 6 Pokemon, so an entering index is -1 to 5 and the
+    -- key is below 128; a key outside it, which no valid cell has, finds nothing)
+    states = V.generate 128 (\k -> build (k `quot` 16 - 1) (k `quot` 2 `rem` 8 - 1) (odd k))
     key e1 e2 nt = ((e1 + 1) * 8 + (e2 + 1)) * 2 + fromEnum nt
     -- (the state, whether it is the stand-in, whether the switch itself left a switch request pending: no hit is read from that)
     build e1 e2 nt
@@ -575,7 +577,7 @@ damageBatch dx b0 mt1 mt2 cells
       -- (a Pokemon that the request replaces leaves before any hit)
       | (monActive am0 && beingReplaced am0) || (monActive fm0 && beingReplaced fm0) = invalidRow
       | unsupportedMon p (dcMon c) || unsupportedMon foe (dcFoe c) = BatchResult BatchUnsupported 0 0
-      | otherwise = case IM.lookup (key e1 e2 nt) states of
+      | otherwise = case states V.!? key e1 e2 nt of
           Nothing -> invalidRow
           Just (bh, stood, pending)
             | pending || bResult bh /= Ongoing -> invalidRow
