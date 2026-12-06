@@ -86,7 +86,7 @@ module PokeSim.FFI
 
 import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, readMVar)
 import Control.Exception (SomeException, catch, evaluate, try)
-import Control.Monad (forM, forM_, when)
+import Control.Monad (forM_, when)
 import qualified Data.Aeson as A
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
@@ -299,24 +299,30 @@ damageBuffer r = case r of
 -- flag other than 0 and 1 make a cell that no Pokemon has (a team index of -1), which the batch answers 'psDamageInvalid'.
 batchCell :: [Int32] -> DamageCell
 batchCell row = case row of
-  [pl, a, sl, t, d] -> case (playerOf pl, t) of
-    (Just p, 0) -> DamageCell p (fromIntegral a) (fromIntegral sl) False (fromIntegral d)
-    (Just p, 1) -> DamageCell p (fromIntegral a) (fromIntegral sl) True (fromIntegral d)
-    (Just p, _) -> DamageCell p (-1) (fromIntegral sl) False (fromIntegral d)
-    (Nothing, _) -> DamageCell P1 (-1) (fromIntegral sl) False (fromIntegral d)
+  [pl, a, sl, t, d] -> batchCellOf pl a sl t d
   _ -> DamageCell P1 (-1) 0 False 0
+
+-- | 'batchCell' of the five integers of a row, which the wrapper reads straight from the caller's array.
+batchCellOf :: Int32 -> Int32 -> Int32 -> Int32 -> Int32 -> DamageCell
+batchCellOf pl a sl t d = case (playerOf pl, t) of
+  (Just p, 0) -> DamageCell p (fromIntegral a) (fromIntegral sl) False (fromIntegral d)
+  (Just p, 1) -> DamageCell p (fromIntegral a) (fromIntegral sl) True (fromIntegral d)
+  (Just p, _) -> DamageCell p (-1) (fromIntegral sl) False (fromIntegral d)
+  (Nothing, _) -> DamageCell P1 (-1) (fromIntegral sl) False (fromIntegral d)
 
 -- | The row of @ps_damage_batch@'s @out@ for an answer: status, the damage of the highest roll, of the lowest.
 batchRow :: BatchResult -> [Int32]
-batchRow (BatchResult st hi lo) = [code, fromIntegral hi, fromIntegral lo]
-  where
-    code = case st of
-      BatchOk -> psOk
-      BatchStandIn -> psDamageOkStandIn
-      BatchNone -> psDamageNone
-      BatchImmune -> psDamageImmune
-      BatchUnsupported -> psDamageUnsupported
-      BatchInvalid -> psDamageInvalid
+batchRow (BatchResult st hi lo) = [batchCode st, fromIntegral hi, fromIntegral lo]
+
+-- | The status code of a row of @ps_damage_batch@'s @out@.
+batchCode :: BatchStatus -> Int32
+batchCode st = case st of
+  BatchOk -> psOk
+  BatchStandIn -> psDamageOkStandIn
+  BatchNone -> psDamageNone
+  BatchImmune -> psDamageImmune
+  BatchUnsupported -> psDamageUnsupported
+  BatchInvalid -> psDamageInvalid
 
 -- | Kind (0 preview, 1 move, 2 switch, 3 finished), p1 asked, p2 asked, winner (0 none, 1 p1, 2 p2, 3 tie).
 requestSummary :: Cell -> [Int32]
@@ -616,11 +622,15 @@ psDamageBatch sp st1 st2 n cells out
         then failWith psErrArg "ps_damage_batch: a team does not have as many sets as its side has Pokemon"
         else do
           let count = fromIntegral n :: Int
-          rows <- forM [0 .. count - 1] $ \i -> batchCell <$> mapM (\j -> peekElemOff cells (5 * i + j)) [0 .. 4]
-          let answers = damageBatch (cDex c) (cBattle c) t1 t2 (SV.fromList rows)
-              flat = concatMap batchRow (SV.toList answers)
-          _ <- evaluate (foldl' (+) 0 flat)
-          pokeList out flat
+          rows <- SV.generateM count $ \i -> do
+            let at j = peekElemOff cells (5 * i + j)
+            batchCellOf <$> at 0 <*> at 1 <*> at 2 <*> at 3 <*> at 4
+          -- the answers are strict in their elements, so every row is computed before the first is written
+          answers <- evaluate (damageBatch (cDex c) (cBattle c) t1 t2 rows)
+          SV.iforM_ answers $ \i (BatchResult st hi lo) -> do
+            pokeElemOff out (3 * i) (batchCode st)
+            pokeElemOff out (3 * i + 1) (fromIntegral hi)
+            pokeElemOff out (3 * i + 2) (fromIntegral lo)
           pure psOk
 
 -- | A handle that may be NULL: 'Nothing' for NULL.
