@@ -146,6 +146,21 @@ would be about 700, 4.7 times over. Where the time goes, a `-g` build (`--buildd
 is under 4% together. That is the event dispatch of the turn loop's structure, as the `range` profile above found: further gains need the dispatch itself, since the work of a cell (its
 attacker, defender and move) is not shared with another cell's, which is not part of the batch.
 
+### The field mode
+
+`POKESIM_BENCH_MODE=field` measures the call of a caller that asks only for the pairs in which the attacker or the defender is on the field (is its side's active
+Pokemon), not the pairs of two benched Pokemon. At team preview, where nothing is active yet, each side's lead stands for its active Pokemon (the Pokemon its slot order
+brings in first, which is the one `damageBatch` brings in at preview). The cells are those of the full view that qualify (every move of the attacker, both directions of each pair,
+without Terastallization, as in `batch`), and there are two `damageBatch` calls per decision point, with the sides as they are and with the replaced sets of `batch`. The figures are
+per call: cells per call, microseconds per call and per cell, bytes allocated per call, the switch states per call (the states those cells reach) and microseconds per switch, the outcomes and
+an `exact:` line built as `batch`'s. Outside the timed regions the benchmark also asks the full view and checks that each row of a call is the full view's row of the same cell (it prints
+the number of rows that differ, and stops with an error unless it is 0). The modes `batch`, `full` and `range` are unchanged.
+
+```
+export POKESIM_TRACES=local/traces/campaign POKESIM_BENCH_TEAMS=100
+POKESIM_BENCH_MODE=field taskset -c 2 $(cabal list-bin bench:damage)
+```
+
 ## Line-level profile
 
 A `-g` build in its own build directory (never mix it into `dist-newstyle`;
