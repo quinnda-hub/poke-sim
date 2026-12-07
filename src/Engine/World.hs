@@ -44,7 +44,7 @@ import qualified Data.Vector.Unboxed as U
 
 import Engine.Chance (MonadChance (..))
 import Engine.Dex
-import Engine.Dispatch (getActionSpeed)
+import Engine.Dispatch (bestStatIx, getActionSpeed)
 import Engine.Event (CondId (..), condName)
 import Engine.Format (Format, gen9ou)
 import Engine.Heard (refreshHeard)
@@ -104,7 +104,17 @@ data WHp = WHpExact !Int | WHpFraction !Int !Int
 data WMove = WMove
   { wvMove :: !(Maybe Int)
   , wvPP :: !(Maybe Int)
+  , wvMaxPP :: !(Maybe Int)
   , wvDisabled :: !Bool
+  }
+  deriving (Eq, Show)
+
+-- | An entry of @pokemon.attackedBy@ as given: the foe's team index, the move, the damage when a number (Counter and Mirror Coat read it), whether it was this turn.
+data WAttacker = WAttacker
+  { waSource :: !Int
+  , waMove :: !Int
+  , waDamage :: !(Maybe Int)
+  , waThisTurn :: !Bool
   }
   deriving (Eq, Show)
 
@@ -134,6 +144,9 @@ data WMon = WMon
   , wmStellar :: ![Int]
   , wmLastTurnResult :: !MoveResult
   , wmTriggered :: ![T.Text]
+  , wmThisTurnResult :: !MoveResult
+  , wmAttackedBy :: ![WAttacker]
+  , wmTimesAttacked :: !Int
   }
   deriving (Eq, Show)
 
@@ -153,6 +166,7 @@ data WSide = WSide
 -- | A description of a battle at a move decision point, as 'parseView' reads it.
 data View = View
   { vTurn :: !Int
+  , vSwitch :: !Bool
   , vLastMove :: !(Maybe Int)
   , vWeather :: !(Maybe WEffect)
   , vTerrain :: !(Maybe WEffect)
@@ -255,13 +269,15 @@ effectIdx what ix table name = do
 typeIdx :: Dex -> T.Text -> P Int
 typeIdx dx name = case V.findIndex ((== idOf name) . idOf) (dxTypeNames dx) of
   Just i -> Right i
-  Nothing -> failP ("unknown type " <> quoted name)
+  Nothing
+    | name == "???" -> Right (-2) -- the type @???@ that Roost leaves a pure Flying type with ('Engine.Damage.unknownType')
+    | otherwise -> failP ("unknown type " <> quoted name)
 
 -- ---------------------------------------------------------------------------
 -- Effect states
 
 -- | The slot a named key stands for in an effect's state, and what kind of value it holds.
-data KeyKind = KInt | KMoveKey
+data KeyKind = KInt | KMoveKey | KStat
   deriving (Eq)
 
 data Slot = SlotA | SlotB
@@ -282,6 +298,11 @@ namedKeys i = case i of
   "allyswitch" -> [("counter", SlotA, KInt)]
   "tox" -> [("stage", SlotA, KInt)]
   "slp" -> [("time", SlotA, KInt), ("start_time", SlotB, KInt)]
+  "rollout" -> [("hit_count", SlotA, KInt)]
+  "protosynthesis" -> [("stat", SlotA, KStat)]
+  "quarkdrive" -> [("stat", SlotA, KStat)]
+  "metronome" -> [("count", SlotA, KInt), ("move", SlotB, KMoveKey)]
+  "furycutter" -> [("multiplier", SlotA, KInt)]
   _ -> []
 
 -- | The state object of an effect, with the named keys of 'namedKeys' @named@ and the common ones.
@@ -291,7 +312,7 @@ slotsOf dx named o = do
   a <- optional o "a" intOf
   b <- optional o "b" intOf
   vals <- forM named $ \(k, s, kind) -> do
-    v <- optional o k (case kind of KInt -> intOf; KMoveKey -> moveKey dx)
+    v <- optional o k (case kind of KInt -> intOf; KMoveKey -> moveKey dx; KStat -> statIx)
     pure (s, k, v)
   let named' s = [(k, v) | (s', k, Just v) <- vals, s' == s]
       pick s raw key = case (named' s, raw) of
@@ -300,6 +321,12 @@ slotsOf dx named o = do
         ([(k, _)], Just _) -> failP ("both " <> k <> " and " <> key <> " give the same slot")
         _ -> failP "two keys give the same slot"
   Slots dur <$> pick SlotA a "a" <*> pick SlotB b "b"
+
+-- | A stat by its name, as the engine numbers them in a Protosynthesis or Quark Drive state (0 atk to 4 spe).
+statIx :: Value -> P Int
+statIx v = do
+  t <- textOf v
+  maybe (failP "must be atk, def, spa, spd or spe") Right (lookup (idOf t) (zip ["atk", "def", "spa", "spd", "spe"] [0 ..]))
 
 -- | A move named in a state (@struggle@ is -1, Struggle being no move of the dex).
 moveKey :: Dex -> Value -> P Int
@@ -389,7 +416,7 @@ parseView dx bytes = case A.eitherDecodeStrict' bytes of
 viewOf :: Dex -> Value -> P View
 viewOf dx v = do
   o <- objectOf v
-  allowKeys ["version", "format", "turn", "last_move", "field", "sides"] o
+  allowKeys ["version", "format", "turn", "request", "last_move", "field", "sides"] o
   ver <- maybe (failP "version is missing") (inCtx "version" . intOf) (field o "version")
   when (ver /= 1) (failP ("version " <> T.pack (show ver) <> " is not supported (only 1)"))
   fmt <- optional o "format" textOf
@@ -398,6 +425,10 @@ viewOf dx v = do
     _ -> pure ()
   turn <- maybe (failP "turn is missing") (inCtx "turn" . intOf) (field o "turn")
   when (turn < 1) (failP "turn must be at least 1")
+  switch <- optional o "request" (\x -> textOf x >>= \t -> case t of
+    "move" -> Right False
+    "switch" -> Right True
+    _ -> failP "must be \"move\" or \"switch\"")
   lastMove <- optional o "last_move" (moveKey dx)
   (weather, terrain, pseudo) <- maybe (Right (Nothing, Nothing, [])) (inCtx "field" . fieldOf dx) (field o "field")
   sides <- case field o "sides" of
@@ -407,7 +438,7 @@ viewOf dx v = do
       pure (s1, s2)
     Just _ -> failP "sides must be an array of two"
     Nothing -> failP "sides is missing"
-  pure (View turn lastMove weather terrain pseudo sides)
+  pure (View turn (fromMaybe False switch) lastMove weather terrain pseudo sides)
 
 fieldOf :: Dex -> Value -> P (Maybe WEffect, Maybe WEffect, [WEffect])
 fieldOf dx v = do
@@ -463,7 +494,7 @@ parseSide dx v = do
     dedup = M.keys . M.fromList . map (\i -> (i, ()))
 
 noMon :: WMon
-noMon = WMon Nothing Nothing Nothing Nothing noSlots Nothing Nothing noSlots Nothing Nothing noSlots noBoosts [] Nothing Nothing Nothing Nothing Nothing Nothing False Nothing [] MoveUndefined []
+noMon = WMon Nothing Nothing Nothing Nothing noSlots Nothing Nothing noSlots Nothing Nothing noSlots noBoosts [] Nothing Nothing Nothing Nothing Nothing Nothing False Nothing [] MoveUndefined [] MoveUndefined [] 0
 
 parseMon :: Dex -> Value -> P WMon
 parseMon dx v = do
@@ -472,7 +503,7 @@ parseMon dx v = do
   when (isJust (field o "transformed")) (failP "a Pokemon that has transformed cannot be described")
   allowKeys
     [ "species", "base_species", "hp", "status", "status_state", "fainted", "terastallized", "item", "item_state", "ability", "base_ability", "ability_state"
-    , "boosts", "volatiles", "moves", "types", "added_type", "stats", "gender", "active_turns", "trapped", "last_move", "stellar_boosted", "last_turn_result", "triggered" ] o
+    , "boosts", "volatiles", "moves", "types", "added_type", "stats", "gender", "active_turns", "trapped", "last_move", "stellar_boosted", "last_turn_result", "this_turn_result", "triggered", "attacked_by", "times_attacked" ] o
   species <- optional o "species" (\x -> textOf x >>= speciesIdx dx)
   baseSpecies <- optional o "base_species" (\x -> textOf x >>= speciesIdx dx)
   hp <- optional o "hp" hpOf
@@ -501,6 +532,9 @@ parseMon dx v = do
   trapped <- maybe (Right False) (inCtx "trapped" . boolOf) (field o "trapped")
   lastMove <- optional o "last_move" (moveKey dx)
   lastResult <- maybe (Right MoveUndefined) (inCtx "last_turn_result" . resultOf) (field o "last_turn_result")
+  thisResult <- maybe (Right MoveUndefined) (inCtx "this_turn_result" . resultOf) (field o "this_turn_result")
+  attackedBy <- maybe (Right []) (inCtx "attacked_by" . (\x -> listOf x >>= traverse (attackerOf dx))) (field o "attacked_by")
+  timesAttacked <- maybe (Right 0) (inCtx "times_attacked" . (\x -> intOf x >>= \n -> if n < 0 then failP "must not be negative" else Right n)) (field o "times_attacked")
   triggered <- maybe (Right []) (inCtx "triggered" . (\x -> listOf x >>= traverse (\t -> textOf t >>= \n -> if idOf n `elem` triggerIds then Right (idOf n) else failP ("unknown ability " <> quoted n <> " (one of " <> T.intercalate ", " triggerIds <> ")")))) (field o "triggered")
   stellar <- maybe (Right []) (inCtx "stellar_boosted" . (\x -> listOf x >>= traverse (\t -> textOf t >>= typeIdx dx))) (field o "stellar_boosted")
   let hp' = case (fainted, hp) of
@@ -509,7 +543,7 @@ parseMon dx v = do
       status' = case (fainted, status) of
         (Just True, Nothing) -> Just StatusFainted
         _ -> status
-  pure (WMon species baseSpecies hp' status' statusSt tera item itemSt ability baseAbility abilitySt boosts vols moves types added stats gender turns trapped lastMove stellar lastResult triggered)
+  pure (WMon species baseSpecies hp' status' statusSt tera item itemSt ability baseAbility abilitySt boosts vols moves types added stats gender turns trapped lastMove stellar lastResult triggered thisResult attackedBy timesAttacked)
   where
     stateOf k = case field' k of
       Nothing -> Right noSlots
@@ -526,6 +560,17 @@ resultOf v = do
     "false" -> Right MoveFalse
     "null" -> Right MoveNull
     _ -> failP "must be \"true\", \"false\" or \"null\""
+
+attackerOf :: Dex -> Value -> P WAttacker
+attackerOf dx v = do
+  o <- objectOf v
+  allowKeys ["source", "move", "damage", "this_turn"] o
+  src <- maybe (failP "source is missing (the attacker's team index)") (inCtx "source" . intOf) (field o "source")
+  mv <- maybe (failP "move is missing") (inCtx "move" . moveKey dx) (field o "move")
+  dmg <- optional o "damage" intOf
+  tt <- maybe (Right False) (inCtx "this_turn" . boolOf) (field o "this_turn")
+  when (maybe False (< 0) dmg || src < 0) (failP "source and damage must not be negative")
+  pure (WAttacker src mv dmg tt)
 
 -- | The abilities that fire once per battle for a Pokemon, by id: the key @triggered@ lists the ones that have.
 triggerIds :: [T.Text]
@@ -572,12 +617,13 @@ boostsOf v = do
 moveSlotOf :: Dex -> Value -> P WMove
 moveSlotOf dx v = do
   o <- objectOf v
-  allowKeys ["id", "pp", "disabled"] o
+  allowKeys ["id", "pp", "max_pp", "disabled"] o
   m <- optional o "id" (\x -> textOf x >>= moveIdx dx)
   pp <- optional o "pp" intOf
+  maxPP <- optional o "max_pp" intOf
   dis <- maybe (Right False) (inCtx "disabled" . boolOf) (field o "disabled")
-  when (maybe False (< 0) pp) (failP "pp must not be negative")
-  pure (WMove m pp dis)
+  when (maybe False (< 0) pp || maybe False (< 1) maxPP) (failP "pp must not be negative and max_pp must be positive")
+  pure (WMove m pp maxPP dis)
 
 statsOf :: Value -> P [(Int, Int)]
 statsOf v = do
@@ -617,9 +663,9 @@ buildBattle dx view = do
       b0 = Battle
         { bFormat = fmt
         , bTurn = vTurn view
-        , bRequest = ReqMove
+        , bRequest = if vSwitch view then ReqSwitch else ReqMove
         , bResult = Ongoing
-        , bMidTurn = False
+        , bMidTurn = vSwitch view
         , bQueue = SV.empty
         , bFaintQueue = SV.empty
         , bActiveMove = Nothing
@@ -632,15 +678,22 @@ buildBattle dx view = do
         , bP2 = s2
         }
       b1 = refreshHeard dx (assignOrders b0)
+  let dead p = let a = activeMon p b1 in monFainted a || monHp a <= 0
   forM_ [P1, P2] $ \p -> do
     let s = sideOf p b1
-        a = activeMon p b1
-    when (monFainted a || monHp a <= 0) (failP ("side " <> T.pack (show (playerIx p + 1)) <> ": the active Pokemon has fainted (a move decision point has none)"))
-    when (sLeft s < 1) (failP ("side " <> T.pack (show (playerIx p + 1)) <> " has no Pokemon left"))
+        who = "side " <> T.pack (show (playerIx p + 1)) <> ": "
+    when (dead p && not (vSwitch view)) (failP (who <> "the active Pokemon has fainted (a move decision point has none; a replacement is described with \"request\": \"switch\")"))
+    when (sLeft s < 1) (failP (who <> "no Pokemon left"))
+  when (vSwitch view && not (dead P1 || dead P2)) (failP "a switch request needs a side whose active Pokemon has fainted")
+  when (not (vSwitch view) && or [wmThisTurnResult wm /= MoveUndefined | ws <- [w1, w2], wm <- wsMons ws]) (failP "this_turn_result belongs to a switch request (a move decision point has no move of the turn yet)")
+  -- a replacement request: the fainted active Pokemon is the one to be replaced, and the turn it fainted in is this one
+  let b1' = foldl (\b p -> if dead p
+                      then modifyMon (activeActor p b) (\m -> m {monSwitchFlag = SwitchForced}) (modifySide p (\s -> s {sFaintedThisTurn = activeOrig s}) b)
+                      else b) b1 [P1, P2]
   -- the speeds of the Pokemon in play, as the engine refreshes them (the Speed stat where that would draw)
-  let b2 = case runBuild (EM.runEng (mapM_ speed [P1, P2]) b1) of
+  let b2 = case runBuild (EM.runEng (mapM_ speed [p | p <- [P1, P2], not (dead p)]) b1') of
         Right ((), b') -> b'
-        Left _ -> b1
+        Left _ -> b1'
       speed p = do
         b <- EM.get
         let a = activeActor p b
@@ -700,7 +753,7 @@ buildSideOf fmt dx view p ws = do
           _ -> GenderM)
       team = mapSets (\i s -> s {ssGender = genderOfSet i s}) team0
   side0 <- either (failP . (who <>)) Right (runBuild (buildSide fmt dx team))
-  mons <- zipWithM (\i (s, wm) -> inCtx (who <> "pokemon[" <> T.pack (show i) <> "]") (buildMon fmt dx view (sSetSpreads side0 SV.! i) s (i == wsActive ws) wm (SV.toList (sMons side0) !! i))) [0 :: Int ..] (zip sets (wsMons ws))
+  mons <- zipWithM (\i (s, wm) -> inCtx (who <> "pokemon[" <> T.pack (show i) <> "]") (buildMon fmt dx view p (sSetSpreads side0 SV.! i) s (i == wsActive ws) wm (SV.toList (sMons side0) !! i))) [0 :: Int ..] (zip sets (wsMons ws))
   let slots = fromMaybe (wsActive ws : [i | i <- [0 .. n - 1], i /= wsActive ws]) (wsSlots ws)
       fainted = length (filter monFainted mons)
       alive = n - fainted
@@ -718,14 +771,20 @@ buildSideOf fmt dx view p ws = do
     }
 
 -- | One Pokemon, from the Pokemon the engine builds from its set and the description's entry.
-buildMon :: Format -> Dex -> View -> SetSpread -> SetSpec -> Bool -> WMon -> Mon -> P Mon
-buildMon fmt dx view spread set active wm m0 = do
+buildMon :: Format -> Dex -> View -> Player -> SetSpread -> SetSpec -> Bool -> WMon -> Mon -> P Mon
+buildMon fmt dx view p spread set active wm m0 = do
   moves <- case wmMoves wm of
     Nothing -> Right (monMoves m0)
     Just ws -> do
       when (null ws || length ws > 4) (failP "moves must list 1 to 4 slots")
       SV.fromList <$> sequence [moveSlotFor j w | (j, w) <- zip [0 :: Int ..] ws]
   when (not active && (not (null (wmVolatiles wm)) || wmBoosts wm /= noBoosts)) (failP "volatiles and boosts belong to the active Pokemon only (a Pokemon that left the field has none)")
+  let foeSize = length (teamSets (wsTeam ((if p == P1 then snd else fst) (vSides view))))
+      foeActive = wsActive ((if p == P1 then snd else fst) (vSides view))
+  when (not active && not (null (wmAttackedBy wm))) (failP "attacked_by belongs to the active Pokemon only")
+  forM_ (wmAttackedBy wm) $ \a -> do
+    when (waSource a >= foeSize) (failP ("attacked_by: source " <> T.pack (show (waSource a)) <> " is not a member of the foe's team"))
+    when (not (vSwitch view) && (waSource a /= foeActive || waThisTurn a)) (failP "attacked_by: at a move decision point an entry names the foe's active Pokemon and is not of this turn")
   pure m0
     { monSpecies = sp
     , monBaseSpecies = baseSp
@@ -742,7 +801,7 @@ buildMon fmt dx view spread set active wm m0 = do
     , monMoves = moves
     , monSpeed = stSpe stats
     , monFainted = fainted
-    , monActive = active
+    , monActive = active && not fainted -- (Showdown's faintMessages sets isActive false: a fainted active Pokemon still sits in the first slot)
     , monStatus = status
     , monStatusState = statusState
     , monAbility = ability
@@ -759,7 +818,7 @@ buildMon fmt dx view spread set active wm m0 = do
     , monBondTriggered = "battlebond" `elem` wmTriggered wm
     , monSyrupTriggered = "supersweetsyrup" `elem` wmTriggered wm
     , monTypeBits = foldl setBit 0 (wmStellar wm)
-    , monTurn = (monTurn m0) {mtNewlySwitched = not active, mtMoveLastTurnResult = wmLastTurnResult wm}
+    , monTurn = (monTurn m0) {mtNewlySwitched = not active, mtMoveLastTurnResult = wmLastTurnResult wm, mtMoveThisTurnResult = wmThisTurnResult wm, mtTimesAttacked = wmTimesAttacked wm, mtAttackedBy = SV.fromList [Attacker (Actor (other p) (waSource a)) (fromMaybe 0 (waDamage a)) (isJust (waDamage a)) (waThisTurn a) (waMove a) (other p) | a <- wmAttackedBy wm]}
     }
   where
     setSp = ssSpecies set
@@ -768,11 +827,13 @@ buildMon fmt dx view spread set active wm m0 = do
     spData = speciesData dx sp
     baseData = speciesData dx baseSp
     statsCur = snd (spreadStats fmt dx spread spData)
-    (hpStatBase, statsBase) = spreadStats fmt dx spread baseData
+    hpStatBase = fst (spreadStats fmt dx spread baseData)
+    -- (`setSpecies` writes baseStoredStats for every change that is not a Transform, a non-permanent one included: they are the current species' stats)
+    statsBase = statsCur
     -- the maximum HP is the base species' (a permanent forme change updates it; a temporary one leaves it)
     maxHp = if spMaxHp baseData /= 0 then spMaxHp baseData else hpStatBase
     stats = case wmStats wm of
-      Nothing -> if any (\(Volatile i _) -> i == fromEnum CPowerTrick) (SV.toList volatiles) then swapAtkDef statsCur else statsCur
+      Nothing -> if any (\(WEffect i _) -> i == fromEnum CPowerTrick) (wmVolatiles wm) then swapAtkDef statsCur else statsCur
       Just xs -> overrideStats statsCur xs
     hp = case wmHp wm of
       Nothing -> maxHp
@@ -789,7 +850,53 @@ buildMon fmt dx view spread set active wm m0 = do
       _ -> noEffectState
     Slots sDur sA sB = wmStatusState wm
     statusState = statusDefault {esDuration = fromMaybe 0 sDur, esA = fromMaybe (esA statusDefault) sA, esB = fromMaybe (esB statusDefault) sB}
-    volatiles = SV.fromList [Volatile i (fromSlots (maybe 0 cnDuration (dxConditions dx V.!? i)) st) | WEffect i st <- wmVolatiles wm]
+    volatiles = SV.fromList [Volatile i (volatileState i st) | WEffect i st <- wmVolatiles wm]
+    -- the state a volatile has when the description gives none of it, as the engine's own start of that volatile leaves it for a Pokemon in this position (the defaults of the docs)
+    foeSide = (if p == P1 then snd else fst) (vSides view)
+    foeCode = playerIx (other p) * 8 + wsActive foeSide
+    wonderRoom = any (\(WEffect i _) -> maybe False ((== "wonderroom") . cnId) (dxFieldConds dx V.!? i)) (vPseudo view)
+    asMon = m0 {monStats = stats, monBoosts = wmBoosts wm}
+    lockedWith = case wmLastMove wm of
+      Just mv | mv >= 0 -> mv
+      _ -> case (wmMoves wm, ssMoves set) of
+        (Just (w : _), _) | Just i <- wvMove w -> i
+        (_, x : _) -> x
+        _ -> -1
+    volatileState i (Slots dur a b) =
+      let c = toEnum i :: CondId
+          one = [CLockedMove, CMustRecharge, CTwoTurnMove, CPhantomForce, CShadowForce, CFly, CBounce, CDig, CDive]
+          dflt = if c `elem` one then 1 else maybe 0 cnDuration (dxConditions dx V.!? i)
+          (da, db) = case c of
+            CSubstitute -> (maxHp `quot` 4, -1)
+            CConfusion -> (3, -1)
+            CLeechSeed -> (playerIx (other p), -1)
+            CPartiallyTrapped -> (foeCode, 8)
+            CAttract -> (foeCode, -1)
+            CYawn -> (foeCode, -1)
+            CSyrupBomb -> (foeCode, -1)
+            CLockOn -> (foeCode, -1)
+            CTrapper -> (-1, foeCode)
+            CProtosynthesis -> (bestStatIx wonderRoom asMon, 0)
+            CQuarkDrive -> (bestStatIx wonderRoom asMon, 0)
+            CStockpile -> (1, -1)
+            CEncore -> (lockedWith, -1)
+            CDisable -> (lockedWith, -1)
+            CChoiceLock -> (lockedWith, -1)
+            CLockedMove -> (2, lockedWith)
+            CTwoTurnMove -> (lockedWith, -1)
+            CRollout -> (0, -1)
+            CMetronome -> (0, -1)
+            CFuryCutter -> (1, -1)
+            CAllySwitch -> (3, -1)
+            CStall -> (3, -1)
+            _ -> (-1, -1)
+          a' = fromMaybe da a
+          b' = case (b, c) of
+            (Just v, _) -> v
+            (Nothing, CRollout) -> a'
+            (Nothing, CStockpile) -> a' * 5
+            _ -> db
+      in noEffectState {esDuration = fromMaybe dflt dur, esA = a', esB = b'}
     item = fromMaybe (ssItem set) (wmItem wm)
     ability = fromMaybe (ssAbility set) (wmAbility wm)
     (t1, t2) = fromMaybe (spType1 spData, spType2 spData) (wmTypes wm)
@@ -803,7 +910,9 @@ buildMon fmt dx view spread set active wm m0 = do
         (Nothing, i : _) -> Right i
         (Nothing, []) -> failP ("move slot " <> T.pack (show j) <> " is beyond the set's moves and names none")
       let md = moveData dx mv
-          full = if mvNoPPBoosts md || mvId md == "trumpcard" then mvPP md else mvPP md * 8 `quot` 5
+          -- (a slot that Mimic or Sketch filled has the copied move's own PP and no PP Ups: `maxpp: move.pp`, moves.ts; the description says so with @max_pp@)
+          derived = if mvNoPPBoosts md || mvId md == "trumpcard" then mvPP md else mvPP md * 8 `quot` 5
+          full = fromMaybe derived (wvMaxPP w)
       Right (MoveSlot mv (min full (fromMaybe full (wvPP w))) full (wvDisabled w) False)
 
 fromSlots :: Int -> Slots -> EffectState
