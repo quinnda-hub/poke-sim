@@ -6,7 +6,7 @@
 -- generated teams. A battle holding state the description does not carry is set aside only by a named predicate ('excluded'), and the cases it set aside are counted.
 module World (worldProps, worldCovered, describe, excluded, atWhereIs) where
 
-import Control.Monad (forM_)
+import Control.Monad (forM_, when)
 import Data.Aeson (Value (..), object, (.=))
 import qualified Data.Aeson as A
 import Data.Aeson.Types (Pair)
@@ -30,6 +30,7 @@ import Engine
 import Engine.Dex (Dex (..), Condition (..), MoveData (..), SpeciesData (..), abilityId, itemId, moveData, speciesData)
 import Engine.Event (CondId (..), condName)
 import Engine.Heard (refreshHeard)
+import Engine.DamageQuery (DamageCell (..), replaceSets)
 import Engine.World (StateKind (..), namedSlotKeys)
 import Engine.State
 import Engine.Team (spreadStats)
@@ -44,7 +45,7 @@ worldProps dex n stat =
     , withTests (fromIntegral n) (refusals dex) )
   , ( fromString "a description whose every state is reduced to its id (no duration, no raw slot, no optional key) except the keys that the docs list as changing a damage answer builds a battle that answers the damage batch as the full description does, with and without the sides replaced"
     , stat (strippedDefaults dex) )
-  , ( fromString "an HP given as a fraction is the nearest HP to it, at least 1 unless the numerator is 0 and the exact HP when the denominator is the maximum HP, and a Pokemon is fainted exactly when its HP is 0"
+  , ( fromString "an HP given as a fraction is the HP it stands for (the exact HP when the denominator is the maximum HP, the largest HP that Showdown shows as that percentage for a denominator of 100, else the nearest, at least 1 unless the numerator is 0), and a Pokemon is fainted exactly when its HP is 0"
     , withTests (fromIntegral n) (fractions dex) )
   ]
 
@@ -248,7 +249,7 @@ roundTrip dex = property $ do
 -- changes a damage answer".
 damageKeys :: [(T.Text, T.Text)]
 damageKeys =
-  [ ("protosynthesis", "stat"), ("protosynthesis", "from_booster"), ("quarkdrive", "stat"), ("quarkdrive", "from_booster"), ("slowstart", "counter"), ("rollout", "hit_count"), ("furycutter", "multiplier"), ("metronome", "count"), ("metronome", "move")
+  [ ("protosynthesis", "stat"), ("protosynthesis", "from_booster"), ("quarkdrive", "stat"), ("quarkdrive", "from_booster"), ("slowstart", "counter"), ("protean", "used"), ("libero", "used"), ("rollout", "hit_count"), ("furycutter", "multiplier"), ("metronome", "count"), ("metronome", "move")
   , ("spikes", "layers"), ("toxicspikes", "layers"), ("echoedvoice", "multiplier") ]
 
 -- | The description with every state reduced to its id, and what 'damageKeys' lists kept: no duration (nor the weather's and the terrain's), no raw slot, no other named key.
@@ -301,22 +302,28 @@ strippedDefaults dex = property $ do
             ab p = abilityId dex (monAbility (activeMon p b))
             sideHas p names = or [fcId i `elem` names | CondEntry i _ <- SV.toList (sConds (sideOf p b))]
             fcId i = maybe "" cnId (dxFieldConds dex V.!? i)
-        let comparable rs = [if brStatus r == BatchStandIn then r {brHigh = 0, brLow = 0} else r | r <- rs]
+        -- a stand-in row is on the stored state of a Pokemon that is not on the field, and the ability state it reads is what is left of the Pokemon's last turn in play: no description
+        -- carries it, so a stand-in row whose entering Pokemon has an ability with a state is compared by its status alone (the sets of the replaced sides are the ones that come in)
+        -- (the abilities with a named state, and Neutralizing Gas, whose `ending` flag a benched holder keeps from its last turn in play: no key stands for it)
+        let stateful p j = (let ab' = abilityId dex (monAbility (monOf bSets (Actor p j))) in not (null (namedSlotKeys StateAbility ab')) || ab' == "neutralizinggas") && j /= activeOrig (sideOf p b)
+            bSets = replaceSets dex r1 r2 b
+            comparable rs t1 t2 = [ if brStatus r == BatchStandIn && (stateful (dcPlayer c) (dcMon c) || stateful (other (dcPlayer c)) (dcFoe c)) then r {brHigh = 0, brLow = 0} else r
+                                  | (c, r) <- zip cells (rs t1 t2) ]
         footnote (unlines ("the battle built from the reduced description differs from the full one's in:" : stateDiff bFull bStripped))
         let units = ["field"] ++ concat [[sideName' si <> " conditions", sideName' si <> " slot_conditions"] ++ [sideName' si <> " pokemon " <> T.pack (show j) <> " " <> k | j <- [0 .. 5], k <- ["volatiles", "status_state", "item_state", "ability_state"]] | si <- [0, 1 :: Int]]
             sideName' si = "side" <> T.pack (show si)
-            culprits = [u | u <- units, let v = stripStatesExcept dex b (== u) full, Right x <- [parseView dex (BL.toStrict (A.encode v)) >>= buildBattle dex], comparable (answers x Nothing Nothing) == comparable (answers bFull Nothing Nothing), comparable (answers bStripped Nothing Nothing) /= comparable (answers bFull Nothing Nothing)]
+            culprits = [u | u <- units, let v = stripStatesExcept dex b (== u) full, Right x <- [parseView dex (BL.toStrict (A.encode v)) >>= buildBattle dex], comparable (answers x) Nothing Nothing == comparable (answers bFull) Nothing Nothing, comparable (answers bStripped) Nothing Nothing /= comparable (answers bFull) Nothing Nothing]
         footnote ("keeping one of these whole makes the answers equal: " ++ show culprits)
         footnote ("the full description: " ++ T.unpack (T.take 6000 (T.pack (show (A.encode full)))))
-        -- a stand-in row is on the stored state of a Pokemon that is not on the field, and the ability state it reads is what is left of the Pokemon's last turn in play: no description
-        -- carries it, so a stand-in row is compared by its status alone
-        comparable (answers bStripped Nothing Nothing) === comparable (answers bFull Nothing Nothing)
-        comparable (answers bStripped r1 r2) === comparable (answers bFull r1 r2)
+        comparable (answers bStripped) Nothing Nothing === comparable (answers bFull) Nothing Nothing
+        comparable (answers bStripped) r1 r2 === comparable (answers bFull) r1 r2
         cover 1 "a Supreme Overlord holder in play with a fallen ally" (or [ab p == "supremeoverlord" && sTotalFainted (sideOf p b) > 0 | p <- [P1, P2]])
         cover 1 "a Protean or Libero holder that has changed type" (or [ab p `elem` ["protean", "libero"] && esA (monAbilityState (activeMon p b)) == 1 | p <- [P1, P2]])
         cover 1 "Spikes or Toxic Spikes on a side" (or [sideHas p ["spikes", "toxicspikes"] | p <- [P1, P2]])
         cover 1 "Echoed Voice in play" (or [fcId i == "echoedvoice" | CondEntry i _ <- SV.toList (fPseudo (bField b))])
         cover 1 "a Slow Start holder in play" (or [ab p == "slowstart" | p <- [P1, P2]])
+        cover 1 "a Gluttony holder in play" (or [ab p == "gluttony" | p <- [P1, P2]])
+        cover 1 "a Metronome item holder in play" (or [itemId dex (monItem (activeMon p b)) == "metronome" | p <- [P1, P2]])
         cover 1 "built and compared" True
 
 -- | Teams with the abilities whose state a damage answer may read, and the moves that make the conditions with a state (the hazards, Echoed Voice).
@@ -376,6 +383,11 @@ refusals dex = property $ do
         refused "a side condition listed twice" (tweak (editSide side (setKey "conditions" (ids ["reflect", "reflect"]))))
         refused "layers on a condition with none" (tweak (editSide side (setKey "conditions" (Array (V.fromList [object ["id" .= ("reflect" :: T.Text), "layers" .= (2 :: Int)]])))))
         refused "four layers of Spikes" (tweak (editSide side (setKey "conditions" (Array (V.fromList [object ["id" .= ("spikes" :: T.Text), "layers" .= (4 :: Int)]])))))
+        refused "a raw slot of 0 layers on Spikes" (tweak (editSide side (setKey "conditions" (Array (V.fromList [object ["id" .= ("spikes" :: T.Text), "a" .= (0 :: Int)]])))))
+        refused "a raw slot of 4 layers on Toxic Spikes" (tweak (editSide side (setKey "conditions" (Array (V.fromList [object ["id" .= ("toxicspikes" :: T.Text), "a" .= (4 :: Int)]])))))
+        refused "a raw multiplier of 0 on Echoed Voice" (tweak (setKey "field" (object ["pseudo" .= [object ["id" .= ("echoedvoice" :: T.Text), "b" .= (0 :: Int)]]])))
+        let nFainted = length (filter ((<= 0) . monHp) (SV.toList (sMons sideOfIx)))
+        when (nFainted > 0) (refused "a total_fainted below the fainted Pokemon the side shows" (tweak (editSide side (setKey "total_fainted" (Number (fromIntegral nFainted - 1))))))
         refused "the status fnt with HP left" (tweak (editSide side (editActive b side (setKey "status" (String "fnt")))))
         refused "fainted with HP left" (tweak (editSide side (editActive b side (setKey "fainted" (Bool True)))))
         refused "a negative total_fainted" (tweak (editSide side (setKey "total_fainted" (Number (-1)))))
@@ -404,11 +416,15 @@ fractions dex = property $ do
     else do
       -- a fraction for the Pokemon of both sides that are not the active one (an active Pokemon at 0 is refused)
       let mons p = [0 .. SV.length (sMons (sideOf p b)) - 1]
-      den <- forAll (Gen.element [1, 2, 7, 48, 100, 100, 100, 1000])
-      fracs <- forAll (Gen.list (Range.singleton 12) (Gen.int (Range.linear 0 1000)))
+      den <- forAll (Gen.element [1, 2, 7, 48, 100, 100, 100, 100, 100, 1000])
+      -- (one in five is the denominator less one: 99 percent is where the rounding of the percentage shown changes the answer)
+      fracs <- forAll (Gen.list (Range.singleton 12) (Gen.frequency [(4, Gen.int (Range.linear 0 1000)), (1, pure (den - 1))]))
       let pick i = let k = fracs !! (i `mod` 12) in min den (k `mod` (den + 1))
           assignments = [(p, o, pick (i + 6 * fromEnum (p == P2))) | p <- [P1, P2], (i, o) <- zip [0 ..] (mons p), o /= activeOrig (sideOf p b)]
-          edits v = foldr (\(p, o, n) -> editSide (if p == P1 then 0 else 1) (editMon o (\m -> editKey "hp" (const (Array (V.fromList [Number (fromIntegral n), Number (fromIntegral den)]))) (foldr (\k -> editKey k (const Null)) m ["fainted", "status", "status_state"])))) v assignments
+          -- (the Pokemon at 0 are fainted: the side's count of fainted Pokemon is at least theirs)
+          fainted p = length [() | (q, _, n) <- assignments, q == p, n == 0] + length [() | o <- mons p, monHp (monOf b (Actor p o)) <= 0, (p, o) `notElem` [(q, x) | (q, x, _) <- assignments]]
+          edits v = foldr (\(p, o, n) -> editSide (if p == P1 then 0 else 1) (editKey "total_fainted" (\t -> case t of Number x -> Number (max x (fromIntegral (fainted p))); u -> u)) . editSide (if p == P1 then 0 else 1) (editMon o (\m -> editKey "hp" (const (Array (V.fromList [Number (fromIntegral n), Number (fromIntegral den)]))) (foldr (\k -> editKey k (const Null)) m ["fainted", "status", "status_state"])))) v assignments
+      cover 10 "a Pokemon at 99 percent" (den == 100 && any (\(_, _, n) -> n == 99) assignments)
       built <- evalEither (parseView dex (BL.toStrict (A.encode (edits (describe dex b)))) >>= buildBattle dex)
       forM_ assignments $ \(p, o, n) -> do
         let m = monOf built (Actor p o)

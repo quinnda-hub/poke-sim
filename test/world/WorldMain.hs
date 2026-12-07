@@ -113,7 +113,7 @@ main = do
     ( "world: " ++ show (length ok) ++ "/" ++ show (length results) ++ " traces passed; " ++ show (cPoints total) ++ " decision points built and compared ("
         ++ show (cSwitch total) ++ " replacement switch requests), " ++ show (cSkipped total) ++ " not described (team preview, an ended battle, a switch request with its Pokemon alive: a pivot's), "
         ++ show (cRefused total) ++ " refused (a Pokemon that transformed or is under Illusion); "
-        ++ show (cStats total) ++ " decision points given the stats of the Pokemon in play (a stat-altering move was in the battle), " ++ show (cFormes total) ++ " Pokemon given a base_species (their species is not their set's) and " ++ show (cCopied total) ++ " move slots given a max_pp (their move is not their set's at that index)" )
+        ++ show (cStats total) ++ " decision points given the stats of the Pokemon in play (a stat-altering move, or one that calls a move, was chosen before), " ++ show (cFormes total) ++ " Pokemon given a base_species (their species is not their set's) and " ++ show (cCopied total) ++ " move slots given a max_pp (their move is not their set's at that index)" )
   putStrLn ("world: fields not compared: " ++ unwords [show n | (n, _, _) <- excludedFields])
   when (bad > 0) $ putStrLn ("world: " ++ show bad ++ " trace(s) FAILED") >> exitFailure
   where
@@ -169,15 +169,38 @@ checkFile dex f = do
       Right c -> cPoints c `seq` cSwitch c `seq` cSkipped c `seq` cRefused c `seq` cStats c `seq` cFormes c `seq` cCopied c `seq` x
       Left e -> length e `seq` x
 
+-- | The moves whose use alters the stats of the Pokemon in play (Power Split, Guard Split and Speed Swap; Power Trick's swap the build derives from the volatile), and the moves that call
+-- a move (Metronome, Sleep Talk, Copycat, Assist, Me First), which can call them: the stats are given from the first decision point after one of these was chosen. This suite has no
+-- log, so the choices the trace records stand for what a client saw used.
+statMoves :: [T.Text]
+statMoves = ["powersplit", "guardsplit", "speedswap", "metronome", "sleeptalk", "copycat", "assist", "mefirst"]
+
+-- | The move a recorded choice of a side's active Pokemon (the first of its Pokemon) uses: the id of the slot it names, in the snapshot taken before it.
+chosenMove :: SideSnap -> Maybe T.Text -> [T.Text]
+chosenMove sd c = case fmap T.words c of
+  Just ("move" : n : _) | T.all isDigit n, not (T.null n), (m : _) <- ssMons sd -> [moId mv | mv <- take 1 (drop (read (T.unpack n) - 1) (mMoves m))]
+  _ -> []
+
+-- | Whether a recorded choice terastallizes.
+isTera :: Maybe T.Text -> Bool
+isTera = maybe False (T.isSuffixOf " terastallize")
+
 -- | Every decision point of the trace that a description can stand for: built, and compared with its snapshot.
 checkTrace :: Dex -> Trace -> Either String Counts
 checkTrace dex tr = do
   teams <- case trTeams tr of
     Array xs | [a, b] <- V.toList xs -> Right (a, b)
     _ -> Left "the trace does not have two teams"
-  mconcat <$> mapM (point teams) (zip [0 :: Int ..] (trSteps tr))
+  -- what a client has seen by each decision point, from the choices the trace records: whether a move that alters the stats of the Pokemon in play was used (or one that calls a move),
+  -- and whether each side has Terastallized
+  let seen = scanl seenAfter (False, False, False) (trSteps tr)
+      seenAfter (w, t1, t2) s =
+        let (c1, c2) = stChosen s
+            called = concat [chosenMove sd c | (sd, c) <- [(snP1 (stState s), c1), (snP2 (stState s), c2)]]
+        in (w || any (`elem` statMoves) called, t1 || isTera c1, t2 || isTera c2)
+  mconcat <$> mapM (point teams) (zip3 [0 :: Int ..] (trSteps tr) seen)
   where
-    point teams (i, s) = case describeSnap dex teams withStats st of
+    point teams (i, s, (withStats, tera1, tera2)) = case describeSnap dex teams withStats (tera1, tera2) st of
       Nothing -> Right mempty {cSkipped = 1}
       Just (desc, switch) -> do
         let here = "step " ++ show i ++ " (turn " ++ show (snTurn st) ++ ", " ++ (if switch then "switch" else "move") ++ " request)"
@@ -198,15 +221,12 @@ checkTrace dex tr = do
       where
         st = stState s
         sides = [(fst teams, snP1 st), (snd teams, snP2 st)]
-        -- the stats of the Pokemon in play are given only after a move that alters them (Power Split, Guard Split and Speed Swap; Power Trick's swap the build derives from the volatile), which
-        -- a client saw used: this suite has no log, so the moves that call a move (Metronome, Sleep Talk, Copycat, Assist, Me First) stand for the call
-        statMoves = ["powersplit", "guardsplit", "speedswap", "powertrick", "metronome", "sleeptalk", "copycat", "assist", "mefirst"]
-        withStats = any (\(_, sd) -> or [moId mv `elem` statMoves | m <- ssMons sd, mv <- mMoves m]) sides
         formes = [m | (t, sd) <- sides, m <- ssMons sd, speciesChanged dex t m]
         copied = [() | (t, sd) <- sides, m <- ssMons sd, _ <- copiedSlots dex t m]
 
 -- | Whether a side shows a Pokemon that has transformed (the snapshot records no @transform@ volatile; a client saw the @-transform@ line). The description refuses it. A Pokemon has
--- transformed when it is of another species family than its set's, or when every move it has is a copy (5 PP of 5, Transform's) and none is the set's own.
+-- transformed when it is of another species family than its set's, or when every move it has is a copy: Transform copies each move with the lesser of 5 and the move's PP as its PP and
+-- maximum, and a move of a set has at least 8 (a Pokemon that transformed into one of its own species, with the same moves, shows it by the 5 alone).
 transformed :: Dex -> (Value, SideSnap) -> Bool
 transformed dex (team, sd) = case parseTeam dex team of
   Left _ -> False
@@ -215,7 +235,7 @@ transformed dex (team, sd) = case parseTeam dex team of
     | m <- ssMons sd
     , set <- take 1 (drop (mOrig m) (teamSets t))
     , let familyDiffers = spBaseSpecies (speciesData dex (ssSpecies set)) /= maybe "" (spBaseSpecies . speciesData dex) (M.lookup (T.filter (`elem` (['a' .. 'z'] ++ ['0' .. '9'])) (T.toLower (mSpecies m))) (dxSpeciesIx dex))
-    , let copiedMoves = not (null (mMoves m)) && all ((<= 5) . moMaxPP) (mMoves m) && map moId (mMoves m) /= [mvId (moveData dex mv) | mv <- ssMoves set] ]
+    , let copiedMoves = not (null (mMoves m)) && all ((<= 5) . moMaxPP) (mMoves m) ]
 
 -- | The set a Pokemon was built from, in the trace's team.
 setOf :: Dex -> Value -> MonSnap -> Maybe SetSpec
@@ -236,8 +256,8 @@ copiedSlots dex team m = case setOf dex team m of
 
 -- | The description of the battle at a snapshot, as a client of one side would give it: the trace's teams and what the snapshot shows of each Pokemon. 'Nothing' for a snapshot no
 -- description stands for (team preview, an ended battle, a switch request whose active Pokemon are alive: a pivot's, with a move of the turn still queued).
-describeSnap :: Dex -> (Value, Value) -> Bool -> Snap -> Maybe (Value, Bool)
-describeSnap dex (t1, t2) withStats st
+describeSnap :: Dex -> (Value, Value) -> Bool -> (Bool, Bool) -> Snap -> Maybe (Value, Bool)
+describeSnap dex (t1, t2) withStats (tera1, tera2) st
   | snEnded st = Nothing
   | snRequest st == "move" = Just (build False)
   | snRequest st == "switch" && any activeFainted [snP1 st, snP2 st] = Just (build True)
@@ -246,8 +266,8 @@ describeSnap dex (t1, t2) withStats st
     -- (the Pokemon in the first slot is the active one; a fainted one is no longer flagged active, as Showdown's faintMessages sets isActive false)
     activeFainted sd = any mFainted (take 1 (ssMons sd))
     build switch =
-      let d1 = side 0 t1 (snP1 st)
-          d2 = side 1 t2 (snP2 st)
+      let d1 = side 0 t1 tera1 (snP1 st)
+          d2 = side 1 t2 tera2 (snP2 st)
       in ( object
              [ "version" .= (1 :: Int)
              , "format" .= ("gen9ou" :: T.Text)
@@ -265,8 +285,8 @@ describeSnap dex (t1, t2) withStats st
       , "terrain_turns" .= fromMaybe 0 (fsTerrainDuration f)
       , "pseudo" .= KM.fromList (map cond (M.toList (fsPseudo f)))
       ]
-    side :: Int -> Value -> SideSnap -> Value
-    side si team sd =
+    side :: Int -> Value -> Bool -> SideSnap -> Value
+    side si team teraUsed sd =
       let mons = sortOn mOrig (ssMons sd)
           activeOrig = case ssMons sd of
             (a : _) -> mOrig a
@@ -275,7 +295,7 @@ describeSnap dex (t1, t2) withStats st
            [ "team" .= team
            , "active" .= activeOrig
            , "slots" .= map mOrig (ssMons sd)
-           , "tera_used" .= any (not . T.null . mTerastallized) (ssMons sd)
+           , "tera_used" .= teraUsed
            , "conditions" .= KM.fromList (map cond (M.toList (ssConds sd)))
            , "pokemon" .= map (mon si) mons
            ]

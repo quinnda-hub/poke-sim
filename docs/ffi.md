@@ -411,7 +411,7 @@ Names are Showdown's (ids are compared as `toID`). The two parts are plain JSON:
   `used_turn`, `source` and `move` for a future move; an ability's state has `fallen` (Supreme Overlord), `used` (Protean, Libero), `counter` (Slow Start) or `gluttony`): `layers` (Stockpile), `hp` (Substitute), `time` (Confusion, sleep), `counter` (Protect-like `stall`, Ally Switch), `move` (Encore, Disable, Choice lock, two-turn moves,
   Locked move, Metronome), `stat` (Protosynthesis and Quark Drive: `atk`, `def`, `spa`, `spd`, `spe`), `stage` (toxic), `start_time` (sleep), `hit_count` and `contact_hit_count` (Rollout), `count`
   (the Metronome item), `multiplier` (Fury Cutter), `true_duration` (Locked move). A name and the raw slot it stands for may not both be given.
-* **A Pokemon** (every key optional): `species` (the current forme, default the set's), `base_species` (the species before a permanent forme change, default the set's),
+* **A Pokemon** (every key optional): `species` (the current forme, default the set's), `base_species` (Showdown's `baseSpecies`: the species the Pokemon is when no temporary forme change is on it, which is the one its maximum HP comes from and the one a temporary change goes back to; it differs from `species` while a temporary forme change (Zen Mode, for one) is on, and after a permanent change both are the new one; default the set's),
   `hp` (an exact number, or `[numerator, denominator]`: exact when the denominator is the maximum HP; `[n, 100]` is a percentage as Showdown shows a foe's HP, ceil(100 * hp / maxhp) with 99 at most
   for a Pokemon below full HP, and gives the largest HP that shows as n (100 is full HP, 0 is fainted, below 100 the HP is at least 1 and at most max - 1); any other fraction is rounded to the
   nearest HP, at least 1 unless the numerator is 0), `fainted`, `status` (`brn`, `par`, `psn`, `tox`, `frz`, `slp`, `fnt`, or `""`) with `status_state`, `terastallized`
@@ -438,16 +438,18 @@ A key that is left out takes the value the engine's own start of that state woul
   lock and a two-turn move take the Pokemon's `last_move` or else its first move, Rollout, Metronome (volatile) count 0, Fury Cutter 1, Stall and Ally Switch 3.
 * An ability's state, for the active Pokemon when none is given: Supreme Overlord's `fallen` is the side's `total_fainted` capped at 5 (as it was when the Pokemon came in; give `fallen` if an ally
   has fainted since); Protean's and Libero's `used` is true when the Pokemon's `types` are no longer its species' (the type change they make), else false; Slow Start's `counter` is 6 minus
-  `active_turns` (at least 0); Gluttony's flag is set. Other abilities' states are empty.
+  `active_turns` at a move request and 5 minus it at a replacement request (the end of turn has run and `active_turns` has not gone up yet), from 0 to 5; Gluttony's flag is set (a best guess like
+  the others: the ability's start sets it, and the only reader is Custap Berry's threshold). Other abilities' states are empty.
 * A condition: Spikes and Toxic Spikes have 1 layer and Echoed Voice a multiplier of 1; Wish heals half the wisher's maximum HP, the wisher the side's active Pokemon, used on the turn
-  before; a future move was used the turn before by the foe's active Pokemon, and is Future Sight.
+  before (on this turn at a replacement request); a future move was used the turn before (this turn at a replacement request) by the foe's active Pokemon, and is Future Sight.
 * A condition's duration is its own; the effect orders (which sort the switch-in events and tell states apart) follow the lists in the order they are given, the sides' conditions first and then the
   active Pokemon's states, then P1, then P2.
 * The state a client cannot know and no key carries: the order the volatiles were added in beyond the list order given, Substitute's HP (give `hp`), Stockpile's layers (`layers`), Perish Song's
   count, Encore's move (`move`), Protosynthesis's stat (`stat`), a Choice lock from an item the foe has not shown, `lockedmove` and `unburden`'s history, anything the log shows only to the owner.
 * **What changes a damage answer.** *Of a state's keys* (this list is checked, see "Checks"): the `stat` and `from_booster` of Protosynthesis and Quark Drive (a Booster Energy's boost is not
   ended by a weather change), Rollout's `hit_count`, Fury Cutter's `multiplier`, the Metronome item's `count` and `move`, the `layers` of Spikes and Toxic Spikes (a Pokemon that comes in takes
-  their damage first), Echoed Voice's `multiplier`, and Slow Start's `counter`. Every other key of every state (all durations, the raw slots, `fallen`, `used`, the status's `stage`
+  their damage first), Echoed Voice's `multiplier`, Slow Start's `counter`, and Protean's and Libero's `used` (the default, that `types` differ from the species', is a best guess that is wrong for a Pokemon that has not used
+  the ability but has had its type changed by Soak, Magic Powder, Burn Up and the like: give `used` there). Every other key of every state (all durations, the raw slots, `fallen`, the status's `stage`
   and `time`, Substitute's `hp`, Stockpile's `layers`, Wish's and a future move's keys, a weather's and a terrain's turns) can be left out without changing an answer. The duration of Echoed
   Voice is among those only because its default is 1 turn, which is what it has at every decision point. *Of the other keys*: a Pokemon's `hp`, `status`, `boosts`, `item`, `ability`,
   `species`, `base_species`, `terastallized`, `types`, `added_type`, `stats`, `stellar_boosted`, `triggered` (the once-a-battle boosts), `times_attacked` (Rage Fist), `last_turn_result`
@@ -463,13 +465,13 @@ Two tests stand in for a referee, since Showdown cannot build a state from a des
 equal the original's, and the built battle to satisfy every invariant of a decision point; battles holding what the format refuses (a transformed Pokemon, a Pokemon under Illusion, a
 switch request in the middle of a turn) are set aside by name and counted. A second property is the guard of the list above: it takes the same descriptions, reduces every state of every
 kind (status, ability, item, volatiles, side conditions, slot conditions, pseudo-weathers, the field's turns) to its id plus the keys that the list names, builds, and requires the same answers
-as from the full description (a stand-in row by its status alone). Teams for it carry Supreme Overlord, Protean, Libero, Slow Start, Protosynthesis, Quark Drive, the hazards, Echoed Voice, Rollout,
+as from the full description (a stand-in row, whose entering Pokemon has an ability with a state or is a Neutralizing Gas holder (it keeps its `ending` flag from its last turn in play), by its status alone). Teams for it carry Supreme Overlord, Protean, Libero, Slow Start, Protosynthesis, Quark Drive, the hazards, Echoed Voice, Rollout,
 Fury Cutter and the Metronome item, and it counts how often each is in play. The list is complete as far as those cases reach, and a key that the property finds to matter is added to it and to
 the documents. The `world-snapshot` suite takes Showdown's recorded state at every decision point of the traces (every 10th
 trace in the fast tier, all in the long), turns it into a description, builds, and compares the built battle with the recorded state using the parity test's own comparison
 (`test/parity/Compare.hs`, unchanged), leaving out the cached speed and the status state of a Pokemon whose status is none but that keeps one. It gives what a client has: the sets, the
-public state, `tera_used` from the Terastallized Pokemon of the side, `base_species` where a Pokemon's species is not its set's, `max_pp` for a slot whose move is not its set's, and the stats of the Pokemon in
-play where a move that alters them (or one that calls it: Metronome and the like, this suite having no log) is in the battle; any other difference between the built battle and the snapshot is a failure.
+public state, `tera_used` from the trace's recorded choices (a side has used it once one of its choices terastallized), `base_species` where a Pokemon's species is not its set's, `max_pp` for a slot whose move is not its set's, and the stats of the Pokemon in
+play from the first decision point after a recorded choice of a move that alters them (Power Split, Guard Split, Speed Swap) or of one that calls it (Metronome and the like, this suite having no log; Power Trick's swap is derived from its volatile); any other difference between the built battle and the snapshot is a failure.
 
 Python: `Battle.from_view(dex, spec)` takes a dict, a JSON string or bytes and returns a `Battle` that raises `EngineError` (`PS_ERR_READ_ONLY`) from `step` and `step_team`.
 

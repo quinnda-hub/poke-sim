@@ -512,14 +512,18 @@ plainStyle = (Gen.int (Range.linear 50 100), [])
 kitTeamsStyled :: Style -> Style -> [(T.Text, T.Text, Gen [T.Text])] -> [T.Text] -> Dex -> Gen (Team, Team)
 kitTeamsStyled style1 style2 kits needed dex = (,) <$> team style1 <*> team style2
   where
-    usable = [(ab, it, ms) | (ab, it, ms) <- kits, ab `elem` supportedAbilities dex, it `elem` supportedItems dex]
-    ok = filter (`elem` supportedMoves dex)
+    -- (a kit the engine does not accept is an error, not a kit left out: a team generator that quietly drops a kit stops covering it)
+    usable = [ if ab `elem` supportedAbilities dex && (T.null it || it `elem` supportedItems dex) then kit else error ("kitTeams: unsupported ability or item in the kit " ++ show (ab, it))
+             | kit@(ab, it, _) <- kits ]
+    ok ms = case filter (`notElem` supportedMoves dex) ms of
+      [] -> ms
+      bad -> error ("kitTeams: unsupported moves " ++ show bad)
     team (genLevel, extra) = do
       n <- Gen.int (Range.linear 2 4)
       sets <- Gen.list (Range.singleton n) (set genLevel extra)
       either (\e -> error ("a kit team was rejected: " ++ e)) pure (parseTeam dex (Array (V.fromList sets)))
     set genLevel extra = do
-      (ab, it, genMoves) <- Gen.element usable
+      (ab, it, genMoves) <- Gen.element (foldr seq () usable `seq` usable)
       ms <- ok <$> genMoves
       sp <- Gen.element (supportedSpecies dex)
       lvl <- genLevel
@@ -586,11 +590,11 @@ frailTeams dex = kitTeamsStyled style style
   [(ab, "", (\m -> [m, "earthquake"]) <$> Gen.element ["closecombat", "bodyslam", "flamethrower", "surf", "thunderbolt"]) | (w, ab) <- [(3, "intimidate"), (1, "drizzle"), (1, "drought"), (1, "download"), (1, "stakeout")], _ <- [1 .. w :: Int]] [] dex
   where style = (Gen.int (Range.linear 5 15), [])
 
--- | Sets with Eject Pack and Intimidate, or Emergency Exit with hazard moves: a Pokemon that comes in makes a switch of its own, which the hit that was assumed cannot follow.
+-- | Sets with Eject Pack and Intimidate: a Pokemon that comes in makes a switch of its own, which the hit that was assumed cannot follow. (An Emergency Exit kit with hazard moves was
+-- here too, and was never generated: the engine does not accept that ability, and 'kitTeams' used to leave such a kit out without a word. Add it back with the ability.)
 forcedTeams :: Dex -> Gen (Team, Team)
 forcedTeams dex = kitTeams
-  ([("intimidate", "ejectpack", (\m -> [m, "earthquake"]) <$> Gen.element ["bodyslam", "flamethrower", "surf"]) | _ <- [1 .. 3 :: Int]]
-   ++ [("emergencyexit", "", pure ["stealthrock", "spikes", "earthquake", "bodyslam"])]) [] dex
+  [("intimidate", "ejectpack", (\m -> [m, "earthquake"]) <$> Gen.element ["bodyslam", "flamethrower", "surf"]) | _ <- [1 .. 3 :: Int]] [] dex
 
 -- | Sets with an Eject Button on a slow side against a fast one with damaging moves: the holder is hit, and forced out, before it has moved, so its own move is still queued at the
 -- switch request (and a fast holder that is hit after it moved leaves only the residual phase queued).

@@ -445,13 +445,15 @@ fieldCondOf :: Dex -> FieldKind -> Value -> P WEffect
 fieldCondOf dx kind v = do
   e@(WEffect i (Slots _ a b named)) <- effectOf' dx resolve [] condKeys v
   let n = fieldCondName dx i
-      within k lo hi = case lookup k named of
-        Just x | x < lo || x > hi -> failP (k <> " must be from " <> T.pack (show lo) <> " to " <> T.pack (show hi))
-        _ -> Right ()
+      st = fieldState dx e
+      -- (the effective value, a raw slot or a default included)
+      within k v lo hi
+        | v < lo || v > hi = failP (k <> " must be from " <> T.pack (show lo) <> " to " <> T.pack (show hi))
+        | otherwise = Right ()
   case n of
-    "spikes" -> within "layers" 1 3
-    "toxicspikes" -> within "layers" 1 2
-    "echoedvoice" -> within "multiplier" 1 5
+    "spikes" -> within "layers (a)" (esA st) 1 3
+    "toxicspikes" -> within "layers (a)" (esA st) 1 2
+    "echoedvoice" -> within "multiplier (b)" (esB st) 1 5
     _ -> Right ()
   when (n `elem` ["wish", "futuremove"] && (isJust a || isJust b) && not (null named)) (failP "give the named keys or the raw slots a and b, not both")
   pure e
@@ -854,11 +856,12 @@ buildSideOf fmt dx view p ws = do
       totalFainted = fromMaybe fainted (wsTotalFainted ws)
       cond (WEffect i st) = CondEntry i (fieldState dx (WEffect i st))
       teras = length (filter monTerastallized mons)
+  when (maybe False (< fainted) (wsTotalFainted ws)) (failP (who <> "total_fainted is below the number of fainted Pokemon the side shows"))
   when (teras > 1) (failP (who <> "more than one Pokemon is Terastallized"))
   when (wsTeraUsed ws == Just False && teras > 0) (failP (who <> "tera_used is false and a Pokemon is Terastallized"))
   slotConds <- traverse (\e@(WEffect i _) -> either (failP . (who <>) . ("slot_conditions: " <>)) (Right . CondEntry i) (slotState dx view p ws mons e)) (wsSlotConds ws)
   pure side0
-    { sMons = SV.fromList (zipWith (abilityDefault dx (wsActive ws) totalFainted) [0 ..] (zip mons (wsMons ws)))
+    { sMons = SV.fromList (zipWith (abilityDefault dx (vSwitch view) (wsActive ws) totalFainted) [0 ..] (zip mons (wsMons ws)))
     , sSlots = U.fromList slots
     , sLeft = alive
     , sHasActive = True
@@ -870,13 +873,13 @@ buildSideOf fmt dx view p ws = do
     }
 
 -- | The state of a slot condition. Wish's two slots hold the amount it heals, the wisher and the turn it was used; a future move's hold the turn it ends on and its user and move; the
--- description gives those as @amount@, @source@, @used_turn@ and @move@ and the defaults are those of a condition made on the turn before (the wisher is the side's active Pokemon, the future
+-- description gives those as @amount@, @source@, @used_turn@ and @move@ and the defaults are those of a condition made on the turn before (on this turn at a replacement request) (the wisher is the side's active Pokemon, the future
 -- move's user the foe's), unless the raw slots are given.
 slotState :: Dex -> View -> Player -> WSide -> [Mon] -> WEffect -> P EffectState
 slotState dx view p ws mons e@(WEffect i (Slots _ a b named)) = case fieldCondName dx i of
   "wish" | raw -> do
     let src = fromMaybe (wsActive ws) (get "source")
-        used = fromMaybe (vTurn view - 1) (get "used_turn")
+        used = fromMaybe usedDefault (get "used_turn")
     when (src < 0 || src >= length mons) (failP "wish: source is not a member of the team")
     let amount = fromMaybe (max 1 (monMaxHp (mons !! src) `quot` 2)) (get "amount")
     when (amount < 1 || amount >= 1024) (failP "wish: amount must be from 1 to 1023")
@@ -885,7 +888,7 @@ slotState dx view p ws mons e@(WEffect i (Slots _ a b named)) = case fieldCondNa
     let foe = (if p == P1 then snd else fst) (vSides view)
         foeSize = length (teamSets (wsTeam foe))
         src = fromMaybe (wsActive foe) (get "source")
-        used = fromMaybe (vTurn view - 1) (get "used_turn")
+        used = fromMaybe usedDefault (get "used_turn")
     when (src < 0 || src >= foeSize) (failP "futuremove: source is not a member of the foe's team")
     doom <- case get "move" of
       Nothing -> Right False
@@ -896,20 +899,24 @@ slotState dx view p ws mons e@(WEffect i (Slots _ a b named)) = case fieldCondNa
   _ -> Right base
   where
     base = fieldState dx e
+    -- (made on the turn before at a move decision point; at a replacement request the residual of this turn has run, and it was made on this one)
+    usedDefault = if vSwitch view then vTurn view else vTurn view - 1
     raw = isNothing a && isNothing b
     get k = lookup k named
 
 -- | An ability's state for the Pokemon in play when the description gave none of it (the active Pokemon has had its ability start): what the ability's own start leaves in the state.
 -- Supreme Overlord counts the fainted allies (at most 5), as it did when the Pokemon came in; Protean and Libero are used up when the Pokemon's types are no longer its species' (the type
--- change they make: Soak and the like would give the same evidence); Slow Start has the counter it has left after the turns in play; Gluttony has its flag.
-abilityDefault :: Dex -> Int -> Int -> Int -> (Mon, WMon) -> Mon
-abilityDefault dx active totalFainted i (m, wm)
+-- change they make: Soak and the like would give the same evidence); Slow Start has the counter it has left after the turns in play (5 less the turns at a replacement request, 6 less at a move request, from 0 to 5); Gluttony has its flag.
+abilityDefault :: Dex -> Bool -> Int -> Int -> Int -> (Mon, WMon) -> Mon
+abilityDefault dx atSwitch active totalFainted i (m, wm)
   | i /= active || monFainted m || isJust (slA (wmAbilityState wm)) = m
   | otherwise = case abilityId dx (monAbility m) of
       "supremeoverlord" | totalFainted /= 0 -> set (min totalFainted 5)
       "protean" | changed -> set 1
       "libero" | changed -> set 1
-      "slowstart" -> set (max 0 (6 - monActiveTurns m))
+      -- (the counter starts at 5 and the residual takes one off for each turn the Pokemon has been in play; at a replacement request the residual has run and the turn counter,
+      -- which goes up as the next turn begins, has not)
+      "slowstart" -> set (max 0 (min 5 ((if atSwitch then 5 else 6) - monActiveTurns m)))
       "gluttony" -> set 1
       _ -> m
   where
@@ -997,7 +1004,7 @@ buildMon fmt dx view p spread set active wm m0 = do
         | d == maxHp -> h
         | h == 0 -> 0
         -- a percentage, as Showdown shows it to the other side (ceil(100 * hp / maxhp), 99 for a Pokemon that is not at full HP): the largest HP that shows as h
-        | d == 100 -> if h >= 100 then maxHp else max 1 (min (maxHp - 1) (h * maxHp `quot` 100))
+        | d == 100 -> if h >= 100 then maxHp else max 1 (if h >= 99 then maxHp - 1 else h * maxHp `quot` 100)
         | otherwise -> max 1 (min maxHp ((2 * h * maxHp + d) `quot` (2 * d)))
     fainted = hp <= 0
     -- (a fainted Pokemon that is still in the active slot has the status fnt; one that was replaced has none: turn 3 of 'switchIn', `oldActive.status = ''`)
