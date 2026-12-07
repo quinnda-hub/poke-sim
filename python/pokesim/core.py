@@ -186,6 +186,22 @@ class Battle:
         else:
             self._adopt(_ptr)
 
+    @classmethod
+    def from_view(cls, dex, spec):
+        """A battle at a move decision point built from the description of one side's view (`ps_battle_from_view`; docs/ffi.md, "A battle from a view"): `spec` is a dict, a JSON
+        string or UTF-8 bytes, version 1, with both sides' sets and the public state as a Showdown client sees it. It answers every read (`request_json`, the masks, `damage`,
+        `damage_batch`, the log) and cannot be stepped: `step` and `step_team` raise `EngineError` (code `PS_ERR_READ_ONLY`). A description that cannot be taken raises `EngineError`
+        (code `PS_ERR_PARSE`) with the reason."""
+        if isinstance(spec, str):
+            data = spec.encode("utf-8")
+        elif isinstance(spec, (bytes, bytearray)):
+            data = bytes(spec)
+        else:
+            data = json.dumps(spec).encode("utf-8")
+        out = ffi.new("ps_battle **")
+        _check(lib().ps_battle_from_view(dex._p, data, len(data), out))
+        return cls(dex, None, None, 0, _ptr=out[0])
+
     def _adopt(self, ptr):
         self._p = ptr
         self._fin = weakref.finalize(self, _free, "ps_battle_free", ptr)
@@ -279,7 +295,7 @@ class Battle:
     def step(self, a1, a2):
         """One decision: the action of each side (None for a side that is not asked). Returns "ok", or "rejected_p1" / "rejected_p2"
         when that side's action was offered but not accepted (it must choose again; send both actions again). Raises EngineError
-        for an action that is not offered, a missing or unexpected action, or a finished battle."""
+        for an action that is not offered, a missing or unexpected action, a finished battle, or a battle made by `from_view` (code `PS_ERR_READ_ONLY`)."""
         return _STATUS_NAMES[_check(lib().ps_step(self._dex._p, self._p, _action(a1), _action(a2)))]
 
     def step_team(self, order1, order2):

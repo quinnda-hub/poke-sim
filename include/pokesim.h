@@ -26,7 +26,7 @@
 extern "C" {
 #endif
 
-#define PS_ABI_VERSION 4
+#define PS_ABI_VERSION 5
 
 /* ---- Status codes ---- */
 #define PS_OK 0
@@ -51,7 +51,8 @@ extern "C" {
 #define PS_ERR_MISSING (-3)    /* a side that must choose was given -1 */
 #define PS_ERR_UNEXPECTED (-4) /* a side that is not asked was given an action */
 #define PS_ERR_ARG (-5)        /* bad index, NULL, bad length, buffer too small */
-#define PS_ERR_PARSE (-6)      /* a team that is not valid JSON, or that the engine does not accept; a line of a known kind that ps_parser_feed cannot parse */
+#define PS_ERR_PARSE (-6)      /* a team that is not valid JSON, or that the engine does not accept; a line of a known kind that ps_parser_feed cannot parse; a description that ps_battle_from_view refuses */
+#define PS_ERR_READ_ONLY (-7)  /* ps_step, ps_step_team or ps_step_many on a battle made by ps_battle_from_view: it answers reads and queries, and does not step */
 #define PS_ERR_INTERNAL (-100) /* an exception inside the engine: a bug */
 
 /* ---- The action space (singles) ----
@@ -117,6 +118,15 @@ int32_t ps_team_parse(ps_dex *dex, const char *json, size_t len, ps_team **out);
  * so that ps_battle_set_logging(b, 1) right after creation gives a log from the first line; ps_battle_set_logging(b, 0) or
  * ps_log_clear drops them. */
 int32_t ps_battle_new(ps_dex *dex, ps_team *p1, ps_team *p2, uint64_t seed, const char *name1, const char *name2, ps_battle **out);
+
+/* A battle at a move decision point, built from the description of one side's view of it (UTF-8 JSON, `len` bytes, version 1; docs/ffi.md, "A battle from a view"): both
+ * sides' sets (one's own real ones; for the other side any sets the client gives, such as guesses) and the public state of the battle as a Showdown client sees it (turn, field,
+ * HP, status, boosts, volatiles, conditions, item and ability as known, ...). It makes no random draw. The handle answers every read (ps_request, ps_request_json, the masks,
+ * ps_damage, ps_damage_batch, ps_log_*) as a battle in that state would wherever the description carries what the answer depends on; a description leaves out what a client cannot
+ * know, and the documented defaults stand in. ps_step, ps_step_team and ps_step_many on it return PS_ERR_READ_ONLY and change nothing; ps_battle_fork gives another handle of the same kind.
+ * PS_ERR_PARSE, with the reason in ps_last_error, for a description that is not valid or that the engine cannot take (an unknown id or key, a version other than 1, a team and
+ * a pokemon list of different sizes, a fainted active Pokemon, a Pokemon that has transformed or is under Illusion). The roster has the names "P1" and "P2". */
+int32_t ps_battle_from_view(ps_dex *dex, const char *json, size_t len, ps_battle **out);
 
 /* A copy of the battle in O(1): the generator, the log mode and the pending messages are copied. The two evolve independently,
  * and a fork stepped with the same actions as the original reaches the same state. */

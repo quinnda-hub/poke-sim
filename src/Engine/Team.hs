@@ -8,6 +8,7 @@ module Engine.Team
   , SetSpec (ssName, ssShiny, ssSpecies, ssMoves, ssNature, ssEvs, ssIvs, ssLevel, ssAbility, ssItem, ssGender, ssTeraType)
   , parseTeam
   , teamSets
+  , mapSets
   , buildSide
   -- slice 10 base
   , spreadStats
@@ -67,6 +68,10 @@ newtype Team = Team [SetSpec]
 -- | The members of a team.
 teamSets :: Team -> [SetSpec]
 teamSets (Team xs) = xs
+
+-- | The team with each member replaced by the function of its index and the member (the world builder fixes the genders a set leaves open).
+mapSets :: (Int -> SetSpec -> SetSpec) -> Team -> Team
+mapSets f (Team xs) = Team (zipWith f [0 ..] xs)
 
 -- | Parse and validate a Showdown @PokemonSet@ JSON array.
 parseTeam :: Dex -> Value -> Either String Team
