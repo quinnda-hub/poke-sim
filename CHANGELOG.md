@@ -20,7 +20,7 @@ drawn: the build runs under a chance monad that allows no draw, and the stats, t
 transformed Pokemon, a Pokemon under Illusion, a fainted active Pokemon at a move request) is refused with the reason. The C ABI gains `ps_battle_from_view` and `PS_ERR_READ_ONLY`
 (`PS_ABI_VERSION` is 5): such a handle refuses to step, and so does its fork. Python gains `Battle.from_view`. Verification: a hedgehog property (round trip against the original battle) and a
 `world-snapshot` test suite that compares built battles with Showdown's recorded state at every decision point of the traces, with the parity test's own comparison (`docs/ffi.md`, "A battle from a view").
-`Engine.Dispatch` and `Engine.Team` gain exports only.
+The states a description leaves out take what the engine's own start of that state leaves (Spikes' first layer, Echoed Voice's multiplier, Supreme Overlord's count of fallen allies, Slow Start's counter, ...), and a guard property checks that every key of every state but the ones the documents list as changing a damage answer can be left out. `Engine.Dispatch` and `Engine.Team` gain exports only.
 
 ### The damage batch
 

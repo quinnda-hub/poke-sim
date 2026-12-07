@@ -232,6 +232,11 @@ roundTrip dex = property $ do
         footnote (unlines ("the built battle differs from the original in:" : stateDiff b b'))
         answers b' Nothing Nothing === answers b Nothing Nothing
         answers b' r1 r2 === answers b r1 r2
+        -- how often the keys that stand in for state a client reads from the log are written (the stats of a Pokemon whose stats were altered, a species it was before a permanent forme change)
+        let someMon k = or [KM.member (K.fromText k) m | Object sd <- sidesOf (describe dex b), Array ms <- maybe [] pure (KM.lookup "pokemon" sd), Object m <- V.toList ms]
+            sidesOf v = case v of Object o | Just (Array xs) <- KM.lookup "sides" o -> V.toList xs; _ -> []
+        label (if someMon "stats" then "a stats key written" else "no stats key written")
+        label (if someMon "base_species" then "a base_species key written" else "no base_species key written")
         cover 50 "built and compared" True
         cover 5 "a replacement switch request built and compared" (w == AtSwitch)
 
