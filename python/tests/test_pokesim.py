@@ -1,4 +1,5 @@
 """Python tests of libpokesim.so (run: python3 -m unittest discover python/tests, with POKESIM_LIB or a built flib:pokesim)."""
+import json
 import os
 import random
 import re
@@ -647,6 +648,78 @@ class DamageBatch(unittest.TestCase):
             self.assertEqual(out.shape, (len(cells), 3))
             support.play(b, rng, stop_after=1)
         self.assertTrue({"preview", "move"} <= kinds)
+
+
+class FromView(unittest.TestCase):
+    """`Battle.from_view`: a battle built from a description of both sides' sets and the public state answers reads as the battle it describes and cannot be stepped."""
+
+    @staticmethod
+    def description(i, **extra):
+        a, b = PAIRS[i % len(PAIRS)]
+        d = {"version": 1, "turn": 1, "sides": [{"team": a, "active": 0}, {"team": b, "active": 0}]}
+        d.update(extra)
+        return d
+
+    def test_a_fresh_description_answers_as_the_battle_it_describes(self):
+        for i in range(8):
+            real, n1, n2 = DamageBatch.turn_one(i)
+            built = Battle.from_view(DEX, self.description(i))
+            self.assertEqual(built.request(), real.request())
+            for p in (1, 2):
+                self.assertEqual(built.offered_mask(p).tolist(), real.offered_mask(p).tolist())
+                self.assertEqual(built.legal_mask(p).tolist(), real.legal_mask(p).tolist())
+            cells = DamageBatch.all_cells(n1, n2)
+            self.assertEqual(built.damage_batch(cells).tolist(), real.damage_batch(cells).tolist())
+            for slot in range(4):
+                self.assertEqual(built.damage(1, slot), real.damage(1, slot))
+            # the description may be given as a JSON string or as bytes
+            as_text = Battle.from_view(DEX, json.dumps(self.description(i)))
+            self.assertEqual(as_text.damage_batch(cells).tolist(), real.damage_batch(cells).tolist())
+            self.assertEqual(Battle.from_view(DEX, json.dumps(self.description(i)).encode()).request(), real.request())
+
+    def test_replaced_sides_are_answered_as_on_the_original(self):
+        real, n1, n2 = DamageBatch.turn_one(3)
+        built = Battle.from_view(DEX, self.description(3))
+        a, b = PAIRS[3]
+        cells = DamageBatch.all_cells(n1, n2)
+        other = PAIRS[4][1][:n2] if len(PAIRS[4][1]) >= n2 else b
+        t = Team(DEX, other + b[len(other):n2])
+        self.assertEqual(built.damage_batch(cells, as_p2=t).tolist(), real.damage_batch(cells, as_p2=t).tolist())
+
+    def test_the_state_it_carries_changes_the_answers(self):
+        real, n1, n2 = DamageBatch.turn_one(2)
+        cells = DamageBatch.all_cells(n1, n2)
+        plain = Battle.from_view(DEX, self.description(2))
+        boosted = self.description(2)
+        boosted["sides"][0]["pokemon"] = [{"boosts": {"atk": 6, "spa": 6}}] + [{}] * (n1 - 1)
+        up = Battle.from_view(DEX, boosted)
+        a, b = plain.damage_batch(cells), up.damage_batch(cells)
+        self.assertEqual(a.shape, b.shape)
+        self.assertTrue((b[:, 1] >= a[:, 1]).all() and (b[:, 1] > a[:, 1]).any())
+
+    def test_stepping_is_refused_and_a_fork_stays_read_only(self):
+        built = Battle.from_view(DEX, self.description(1))
+        before = (built.request(), built.debug())
+        for b in (built, built.fork()):
+            with self.assertRaises(EngineError) as cm:
+                b.step(0, 0)
+            self.assertEqual(cm.exception.code, CONSTS["PS_ERR_READ_ONLY"])
+            with self.assertRaises(EngineError) as cm:
+                b.step_team([1], [1])
+            self.assertEqual(cm.exception.code, CONSTS["PS_ERR_READ_ONLY"])
+        self.assertEqual((built.request(), built.debug()), before)
+
+    def test_a_description_that_cannot_be_taken_is_a_parse_error_with_the_reason(self):
+        bad = [("not json", "not JSON"), ({"version": 2, "turn": 1, "sides": []}, "version"),
+               (self.description(0, turn=0), "turn"), (self.description(0, colour="red"), "colour")]
+        fainted = self.description(0)
+        fainted["sides"][0]["pokemon"] = [{"hp": 0}] + [{}] * (len(PAIRS[0][0]) - 1)
+        bad.append((fainted, "fainted"))
+        for spec, word in bad:
+            with self.assertRaises(EngineError) as cm:
+                Battle.from_view(DEX, spec)
+            self.assertEqual(cm.exception.code, pokesim.PS_ERR_PARSE)
+            self.assertIn(word, cm.exception.message)
 
 
 class Boundaries(unittest.TestCase):
