@@ -119,7 +119,7 @@ int32_t ps_team_parse(ps_dex *dex, const char *json, size_t len, ps_team **out);
  * ps_log_clear drops them. */
 int32_t ps_battle_new(ps_dex *dex, ps_team *p1, ps_team *p2, uint64_t seed, const char *name1, const char *name2, ps_battle **out);
 
-/* A battle at a move decision point, built from the description of one side's view of it (UTF-8 JSON, `len` bytes, version 1; docs/ffi.md, "A battle from a view"): both
+/* A battle at a move decision point (or, for a description with "request": "switch", at the request to replace a fainted Pokemon), built from the description of one side's view of it (UTF-8 JSON, `len` bytes, version 1; docs/ffi.md, "A battle from a view"): both
  * sides' sets (one's own real ones; for the other side any sets the client gives, such as guesses) and the public state of the battle as a Showdown client sees it (turn, field,
  * HP, status, boosts, volatiles, conditions, item and ability as known, ...). It makes no random draw. The handle answers every read (ps_request, ps_request_json, the masks,
  * ps_damage, ps_damage_batch, ps_log_*) as a battle in that state would wherever the description carries what the answer depends on; a description leaves out what a client cannot
