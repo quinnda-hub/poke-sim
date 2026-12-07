@@ -16,7 +16,7 @@ module PokeSim.FFI
   ( -- * Status codes and the action space
     psOk, psRejectedP1, psRejectedP2
   , psDamageNone, psDamageImmune, psDamageUnsupported, psDamageInvalid, psDamageOkStandIn
-  , psErrIllegal, psErrFinished, psErrMissing, psErrUnexpected, psErrArg, psErrParse, psErrInternal
+  , psErrIllegal, psErrFinished, psErrMissing, psErrUnexpected, psErrArg, psErrParse, psErrReadOnly, psErrInternal
   , numActions
   , actionChoice
   , choiceAction
@@ -26,6 +26,7 @@ module PokeSim.FFI
   , Pending (..)
   , BattleRef
   , newCell
+  , viewCell
   , stepChoices
   , stepActions
   , stepTeamOrders
@@ -54,6 +55,7 @@ module PokeSim.FFI
   , psDexLoad
   , psTeamParse
   , psBattleNew
+  , psBattleFromView
   , psBattleFork
   , psBattleReseed
   , psBattleSetLogging
@@ -115,7 +117,7 @@ import PokeSim.FFI.Wire (encodeMsgs, msgSchema)
 -- ---------------------------------------------------------------------------
 -- Status codes and the action space
 
-psOk, psRejectedP1, psRejectedP2, psErrIllegal, psErrFinished, psErrMissing, psErrUnexpected, psErrArg, psErrParse, psErrInternal :: Int32
+psOk, psRejectedP1, psRejectedP2, psErrIllegal, psErrFinished, psErrMissing, psErrUnexpected, psErrArg, psErrParse, psErrReadOnly, psErrInternal :: Int32
 psOk = 0
 psRejectedP1 = 1
 psRejectedP2 = 2
@@ -125,6 +127,7 @@ psErrMissing = -3
 psErrUnexpected = -4
 psErrArg = -5
 psErrParse = -6
+psErrReadOnly = -7
 psErrInternal = -100
 
 -- | The statuses of @ps_damage@ besides 'psOk' (rolls written): not errors, so the battle is as it was and the call is made again with another question.
@@ -182,6 +185,8 @@ data Cell = Cell
   -- ^ the value of the @|t:|@ lines of later steps
   , cPending :: ![Pending]
   -- ^ newest first
+  , cReadOnly :: !Bool
+  -- ^ a battle built from a description ('psBattleFromView'): it answers every read and refuses to step (a fork of it is one too)
   }
 
 -- | A battle handle.
@@ -199,7 +204,21 @@ newCell dx t1 t2 seed n1 n2 = case runSample (mkSMGen seed) (runLogged (const 0)
     , cLog = False
     , cTime = 0
     , cPending = foldl' (\acc m -> Pending Nothing m : acc) [] msgs
+    , cReadOnly = False
     }
+
+-- | A battle built from a description ('buildBattle'): its roster is the one of the teams the description gave, it has no log, and it refuses to step.
+viewCell :: Dex -> (Team, Team) -> Battle -> Cell
+viewCell dx (t1, t2) b = Cell
+  { cDex = dx
+  , cRoster = mkRoster dx gen9ou (PlayerInfo "P1" "" "", t1) (PlayerInfo "P2" "" "", t2)
+  , cBattle = b
+  , cGen = mkSMGen 0
+  , cLog = False
+  , cTime = 0
+  , cPending = []
+  , cReadOnly = True
+  }
 
 -- | Force what a step built: the battle, the generator, and every pending entry (an engine bug that the lazy parts of it would
 -- hide until a read must surface at the call that made it, where it is caught).
@@ -230,6 +249,7 @@ rejectionLine c rej = case rejError rej of
 -- and the new cell. A rejection draws nothing, changes the battle only by that side's request, and logs the error line for that
 -- side; the other side's choice is not stored (the caller sends both again).
 stepChoices :: Cell -> (Maybe Choice, Maybe Choice) -> Either (Int32, String) (Int32, Cell)
+stepChoices c _ | cReadOnly c = Left (psErrReadOnly, "step: the battle was built from a description and cannot be stepped")
 stepChoices c cs = case outcome of
   Right b' -> Right (psOk, c {cBattle = b', cGen = g', cPending = if cLog c then push (map (Pending Nothing) msgs) else cPending c})
   Left (ChoiceRejected rej) ->
@@ -631,6 +651,23 @@ psDamageBatch sp st1 st2 n cells out
             pokeElemOff out (3 * i) (batchCode st)
             pokeElemOff out (3 * i + 1) (fromIntegral hi)
             pokeElemOff out (3 * i + 2) (fromIntegral lo)
+          pure psOk
+
+-- | @ps_battle_from_view@: the battle at the move request that a description (JSON, see "Engine.World") gives, as a handle that reads and does not step. A description that
+-- cannot be taken is 'psErrParse', with the reason for 'psLastError'.
+psBattleFromView :: StablePtr Dex -> CString -> CSize -> Ptr (StablePtr BattleRef) -> IO Int32
+psBattleFromView sdx json len out
+  | json == nullPtr || out == nullPtr = failWith psErrArg "ps_battle_from_view: NULL argument"
+  | not (fitsInt len) = failWith psErrArg "ps_battle_from_view: length too large"
+  | otherwise = guarded $ withHandle "dex" sdx $ \dx -> do
+      bs <- BS.packCStringLen (json, fromIntegral len)
+      case parseView dx bs >>= \v -> (,) v <$> buildBattle dx v of
+        Left e -> failWith psErrParse ("ps_battle_from_view: " ++ T.unpack e)
+        Right (v, b) -> do
+          c <- forceCell (viewCell dx (viewTeams v) b)
+          ref <- newIORef c
+          sp <- newStablePtr ref
+          poke out sp
           pure psOk
 
 -- | A handle that may be NULL: 'Nothing' for NULL.

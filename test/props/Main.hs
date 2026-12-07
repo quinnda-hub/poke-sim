@@ -53,6 +53,7 @@ import Engine.Heard (monHeardMask, refreshHeard, refreshMonHeard)
 import qualified Engine.Monad as EM
 import Playout
 import DamageQuery (damageCovered, damageProps)
+import World (worldCovered, worldProps)
 import FFI (ffiCovered, ffiProps)
 import Request (requestCovered, requestProps)
 import View (viewProps)
@@ -173,7 +174,9 @@ main = do
             -- the C ABI (lane c-abi)
             ++ ffiCovered dex
             -- the damage query
-            ++ damageCovered dex ]
+            ++ damageCovered dex
+            -- the battle built from a view
+            ++ worldCovered dex ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   let
    groups =
@@ -445,6 +448,7 @@ main = do
     , Group "request (the requests, the offered choices and the rejected ones)" $ sel (requestProps dex n stat)
     , Group "ffi (the C ABI over handles: masks, steps, rejections, forks and the log)" $ sel (ffiProps dex n stat)
     , Group "damage query (the damage of a move at a decision point, for every roll)" $ sel (damageProps dex n stat)
+    , Group "world (a battle built from the description of one side's view)" $ sel (worldProps dex n stat)
     ]
   -- POKESIM_RECHECK="seed1 seed2 skip" with POKESIM_ONLY=name replays one failure printed as `recheckAt (Seed a b) "skip"` (a debugging aid)
   recheckEnv <- lookupEnv "POKESIM_RECHECK"

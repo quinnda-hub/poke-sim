@@ -14,6 +14,7 @@ import Data.Aeson (FromJSON (..), Value (..), withObject, (.:))
 import qualified Data.Aeson as A
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Lazy as BL
 import Data.Bits (shiftL, (.|.))
 import Data.Int (Int32, Int64)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
@@ -48,6 +49,7 @@ import Engine.Dex (Dex (..), supportedAbilities, supportedMoves, supportedSpecie
 import PokeSim.FFI
 import PokeSim.FFI.Wire (msgSchema)
 import DamageQuery (Where (..), genCells, genPointWith, genReplacements, ownSetJson, teamsGen)
+import World (atWhereIs, describe, excluded)
 import Playout (checkBattle, genTeams)
 
 -- ---------------------------------------------------------------------------
@@ -68,6 +70,8 @@ ffiProps dex n stat =
     , withTests (fromIntegral n) (parserAtomicity dex) )
   , ( fromString "C ABI: ps_damage_batch writes exactly the rows of damageBatch for any cells (bad players, indexes, slots and Tera flags included), with the sides' sets replaced or not, at every request kind, and leaves the handle as it was; a bad argument (a negative count, a NULL array or handle, a team of the wrong size) is PS_ERR_ARG and writes nothing"
     , withTests (fromIntegral n) (damageBatchCall dex) )
+  , ( fromString "C ABI: ps_battle_from_view makes the battle buildBattle makes from the description, answers ps_damage_batch as damageBatch does, refuses every step (ps_step, ps_step_team, ps_step_many) and keeps that in a fork, and a description it cannot take is PS_ERR_PARSE with a reason, a NULL argument PS_ERR_ARG"
+    , withTests (fromIntegral n) (fromViewCall dex) )
   , ( fromString "C ABI: logging on or off gives the same battles and draws, and the text of every channel is renderMsg of projectChannel of the messages and the binary encoding decodes (by the schema) to the same messages"
     , withTests (fromIntegral n) (logging dex) )
   ]
@@ -117,6 +121,70 @@ verdict act = do
   case r of
     Left (e :: IOException) -> footnote (show e) >> failure
     Right () -> success
+
+-- ---------------------------------------------------------------------------
+-- ps_battle_from_view
+
+-- | The handle of a described battle: the battle of 'buildBattle', read-only, the same answers to a damage batch, and the errors.
+fromViewCall :: Dex -> Property
+fromViewCall dex = property $ do
+  b <- genPointWith dex (teamsGen dex) AtMove
+  case (atWhereIs AtMove b, excluded b) of
+    (False, _) -> label "the battle ended before the request"
+    (_, Just _) -> label "set aside"
+    _ -> do
+      teams <- forAll (genTeams dex)
+      cells <- forAll (genCells b)
+      let json = BL.toStrict (A.encode (describe dex b))
+      expected <- evalEither (parseView dex json >>= buildBattle dex)
+      let rows = [[if dcPlayer c == P1 then 1 else 2, fromIntegral (dcMon c), fromIntegral (dcSlot c), if dcTera c then 1 else 0, fromIntegral (dcFoe c)] | c <- cells] :: [[Int32]]
+          n = length rows
+          expectedOut = concatMap batchRow (SV.toList (damageBatch dex expected Nothing Nothing (SV.fromList (map batchCell rows))))
+          nullTeam = castPtrToStablePtr nullPtr :: StablePtr Team
+      verdict (withWorld dex teams $ \wd -> do
+        let fromView bytes = BS.useAsCStringLen bytes (\(ptr, len) -> alloca $ \out -> do
+              r <- psBattleFromView (wSDex wd) ptr (fromIntegral len) out
+              h <- peek out
+              pure (r, h))
+        (r, sp) <- fromView json
+        expect (r == psOk) ("ps_battle_from_view returned " ++ show r)
+        _ <- register wd sp
+        c0 <- cellOf sp
+        expect (cBattle c0 == expected) "the handle's battle is not the one buildBattle makes"
+        -- the damage batch
+        allocaBytes (4 * max 1 (3 * n)) $ \outRaw -> do
+          let out = castPtr outRaw :: Ptr Int32
+          rb <- withArray (concat rows) (\cellPtr -> psDamageBatch sp nullTeam nullTeam (fromIntegral n) cellPtr out)
+          expect (rb == psOk) ("ps_damage_batch on the handle returned " ++ show rb)
+          got <- peekArray (3 * n) out
+          expect (got == expectedOut) "the rows differ from damageBatch's on the built battle"
+        -- every step is refused, whatever the actions, and changes nothing
+        fk <- forkH wd sp
+        forM_ [sp, fk] $ \h -> do
+          before <- snapshot <$> cellOf h
+          r1 <- psStep (wSDex wd) h 0 0
+          expect (r1 == psErrReadOnly) ("ps_step returned " ++ show r1)
+          r2 <- withArray [1, 2, 3, 4, 5, 6] (\o -> psStepTeam (wSDex wd) h o 6 o 6)
+          expect (r2 == psErrReadOnly) ("ps_step_team returned " ++ show r2)
+          r3 <- withArray [h] (\hs -> withArray [0] (\a1 -> withArray [0] (\a2 -> allocaBytes 4 (\st -> do
+            rr <- psStepMany (wSDex wd) hs a1 a2 st 1
+            sv <- peek (castPtr st :: Ptr Int32)
+            pure (rr, sv)))))
+          expect (snd r3 == psErrReadOnly) ("ps_step_many gave the battle the status " ++ show (snd r3))
+          after <- snapshot <$> cellOf h
+          expect (after == before) "a refused step changed the handle"
+          msg <- allocaBytes 256 $ \buf -> fillBytes buf 0 256 >> psLastError buf 256 >> BS.packCString (castPtr buf)
+          expect (not (BS.null msg)) "no error message after a refused step"
+        -- a description that cannot be taken
+        forM_ ["not json", "{}", "{\"version\": 2}", BS.take (BS.length json `div` 2) json] $ \bad -> do
+          (rbad, _) <- fromView bad
+          expect (rbad == psErrParse) ("a bad description returned " ++ show rbad)
+          msg <- allocaBytes 512 $ \buf -> fillBytes buf 0 512 >> psLastError buf 512 >> BS.packCString (castPtr buf)
+          expect ("ps_battle_from_view" `BS.isPrefixOf` msg && BS.length msg > BS.length "ps_battle_from_view: ") ("the reason is missing: " ++ show msg)
+        rnull <- alloca $ \out -> psBattleFromView (wSDex wd) nullPtr 0 out
+        expect (rnull == psErrArg) ("a NULL description returned " ++ show rnull)
+        rnull2 <- BS.useAsCStringLen json (\(ptr, len) -> psBattleFromView (wSDex wd) ptr (fromIntegral len) nullPtr)
+        expect (rnull2 == psErrArg) ("a NULL out returned " ++ show rnull2))
 
 -- | The handles of a run: the dex and the two teams, and every battle made, freed at the end.
 data World = World

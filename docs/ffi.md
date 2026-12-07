@@ -68,7 +68,8 @@ All functions return an `int32_t` status (the `*_free` functions and `ps_exit` r
 | `PS_ERR_MISSING` | -3 | a side that must choose was given no action |
 | `PS_ERR_UNEXPECTED` | -4 | a side that is not asked was given an action |
 | `PS_ERR_ARG` | -5 | bad index, NULL, bad length, buffer too small |
-| `PS_ERR_PARSE` | -6 | a team that is not JSON, or that the engine does not accept (the message is `parseTeam`'s); a line of a known kind that `ps_parser_feed` cannot parse (the message has the line number, the line and the reason) |
+| `PS_ERR_PARSE` | -6 | a team that is not JSON, or that the engine does not accept (the message is `parseTeam`'s); a line of a known kind that `ps_parser_feed` cannot parse (the message has the line number, the line and the reason); a description that `ps_battle_from_view` refuses (the message is the reason) |
+| `PS_ERR_READ_ONLY` | -7 | `ps_step`, `ps_step_team` or `ps_step_many` (as that battle's status) on a battle made by `ps_battle_from_view`: it answers reads and does not step; nothing changed |
 | `PS_ERR_INTERNAL` | -100 | a Haskell exception: an engine bug. Every export catches every exception, keeps its message for `ps_last_error`, and returns this |
 
 Handles are opaque pointers (`StablePtr`s): `ps_dex` and `ps_team` point at immutable values, `ps_parser` at a mutable cell holding the parse state and the dex, `ps_battle` at a mutable cell holding the
@@ -76,7 +77,7 @@ battle, its generator, its log mode, its pending messages, and the dex it was ma
 a no-op. A `ps_battle` keeps what it needs of the dex and teams, so they may be freed first. (`ps_step`'s `dex` argument is only checked
 for NULL: a battle always steps, renders and reads with the dex it was created with.)
 
-* `ps_abi_version` (returns `PS_ABI_VERSION`, 4 since version 4 added `ps_damage_batch`, 3 since version 3 added the parser, 2 since version 2 added `ps_damage`; a version changes whenever a function or constant is added or changed, and `cbits/init.c` asserts the number (`_Static_assert`), so that a bump edits that file too: cabal does not rebuild it when only the header changes; plain C, so it can be asked before the runtime starts), `ps_init`, `ps_exit` (also C), `ps_last_error`.
+* `ps_abi_version` (returns `PS_ABI_VERSION`, 5 since version 5 added `ps_battle_from_view` and `PS_ERR_READ_ONLY`, 4 since version 4 added `ps_damage_batch`, 3 since version 3 added the parser, 2 since version 2 added `ps_damage`; a version changes whenever a function or constant is added or changed, and `cbits/init.c` asserts the number (`_Static_assert`), so that a bump edits that file too: cabal does not rebuild it when only the header changes; plain C, so it can be asked before the runtime starts), `ps_init`, `ps_exit` (also C), `ps_last_error`.
 * `ps_dex_load(dir, &dex)` loads `data/gen9`. `ps_team_parse(dex, json, len, &team)` reads a Showdown PokemonSet JSON array.
 * `ps_battle_new(dex, p1, p2, seed, name1, name2, &battle)` makes a battle at team preview. The roster (player names, nicknames from the
   teams) is fixed here; NULL names are `P1` and `P2`, avatars and ratings are empty (as the recorder writes them). The randomness is the
@@ -348,6 +349,132 @@ array (or fills `out`, which must be that shape, dtype and layout, and writable,
 shape or layout is a `TypeError` or `ValueError` before the library is called. `as_p1` and `as_p2` are `Team`s or `None`. Microseconds per full view are in
 `docs/profiling.md` ("The damage batch benchmark").
 
+## A battle from a view
+
+`ps_battle_from_view(dex, json, len, &battle)` builds a battle from the description of what one side of a battle shows: a client that holds one side's view of a battle at a decision
+point (its own sets as they are; for the other side, any sets it supplies, such as guesses; and the public state as a Showdown client reads it) gets a `ps_battle` that answers
+the reads and queries, above all `ps_damage_batch` and `ps_damage`, as the battle itself would wherever the description carries what the answer depends on. It makes no random draw.
+The description is structured JSON that the client fills from what it has read; the engine does not fold a protocol log. This is the first slice of building a world from a view
+(a handle to read, not to search).
+
+* **What it is.** The battle is at a move request (both sides asked, both active Pokemon in play) of the turn given, or, with `"request": "switch"`, at the request to replace a
+  fainted Pokemon at the end of a turn. A switch request that is not that (a pivot's, an Eject Button's or Pack's, Revival Blessing's) is not described. Stepping is refused
+  with `PS_ERR_READ_ONLY` (the refusal is a flag of the handle, not of the engine's `Battle`), and a fork of the handle is read-only too. `ps_request`, `ps_request_json`, the masks,
+  `ps_damage`, `ps_damage_batch`, `ps_battle_debug` and the log reads work. The roster names are `P1` and `P2`; the log is empty.
+* **Derived, never taken.** Stats and maximum HP (from the set, the forme and `base_species`), the number of Pokemon left, the set's item, ability and spreads, the cached speeds and
+  the speed order, the effect orders, the heard caches (`refreshHeard`). A Pokemon's speed is derived fresh, a tie goes to P1 (Showdown draws; no query reads the order at a decision point).
+* **Refused** (`PS_ERR_PARSE`, with the reason in `ps_last_error`; nothing is built): a text that is not JSON of this shape; a version other than 1; a format other than `gen9ou`; a key it
+  does not know, anywhere; an unknown or unsupported id (species, move, item, ability, type, status, condition); a `turn` below 1; a `pokemon` list of another length than its team, an
+  `active` outside the team; a fainted active Pokemon at a move request; a switch request that has no fainted active Pokemon; a Pokemon that has transformed or is under Illusion
+  (the volatiles `transform` and `illusion`, and a Pokemon's keys `transformed` and `illusion`, are refused by name: what the Pokemon is is then not what its entry says); boosts or volatiles on a Pokemon that is not in
+  play, or stats, types or an added type on one (a Pokemon that left the field has its own back); `this_turn_result` at a move request; an `attacked_by` entry that is not valid (a source
+  outside the foe's team; at a move request one that is not the foe's active Pokemon, or that is of this turn); a negative count (`total_fainted`, `active_turns`, `times_attacked`, `pp`);
+  a condition or volatile listed twice; `layers` (or any named key) on a condition that has none, or out of range (Spikes 1 to 3, Toxic Spikes 1 to 2, an Echoed Voice multiplier 1 to 5);
+  a contradiction: the status `fnt` with HP left, `fainted` with HP left (or false with HP 0), a status but `fnt` on a Pokemon with no HP, boosts or volatiles on a fainted Pokemon,
+  `tera_used` false with a Terastallized Pokemon, two Terastallized Pokemon on a side, an `ability_state` key that is not one of the Pokemon's ability; a Tera type or a Stellar-boosted
+  type that is `???`. A battle that is over cannot be described (its request is not a decision).
+* **A pivot that knocked out the foe.** A switch request is described as the replacement of a fainted Pokemon. A pivot move (U-turn, Volt Switch, Flip Turn, Parting Shot) that also
+  knocks out the foe's Pokemon leaves two switch requests, and a client cannot tell that moment from two replacements after a turn's end; it is built as the latter, with the
+  pivot's side to choose among its Pokemon as for a replacement. A client that needs the difference should not ask at that moment.
+
+### The description (version 1)
+
+    {"version": 1, "format": "gen9ou", "turn": 7, "request": "move", "last_move": "protect",
+     "field": {"weather": "raindance", "weather_turns": 3, "terrain": "", "terrain_turns": null,
+               "pseudo": {"trickroom": {"turns": 2}}},
+     "sides": [
+       {"team": [ ...Showdown PokemonSet JSON, as ps_team_parse takes, in team order... ],
+        "active": 0,                           // team index of the active Pokemon
+        "slots": [0, 2, 1, 3, 4, 5],           // the order the side's Pokemon sit in (the active one first); default: active, then the rest in team order
+        "conditions": {"spikes": {"layers": 2}, "reflect": {"turns": 4}},
+        "slot_conditions": {"wish": {"amount": 150, "source": 0, "used_turn": 6}},
+        "tera_used": false, "total_fainted": 1, "fainted_last_turn": -1,
+        "pokemon": [                           // one entry per team member, in team order; {} for a member that shows nothing
+          {"species": "palafinhero", "hp": [57, 100], "status": "par", "terastallized": "",
+           "item": "", "ability": "...", "boosts": {"atk": 1},
+           "volatiles": [{"id": "substitute", "hp": 80}, {"id": "confusion", "time": 2}],
+           "moves": [{"id": "closecombat", "pp": 3, "max_pp": 8, "disabled": false}]} ] },
+       {...the other side...}]}
+
+Names are Showdown's (ids are compared as `toID`). The two parts are plain JSON: nothing is order sensitive but the lists that say so.
+
+* **Top level.** `version` (1, required), `format` (`gen9ou` or left out), `turn` (the turn whose move request this is; at least 1, required), `request` (`"move"`, the default, or
+  `"switch"`), `last_move` (`battle.lastMove`, the id of the last move used, for Copycat's sake; default none), `field`, and `sides` (exactly two, P1 then P2; the foe's team is the sets the
+  client gives, guesses included).
+* **`field`.** `weather` and `terrain` (an id, `""` or null for none) with `weather_turns` and `terrain_turns` (the turns *remaining*; default the condition's own duration), and
+  `pseudo`, the pseudo-weathers (`trickroom`, `gravity`, `magicroom`, `wonderroom`, `mudsport`, `watersport`, `iondeluge`, `fairylock`, `echoedvoice`).
+* **A side.** `team` and `active` (required), `slots`, `conditions` (side conditions: spikes with `layers`, reflect, tailwind, ...), `slot_conditions` (`wish` with `amount`, `source` and `used_turn`; `futuremove` with `used_turn`, `source` and `move`, `futuresight` or `doomdesire`; `healingwish`, `lunardance`, `revivalblessing`), `tera_used` (always send it: the default, any Pokemon of the side is Terastallized, is wrong when the Pokemon that Terastallized has fainted, since a fainted Pokemon loses its Terastallized state), `total_fainted` (default: the Pokemon of the side that are fainted),
+  `fainted_last_turn` (a team index or -1, the default; Retaliate and Last Respects read it), `pokemon`. A list of conditions is an array of `{"id": ..., ...state}` in the order the effects
+  started (the effect orders follow it), or an object from id to state (its keys are taken in sorted order, JSON objects having none).
+* **A state** (a condition's, a volatile's, an ability's, an item's or a status's) has `turns` (the *remaining* duration), the engine's raw slots `a` and `b`, and the named keys of the
+  effect (a state of a condition has only the keys its condition has: `layers` for Spikes and Toxic Spikes, `multiplier` for Echoed Voice, `amount`, `source` and `used_turn` for Wish,
+  `used_turn`, `source` and `move` for a future move; an ability's state has `fallen` (Supreme Overlord), `used` (Protean, Libero), `counter` (Slow Start) or `gluttony`): `layers` (Stockpile), `hp` (Substitute), `time` (Confusion, sleep), `counter` (Protect-like `stall`, Ally Switch), `move` (Encore, Disable, Choice lock, two-turn moves,
+  Locked move, Metronome), `stat` (Protosynthesis and Quark Drive: `atk`, `def`, `spa`, `spd`, `spe`), `stage` (toxic), `start_time` (sleep), `hit_count` and `contact_hit_count` (Rollout), `count`
+  (the Metronome item), `multiplier` (Fury Cutter), `true_duration` (Locked move). A name and the raw slot it stands for may not both be given.
+* **A Pokemon** (every key optional): `species` (the current forme, default the set's), `base_species` (Showdown's `baseSpecies`: the species the Pokemon is when no temporary forme change is on it, which is the one its maximum HP comes from and the one a temporary change goes back to; it differs from `species` while a temporary forme change (Zen Mode, for one) is on, and after a permanent change both are the new one; default the set's),
+  `hp` (an exact number, or `[numerator, denominator]`: exact when the denominator is the maximum HP; `[n, 100]` is a percentage as Showdown shows a foe's HP, ceil(100 * hp / maxhp) with 99 at most
+  for a Pokemon below full HP, and gives the largest HP that shows as n (100 is full HP, 0 is fainted, below 100 the HP is at least 1 and at most max - 1); any other fraction is rounded to the
+  nearest HP, at least 1 unless the numerator is 0), `fainted`, `status` (`brn`, `par`, `psn`, `tox`, `frz`, `slp`, `fnt`, or `""`) with `status_state`, `terastallized`
+  (the Tera type once Terastallized, else `""`), `item` and `ability` (the one now held; absent is the set's, `""` is none), `base_ability`, `item_state`, `ability_state`, `boosts` (`atk`,
+  `def`, `spa`, `spd`, `spe`, `accuracy`, `evasion`; active only), `volatiles` (active only), `moves` (below), `types` and `added_type` (a Pokemon whose types changed: Soak, Roost's `???`,
+  Forest's Curse), `stats` (a stat that is not the one the set gives: Power Split, Guard Split, Speed Swap), `gender`, `active_turns` (turns in play, default 1), `trapped`,
+  `last_move` (that Pokemon's last move), `stellar_boosted` (the types Stellar has boosted), `last_turn_result` and `this_turn_result` (`"true"`, `"false"` or `"null"`: whether its last move
+  succeeded; Stomping Tantrum reads the former, a Metronome item the latter), `triggered` (abilities that fire once a battle: `dauntlessshield`, `intrepidsword`, `battlebond`,
+  `supersweetsyrup`), `attacked_by` (who hit the active Pokemon this turn or before: `{"source": team index of the foe's Pokemon, "move": id, "this_turn": bool, "damage": n}`,
+  with `damage` left out when the hit was not numeric; Counter and Mirror Coat read it), `times_attacked` (hits taken, which Rage Fist counts), `stats_lowered_this_turn` (a stat of this Pokemon was lowered this turn, which Lash Out reads; at a move request that is turn 1's, when
+  an Intimidate lowered it; default false).
+* **A move slot** has `id` (default the set's move of that index), `pp` (remaining; default full), `max_pp` and `disabled`. `moves` lists the slots in order, one to four; absent, each
+  move of the set has full PP (`max_pp` is the set's PP with PP Ups, 8/5 of the base, but a slot that Mimic or Sketch filled has the move's own base PP, and the description says so
+  with `max_pp`).
+
+### Defaults, for what a client cannot see
+
+A key that is left out takes the value the engine's own start of that state would give a Pokemon in that place. Where a default matters to an answer, the client gives the key.
+
+* PP is full; HP is full; a Pokemon with no status has none (a fainted Pokemon in the active slot at a switch request has `fnt`, a fainted one that was replaced has none, as in the engine); boosts are 0; `gender` is the set's, else the species' fixed one (female, genderless), else male (only Rivalry reads it).
+* A status: toxic is at stage 1, sleep has `time` 2 and `start_time` 3. A volatile's `turns` is the condition's duration (1 for a two-turn move, a Locked move or a recharge); the slots are as
+  the engine starts that volatile with the foe's active Pokemon as the other party: Substitute has a quarter of the maximum HP, Confusion has 3 turns, Leech Seed, Attract, Yawn and the
+  trapping moves point at the foe, Stockpile has 1 layer, Protosynthesis and Quark Drive boost the best stat (as the engine would choose it now), Encore, Disable, a Choice
+  lock and a two-turn move take the Pokemon's `last_move` or else its first move, Rollout, Metronome (volatile) count 0, Fury Cutter 1, Stall and Ally Switch 3.
+* An ability's state, for the active Pokemon when none is given: Supreme Overlord's `fallen` is the side's `total_fainted` capped at 5 (as it was when the Pokemon came in; give `fallen` if an ally
+  has fainted since); Protean's and Libero's `used` is true when the Pokemon's `types` are no longer its species' (the type change they make), else false; Slow Start's `counter` is 6 minus
+  `active_turns` at a move request and 5 minus it at a replacement request (the end of turn has run and `active_turns` has not gone up yet), from 0 to 5; Gluttony's flag is set (a best guess like
+  the others: the ability's start sets it, and the only reader is Custap Berry's threshold). Other abilities' states are empty.
+* A condition: Spikes and Toxic Spikes have 1 layer and Echoed Voice a multiplier of 1; Wish heals half the wisher's maximum HP, the wisher the side's active Pokemon, used on the turn
+  before (on this turn at a replacement request); a future move was used the turn before (this turn at a replacement request) by the foe's active Pokemon, and is Future Sight.
+* A condition's duration is its own; the effect orders (which sort the switch-in events and tell states apart) follow the lists in the order they are given, the sides' conditions first and then the
+  active Pokemon's states, then P1, then P2.
+* The state a client cannot know and no key carries: the order the volatiles were added in beyond the list order given, Substitute's HP (give `hp`), Stockpile's layers (`layers`), Perish Song's
+  count, Encore's move (`move`), Protosynthesis's stat (`stat`), a Choice lock from an item the foe has not shown, `lockedmove` and `unburden`'s history, anything the log shows only to the owner.
+* **What changes a damage answer.** *Of a state's keys* (this list is checked, see "Checks"): the `stat` and `from_booster` of Protosynthesis and Quark Drive (a Booster Energy's boost is not
+  ended by a weather change), Rollout's `hit_count`, Fury Cutter's `multiplier`, the Metronome item's `count` and `move`, the `layers` of Spikes and Toxic Spikes (a Pokemon that comes in takes
+  their damage first), Echoed Voice's `multiplier`, Slow Start's `counter`, and Protean's and Libero's `used` (the default, that `types` differ from the species', is a best guess that is wrong for a Pokemon that has not used
+  the ability but has had its type changed by Soak, Magic Powder, Burn Up and the like: give `used` there). Every other key of every state (all durations, the raw slots, `fallen`, the status's `stage`
+  and `time`, Substitute's `hp`, Stockpile's `layers`, Wish's and a future move's keys, a weather's and a terrain's turns) can be left out without changing an answer. The duration of Echoed
+  Voice is among those only because its default is 1 turn, which is what it has at every decision point. *Of the other keys*: a Pokemon's `hp`, `status`, `boosts`, `item`, `ability`,
+  `species`, `base_species`, `terastallized`, `types`, `added_type`, `stats`, `stellar_boosted`, `triggered` (the once-a-battle boosts), `times_attacked` (Rage Fist), `last_turn_result`
+  (Stomping Tantrum), `stats_lowered_this_turn` (Lash Out), `last_move`, `attacked_by`, `active_turns`; a side's `tera_used` (a Terastallization that has been spent cannot happen again),
+  `total_fainted` (Supreme Overlord, Last Respects) and `fainted_last_turn` (Retaliate); and the top level's `turn`, `last_move` and `field`. A stand-in row (`PS_DAMAGE_OK_STANDIN`) reads the ability
+  state of a Pokemon that is not on the field, which is left over from its last turn in play and which no description carries; its damage is as approximate as that row says.
+* A description of a Pokemon whose moves it has used (`attacked_by`, `last_move`) does not describe the turn's queue: a mid-turn state is not described.
+
+### Checks
+
+Two tests stand in for a referee, since Showdown cannot build a state from a description. A hedgehog property describes generated battles at move requests and replacement switch requests
+(with exact HP, every key the format has), builds them, and requires `damageBatch` over every generated cell, with and without the sides replaced, `legalChoices` and the heard caches to
+equal the original's, and the built battle to satisfy every invariant of a decision point; battles holding what the format refuses (a transformed Pokemon, a Pokemon under Illusion, a
+switch request in the middle of a turn) are set aside by name and counted. A second property is the guard of the list above: it takes the same descriptions, reduces every state of every
+kind (status, ability, item, volatiles, side conditions, slot conditions, pseudo-weathers, the field's turns) to its id plus the keys that the list names, builds, and requires the same answers
+as from the full description (a stand-in row, whose entering Pokemon has an ability with a state or is a Neutralizing Gas holder (it keeps its `ending` flag from its last turn in play), by its status alone). Teams for it carry Supreme Overlord, Protean, Libero, Slow Start, Protosynthesis, Quark Drive, the hazards, Echoed Voice, Rollout,
+Fury Cutter and the Metronome item, and it counts how often each is in play. The list is complete as far as those cases reach, and a key that the property finds to matter is added to it and to
+the documents. The `world-snapshot` suite takes Showdown's recorded state at every decision point of the traces (every 10th
+trace in the fast tier, all in the long), turns it into a description, builds, and compares the built battle with the recorded state using the parity test's own comparison
+(`test/parity/Compare.hs`, unchanged), leaving out the cached speed and the status state of a Pokemon whose status is none but that keeps one. It gives what a client has: the sets, the
+public state, `tera_used` from the trace's recorded choices (a side has used it once one of its choices terastallized), `base_species` where a Pokemon's species is not its set's, `max_pp` for a slot whose move is not its set's, and the stats of the Pokemon in
+play from the first decision point after a recorded choice of a move that alters them (Power Split, Guard Split, Speed Swap) or of one that calls it (Metronome and the like, this suite having no log; Power Trick's swap is derived from its volatile); any other difference between the built battle and the snapshot is a failure.
+
+Python: `Battle.from_view(dex, spec)` takes a dict, a JSON string or bytes and returns a `Battle` that raises `EngineError` (`PS_ERR_READ_ONLY`) from `step` and `step_team`.
+
 ## Python
 
 ```python
@@ -392,4 +519,4 @@ Run the tests with `python3 -m unittest discover python/tests` and the benchmark
 
 ## What this is not (yet)
 
-Hashing, building a world from a view (determinization), and wheels or packaging beyond the source tree are for later slices.
+Hashing, a battle built from a view that can be stepped (worlds for search; today's from-view battle only answers queries), a battle described in the middle of a turn, and wheels or packaging beyond the source tree are for later slices.

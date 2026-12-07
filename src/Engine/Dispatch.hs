@@ -139,6 +139,7 @@ module Engine.Dispatch
   , faintMon
   -- slice 10g
   , wonderRoomActive
+  , bestStatIx
   , removeLinkedVolatiles
   , trySetStatusFxMv
   ) where

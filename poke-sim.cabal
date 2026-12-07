@@ -176,7 +176,8 @@ library internal
                       Engine.View.Parse,
                       Engine.View.Project,
                       Engine.View.Render,
-                      Engine.View.Roster
+                      Engine.View.Roster,
+                      Engine.World
 
     -- Modules included in this library but not exported.
     other-modules:
@@ -187,6 +188,7 @@ library internal
     -- Other library packages from which modules are imported.
     build-depends:    base ^>=4.20.1.0,
                       aeson >= 2.2.3 && < 2.3,
+                      bytestring >= 0.11.5 && < 0.13,
                       containers >= 0.6.7 && < 0.8,
                       text >= 2.0.2 && < 2.2,
                       transformers >= 0.5.6 && < 0.7,
@@ -237,7 +239,7 @@ test-suite poke-sim-test
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test/props
     main-is:          Main.hs
-    other-modules:    Playout, Request, View, FFI, DamageQuery
+    other-modules:    Playout, Request, View, FFI, DamageQuery, World
     ghc-options:      -O1
     build-depends:
         base ^>=4.20.1.0,
@@ -300,6 +302,28 @@ test-suite parity
     main-is:          Main.hs
     other-modules:    Compare,
                       ViewCheck
+    ghc-options:      -O1 -threaded -rtsopts "-with-rtsopts=-A128m"
+    build-depends:
+        base ^>=4.20.1.0,
+        poke-sim,
+        poke-sim:internal,
+        poke-sim:trace,
+        aeson >= 2.2.3 && < 2.3,
+        bytestring >= 0.11.5 && < 0.13,
+        containers >= 0.6.7 && < 0.8,
+        directory >= 1.3 && < 1.4,
+        filepath >= 1.4 && < 1.6,
+        text >= 2.0.2 && < 2.2,
+        vector >= 0.13.2 && < 0.14
+
+-- A battle built from a description, against Showdown's recorded state (the parity test's comparison, reused).
+test-suite world-snapshot
+    import:           warnings
+    default-language: Haskell2010
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   test/world, test/parity
+    main-is:          WorldMain.hs
+    other-modules:    Compare
     ghc-options:      -O1 -threaded -rtsopts "-with-rtsopts=-A128m"
     build-depends:
         base ^>=4.20.1.0,

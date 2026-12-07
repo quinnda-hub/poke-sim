@@ -17,6 +17,7 @@ foreign export ccall "ps_last_error" psLastError :: Ptr Word8 -> CSize -> IO Int
 foreign export ccall "ps_dex_load" psDexLoad :: CString -> Ptr (StablePtr Dex) -> IO Int32
 foreign export ccall "ps_team_parse" psTeamParse :: StablePtr Dex -> CString -> CSize -> Ptr (StablePtr Team) -> IO Int32
 foreign export ccall "ps_battle_new" psBattleNew :: StablePtr Dex -> StablePtr Team -> StablePtr Team -> Word64 -> CString -> CString -> Ptr (StablePtr BattleRef) -> IO Int32
+foreign export ccall "ps_battle_from_view" psBattleFromView :: StablePtr Dex -> CString -> CSize -> Ptr (StablePtr BattleRef) -> IO Int32
 foreign export ccall "ps_battle_fork" psBattleFork :: StablePtr BattleRef -> Ptr (StablePtr BattleRef) -> IO Int32
 foreign export ccall "ps_battle_reseed" psBattleReseed :: StablePtr BattleRef -> Word64 -> IO Int32
 foreign export ccall "ps_battle_set_logging" psBattleSetLogging :: StablePtr BattleRef -> Int32 -> IO Int32

@@ -10,6 +10,18 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 ## Unreleased
 
+### A battle from a view
+
+`parseView` and `buildBattle` (`Engine`; `Engine.World`) build a `Battle` at a move decision point, or at the replacement switch request after a faint, from a description (JSON, version 1) that a
+client which holds one side's view of a battle fills: both sides' sets (its own real ones; for the other side, sets it supplies, such as guesses) and the public state as a Showdown client
+reads it (turn, field, conditions, HP exact or as a fraction, status, forme, item and ability as known, boosts and volatiles, move PP, what the active Pokemon were last hit by). Nothing is
+drawn: the build runs under a chance monad that allows no draw, and the stats, the cached speeds, the effect orders and the heard caches are derived, not taken. The built battle answers
+`damageBatch` and the other reads as the original would wherever the description carries what the answer depends on; a description that cannot be taken (an unknown id or key, a
+transformed Pokemon, a Pokemon under Illusion, a fainted active Pokemon at a move request) is refused with the reason. The C ABI gains `ps_battle_from_view` and `PS_ERR_READ_ONLY`
+(`PS_ABI_VERSION` is 5): such a handle refuses to step, and so does its fork. Python gains `Battle.from_view`. Verification: a hedgehog property (round trip against the original battle) and a
+`world-snapshot` test suite that compares built battles with Showdown's recorded state at every decision point of the traces, with the parity test's own comparison (`docs/ffi.md`, "A battle from a view").
+The states a description leaves out take what the engine's own start of that state leaves (Spikes' first layer, Echoed Voice's multiplier, Supreme Overlord's count of fallen allies, Slow Start's counter, ...), and a guard property checks that every key of every state but the ones the documents list as changing a damage answer can be left out. `Engine.Dispatch` and `Engine.Team` gain exports only.
+
 ### The damage batch
 
 `damageBatch` (`Engine`; `Engine.DamageQuery`) answers many damage questions at once: each a move of one side's Pokemon against a Pokemon of the other, both named by their
