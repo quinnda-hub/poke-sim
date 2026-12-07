@@ -21,11 +21,9 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Char (isDigit)
 import Data.List (isInfixOf, isSuffixOf, sort, sortOn)
 import qualified Data.Map.Strict as M
-import qualified Data.Set as S
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import qualified Data.Text as T
 import qualified Data.Vector as V
-import qualified Data.Vector.Strict as SV
 import GHC.Conc (getNumProcessors)
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.Environment (lookupEnv)
@@ -36,7 +34,6 @@ import System.IO (hFlush, hPutStrLn, stderr)
 import Engine
 import Engine.Dex
 import Engine.Team (SetSpec (..), teamSets)
-import Engine.State (Actor (..), Mon (..), MoveSlot (..), monOf)
 
 import Compare
 import Trace
@@ -116,7 +113,7 @@ main = do
     ( "world: " ++ show (length ok) ++ "/" ++ show (length results) ++ " traces passed; " ++ show (cPoints total) ++ " decision points built and compared ("
         ++ show (cSwitch total) ++ " replacement switch requests), " ++ show (cSkipped total) ++ " not described (team preview, an ended battle, a switch request with its Pokemon alive: a pivot's), "
         ++ show (cRefused total) ++ " refused (a Pokemon that transformed or is under Illusion); "
-        ++ show (cStats total) ++ " Pokemon whose altered stats (Power Split, Guard Split, Speed Swap: in play only) and " ++ show (cFormes total) ++ " whose permanent forme change (base_species) and " ++ show (cCopied total) ++ " whose copied move slots (max_pp) the description carried" )
+        ++ show (cStats total) ++ " decision points given the stats of the Pokemon in play (a stat-altering move was in the battle), " ++ show (cFormes total) ++ " Pokemon given a base_species (their species is not their set's) and " ++ show (cCopied total) ++ " move slots given a max_pp (their move is not their set's at that index)" )
   putStrLn ("world: fields not compared: " ++ unwords [show n | (n, _, _) <- excludedFields])
   when (bad > 0) $ putStrLn ("world: " ++ show bad ++ " trace(s) FAILED") >> exitFailure
   where
@@ -180,50 +177,33 @@ checkTrace dex tr = do
     _ -> Left "the trace does not have two teams"
   mconcat <$> mapM (point teams) (zip [0 :: Int ..] (trSteps tr))
   where
-    point teams (i, s) = case describeSnap dex teams M.empty S.empty S.empty (stState s) of
+    point teams (i, s) = case describeSnap dex teams withStats st of
       Nothing -> Right mempty {cSkipped = 1}
-      Just (desc0, switch) -> do
-        let here = "step " ++ show i ++ " (turn " ++ show (snTurn (stState s)) ++ ", " ++ (if switch then "switch" else "move") ++ " request)"
+      Just (desc, switch) -> do
+        let here = "step " ++ show i ++ " (turn " ++ show (snTurn st) ++ ", " ++ (if switch then "switch" else "move") ++ " request)"
             attempt d = case parseView dex (BL.toStrict (encode d)) >>= buildBattle dex of
               Left e -> Left (here ++ ": the description was refused: " ++ T.unpack e ++ "\n" ++ T.unpack (T.take 3000 (T.pack (show d))))
               Right b -> Right b
             refusedByName d = case parseView dex (BL.toStrict (encode d)) >>= buildBattle dex of
               Left e -> any (`T.isInfixOf` e) ["transform", "Illusion", "illusion"]
               Right _ -> False
-        if refusedByName desc0 || any (transformed dex) (zip [fst teams, snd teams] [snP1 (stState s), snP2 (stState s)])
+        if refusedByName desc || any (transformed dex) (zip [fst teams, snd teams] [snP1 st, snP2 st])
           then Right mempty {cRefused = 1}
           else do
-            b0 <- attempt desc0
-            -- the stats a client knows are altered (the derived ones differ from the snapshot's): given, and the battle built again
-            let st = stState s
-                altered = M.fromList
-                  [ ((si, mOrig m), mStats m)
-                  | (si, sd, p) <- [(0 :: Int, snP1 st, P1), (1, snP2 st, P2)]
-                  , m <- ssMons sd
-                  , let bm = monOf b0 (Actor p (mOrig m))
-                  , let StatsSnap a d sa sd' se = mStats m
-                  , (a, d, sa, sd', se) /= (stAtk (monStats bm), stDef (monStats bm), stSpa (monStats bm), stSpd (monStats bm), stSpe (monStats bm)) ]
-                -- a forme change the client saw as permanent (detailschange): the maximum HP of the species it now is
-                permanent = S.fromList
-                  [ (si, mOrig m)
-                  | (si, sd, p) <- [(0 :: Int, snP1 st, P1), (1, snP2 st, P2)]
-                  , m <- ssMons sd
-                  , monMaxHp (monOf b0 (Actor p (mOrig m))) /= mMaxHp m ]
-                -- a slot that Mimic or Sketch filled: the copied move's own maximum PP
-                copied = S.fromList
-                  [ (si, mOrig m)
-                  | (si, sd, p) <- [(0 :: Int, snP1 st, P1), (1, snP2 st, P2)]
-                  , m <- ssMons sd
-                  , map moMaxPP (mMoves m) /= map msMaxPP (SV.toList (monMoves (monOf b0 (Actor p (mOrig m))))) ]
-            -- the stats may differ only for the Pokemon in play (Power Split, Guard Split and Speed Swap alter the two in play, and a switch-out undoes them)
-            let activeOf si = case ssMons (if si == 0 then snP1 st else snP2 st) of (x : _) -> mOrig x; [] -> -1
-                unexplained = [k | k@(si, o) <- M.keys altered, o /= activeOf si]
-            when (not (null unexplained)) $
-              Left (here ++ ": derived stats differ from the snapshot's for a Pokemon that is not in play: " ++ show unexplained)
-            b <- if M.null altered && S.null permanent && S.null copied then Right b0 else maybe (Left (here ++ ": no description")) (attempt . fst) (describeSnap dex teams altered permanent copied st)
+            -- the description is the whole of what a client gives: the build is not corrected from the snapshot (what the build derives differently is a failure)
+            b <- attempt desc
             case filter (not . excluded st) (diffState dex b st ++ unmodelled st) of
               (d@(path, _, _) : _) -> Left (here ++ ": the built battle differs from the snapshot at " ++ showDiff d ++ maybe "" (\m -> "\n    the Pokemon: " ++ show m) (monAt st path))
-              [] -> Right mempty {cPoints = 1, cSwitch = fromEnum switch, cStats = M.size altered, cFormes = S.size permanent, cCopied = S.size copied}
+              [] -> Right mempty {cPoints = 1, cSwitch = fromEnum switch, cStats = fromEnum withStats, cFormes = length formes, cCopied = length copied}
+      where
+        st = stState s
+        sides = [(fst teams, snP1 st), (snd teams, snP2 st)]
+        -- the stats of the Pokemon in play are given only after a move that alters them (Power Split, Guard Split and Speed Swap; Power Trick's swap the build derives from the volatile), which
+        -- a client saw used: this suite has no log, so the moves that call a move (Metronome, Sleep Talk, Copycat, Assist, Me First) stand for the call
+        statMoves = ["powersplit", "guardsplit", "speedswap", "powertrick", "metronome", "sleeptalk", "copycat", "assist", "mefirst"]
+        withStats = any (\(_, sd) -> or [moId mv `elem` statMoves | m <- ssMons sd, mv <- mMoves m]) sides
+        formes = [m | (t, sd) <- sides, m <- ssMons sd, speciesChanged dex t m]
+        copied = [() | (t, sd) <- sides, m <- ssMons sd, _ <- copiedSlots dex t m]
 
 -- | Whether a side shows a Pokemon that has transformed (the snapshot records no @transform@ volatile; a client saw the @-transform@ line). The description refuses it. A Pokemon has
 -- transformed when it is of another species family than its set's, or when every move it has is a copy (5 PP of 5, Transform's) and none is the set's own.
@@ -235,12 +215,29 @@ transformed dex (team, sd) = case parseTeam dex team of
     | m <- ssMons sd
     , set <- take 1 (drop (mOrig m) (teamSets t))
     , let familyDiffers = spBaseSpecies (speciesData dex (ssSpecies set)) /= maybe "" (spBaseSpecies . speciesData dex) (M.lookup (T.filter (`elem` (['a' .. 'z'] ++ ['0' .. '9'])) (T.toLower (mSpecies m))) (dxSpeciesIx dex))
-    , let copiedMoves = not (null (mMoves m)) && all ((== 5) . moMaxPP) (mMoves m) && map moId (mMoves m) /= [mvId (moveData dex mv) | mv <- ssMoves set] ]
+    , let copiedMoves = not (null (mMoves m)) && all ((<= 5) . moMaxPP) (mMoves m) && map moId (mMoves m) /= [mvId (moveData dex mv) | mv <- ssMoves set] ]
+
+-- | The set a Pokemon was built from, in the trace's team.
+setOf :: Dex -> Value -> MonSnap -> Maybe SetSpec
+setOf dex team m = case parseTeam dex team of
+  Right t -> listToMaybe (drop (mOrig m) (teamSets t))
+  Left _ -> Nothing
+
+-- | A Pokemon whose species is not its set's: a forme change. A client that saw a permanent one (@detailschange@) gives the species the Pokemon was before as @base_species@; this suite
+-- cannot tell a permanent change from a temporary one, so it gives the current species wherever it differs from the set's.
+speciesChanged :: Dex -> Value -> MonSnap -> Bool
+speciesChanged dex team m = maybe False (\set -> spId (speciesData dex (ssSpecies set)) /= T.filter (`elem` (['a' .. 'z'] ++ ['0' .. '9'])) (T.toLower (mSpecies m))) (setOf dex team m)
+
+-- | The slots of a Pokemon whose move is not its set's move at that index: a move that Mimic or Sketch put there, which has its own maximum PP.
+copiedSlots :: Dex -> Value -> MonSnap -> [Int]
+copiedSlots dex team m = case setOf dex team m of
+  Nothing -> []
+  Just set -> [j | (j, mv) <- zip [0 :: Int ..] (mMoves m), take 1 (drop j [mvId (moveData dex x) | x <- ssMoves set]) /= [moId mv]]
 
 -- | The description of the battle at a snapshot, as a client of one side would give it: the trace's teams and what the snapshot shows of each Pokemon. 'Nothing' for a snapshot no
 -- description stands for (team preview, an ended battle, a switch request whose active Pokemon are alive: a pivot's, with a move of the turn still queued).
-describeSnap :: Dex -> (Value, Value) -> M.Map (Int, Int) StatsSnap -> S.Set (Int, Int) -> S.Set (Int, Int) -> Snap -> Maybe (Value, Bool)
-describeSnap dex (t1, t2) altered permanent copied st
+describeSnap :: Dex -> (Value, Value) -> Bool -> Snap -> Maybe (Value, Bool)
+describeSnap dex (t1, t2) withStats st
   | snEnded st = Nothing
   | snRequest st == "move" = Just (build False)
   | snRequest st == "switch" && any activeFainted [snP1 st, snP2 st] = Just (build True)
@@ -268,6 +265,7 @@ describeSnap dex (t1, t2) altered permanent copied st
       , "terrain_turns" .= fromMaybe 0 (fsTerrainDuration f)
       , "pseudo" .= KM.fromList (map cond (M.toList (fsPseudo f)))
       ]
+    side :: Int -> Value -> SideSnap -> Value
     side si team sd =
       let mons = sortOn mOrig (ssMons sd)
           activeOrig = case ssMons sd of
@@ -277,9 +275,11 @@ describeSnap dex (t1, t2) altered permanent copied st
            [ "team" .= team
            , "active" .= activeOrig
            , "slots" .= map mOrig (ssMons sd)
+           , "tera_used" .= any (not . T.null . mTerastallized) (ssMons sd)
            , "conditions" .= KM.fromList (map cond (M.toList (ssConds sd)))
            , "pokemon" .= map (mon si) mons
            ]
+    mon :: Int -> MonSnap -> Value
     mon si m =
       let isFirst x = mActive x
           speciesTypes = case M.lookup (idOf (mSpecies m)) (dxSpeciesIx dex) of
@@ -305,12 +305,13 @@ describeSnap dex (t1, t2) altered permanent copied st
             , "item" .= mItem m
             , "ability" .= mAbility m
             , "gender" .= (case mGender m of "" -> "N"; g -> g)
-            , "moves" .= [object (["id" .= moId mv, "pp" .= moPP mv, "disabled" .= moDisabled mv] ++ ["max_pp" .= moMaxPP mv | S.member (si, mOrig m) copied]) | mv <- mMoves m]
+            , "moves" .= [object (["id" .= moId mv, "pp" .= moPP mv, "disabled" .= moDisabled mv] ++ ["max_pp" .= moMaxPP mv | j `elem` copiedSlots dex (if si == 0 then t1 else t2) m]) | (j, mv) <- zip [0 :: Int ..] (mMoves m)]
             ]
-            ++ ["types" .= storedTypes | storedTypes /= speciesTypes]
+            -- (a Terastallized Pokemon's getTypes is its Tera type: the description says it with `terastallized`)
+            ++ ["types" .= storedTypes | storedTypes /= speciesTypes, T.null (mTerastallized m) || mTerastallized m == "Stellar"]
             ++ ["added_type" .= t | Just t <- [addedType]]
-            ++ [ "stats" .= object ["atk" .= a, "def" .= d, "spa" .= sa, "spd" .= sd, "spe" .= se] | Just (StatsSnap a d sa sd se) <- [M.lookup (si, mOrig m) altered] ]
-            ++ ["base_species" .= mSpecies m | S.member (si, mOrig m) permanent]
+            ++ [ "stats" .= object ["atk" .= a, "def" .= d, "spa" .= sa, "spd" .= sd, "spe" .= se] | withStats, isFirst m, let StatsSnap a d sa sd se = mStats m ]
+            ++ ["base_species" .= mSpecies m | speciesChanged dex (if si == 0 then t1 else t2) m]
             ++ ["boosts" .= boostsJson (mBoosts m) | isFirst m]
             ++ ["volatiles" .= vols | isFirst m] )
     toJSONInt = Number . fromIntegral

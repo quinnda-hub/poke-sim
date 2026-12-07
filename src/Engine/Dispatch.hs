@@ -140,7 +140,6 @@ module Engine.Dispatch
   -- slice 10g
   , wonderRoomActive
   , bestStatIx
-  , actorCode
   , removeLinkedVolatiles
   , trySetStatusFxMv
   ) where

@@ -22,6 +22,8 @@ module Engine.World
   , buildBattle
   , viewTurn
   , viewTeams
+  , StateKind (..)
+  , namedSlotKeys
   ) where
 
 import Control.Monad (forM, forM_, when, zipWithM)
@@ -34,7 +36,7 @@ import Data.Bits (setBit)
 import Data.Char (isAlphaNum, toLower)
 import Data.List (sortBy)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Ord (comparing)
 import Data.Scientific (toBoundedInteger)
 import qualified Data.Text as T
@@ -86,11 +88,12 @@ data Slots = Slots
   { slDuration :: !(Maybe Int)
   , slA :: !(Maybe Int)
   , slB :: !(Maybe Int)
+  , slNamed :: ![(T.Text, Int)] -- ^ the named keys that were given, with their values (the ones that stand for 'slA' and 'slB' are in those too)
   }
   deriving (Eq, Show)
 
 noSlots :: Slots
-noSlots = Slots Nothing Nothing Nothing
+noSlots = Slots Nothing Nothing Nothing []
 
 -- | A condition (a volatile, a side condition, a slot condition or a pseudo-weather) with its state.
 data WEffect = WEffect !Int !Slots
@@ -147,6 +150,7 @@ data WMon = WMon
   , wmThisTurnResult :: !MoveResult
   , wmAttackedBy :: ![WAttacker]
   , wmTimesAttacked :: !Int
+  , wmStatsLowered :: !Bool
   }
   deriving (Eq, Show)
 
@@ -273,14 +277,21 @@ typeIdx dx name = case V.findIndex ((== idOf name) . idOf) (dxTypeNames dx) of
     | name == "???" -> Right (-2) -- the type @???@ that Roost leaves a pure Flying type with ('Engine.Damage.unknownType')
     | otherwise -> failP ("unknown type " <> quoted name)
 
+-- | A type a Pokemon can have as its Tera type or have boosted by Stellar: not @???@.
+realTypeIdx :: Dex -> T.Text -> P Int
+realTypeIdx dx name = do
+  i <- typeIdx dx name
+  if i < 0 then failP ("the type " <> quoted name <> " is not one a Pokemon can Terastallize to") else Right i
+
 -- ---------------------------------------------------------------------------
 -- Effect states
 
 -- | The slot a named key stands for in an effect's state, and what kind of value it holds.
-data KeyKind = KInt | KMoveKey | KStat
+data KeyKind = KInt | KBool | KMoveKey | KStat
   deriving (Eq)
 
-data Slot = SlotA | SlotB
+-- | Where a named key lands: in 'esA', in 'esB', or in neither (a key that several slots are computed from: Wish's and a future move's).
+data Slot = SlotA | SlotB | SlotNone
   deriving (Eq)
 
 -- | The Showdown names of the keys of an effect's state that the engine keeps in 'esA' and 'esB', by the effect's id ('namedKeys'). The other states take the raw keys @a@ and @b@ only.
@@ -298,12 +309,54 @@ namedKeys i = case i of
   "allyswitch" -> [("counter", SlotA, KInt)]
   "tox" -> [("stage", SlotA, KInt)]
   "slp" -> [("time", SlotA, KInt), ("start_time", SlotB, KInt)]
-  "rollout" -> [("hit_count", SlotA, KInt)]
-  "protosynthesis" -> [("stat", SlotA, KStat)]
-  "quarkdrive" -> [("stat", SlotA, KStat)]
+  "rollout" -> [("hit_count", SlotA, KInt), ("contact_hit_count", SlotB, KInt)]
+  "protosynthesis" -> [("stat", SlotA, KStat), ("from_booster", SlotB, KBool)]
+  "quarkdrive" -> [("stat", SlotA, KStat), ("from_booster", SlotB, KBool)]
   "metronome" -> [("count", SlotA, KInt), ("move", SlotB, KMoveKey)]
   "furycutter" -> [("multiplier", SlotA, KInt)]
   _ -> []
+
+-- | The named keys of an ability's state, by the ability's id: what the engine keeps in 'esA' (the count of fallen allies, Protean's and Libero's flag that the Pokemon has changed type since it
+-- came in, Slow Start's counter, Gluttony's flag).
+abilityKeys :: T.Text -> [(T.Text, Slot, KeyKind)]
+abilityKeys i = case i of
+  "supremeoverlord" -> [("fallen", SlotA, KInt)]
+  "protean" -> [("used", SlotA, KBool)]
+  "libero" -> [("used", SlotA, KBool)]
+  "slowstart" -> [("counter", SlotA, KInt)]
+  "gluttony" -> [("gluttony", SlotA, KBool)]
+  _ -> []
+
+-- | Every named key of an ability's state (the entry of a Pokemon is read before its ability is known; the build checks the key belongs to the ability).
+allAbilityKeys :: [(T.Text, Slot, KeyKind)]
+allAbilityKeys = [("fallen", SlotA, KInt), ("used", SlotA, KBool), ("counter", SlotA, KInt), ("gluttony", SlotA, KBool)]
+
+-- | The named keys of a side condition, a slot condition or a pseudo-weather, by its id: the layers of the hazards that have layers, Echoed Voice's multiplier, and the keys that
+-- Wish's and a future move's two slots are made of.
+condKeys :: T.Text -> [(T.Text, Slot, KeyKind)]
+condKeys i = case i of
+  "spikes" -> [("layers", SlotA, KInt)]
+  "toxicspikes" -> [("layers", SlotA, KInt)]
+  "echoedvoice" -> [("multiplier", SlotB, KInt)]
+  "wish" -> [("amount", SlotNone, KInt), ("source", SlotNone, KInt), ("used_turn", SlotNone, KInt)]
+  "futuremove" -> [("used_turn", SlotNone, KInt), ("source", SlotNone, KInt), ("move", SlotNone, KMoveKey)]
+  _ -> []
+
+-- | The kinds of state a description gives, for 'namedSlotKeys'.
+data StateKind = StateVolatile | StateAbility | StateStatus | StateCondition
+  deriving (Eq, Show)
+
+-- | The named keys of a state that stand for one of its two slots, by the effect's id: the key, the slot (0 for 'esA', 1 for 'esB') and the kind of value (0 a number, 1 a flag, 2 a move,
+-- 3 a stat). For the tests, which write descriptions with the names a client would use.
+namedSlotKeys :: StateKind -> T.Text -> [(T.Text, Int, Int)]
+namedSlotKeys kind i = [(k, if sl == SlotA then 0 else 1, code kd) | (k, sl, kd) <- table, sl /= SlotNone]
+  where
+    table = case kind of
+      StateVolatile -> namedKeys i
+      StateAbility -> abilityKeys i
+      StateStatus -> namedKeys i
+      StateCondition -> condKeys i
+    code kd = case kd of KInt -> 0; KBool -> 1; KMoveKey -> 2; KStat -> 3
 
 -- | The state object of an effect, with the named keys of 'namedKeys' @named@ and the common ones.
 slotsOf :: Dex -> [(T.Text, Slot, KeyKind)] -> A.Object -> P Slots
@@ -312,7 +365,7 @@ slotsOf dx named o = do
   a <- optional o "a" intOf
   b <- optional o "b" intOf
   vals <- forM named $ \(k, s, kind) -> do
-    v <- optional o k (case kind of KInt -> intOf; KMoveKey -> moveKey dx; KStat -> statIx)
+    v <- optional o k (case kind of KInt -> intOf; KBool -> fmap (\x -> if x then 1 else 0) . boolOf; KMoveKey -> moveKey dx; KStat -> statIx)
     pure (s, k, v)
   let named' s = [(k, v) | (s', k, Just v) <- vals, s' == s]
       pick s raw key = case (named' s, raw) of
@@ -320,7 +373,7 @@ slotsOf dx named o = do
         ([(_, v)], Nothing) -> Right (Just v)
         ([(k, _)], Just _) -> failP ("both " <> k <> " and " <> key <> " give the same slot")
         _ -> failP "two keys give the same slot"
-  Slots dur <$> pick SlotA a "a" <*> pick SlotB b "b"
+  (\x y -> Slots dur x y [(k, v) | (_, k, Just v) <- vals]) <$> pick SlotA a "a" <*> pick SlotB b "b"
 
 -- | A stat by its name, as the engine numbers them in a Protosynthesis or Quark Drive state (0 atk to 4 spe).
 statIx :: Value -> P Int
@@ -348,6 +401,22 @@ entriesOf f (Object o) = traverse one (KM.toAscList o)
     one (k, _) = failP (K.toText k <> ": the state must be an object")
 entriesOf _ _ = failP "must be an array of entries or an object from id to state"
 
+nonNegative :: Int -> P Int
+nonNegative n = if n < 0 then failP "must not be negative" else Right n
+
+-- | The name of a volatile (its condition's) and of a field, side or slot condition, for a message.
+conditionName :: Dex -> Int -> T.Text
+conditionName _ i = condName (toEnum i)
+
+fieldCondName :: Dex -> Int -> T.Text
+fieldCondName dx i = maybe "?" cnId (dxFieldConds dx V.!? i)
+
+-- | A list of conditions that names none twice (Showdown's states are keyed by id).
+distinct :: (Int -> T.Text) -> [WEffect] -> P [WEffect]
+distinct name es = case [i | (k, WEffect i _) <- zip [0 :: Int ..] es, any (\(WEffect j _) -> j == i) (take k es)] of
+  [] -> Right es
+  (i : _) -> failP ("the condition " <> quoted (name i) <> " is listed twice")
+
 -- | A condition of a list: an object with @id@ and the keys of its state.
 effectOf' :: Dex -> (T.Text -> P Int) -> [T.Text] -> (T.Text -> [(T.Text, Slot, KeyKind)]) -> Value -> P WEffect
 effectOf' dx resolve extra named v = do
@@ -373,7 +442,19 @@ volatileOf dx = effectOf' dx resolve [] namedKeys
 
 -- | A side condition, a slot condition or a pseudo-weather: the id must be one of its kind.
 fieldCondOf :: Dex -> FieldKind -> Value -> P WEffect
-fieldCondOf dx kind = effectOf' dx resolve [] (const [("layers", SlotA, KInt)])
+fieldCondOf dx kind v = do
+  e@(WEffect i (Slots _ a b named)) <- effectOf' dx resolve [] condKeys v
+  let n = fieldCondName dx i
+      within k lo hi = case lookup k named of
+        Just x | x < lo || x > hi -> failP (k <> " must be from " <> T.pack (show lo) <> " to " <> T.pack (show hi))
+        _ -> Right ()
+  case n of
+    "spikes" -> within "layers" 1 3
+    "toxicspikes" -> within "layers" 1 2
+    "echoedvoice" -> within "multiplier" 1 5
+    _ -> Right ()
+  when (n `elem` ["wish", "futuremove"] && (isJust a || isJust b) && not (null named)) (failP "give the named keys or the raw slots a and b, not both")
+  pure e
   where
     resolve name = do
       i <- lookupId "condition" (dxFieldIx dx) name
@@ -446,7 +527,7 @@ fieldOf dx v = do
   allowKeys ["weather", "weather_turns", "terrain", "terrain_turns", "pseudo"] o
   w <- one o "weather" "weather_turns" KindWeather
   t <- one o "terrain" "terrain_turns" KindTerrain
-  ps <- maybe (Right []) (inCtx "pseudo" . entriesOf (fieldCondOf dx KindPseudo)) (field o "pseudo")
+  ps <- maybe (Right []) (inCtx "pseudo" . (\x -> entriesOf (fieldCondOf dx KindPseudo) x >>= distinct (fieldCondName dx))) (field o "pseudo")
   pure (w, t, ps)
   where
     one o k dk kind = case field o k of
@@ -475,10 +556,10 @@ parseSide dx v = do
     Just xs | length xs /= n || any (\i -> i < 0 || i >= n) xs || length (dedup xs) /= n -> failP "slots must list every team member once"
     Just (a : _) | a /= active -> failP "slots must start with the active Pokemon"
     _ -> pure ()
-  conds <- maybe (Right []) (inCtx "conditions" . entriesOf (fieldCondOf dx KindSide)) (field o "conditions")
-  slotConds <- maybe (Right []) (inCtx "slot_conditions" . entriesOf (fieldCondOf dx KindSlot)) (field o "slot_conditions")
+  conds <- maybe (Right []) (inCtx "conditions" . (\x -> entriesOf (fieldCondOf dx KindSide) x >>= distinct (fieldCondName dx))) (field o "conditions")
+  slotConds <- maybe (Right []) (inCtx "slot_conditions" . (\x -> entriesOf (fieldCondOf dx KindSlot) x >>= distinct (fieldCondName dx))) (field o "slot_conditions")
   teraUsed <- optional o "tera_used" boolOf
-  totalFainted <- optional o "total_fainted" intOf
+  totalFainted <- optional o "total_fainted" (\x -> intOf x >>= nonNegative)
   faintedLast <- optional o "fainted_last_turn" intOf
   case faintedLast of
     Just i | i < -1 || i >= n -> failP "fainted_last_turn is not a member of the team (or -1)"
@@ -494,7 +575,7 @@ parseSide dx v = do
     dedup = M.keys . M.fromList . map (\i -> (i, ()))
 
 noMon :: WMon
-noMon = WMon Nothing Nothing Nothing Nothing noSlots Nothing Nothing noSlots Nothing Nothing noSlots noBoosts [] Nothing Nothing Nothing Nothing Nothing Nothing False Nothing [] MoveUndefined [] MoveUndefined [] 0
+noMon = WMon Nothing Nothing Nothing Nothing noSlots Nothing Nothing noSlots Nothing Nothing noSlots noBoosts [] Nothing Nothing Nothing Nothing Nothing Nothing False Nothing [] MoveUndefined [] MoveUndefined [] 0 False
 
 parseMon :: Dex -> Value -> P WMon
 parseMon dx v = do
@@ -503,7 +584,7 @@ parseMon dx v = do
   when (isJust (field o "transformed")) (failP "a Pokemon that has transformed cannot be described")
   allowKeys
     [ "species", "base_species", "hp", "status", "status_state", "fainted", "terastallized", "item", "item_state", "ability", "base_ability", "ability_state"
-    , "boosts", "volatiles", "moves", "types", "added_type", "stats", "gender", "active_turns", "trapped", "last_move", "stellar_boosted", "last_turn_result", "this_turn_result", "triggered", "attacked_by", "times_attacked" ] o
+    , "boosts", "volatiles", "moves", "types", "added_type", "stats", "gender", "active_turns", "trapped", "last_move", "stellar_boosted", "last_turn_result", "this_turn_result", "triggered", "attacked_by", "times_attacked", "stats_lowered_this_turn" ] o
   species <- optional o "species" (\x -> textOf x >>= speciesIdx dx)
   baseSpecies <- optional o "base_species" (\x -> textOf x >>= speciesIdx dx)
   hp <- optional o "hp" hpOf
@@ -512,14 +593,16 @@ parseMon dx v = do
   statusSt <- case field o "status_state" of
     Nothing -> Right noSlots
     Just x -> inCtx "status_state" (objectOf x >>= \so -> allowKeys (stateKeys (statusKeys status)) so >> slotsOf dx (statusKeys status) so)
-  tera <- optional o "terastallized" (\x -> textOf x >>= \t -> if T.null t then Right (-1) else typeIdx dx t)
+  tera <- optional o "terastallized" (\x -> textOf x >>= \t -> if T.null t then Right (-1) else realTypeIdx dx t)
   item <- optional o "item" (\x -> textOf x >>= itemIdx dx)
   itemSt <- stateOf "item_state"
   ability <- optional o "ability" (\x -> textOf x >>= abilityIdx dx)
   baseAbility <- optional o "base_ability" (\x -> textOf x >>= abilityIdx dx)
-  abilitySt <- stateOf "ability_state"
+  abilitySt <- case field o "ability_state" of
+    Nothing -> Right noSlots
+    Just x -> inCtx "ability_state" (objectOf x >>= \so -> allowKeys (stateKeys allAbilityKeys) so >> slotsOf dx allAbilityKeys so)
   boosts <- maybe (Right noBoosts) (inCtx "boosts" . boostsOf) (field o "boosts")
-  vols <- maybe (Right []) (inCtx "volatiles" . entriesOf (volatileOf dx)) (field o "volatiles")
+  vols <- maybe (Right []) (inCtx "volatiles" . (\x -> entriesOf (volatileOf dx) x >>= distinct (conditionName dx))) (field o "volatiles")
   moves <- optional o "moves" (\x -> listOf x >>= traverse (moveSlotOf dx))
   types <- optional o "types" (\x -> listOf x >>= \ts -> traverse (\t -> textOf t >>= typeIdx dx) ts >>= \is -> case is of
     [a] -> Right (a, -1)
@@ -528,22 +611,26 @@ parseMon dx v = do
   added <- optional o "added_type" (\x -> textOf x >>= \t -> if T.null t then Right (-1) else typeIdx dx t)
   stats <- optional o "stats" (statsOf)
   gender <- optional o "gender" genderOf
-  turns <- optional o "active_turns" intOf
+  turns <- optional o "active_turns" (\x -> intOf x >>= nonNegative)
   trapped <- maybe (Right False) (inCtx "trapped" . boolOf) (field o "trapped")
   lastMove <- optional o "last_move" (moveKey dx)
   lastResult <- maybe (Right MoveUndefined) (inCtx "last_turn_result" . resultOf) (field o "last_turn_result")
   thisResult <- maybe (Right MoveUndefined) (inCtx "this_turn_result" . resultOf) (field o "this_turn_result")
   attackedBy <- maybe (Right []) (inCtx "attacked_by" . (\x -> listOf x >>= traverse (attackerOf dx))) (field o "attacked_by")
+  statsLowered <- maybe (Right False) (inCtx "stats_lowered_this_turn" . boolOf) (field o "stats_lowered_this_turn")
   timesAttacked <- maybe (Right 0) (inCtx "times_attacked" . (\x -> intOf x >>= \n -> if n < 0 then failP "must not be negative" else Right n)) (field o "times_attacked")
   triggered <- maybe (Right []) (inCtx "triggered" . (\x -> listOf x >>= traverse (\t -> textOf t >>= \n -> if idOf n `elem` triggerIds then Right (idOf n) else failP ("unknown ability " <> quoted n <> " (one of " <> T.intercalate ", " triggerIds <> ")")))) (field o "triggered")
-  stellar <- maybe (Right []) (inCtx "stellar_boosted" . (\x -> listOf x >>= traverse (\t -> textOf t >>= typeIdx dx))) (field o "stellar_boosted")
-  let hp' = case (fainted, hp) of
-        (Just True, _) -> Just (WHpExact 0)
-        _ -> hp
-      status' = case (fainted, status) of
-        (Just True, Nothing) -> Just StatusFainted
-        _ -> status
-  pure (WMon species baseSpecies hp' status' statusSt tera item itemSt ability baseAbility abilitySt boosts vols moves types added stats gender turns trapped lastMove stellar lastResult triggered thisResult attackedBy timesAttacked)
+  stellar <- maybe (Right []) (inCtx "stellar_boosted" . (\x -> listOf x >>= traverse (\t -> textOf t >>= realTypeIdx dx))) (field o "stellar_boosted")
+  hp' <- case (fainted, hp) of
+    (Just True, Nothing) -> Right (Just (WHpExact 0))
+    (Just True, Just (WHpExact 0)) -> Right hp
+    (Just True, Just (WHpFraction 0 _)) -> Right hp
+    (Just True, Just _) -> failP "fainted is true but hp is not 0"
+    (Just False, Just (WHpExact 0)) -> failP "fainted is false but hp is 0"
+    (Just False, Just (WHpFraction 0 _)) -> failP "fainted is false but hp is 0"
+    _ -> Right hp
+  let status' = status
+  pure (WMon species baseSpecies hp' status' statusSt tera item itemSt ability baseAbility abilitySt boosts vols moves types added stats gender turns trapped lastMove stellar lastResult triggered thisResult attackedBy timesAttacked statsLowered)
   where
     stateOf k = case field' k of
       Nothing -> Right noSlots
@@ -708,13 +795,20 @@ speedOrder b = U.fromList (map fst (sortBy (comparing (negate . snd)) [(playerIx
 
 -- | A field state of the description: its duration (the condition's own when it gave none), no order, and the target Showdown's field states have once an event has run one of their callbacks.
 fieldState :: Dex -> WEffect -> EffectState
-fieldState dx (WEffect i (Slots dur a b)) =
+fieldState dx (WEffect i (Slots dur a b _)) =
   noEffectState
-    { esDuration = fromMaybe (maybe 0 cnDuration (dxFieldConds dx V.!? i)) dur
-    , esA = fromMaybe (-1) a
-    , esB = fromMaybe (-1) b
+    { esDuration = fromMaybe (if fieldCondName dx i == "echoedvoice" then 1 else maybe 0 cnDuration (dxFieldConds dx V.!? i)) dur
+    , esA = fromMaybe dfltA a
+    , esB = fromMaybe dfltB b
     , esHasTarget = True
     }
+  where
+    -- what the condition's own start leaves: one layer of Spikes or Toxic Spikes, an Echoed Voice multiplier of 1
+    (dfltA, dfltB) = case fieldCondName dx i of
+      "spikes" -> (1, -1)
+      "toxicspikes" -> (1, -1)
+      "echoedvoice" -> (-1, 1)
+      _ -> (-1, -1)
 
 -- | The effect orders: the states of a side's conditions and slot conditions, then those of its active Pokemon, in the order the description lists them, take the next order each
 -- ('bEffectOrder' counts them), as @initEffectState@ does for a state whose target is a side or a Pokemon in play. A Pokemon that comes in later takes a higher one.
@@ -757,18 +851,71 @@ buildSideOf fmt dx view p ws = do
   let slots = fromMaybe (wsActive ws : [i | i <- [0 .. n - 1], i /= wsActive ws]) (wsSlots ws)
       fainted = length (filter monFainted mons)
       alive = n - fainted
+      totalFainted = fromMaybe fainted (wsTotalFainted ws)
       cond (WEffect i st) = CondEntry i (fieldState dx (WEffect i st))
+      teras = length (filter monTerastallized mons)
+  when (teras > 1) (failP (who <> "more than one Pokemon is Terastallized"))
+  when (wsTeraUsed ws == Just False && teras > 0) (failP (who <> "tera_used is false and a Pokemon is Terastallized"))
+  slotConds <- traverse (\e@(WEffect i _) -> either (failP . (who <>) . ("slot_conditions: " <>)) (Right . CondEntry i) (slotState dx view p ws mons e)) (wsSlotConds ws)
   pure side0
-    { sMons = SV.fromList mons
+    { sMons = SV.fromList (zipWith (abilityDefault dx (wsActive ws) totalFainted) [0 ..] (zip mons (wsMons ws)))
     , sSlots = U.fromList slots
     , sLeft = alive
     , sHasActive = True
     , sConds = SV.fromList (map cond (wsConds ws))
-    , sSlotConds = SV.fromList (map cond (wsSlotConds ws))
+    , sSlotConds = SV.fromList slotConds
     , sTeraUsed = fromMaybe (any monTerastallized mons) (wsTeraUsed ws)
-    , sTotalFainted = fromMaybe fainted (wsTotalFainted ws)
+    , sTotalFainted = totalFainted
     , sFaintedLastTurn = fromMaybe (-1) (wsFaintedLastTurn ws)
     }
+
+-- | The state of a slot condition. Wish's two slots hold the amount it heals, the wisher and the turn it was used; a future move's hold the turn it ends on and its user and move; the
+-- description gives those as @amount@, @source@, @used_turn@ and @move@ and the defaults are those of a condition made on the turn before (the wisher is the side's active Pokemon, the future
+-- move's user the foe's), unless the raw slots are given.
+slotState :: Dex -> View -> Player -> WSide -> [Mon] -> WEffect -> P EffectState
+slotState dx view p ws mons e@(WEffect i (Slots _ a b named)) = case fieldCondName dx i of
+  "wish" | raw -> do
+    let src = fromMaybe (wsActive ws) (get "source")
+        used = fromMaybe (vTurn view - 1) (get "used_turn")
+    when (src < 0 || src >= length mons) (failP "wish: source is not a member of the team")
+    let amount = fromMaybe (max 1 (monMaxHp (mons !! src) `quot` 2)) (get "amount")
+    when (amount < 1 || amount >= 1024) (failP "wish: amount must be from 1 to 1023")
+    Right base {esA = amount + 1024 * src, esB = (used - 1) `mod` 256}
+  "futuremove" | raw -> do
+    let foe = (if p == P1 then snd else fst) (vSides view)
+        foeSize = length (teamSets (wsTeam foe))
+        src = fromMaybe (wsActive foe) (get "source")
+        used = fromMaybe (vTurn view - 1) (get "used_turn")
+    when (src < 0 || src >= foeSize) (failP "futuremove: source is not a member of the foe's team")
+    doom <- case get "move" of
+      Nothing -> Right False
+      Just m | m == dxMvDoomdesire dx -> Right True
+             | m == dxMvFuturesight dx -> Right False
+             | otherwise -> failP "futuremove: move must be futuresight or doomdesire"
+    Right base {esA = used + 1, esB = playerIx (other p) * 8 + src + (if doom then 16 else 0)}
+  _ -> Right base
+  where
+    base = fieldState dx e
+    raw = isNothing a && isNothing b
+    get k = lookup k named
+
+-- | An ability's state for the Pokemon in play when the description gave none of it (the active Pokemon has had its ability start): what the ability's own start leaves in the state.
+-- Supreme Overlord counts the fainted allies (at most 5), as it did when the Pokemon came in; Protean and Libero are used up when the Pokemon's types are no longer its species' (the type
+-- change they make: Soak and the like would give the same evidence); Slow Start has the counter it has left after the turns in play; Gluttony has its flag.
+abilityDefault :: Dex -> Int -> Int -> Int -> (Mon, WMon) -> Mon
+abilityDefault dx active totalFainted i (m, wm)
+  | i /= active || monFainted m || isJust (slA (wmAbilityState wm)) = m
+  | otherwise = case abilityId dx (monAbility m) of
+      "supremeoverlord" | totalFainted /= 0 -> set (min totalFainted 5)
+      "protean" | changed -> set 1
+      "libero" | changed -> set 1
+      "slowstart" -> set (max 0 (6 - monActiveTurns m))
+      "gluttony" -> set 1
+      _ -> m
+  where
+    set v = m {monAbilityState = (monAbilityState m) {esA = v}}
+    sd = speciesData dx (monSpecies m)
+    changed = not (monTerastallized m) && (monType1 m, monType2 m) /= (spType1 sd, spType2 sd)
 
 -- | One Pokemon, from the Pokemon the engine builds from its set and the description's entry.
 buildMon :: Format -> Dex -> View -> Player -> SetSpread -> SetSpec -> Bool -> WMon -> Mon -> P Mon
@@ -779,6 +926,14 @@ buildMon fmt dx view p spread set active wm m0 = do
       when (null ws || length ws > 4) (failP "moves must list 1 to 4 slots")
       SV.fromList <$> sequence [moveSlotFor j w | (j, w) <- zip [0 :: Int ..] ws]
   when (not active && (not (null (wmVolatiles wm)) || wmBoosts wm /= noBoosts)) (failP "volatiles and boosts belong to the active Pokemon only (a Pokemon that left the field has none)")
+  -- (a Pokemon that left the field has its own stats and types back; a fainted one may keep the Tera type it Terastallized to as its type, in the recorded state of Showdown's)
+  when (not active && hp > 0 && (isJust (wmStats wm) || isJust (wmTypes wm) || isJust (wmAddedType wm))) (failP "stats, types and added_type belong to the active Pokemon only (a Pokemon that left the field has its own back)")
+  when (active && hp <= 0 && (not (null (wmVolatiles wm)) || wmBoosts wm /= noBoosts)) (failP "a fainted Pokemon has no volatiles and no boosts")
+  when (status == StatusFainted && hp > 0) (failP "the status fnt needs an HP of 0")
+  -- (a Pokemon that fainted in the residual keeps its status until the check of the switch requests, `checkFainted`, writes fnt: the fainted Pokemon in the active slot may have any)
+  when (hp <= 0 && not active && status `notElem` [StatusNone, StatusFainted]) (failP "a fainted Pokemon that is not in the active slot has no status but fnt")
+  forM_ (slNamed (wmAbilityState wm)) $ \(k, _) ->
+    when (k `notElem` [n | (n, _, _) <- abilityKeys (abilityId dx ability)]) (failP ("ability_state: the key " <> k <> " does not belong to the ability " <> quoted (abilityId dx ability)))
   let foeSize = length (teamSets (wsTeam ((if p == P1 then snd else fst) (vSides view))))
       foeActive = wsActive ((if p == P1 then snd else fst) (vSides view))
   when (not active && not (null (wmAttackedBy wm))) (failP "attacked_by belongs to the active Pokemon only")
@@ -818,7 +973,7 @@ buildMon fmt dx view p spread set active wm m0 = do
     , monBondTriggered = "battlebond" `elem` wmTriggered wm
     , monSyrupTriggered = "supersweetsyrup" `elem` wmTriggered wm
     , monTypeBits = foldl setBit 0 (wmStellar wm)
-    , monTurn = (monTurn m0) {mtNewlySwitched = not active, mtMoveLastTurnResult = wmLastTurnResult wm, mtMoveThisTurnResult = wmThisTurnResult wm, mtTimesAttacked = wmTimesAttacked wm, mtAttackedBy = SV.fromList [Attacker (Actor (other p) (waSource a)) (fromMaybe 0 (waDamage a)) (isJust (waDamage a)) (waThisTurn a) (waMove a) (other p) | a <- wmAttackedBy wm]}
+    , monTurn = (monTurn m0) {mtNewlySwitched = not active, mtMoveLastTurnResult = wmLastTurnResult wm, mtMoveThisTurnResult = wmThisTurnResult wm, mtTimesAttacked = wmTimesAttacked wm, mtStatsLoweredThisTurn = wmStatsLowered wm, mtAttackedBy = SV.fromList [Attacker (Actor (other p) (waSource a)) (fromMaybe 0 (waDamage a)) (isJust (waDamage a)) (waThisTurn a) (waMove a) (other p) | a <- wmAttackedBy wm]}
     }
   where
     setSp = ssSpecies set
@@ -841,14 +996,17 @@ buildMon fmt dx view p spread set active wm m0 = do
       Just (WHpFraction h d)
         | d == maxHp -> h
         | h == 0 -> 0
+        -- a percentage, as Showdown shows it to the other side (ceil(100 * hp / maxhp), 99 for a Pokemon that is not at full HP): the largest HP that shows as h
+        | d == 100 -> if h >= 100 then maxHp else max 1 (min (maxHp - 1) (h * maxHp `quot` 100))
         | otherwise -> max 1 (min maxHp ((2 * h * maxHp + d) `quot` (2 * d)))
     fainted = hp <= 0
-    status = fromMaybe (if fainted then StatusFainted else StatusNone) (wmStatus wm)
+    -- (a fainted Pokemon that is still in the active slot has the status fnt; one that was replaced has none: turn 3 of 'switchIn', `oldActive.status = ''`)
+    status = fromMaybe (if fainted && active then StatusFainted else StatusNone) (wmStatus wm)
     statusDefault = case status of
       StatusTox -> noEffectState {esA = 1}
       StatusSlp -> noEffectState {esA = 2, esB = 3}
       _ -> noEffectState
-    Slots sDur sA sB = wmStatusState wm
+    Slots sDur sA sB _ = wmStatusState wm
     statusState = statusDefault {esDuration = fromMaybe 0 sDur, esA = fromMaybe (esA statusDefault) sA, esB = fromMaybe (esB statusDefault) sB}
     volatiles = SV.fromList [Volatile i (volatileState i st) | WEffect i st <- wmVolatiles wm]
     -- the state a volatile has when the description gives none of it, as the engine's own start of that volatile leaves it for a Pokemon in this position (the defaults of the docs)
@@ -862,7 +1020,7 @@ buildMon fmt dx view p spread set active wm m0 = do
         (Just (w : _), _) | Just i <- wvMove w -> i
         (_, x : _) -> x
         _ -> -1
-    volatileState i (Slots dur a b) =
+    volatileState i (Slots dur a b _) =
       let c = toEnum i :: CondId
           one = [CLockedMove, CMustRecharge, CTwoTurnMove, CPhantomForce, CShadowForce, CFly, CBounce, CDig, CDive]
           dflt = if c `elem` one then 1 else maybe 0 cnDuration (dxConditions dx V.!? i)
@@ -916,7 +1074,7 @@ buildMon fmt dx view p spread set active wm m0 = do
       Right (MoveSlot mv (min full (fromMaybe full (wvPP w))) full (wvDisabled w) False)
 
 fromSlots :: Int -> Slots -> EffectState
-fromSlots dflt (Slots dur a b) = noEffectState {esDuration = fromMaybe dflt dur, esA = fromMaybe (-1) a, esB = fromMaybe (-1) b}
+fromSlots dflt (Slots dur a b _) = noEffectState {esDuration = fromMaybe dflt dur, esA = fromMaybe (-1) a, esB = fromMaybe (-1) b}
 
 swapAtkDef :: Stats -> Stats
 swapAtkDef st = st {stAtk = stDef st, stDef = stAtk st}

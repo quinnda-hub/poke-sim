@@ -3,7 +3,7 @@
 --
 -- The reference for the numbers is the engine's real hit ('Engine.Turn.runMove' on the same decision point, with the draws the query assumed), which the
 -- parity test checks against Showdown; nothing here is a hand-written expected damage.
-module DamageQuery (damageProps, damageCovered, Where (..), teamsGen, genPointWith, genCells, genReplacements, ownSetJson) where
+module DamageQuery (damageProps, damageCovered, Where (..), teamsGen, kitTeams, genPointWith, genCells, genReplacements, ownSetJson) where
 
 import Control.Monad (forM, forM_, unless, when)
 import Control.Monad.Trans.State.Strict (State, runState, state)

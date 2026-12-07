@@ -661,6 +661,9 @@ class FromView(unittest.TestCase):
         return d
 
     def test_a_fresh_description_answers_as_the_battle_it_describes(self):
+        # The first eight pairs of the campaign teams have no lead with a switch-in effect (Intimidate, a weather or terrain setter, a Paradox ability, ...): a described battle starts
+        # after the switch-ins that a real one runs, so a lead with one would differ from the real battle in what that effect did, and the description would have to carry it
+        # (boosts, the field). The comparison below is only valid for pairs like these.
         for i in range(8):
             real, n1, n2 = DamageBatch.turn_one(i)
             built = Battle.from_view(DEX, self.description(i))

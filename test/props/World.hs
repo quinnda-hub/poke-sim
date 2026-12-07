@@ -9,6 +9,7 @@ module World (worldProps, worldCovered, describe, excluded, atWhereIs) where
 import Control.Monad (forM_)
 import Data.Aeson (Value (..), object, (.=))
 import qualified Data.Aeson as A
+import Data.Aeson.Types (Pair)
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as BL
@@ -29,24 +30,27 @@ import Engine
 import Engine.Dex (Dex (..), Condition (..), MoveData (..), SpeciesData (..), abilityId, itemId, moveData, speciesData)
 import Engine.Event (CondId (..), condName)
 import Engine.Heard (refreshHeard)
+import Engine.World (StateKind (..), namedSlotKeys)
 import Engine.State
 import Engine.Team (spreadStats)
-import DamageQuery (Where (..), genCells, genPointWith, genReplacements, teamsGen)
+import DamageQuery (Where (..), genCells, genPointWith, genReplacements, kitTeams, teamsGen)
 import Playout (checkBattle, genLockTeams)
 
 worldProps :: Dex -> Int -> (Property -> Property) -> [(PropertyName, Property)]
 worldProps dex n stat =
   [ ( fromString "a battle built from the description of a move decision point or a replacement switch request answers the damage batch as the original does, with no side replaced and with sides replaced, and holds every invariant of a decision point"
     , stat (roundTrip dex) )
-  , ( fromString "a description that cannot be taken is refused with a reason and builds nothing: a bad version or format, an unknown id or key, a pokemon list of another length than the team, a fainted active Pokemon, a transformed or disguised Pokemon, an active index out of the team"
+  , ( fromString "a description that cannot be taken is refused with a reason and builds nothing: a bad version or format, an unknown id or key, a pokemon list of another length than the team, a fainted active Pokemon, a transformed or disguised Pokemon, an active index out of the team; a duplicate condition, layers where there are none, a contradiction (fnt with HP, fainted with HP, two Terastallized Pokemon, tera_used false with one), stats, types or boosts on a benched Pokemon, a Tera type that is ???"
     , withTests (fromIntegral n) (refusals dex) )
+  , ( fromString "a description whose every state is reduced to its id (no duration, no raw slot, no optional key) except the keys that the docs list as changing a damage answer builds a battle that answers the damage batch as the full description does, with and without the sides replaced"
+    , stat (strippedDefaults dex) )
   , ( fromString "an HP given as a fraction is the nearest HP to it, at least 1 unless the numerator is 0 and the exact HP when the denominator is the maximum HP, and a Pokemon is fainted exactly when its HP is 0"
     , withTests (fromIntegral n) (fractions dex) )
   ]
 
 -- | The property with coverage statements, for the long tier's full count with the statements set aside.
 worldCovered :: Dex -> [(String, Property)]
-worldCovered dex = [("a battle built from a view against the original", roundTrip dex)]
+worldCovered dex = [("a battle built from a view against the original", roundTrip dex), ("a battle built from a view with its states reduced to their defaults", strippedDefaults dex)]
 
 -- ---------------------------------------------------------------------------
 -- The description of a battle
@@ -71,14 +75,14 @@ describe dx b = object
       , "weather_turns" .= esDuration (fWeatherState f)
       , "terrain" .= (if fTerrain f == noCond then "" else fcName (fTerrain f))
       , "terrain_turns" .= esDuration (fTerrainState f)
-      , "pseudo" .= [state (fcName i) st | CondEntry i st <- SV.toList (fPseudo f)]
+      , "pseudo" .= [state StateCondition (fcName i) st | CondEntry i st <- SV.toList (fPseudo f)]
       ]
     sideJson p = object
       [ "team" .= [setJson p i | i <- [0 .. SV.length (sMons s) - 1]]
       , "active" .= activeOrig s
       , "slots" .= U.toList (sSlots s)
-      , "conditions" .= [state (fcName i) st | CondEntry i st <- SV.toList (sConds s)]
-      , "slot_conditions" .= [state (fcName i) st | CondEntry i st <- SV.toList (sSlotConds s)]
+      , "conditions" .= [state StateCondition (fcName i) st | CondEntry i st <- SV.toList (sConds s)]
+      , "slot_conditions" .= [state StateCondition (fcName i) st | CondEntry i st <- SV.toList (sSlotConds s)]
       , "tera_used" .= sTeraUsed s
       , "total_fainted" .= sTotalFainted s
       , "fainted_last_turn" .= sFaintedLastTurn s
@@ -86,8 +90,26 @@ describe dx b = object
       ]
       where s = sideOf p b
     -- the state of a condition: its duration, and the engine's two slots where the state has them
-    state :: T.Text -> EffectState -> Value
-    state i st = object (["id" .= i, "turns" .= esDuration st] ++ ["a" .= esA st | esA st /= -1] ++ ["b" .= esB st | esB st /= -1])
+    state :: StateKind -> T.Text -> EffectState -> Value
+    state kind i st = object ("id" .= i : stateFields kind i st)
+    -- the state's keys as a client writes them: the duration, the named keys that stand for a slot, and a raw slot only where no name stands for it
+    stateFields :: StateKind -> T.Text -> EffectState -> [Pair]
+    stateFields kind i st =
+      ["turns" .= esDuration st]
+        -- (an ability's state is given in full: a client cannot say -1, "not started", and 0 is the same to every reader, but the default of an absent key is what the ability's start would leave)
+        ++ [ fromString (T.unpack k) .= namedValue kd (max 0 v) | kind == StateAbility, (k, sl, kd) <- named, let v = slot sl, v == -1 ]
+        ++ [ fromString (T.unpack k) .= namedValue kd v | (k, sl, kd) <- named, let v = slot sl, v /= -1 ]
+        ++ ["a" .= esA st | esA st /= -1, 0 `notElem` [sl | (_, sl, _) <- named]]
+        ++ ["b" .= esB st | esB st /= -1, 1 `notElem` [sl | (_, sl, _) <- named]]
+      where
+        named = namedSlotKeys kind i
+        slot sl = if sl == 0 then esA st else esB st
+        namedValue :: Int -> Int -> A.Value
+        namedValue kd v = case kd of
+          1 -> A.toJSON (v == 1)
+          2 -> A.toJSON (mvId (moveData dx v))
+          3 -> A.toJSON (["atk", "def", "spa", "spd", "spe"] !! v :: T.Text)
+          _ -> A.toJSON v
     typeName t = if t == -2 then "???" else dxTypeNames dx V.! t
     setJson p i =
       let m = monOf b (Actor p i)
@@ -126,21 +148,22 @@ describe dx b = object
             ++ [ "base_species" .= spId (speciesData dx (monBaseSpecies m)) | monBaseSpecies m /= setSpecies ]
             ++ [ "hp" .= [monHp m, monMaxHp m] ]
             ++ [ "status" .= statusName (monStatus m) | monStatus m /= StatusNone ]
-            ++ [ "status_state" .= stateObject (monStatusState m) | monStatus m `notElem` [StatusNone, StatusFainted] ]
+            ++ [ "status_state" .= object (stateFields StateStatus (statusName (monStatus m)) (monStatusState m)) | monStatus m `notElem` [StatusNone, StatusFainted] ]
             ++ [ "terastallized" .= typeName (monTeraType m) | monTerastallized m ]
             ++ [ "item" .= itemId dx (monItem m) | monItem m /= sSetItems s U.! i ]
-            ++ [ "item_state" .= stateObject (monItemState m) | monItem m /= noItem ]
+            ++ [ "item_state" .= object (stateFields StateCondition (itemId dx (monItem m)) (monItemState m)) | monItem m /= noItem ]
             ++ [ "ability" .= abilityId dx (monAbility m) | monAbility m /= monSetAbility m ]
             ++ [ "base_ability" .= abilityId dx (monBaseAbility m) | monBaseAbility m /= monSetAbility m ]
-            ++ [ "ability_state" .= stateObject (monAbilityState m) ]
+            ++ [ "ability_state" .= object (stateFields StateAbility (abilityId dx (monAbility m)) (monAbilityState m)) ]
             ++ [ "boosts" .= boostsJson (monBoosts m) | active ]
-            ++ [ "volatiles" .= [state (condName (toEnum v)) vs | Volatile v vs <- SV.toList (monVolatiles m)] | active ]
+            ++ [ "volatiles" .= [state StateVolatile (condName (toEnum v)) vs | Volatile v vs <- SV.toList (monVolatiles m)] | active ]
             ++ [ "moves" .= [object ["id" .= mvId (moveData dx (msMove ms)), "pp" .= msPP ms, "max_pp" .= msMaxPP ms, "disabled" .= msDisabled ms] | ms <- SV.toList (monMoves m)] | not movesDefault ]
             ++ [ "types" .= (typeName (monType1 m) : [typeName (monType2 m) | monType2 m /= -1]) | (monType1 m, monType2 m) /= (spType1 spec, spType2 spec) ]
             ++ [ "added_type" .= typeName (monAddedType m) | monAddedType m >= 0 ]
             ++ [ "stats" .= object ["atk" .= stAtk st, "def" .= stDef st, "spa" .= stSpa st, "spd" .= stSpd st, "spe" .= stSpe st] | st /= expectedStats ]
             ++ [ "active_turns" .= monActiveTurns m ]
             ++ [ "times_attacked" .= monTimesAttacked m | monTimesAttacked m /= 0 ]
+            ++ [ "stats_lowered_this_turn" .= True | monStatsLoweredThisTurn m ]
             ++ [ "trapped" .= monTrapped m ]
             ++ [ "this_turn_result" .= (case monMoveThisTurnResult m of MoveTrue -> "true"; MoveFalse -> "false"; _ -> "null" :: T.Text) | active && bRequest b == ReqSwitch && monMoveThisTurnResult m /= MoveUndefined ]
             ++ [ "attacked_by" .= [ object (["source" .= (case atSource at of Actor _ src -> src), "move" .= mvId (moveData dx (atMove at)), "this_turn" .= atThisTurn at] ++ ["damage" .= atDamage at | atNumeric at]) | at <- SV.toList (monAttackedBy m) ]
@@ -151,7 +174,6 @@ describe dx b = object
             ++ [ "last_move" .= mvId (moveData dx (monLastMove m)) | monLastMove m >= 0 ]
             ++ [ "stellar_boosted" .= [typeName t | t <- [0 .. 31], testBit (monStellarBoosted m) t] | monStellarBoosted m /= 0 ]
       in object fields
-    stateObject st = object (["turns" .= esDuration st] ++ ["a" .= esA st | esA st /= -1] ++ ["b" .= esB st | esB st /= -1])
     boostsJson bs = object
       [ "atk" .= bsAtk bs, "def" .= bsDef bs, "spa" .= bsSpa bs, "spd" .= bsSpd bs, "spe" .= bsSpe bs, "accuracy" .= bsAccuracy bs, "evasion" .= bsEvasion bs ]
     statusName s = case s of
@@ -216,6 +238,97 @@ roundTrip dex = property $ do
 -- ---------------------------------------------------------------------------
 -- Refusals
 
+-- | The keys of a state that change what a damage query answers, which a client therefore gives where it knows them: (the id of the condition, volatile or ability, the key). Every other key
+-- of every state (the durations, the raw slots, the named keys not listed) has a default that gives the same answers; 'strippedDefaults' checks it. The list is the one in docs/ffi.md, "What
+-- changes a damage answer".
+damageKeys :: [(T.Text, T.Text)]
+damageKeys =
+  [ ("protosynthesis", "stat"), ("protosynthesis", "from_booster"), ("quarkdrive", "stat"), ("quarkdrive", "from_booster"), ("slowstart", "counter"), ("rollout", "hit_count"), ("furycutter", "multiplier"), ("metronome", "count"), ("metronome", "move")
+  , ("spikes", "layers"), ("toxicspikes", "layers"), ("echoedvoice", "multiplier") ]
+
+-- | The description with every state reduced to its id, and what 'damageKeys' lists kept: no duration (nor the weather's and the terrain's), no raw slot, no other named key.
+stripStates :: Dex -> Battle -> Value -> Value
+stripStates dx b = stripStatesExcept dx b (const False)
+
+-- | 'stripStates' leaving the named units whole (for finding which state an answer reads): @field@, @side0 conditions@, @side1 slot_conditions@, @side0 pokemon 2 volatiles@, and so on.
+stripStatesExcept :: Dex -> Battle -> (T.Text -> Bool) -> Value -> Value
+stripStatesExcept dx b whole = editKey "field" (unless "field" (dropKeys ["weather_turns", "terrain_turns"] . editKey "pseudo" stripList)) . editKey "sides" (\v -> case v of
+  Array xs -> Array (V.imap side xs)
+  o -> o)
+  where
+    unless name f = if whole name then id else f
+    sideName si = "side" <> T.pack (show (si :: Int))
+    pokeName si j k = sideName si <> " pokemon " <> T.pack (show (j :: Int)) <> " " <> k
+    keep i k = (i, k) `elem` damageKeys
+    dropKeys ks (Object o) = Object (foldr (KM.delete . K.fromText) o ks)
+    dropKeys _ v = v
+    idOf o = case KM.lookup "id" o of Just (String t) -> t; _ -> ""
+    stripEntry (Object o) = Object (KM.filterWithKey (\k _ -> K.toText k == "id" || keep (idOf o) (K.toText k)) o)
+    stripEntry v = v
+    stripList (Array es) = Array (V.map stripEntry es)
+    stripList v = v
+    stripOwned i (Object o) = Object (KM.filterWithKey (\k _ -> keep i (K.toText k)) o)
+    stripOwned _ v = v
+    side si sd = editKey "conditions" (unless (sideName si <> " conditions") stripList) (editKey "slot_conditions" (unless (sideName si <> " slot_conditions") stripList) (editKey "pokemon" (pokemon si (if si == 0 then P1 else P2)) sd))
+    pokemon si p v = case v of
+      Array ms -> Array (V.imap (\j m ->
+        let mon = monOf b (Actor p j)
+            nm = pokeName si j
+        in editKey "volatiles" (unless (nm "volatiles") stripList) (editKey "status_state" (unless (nm "status_state") (stripOwned "")) (editKey "item_state" (unless (nm "item_state") (stripOwned "")) (editKey "ability_state" (unless (nm "ability_state") (stripOwned (abilityId dx (monAbility mon)))) m)))) ms)
+      o -> o
+
+strippedDefaults :: Dex -> Property
+strippedDefaults dex = property $ do
+  w <- forAll (Gen.frequency [(3, pure AtMove), (1, pure AtSwitch)])
+  b <- genPointWith dex (Gen.frequency [(2, teamsGen dex), (3, strippedTeams dex)]) w
+  if not (atWhereIs w b)
+    then label "the battle ended before the request"
+    else case excluded b of
+      Just why -> label (fromString ("set aside: " ++ why))
+      Nothing -> do
+        let full = describe dex b
+            built v = evalEither (parseView dex (BL.toStrict (A.encode v)) >>= buildBattle dex)
+        bFull <- built full
+        bStripped <- built (stripStates dex b full)
+        cells <- forAll (genCells b)
+        (r1, r2) <- forAll (genReplacements dex b)
+        let answers x t1 t2 = SV.toList (damageBatch dex x t1 t2 (SV.fromList cells))
+            ab p = abilityId dex (monAbility (activeMon p b))
+            sideHas p names = or [fcId i `elem` names | CondEntry i _ <- SV.toList (sConds (sideOf p b))]
+            fcId i = maybe "" cnId (dxFieldConds dex V.!? i)
+        let comparable rs = [if brStatus r == BatchStandIn then r {brHigh = 0, brLow = 0} else r | r <- rs]
+        footnote (unlines ("the battle built from the reduced description differs from the full one's in:" : stateDiff bFull bStripped))
+        let units = ["field"] ++ concat [[sideName' si <> " conditions", sideName' si <> " slot_conditions"] ++ [sideName' si <> " pokemon " <> T.pack (show j) <> " " <> k | j <- [0 .. 5], k <- ["volatiles", "status_state", "item_state", "ability_state"]] | si <- [0, 1 :: Int]]
+            sideName' si = "side" <> T.pack (show si)
+            culprits = [u | u <- units, let v = stripStatesExcept dex b (== u) full, Right x <- [parseView dex (BL.toStrict (A.encode v)) >>= buildBattle dex], comparable (answers x Nothing Nothing) == comparable (answers bFull Nothing Nothing), comparable (answers bStripped Nothing Nothing) /= comparable (answers bFull Nothing Nothing)]
+        footnote ("keeping one of these whole makes the answers equal: " ++ show culprits)
+        footnote ("the full description: " ++ T.unpack (T.take 6000 (T.pack (show (A.encode full)))))
+        -- a stand-in row is on the stored state of a Pokemon that is not on the field, and the ability state it reads is what is left of the Pokemon's last turn in play: no description
+        -- carries it, so a stand-in row is compared by its status alone
+        comparable (answers bStripped Nothing Nothing) === comparable (answers bFull Nothing Nothing)
+        comparable (answers bStripped r1 r2) === comparable (answers bFull r1 r2)
+        cover 1 "a Supreme Overlord holder in play with a fallen ally" (or [ab p == "supremeoverlord" && sTotalFainted (sideOf p b) > 0 | p <- [P1, P2]])
+        cover 1 "a Protean or Libero holder that has changed type" (or [ab p `elem` ["protean", "libero"] && esA (monAbilityState (activeMon p b)) == 1 | p <- [P1, P2]])
+        cover 1 "Spikes or Toxic Spikes on a side" (or [sideHas p ["spikes", "toxicspikes"] | p <- [P1, P2]])
+        cover 1 "Echoed Voice in play" (or [fcId i == "echoedvoice" | CondEntry i _ <- SV.toList (fPseudo (bField b))])
+        cover 1 "a Slow Start holder in play" (or [ab p == "slowstart" | p <- [P1, P2]])
+        cover 1 "built and compared" True
+
+-- | Teams with the abilities whose state a damage answer may read, and the moves that make the conditions with a state (the hazards, Echoed Voice).
+strippedTeams :: Dex -> Gen (Team, Team)
+strippedTeams dex = kitTeams
+  [ ("supremeoverlord", "", pure ["closecombat", "flamethrower", "explosion"])
+  , ("protean", "", Gen.element [["flamethrower", "earthquake"], ["surf", "uturn"], ["spikes", "earthquake"]])
+  , ("libero", "", Gen.element [["flamethrower", "earthquake"], ["surf", "uturn"], ["toxicspikes", "closecombat"]])
+  , ("slowstart", "", pure ["earthquake", "doubleedge"])
+  , ("protosynthesis", "boosterenergy", pure ["closecombat", "earthquake"])
+  , ("quarkdrive", "boosterenergy", pure ["closecombat", "earthquake"])
+  , ("pressure", "", Gen.element [["spikes", "echoedvoice"], ["toxicspikes", "echoedvoice"], ["echoedvoice", "tackle"], ["spikes", "toxicspikes"]])
+  , ("pressure", "", pure ["rollout", "furycutter"])
+  , ("gluttony", "", pure ["earthquake", "flamethrower"])
+  , ("intimidate", "metronome", pure ["earthquake", "closecombat"]) ]
+  ["tackle"] dex
+
 refusals :: Dex -> Property
 refusals dex = property $ do
   b <- genPointWith dex (teamsGen dex) AtMove
@@ -251,6 +364,30 @@ refusals dex = property $ do
         refused "an attacker that is not in the foe's team" (tweak (editSide side (editActive b side (setKey "attacked_by" (Array (V.fromList [object ["source" .= (99 :: Int), "move" .= ("tackle" :: T.Text), "this_turn" .= False]]))))))
         refused "a negative count of hits taken" (tweak (editSide side (editActive b side (setKey "times_attacked" (Number (-1))))))
         refused "an unknown key of a Pokemon" (tweak (editSide side (editMon 0 (setKey "mood" (String "calm")))))
+        let ids x = Array (V.fromList [object ["id" .= (i :: T.Text)] | i <- x])
+            sideOfIx = sideOf (if side == 0 then P1 else P2) b
+            benched = [o | o <- [0 .. SV.length (sMons sideOfIx) - 1], o /= activeOrig sideOfIx, monHp (sMons sideOfIx SV.! o) > 0]
+        refused "a volatile listed twice" (tweak (editSide side (editActive b side (setKey "volatiles" (ids ["confusion", "confusion"])))))
+        refused "a side condition listed twice" (tweak (editSide side (setKey "conditions" (ids ["reflect", "reflect"]))))
+        refused "layers on a condition with none" (tweak (editSide side (setKey "conditions" (Array (V.fromList [object ["id" .= ("reflect" :: T.Text), "layers" .= (2 :: Int)]])))))
+        refused "four layers of Spikes" (tweak (editSide side (setKey "conditions" (Array (V.fromList [object ["id" .= ("spikes" :: T.Text), "layers" .= (4 :: Int)]])))))
+        refused "the status fnt with HP left" (tweak (editSide side (editActive b side (setKey "status" (String "fnt")))))
+        refused "fainted with HP left" (tweak (editSide side (editActive b side (setKey "fainted" (Bool True)))))
+        refused "a negative total_fainted" (tweak (editSide side (setKey "total_fainted" (Number (-1)))))
+        refused "a negative active_turns" (tweak (editSide side (editActive b side (setKey "active_turns" (Number (-1))))))
+        refused "tera_used false with a Terastallized Pokemon" (tweak (editSide side (setKey "tera_used" (Bool False) . editActive b side (setKey "terastallized" (String "Fire")))))
+        refused "a Tera type that is ???" (tweak (editSide side (editActive b side (setKey "terastallized" (String "???")))))
+        refused "a Stellar-boosted type that is ???" (tweak (editSide side (editActive b side (setKey "stellar_boosted" (Array (V.fromList [String "???"]))))))
+        refused "an ability_state key of another ability" (tweak (editSide side (editActive b side (setKey "ability" (String "pressure") . setKey "ability_state" (object ["fallen" .= (2 :: Int)])))))
+        case benched of
+          o : _ -> do
+            refused "stats on a benched Pokemon" (tweak (editSide side (editMon o (setKey "stats" (object ["atk" .= (100 :: Int)])))))
+            refused "types on a benched Pokemon" (tweak (editSide side (editMon o (setKey "types" (Array (V.fromList [String "Fire"]))))))
+            refused "boosts on a benched Pokemon" (tweak (editSide side (editMon o (setKey "boosts" (object ["atk" .= (1 :: Int)])))))
+          [] -> pure ()
+        case benched of
+          o : _ -> refused "two Terastallized Pokemon" (tweak (editSide side (setKey "tera_used" (Bool True) . editMon o (setKey "terastallized" (String "Fire")) . editActive b side (setKey "terastallized" (String "Fire")))))
+          [] -> pure ()
       where
         setKey k v = editKey k (const v)
 
@@ -262,11 +399,11 @@ fractions dex = property $ do
     else do
       -- a fraction for the Pokemon of both sides that are not the active one (an active Pokemon at 0 is refused)
       let mons p = [0 .. SV.length (sMons (sideOf p b)) - 1]
-      den <- forAll (Gen.element [1, 2, 7, 48, 100, 1000])
+      den <- forAll (Gen.element [1, 2, 7, 48, 100, 100, 100, 1000])
       fracs <- forAll (Gen.list (Range.singleton 12) (Gen.int (Range.linear 0 1000)))
       let pick i = let k = fracs !! (i `mod` 12) in min den (k `mod` (den + 1))
           assignments = [(p, o, pick (i + 6 * fromEnum (p == P2))) | p <- [P1, P2], (i, o) <- zip [0 ..] (mons p), o /= activeOrig (sideOf p b)]
-          edits v = foldr (\(p, o, n) -> editSide (if p == P1 then 0 else 1) (editMon o (\m -> editKey "hp" (const (Array (V.fromList [Number (fromIntegral n), Number (fromIntegral den)]))) (editKey "fainted" (const Null) m)))) v assignments
+          edits v = foldr (\(p, o, n) -> editSide (if p == P1 then 0 else 1) (editMon o (\m -> editKey "hp" (const (Array (V.fromList [Number (fromIntegral n), Number (fromIntegral den)]))) (foldr (\k -> editKey k (const Null)) m ["fainted", "status", "status_state"])))) v assignments
       built <- evalEither (parseView dex (BL.toStrict (A.encode (edits (describe dex b)))) >>= buildBattle dex)
       forM_ assignments $ \(p, o, n) -> do
         let m = monOf built (Actor p o)
@@ -275,7 +412,19 @@ fractions dex = property $ do
         assert (hp >= 0 && hp <= mx)
         assert ((n == 0) == (hp == 0))
         assert (monFainted m == (hp == 0))
-        if den == mx then hp === n else assert (n == 0 || abs (2 * hp * den - 2 * n * mx) <= den || hp == 1)
+        if den == mx
+          then hp === n
+          else if den == 100
+            -- a percentage: the largest HP that Showdown shows as n (ceil(100 * hp / maxhp), and 99 for a Pokemon that is not at full HP), at least 1 and, below 100, at most max - 1
+            then hp === (if n == 0 then 0 else if n >= 100 then mx else last (1 : [h | h <- [1 .. mx - 1], shown h mx <= n]))
+            else assert (n == 0 || abs (2 * hp * den - 2 * n * mx) <= den || hp == 1)
+
+-- | The percentage of a Pokemon's HP that Showdown's client shows its foe: the rounded-up percentage, 99 at most for a Pokemon that is not at full HP.
+shown :: Int -> Int -> Int
+shown hp mx
+  | hp <= 0 = 0
+  | hp >= mx = 100
+  | otherwise = min 99 ((100 * hp + mx - 1) `quot` mx)
 
 -- | An object with a key set (added if absent).
 editKey :: T.Text -> (Value -> Value) -> Value -> Value
