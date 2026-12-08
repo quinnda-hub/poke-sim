@@ -3,7 +3,7 @@
 --
 -- The reference for the numbers is the engine's real hit ('Engine.Turn.runMove' on the same decision point, with the draws the query assumed), which the
 -- parity test checks against Showdown; nothing here is a hand-written expected damage.
-module DamageQuery (damageProps, damageCovered, Where (..), teamsGen, kitTeams, genPointWith, genCells, genReplacements, ownSetJson) where
+module DamageQuery (damageProps, damageCovered, Where (..), teamsGen, kitTeams, pivotTeams, slowPivotTeams, ejectButtonTeams, forcedTeams, reviveTeams, genPointUntil, genPointWith, genCells, genReplacements, ownSetJson) where
 
 import Control.Monad (forM, forM_, unless, when)
 import Control.Monad.Trans.State.Strict (State, runState, state)
@@ -606,6 +606,12 @@ ejectButtonTeams dex = kitTeamsStyled slow fast
     fast = (Gen.int (Range.linear 50 70), [("nature", String "jolly")])
     stats xs = Object (KM.fromList [(fromText k, Number x) | (k, x) <- zip ["hp", "atk", "def", "spa", "spd", "spe"] xs])
 
+-- | Sets of a low level with Revival Blessing and another move, on both sides: Pokemon faint early, and a user that has a fainted teammate chooses the move now and then.
+reviveTeams :: Dex -> Gen (Team, Team)
+reviveTeams dex = kitTeamsStyled style style
+  [(ab, "", (\m -> ["revivalblessing", m]) <$> Gen.element ["earthquake", "bodyslam", "flamethrower", "uturn"]) | ab <- ["intimidate", "pressure", "stakeout"]] [] dex
+  where style = (Gen.int (Range.linear 5 15), [])
+
 -- | A set as the JSON of a PokemonSet (the set's own species, spread, ability, item, moves, Tera type and, where it names one, gender).
 setJson :: Dex -> SetSpec -> Value
 setJson dex s = Object (KM.fromList (
@@ -631,6 +637,14 @@ genPointWith dex teams w = do
   seed <- forAll (Gen.word64 Range.linearBounded)
   steps <- forAll (Gen.int (Range.linear 0 24))
   evalEither (fst (runSample (mkSMGen seed) (startBattle dex t1 t2 >>= advanceWhile dex (if w == AtPreview then 0 else steps) (atWhere w))))
+
+-- | A battle advanced with random legal choices to the first decision point where the predicate holds (or to the end of the battle, which a caller sets aside), for the points
+-- that 'genPointWith' reaches too rarely: a request with a given flag, say.
+genPointUntil :: Dex -> Gen (Team, Team) -> (Battle -> Bool) -> PropertyT IO Battle
+genPointUntil dex teams p = do
+  (t1, t2) <- forAll teams
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  evalEither (fst (runSample (mkSMGen seed) (startBattle dex t1 t2 >>= advanceWhile dex 0 p)))
 
 genPointAt :: Dex -> Where -> PropertyT IO Battle
 genPointAt dex = genPointWith dex (teamsGen dex)

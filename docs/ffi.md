@@ -357,15 +357,16 @@ the reads and queries, above all `ps_damage_batch` and `ps_damage`, as the battl
 The description is structured JSON that the client fills from what it has read; the engine does not fold a protocol log. This is the first slice of building a world from a view
 (a handle to read, not to search).
 
-* **What it is.** The battle is at a move request (both sides asked, both active Pokemon in play) of the turn given, or, with `"request": "switch"`, at the request to replace a
-  fainted Pokemon at the end of a turn. A switch request that is not that (a pivot's, an Eject Button's or Pack's, Revival Blessing's) is not described. Stepping is refused
+* **What it is.** The battle is at a move request (both sides asked, both active Pokemon in play) of the turn given, or, with `"request": "switch"`, at a request to switch: the
+  replacement of a fainted Pokemon at the end of a turn, or a request in the middle of a turn (a pivot's, an Eject Button's or Pack's, Revival Blessing's),
+  which the keys `switch_flag`, `switch_move`, `move_pending` and `residual_pending` describe (see *A switch request in the middle of a turn*). Stepping is refused
   with `PS_ERR_READ_ONLY` (the refusal is a flag of the handle, not of the engine's `Battle`), and a fork of the handle is read-only too. `ps_request`, `ps_request_json`, the masks,
   `ps_damage`, `ps_damage_batch`, `ps_battle_debug` and the log reads work. The roster names are `P1` and `P2`; the log is empty.
 * **Derived, never taken.** Stats and maximum HP (from the set, the forme and `base_species`), the number of Pokemon left, the set's item, ability and spreads, the cached speeds and
   the speed order, the effect orders, the heard caches (`refreshHeard`). A Pokemon's speed is derived fresh, a tie goes to P1 (Showdown draws; no query reads the order at a decision point).
 * **Refused** (`PS_ERR_PARSE`, with the reason in `ps_last_error`; nothing is built): a text that is not JSON of this shape; a version other than 1; a format other than `gen9ou`; a key it
   does not know, anywhere; an unknown or unsupported id (species, move, item, ability, type, status, condition); a `turn` below 1; a `pokemon` list of another length than its team, an
-  `active` outside the team; a fainted active Pokemon at a move request; a switch request that has no fainted active Pokemon; a Pokemon that has transformed or is under Illusion
+  `active` outside the team; a fainted active Pokemon at a move request; a switch request that has neither a fainted active Pokemon nor a `switch_flag`; a combination of the mid-turn keys that Showdown cannot produce (below); a Pokemon that has transformed or is under Illusion
   (the volatiles `transform` and `illusion`, and a Pokemon's keys `transformed` and `illusion`, are refused by name: what the Pokemon is is then not what its entry says); boosts or volatiles on a Pokemon that is not in
   play, or stats, types or an added type on one (a Pokemon that left the field has its own back); `this_turn_result` at a move request; an `attacked_by` entry that is not valid (a source
   outside the foe's team; at a move request one that is not the foe's active Pokemon, or that is of this turn); a negative count (`total_fainted`, `active_turns`, `times_attacked`, `pp`);
@@ -373,9 +374,10 @@ The description is structured JSON that the client fills from what it has read; 
   a contradiction: the status `fnt` with HP left, `fainted` with HP left (or false with HP 0), a status but `fnt` on a Pokemon with no HP, boosts or volatiles on a fainted Pokemon,
   `tera_used` false with a Terastallized Pokemon, two Terastallized Pokemon on a side, an `ability_state` key that is not one of the Pokemon's ability; a Tera type or a Stellar-boosted
   type that is `???`. A battle that is over cannot be described (its request is not a decision).
-* **A pivot that knocked out the foe.** A switch request is described as the replacement of a fainted Pokemon. A pivot move (U-turn, Volt Switch, Flip Turn, Parting Shot) that also
-  knocks out the foe's Pokemon leaves two switch requests, and a client cannot tell that moment from two replacements after a turn's end; it is built as the latter, with the
-  pivot's side to choose among its Pokemon as for a replacement. A client that needs the difference should not ask at that moment.
+* **A pivot that knocked out the foe.** A pivot move (U-turn, Volt Switch, Flip Turn, Parting Shot) that also knocks out the foe's Pokemon leaves two switch requests, the pivot's
+  first (the fainted Pokemon is flagged by `checkFainted` only when the turn's queue is empty, and the residual is still queued behind the pivot's request). A description with
+  the pivot's `switch_flag`, `residual_pending` and a fainted foe active is that state: the engine asks the pivot's side alone, the fainted Pokemon is not flagged, and the foe's replacement
+  is asked after the residual. Without `switch_flag` and `residual_pending` the same Pokemon are the replacement of two fainted ones after a turn's end.
 
 ### The description (version 1)
 
@@ -398,13 +400,16 @@ The description is structured JSON that the client fills from what it has read; 
 
 Names are Showdown's (ids are compared as `toID`). The two parts are plain JSON: nothing is order sensitive but the lists that say so.
 
-* **Top level.** `version` (1, required), `format` (`gen9ou` or left out), `turn` (the turn whose move request this is; at least 1, required), `request` (`"move"`, the default, or
-  `"switch"`), `last_move` (`battle.lastMove`, the id of the last move used, for Copycat's sake; default none), `field`, and `sides` (exactly two, P1 then P2; the foe's team is the sets the
+* **Top level.** `version` (1, required), `format` (`gen9ou` or left out), `turn` (the turn whose move request this is; at least 1, required; 0 at a switch request is the battle's start: a
+  lead's Intimidate can leave an Eject Pack's request there; an Eject Button needs a move's hit, so it never does), `request` (`"move"`, the default, or
+  `"switch"`), `last_move` (`battle.lastMove`, the id of the last move used, for Copycat's sake; default none), `residual_pending` (a switch request only: see *A switch request in the middle of
+  a turn*), `field`, and `sides` (exactly two, P1 then P2; the foe's team is the sets the
   client gives, guesses included).
 * **`field`.** `weather` and `terrain` (an id, `""` or null for none) with `weather_turns` and `terrain_turns` (the turns *remaining*; default the condition's own duration), and
   `pseudo`, the pseudo-weathers (`trickroom`, `gravity`, `magicroom`, `wonderroom`, `mudsport`, `watersport`, `iondeluge`, `fairylock`, `echoedvoice`).
 * **A side.** `team` and `active` (required), `slots`, `conditions` (side conditions: spikes with `layers`, reflect, tailwind, ...), `slot_conditions` (`wish` with `amount`, `source` and `used_turn`; `futuremove` with `used_turn`, `source` and `move`, `futuresight` or `doomdesire`; `healingwish`, `lunardance`, `revivalblessing`), `tera_used` (always send it: the default, any Pokemon of the side is Terastallized, is wrong when the Pokemon that Terastallized has fainted, since a fainted Pokemon loses its Terastallized state), `total_fainted` (default: the Pokemon of the side that are fainted),
-  `fainted_last_turn` (a team index or -1, the default; Retaliate and Last Respects read it), `pokemon`. A list of conditions is an array of `{"id": ..., ...state}` in the order the effects
+  `fainted_last_turn` (a team index or -1, the default; Retaliate and Last Respects read it), `switch_flag`, `switch_move` and `move_pending` (a switch request only: see *A switch request in the
+  middle of a turn*), `pokemon`. A list of conditions is an array of `{"id": ..., ...state}` in the order the effects
   started (the effect orders follow it), or an object from id to state (its keys are taken in sorted order, JSON objects having none).
 * **A state** (a condition's, a volatile's, an ability's, an item's or a status's) has `turns` (the *remaining* duration), the engine's raw slots `a` and `b`, and the named keys of the
   effect (a state of a condition has only the keys its condition has: `layers` for Spikes and Toxic Spikes, `multiplier` for Echoed Voice, `amount`, `source` and `used_turn` for Wish,
@@ -427,11 +432,58 @@ Names are Showdown's (ids are compared as `toID`). The two parts are plain JSON:
   move of the set has full PP (`max_pp` is the set's PP with PP Ups, 8/5 of the base, but a slot that Mimic or Sketch filled has the move's own base PP, and the description says so
   with `max_pp`).
 
+### A switch request in the middle of a turn
+
+`"request": "switch"` describes the request to replace a fainted Pokemon when the turn's queue is empty (the keys below left out: what this document has always meant by it), and, with
+the keys below, the request Showdown makes in the middle of a turn, when a Pokemon has been flagged to switch out (`pokemon.switchFlag`) and the queue still holds the rest of the turn:
+a pivot's (U-turn, Volt Switch, Flip Turn, Parting Shot, Teleport, Baton Pass, Chilly Reception, Shed Tail), an Eject Button's or Eject Pack's, Revival
+Blessing's (an Emergency Exit's or Wimp Out's would be `forced` too; the engine does not implement those abilities yet, and a team that has one is refused). Every key is optional and an absent key means what it meant before the keys existed (a description that has none of them builds the same battle as before, with one exception: a `revivalblessing` slot condition at a switch request with no `switch_flag` is now refused, since Showdown cannot produce it), and a client states what it read from its
+log: that the Pokemon used a move that switches, that an Eject Button was used, which side has yet to move.
+
+* **`switch_flag`** (a side): the switch flag of that side's active Pokemon, which is alive: `"forced"` (an Eject Button's or an Eject Pack's, and an Emergency Exit's or a Wimp Out's once the engine has them: Showdown's
+  `true`), `"move"` (a move set it: the move's id is Showdown's flag, and `switch_move` names it) or `"revive"` (Revival Blessing's flag, `revivalblessing`). The engine sets
+  `monSwitchFlag` of the active Pokemon to `SwitchForced`, `SwitchMove` or `SwitchRevive`. A fainted active Pokemon is flagged without a key (as it was), but only when nothing is queued behind
+  the request: a request with `residual_pending` or `move_pending` leaves it unflagged and not asked, as Showdown's `checkFainted` runs only when the queue is empty (a pivot that knocked out the foe asks
+  its own side first, and the foe's replacement after the residual).
+* **`switch_move`** (a side; with `"move"`, and refused otherwise): the id of the move that set the flag, which decides what the switch copies (Baton Pass and Shed Tail pass state on) and so
+  what the entering Pokemon has. A move with `selfSwitch` in Showdown's data; Revival Blessing is `"revive"`. It need not be one of the Pokemon's own moves (Metronome and the like call moves).
+* **`move_pending`** (a side): this side's move of the turn is still to run: its Pokemon has not moved yet (and is not itself flagged: a flagged Pokemon's own move is cancelled by its
+  switch, and a fainted one's by its faint, so they are left out). The engine puts a *stand-in* `KMove` action for the side's active Pokemon in `bQueue`, never run: the battle is read-only and
+  `step` refuses it. It has the fields the engine's own move actions have (order 200, priority 0, the Pokemon's speed, the Pokemon as `acActor`, no source) and names no move: its slot is
+  -2, the recharge lock's, which is the slot of no move of the dex. A describer does not know which move the side chose (the foe's is hidden, and a client's own is not in the log yet), and it
+  must not matter: no damage query reads the identity, the priority or the speed of a queued move (the query never runs `onTry`, where Sucker Punch, Thunderclap, Upper Hand and Round look
+  at the queue), and the only readers of the queue that a query reaches read whether a move of a Pokemon is queued (Payback, Analytic, Zoom Lens, Cud Chew's empty-queue test, and the
+  gen-8+ re-sort of the queue, which is deterministic), which the stand-in answers exactly as the real move does.
+* **`residual_pending`** (top level): the turn's residual action is still to run. The engine appends the residual action to `bQueue`, after the pending move. Every move of the turn comes before it
+  (order 300 against 200), so a pending move implies it, and it is the one thing queued behind a request that follows the last move of the turn. It also changes two defaults: the
+  state a client cannot see takes the value of a move request's (Slow Start's counter, a Wish's and a future move's turn: the residual has not run) instead of the replacement request's, and a
+  fainted active Pokemon has the status it has (none, by default) and not `fnt`, which `checkFainted` writes only when the queue is empty. Showdown has queued no residual at turn 0 (the battle's start), so
+  at turn 0 `residual_pending`, `move_pending` and the flags that a move sets are refused.
+
+What Showdown cannot produce is refused, with the reason (`runAction`, `checkFainted`, `makeRequest` of `battle.ts`; `runMoveEffects` of `battle-actions.ts`; `side.ts`):
+
+* the three keys at a move request (`residual_pending` false and `move_pending` false are the same as left out);
+* a switch request with no side whose active Pokemon has fainted or has a `switch_flag`; and `residual_pending` or `move_pending` with no side that has a `switch_flag` (a request is made for a flagged
+  side only, and a fainted Pokemon is flagged only when the queue is empty);
+* a `switch_flag` on a fainted active Pokemon (a flagged one is alive: a Pokemon that faints loses its flag);
+* `"forced"` or `"move"` on a side with no Pokemon to switch to (`canSwitch`: Showdown clears the flag and makes no request); `"revive"` without the slot condition `revivalblessing` on the side, or with no
+  fainted teammate (Revival Blessing fails without one), and the slot condition `revivalblessing` at a switch request without that flag;
+* `switch_move` with a flag other than `"move"`, `"move"` without it, a move that sets no flag (no `selfSwitch`), Revival Blessing as a move's flag;
+* a flag that a move set (`"move"`, `"revive"`) with no `residual_pending` (a move runs while the residual is queued), and flags that moves set on both sides (the request follows the move at once);
+* `move_pending` on a side that has a `switch_flag` or whose active Pokemon has fainted, and `move_pending` without `residual_pending`.
+
+At such a request the engine's own answers are those of the real battle, and `damageBatch` reads it as the real battle: the same-turn or next-turn cells of *Which turn the hit is in*
+(`movePending` finds the stand-in), the entering Pokemon's `switch_move` source, a fainted foe leaving before any hit. `ps_request`, the masks and the legal choices are the real
+battle's (a side is asked exactly when it is flagged, a Revival Blessing user chooses among its fainted teammates). What the answers do not have is what the description does not carry: `bLastSuccessfulMoveThisTurn`, which Fusion Flare and Fusion Bolt read, is always -1 in a built battle (the real battle holds the move
+that the flagged Pokemon just used when a move is pending). Only an ability that switches its holder out after the hit (Emergency Exit, Wimp Out, Cotton Down) could reach that in a request,
+and the engine has none, so it is a limit with no key. A description of the turn's other history (the foe's `attacked_by` this turn, `this_turn_result`,
+`stats_lowered_this_turn`, a Pokemon's `active_turns`) carries what a client read; nothing else is derived from it.
+
 ### Defaults, for what a client cannot see
 
 A key that is left out takes the value the engine's own start of that state would give a Pokemon in that place. Where a default matters to an answer, the client gives the key.
 
-* PP is full; HP is full; a Pokemon with no status has none (a fainted Pokemon in the active slot at a switch request has `fnt`, a fainted one that was replaced has none, as in the engine); boosts are 0; `gender` is the set's, else the species' fixed one (female, genderless), else male (only Rivalry reads it).
+* PP is full; HP is full; a Pokemon with no status has none (a fainted Pokemon in the active slot at a switch request has `fnt`, except with `residual_pending`, where it has none yet; a fainted one that was replaced has none, as in the engine); boosts are 0; `gender` is the set's, else the species' fixed one (female, genderless), else male (only Rivalry reads it).
 * A status: toxic is at stage 1, sleep has `time` 2 and `start_time` 3. A volatile's `turns` is the condition's duration (1 for a two-turn move, a Locked move or a recharge); the slots are as
   the engine starts that volatile with the foe's active Pokemon as the other party: Substitute has a quarter of the maximum HP, Confusion has 3 turns, Leech Seed, Attract, Yawn and the
   trapping moves point at the foe, Stockpile has 1 layer, Protosynthesis and Quark Drive boost the best stat (as the engine would choose it now), Encore, Disable, a Choice
@@ -456,14 +508,18 @@ A key that is left out takes the value the engine's own start of that state woul
   (Stomping Tantrum), `stats_lowered_this_turn` (Lash Out), `last_move`, `attacked_by`, `active_turns`; a side's `tera_used` (a Terastallization that has been spent cannot happen again),
   `total_fainted` (Supreme Overlord, Last Respects) and `fainted_last_turn` (Retaliate); and the top level's `turn`, `last_move` and `field`. A stand-in row (`PS_DAMAGE_OK_STANDIN`) reads the ability
   state of a Pokemon that is not on the field, which is left over from its last turn in play and which no description carries; its damage is as approximate as that row says.
-* A description of a Pokemon whose moves it has used (`attacked_by`, `last_move`) does not describe the turn's queue: a mid-turn state is not described.
+* A description of a Pokemon whose moves it has used (`attacked_by`, `last_move`) does not describe the turn's queue: the queue is the mid-turn keys' (a pending move, the residual), and the rest
+  of the turn's history is what the client read and wrote (`attacked_by`, `this_turn_result`, `active_turns`, a lowered stat's flag). A queue that holds anything but a move and the residual
+  (a Terastallization or a switch still to run, a queued `priorityChargeMove`: the charge of Focus Punch, Shell Trap or Beak Blast) is not described: a request that Showdown makes after a Pokemon's switch-in effect while the turn's switches or
+  Terastallizations are still queued is out of the format.
 
 ### Checks
 
 Two tests stand in for a referee, since Showdown cannot build a state from a description. A hedgehog property describes generated battles at move requests and replacement switch requests
 (with exact HP, every key the format has), builds them, and requires `damageBatch` over every generated cell, with and without the sides replaced, `legalChoices` and the heard caches to
 equal the original's, and the built battle to satisfy every invariant of a decision point; battles holding what the format refuses (a transformed Pokemon, a Pokemon under Illusion, a
-switch request in the middle of a turn) are set aside by name and counted. A second property is the guard of the list above: it takes the same descriptions, reduces every state of every
+switch request whose queue holds an action that is not a move or the residual) are set aside by name and counted. Switch requests are generated too, in the middle of a turn as well (a pivot, a
+slow pivot, an Eject Button, a forced switch, a Revival Blessing user), and described from the engine's flags and queue. A second property is the guard of the list above: it takes the same descriptions, reduces every state of every
 kind (status, ability, item, volatiles, side conditions, slot conditions, pseudo-weathers, the field's turns) to its id plus the keys that the list names, builds, and requires the same answers
 as from the full description (a stand-in row, whose entering Pokemon has an ability with a state or is a Neutralizing Gas holder (it keeps its `ending` flag from its last turn in play), by its status alone). Teams for it carry Supreme Overlord, Protean, Libero, Slow Start, Protosynthesis, Quark Drive, the hazards, Echoed Voice, Rollout,
 Fury Cutter and the Metronome item, and it counts how often each is in play. The list is complete as far as those cases reach, and a key that the property finds to matter is added to it and to
@@ -471,7 +527,10 @@ the documents. The `world-snapshot` suite takes Showdown's recorded state at eve
 trace in the fast tier, all in the long), turns it into a description, builds, and compares the built battle with the recorded state using the parity test's own comparison
 (`test/parity/Compare.hs`, unchanged), leaving out the cached speed and the status state of a Pokemon whose status is none but that keeps one. It gives what a client has: the sets, the
 public state, `tera_used` from the trace's recorded choices (a side has used it once one of its choices terastallized), `base_species` where a Pokemon's species is not its set's, `max_pp` for a slot whose move is not its set's, and the stats of the Pokemon in
-play from the first decision point after a recorded choice of a move that alters them (Power Split, Guard Split, Speed Swap) or of one that calls it (Metronome and the like, this suite having no log; Power Trick's swap is derived from its volatile); any other difference between the built battle and the snapshot is a failure.
+play from the first decision point after a recorded choice of a move that alters them (Power Split, Guard Split, Speed Swap) or of one that calls it (Metronome and the like, this suite having no log; Power Trick's swap is derived from its volatile); any other difference between the built battle and the snapshot is a failure. At a switch request the flags and the queued actions are described from the engine's battle replayed from the
+trace's recorded draws and choices (checked against the snapshot first, as every point of this suite is), the built battle's flags and queue are required to be the described ones, and its
+`legalChoices` to be the choices Showdown recorded as legal; the damage batch of the built battle against the original's is the property's work (a snapshot lacks the history that the
+engine's own state holds).
 
 Python: `Battle.from_view(dex, spec)` takes a dict, a JSON string or bytes and returns a `Battle` that raises `EngineError` (`PS_ERR_READ_ONLY`) from `step` and `step_team`.
 
@@ -519,4 +578,4 @@ Run the tests with `python3 -m unittest discover python/tests` and the benchmark
 
 ## What this is not (yet)
 
-Hashing, a battle built from a view that can be stepped (worlds for search; today's from-view battle only answers queries), a battle described in the middle of a turn, and wheels or packaging beyond the source tree are for later slices.
+Hashing, a battle built from a view that can be stepped (worlds for search; today's from-view battle only answers queries), a battle described in the middle of a turn that holds a queued switch or Terastallization, and wheels or packaging beyond the source tree are for later slices.

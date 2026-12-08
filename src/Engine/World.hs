@@ -4,7 +4,10 @@
 -- A client that holds one side's view of a battle at a move decision point describes it: both sides' sets (its own real ones; for the other side any sets it
 -- supplies, such as guesses) and the public state of the battle as a Showdown client sees it. 'parseView' reads the description (JSON, version 1) and
 -- refuses what it cannot take; 'buildBattle' makes the 'Battle' at the move request of that turn. Both are pure and make no random draw: the monad of the build
--- ('Build') fails on any draw, and every gender a set leaves open is fixed first.
+-- ('Build') fails on any draw, and every gender a set leaves open is fixed first. A switch request is built too: the replacement of a fainted Pokemon, and with
+-- the optional keys @switch_flag@, @switch_move@, @move_pending@ and @residual_pending@ the request in the middle of a turn (a pivot's, an Eject Button's, ...):
+-- the flags go on the active Pokemon, and the queue holds a never-run stand-in move action for each side whose move is pending, then the residual.
+-- Limit: 'bLastSuccessfulMoveThisTurn' is always -1 in a built battle, as the move a flagged Pokemon just used is not described (see the field's comment at the build).
 --
 -- The built battle answers the read-only queries ('Engine.DamageQuery.damageBatch' above all) as the original would wherever the description carries what the answer depends on.
 -- It is not a battle to step: nothing in it records how the state came about (the log, the queue's history, Showdown's counters of the turn), and the
@@ -46,8 +49,8 @@ import qualified Data.Vector.Unboxed as U
 
 import Engine.Chance (MonadChance (..))
 import Engine.Dex
-import Engine.Dispatch (bestStatIx, getActionSpeed)
-import Engine.Event (CondId (..), condName)
+import Engine.Dispatch (bestStatIx, canSwitch, getActionSpeed)
+import Engine.Event (CondId (..), condName, speedScale)
 import Engine.Format (Format, gen9ou)
 import Engine.Heard (refreshHeard)
 import Engine.Log (MonadLog (..))
@@ -154,6 +157,14 @@ data WMon = WMon
   }
   deriving (Eq, Show)
 
+-- | The switch flag a description gave a side's active Pokemon: what set it, as Showdown's @pokemon.switchFlag@ tells it (@true@ for an item's or an ability's, a move's id for a
+-- move's, @revivalblessing@ for Revival Blessing's).
+data WFlag
+  = WFlagForced
+  | WFlagMove !Int -- ^ the dex index of the move that set the flag
+  | WFlagRevive
+  deriving (Eq, Show)
+
 data WSide = WSide
   { wsTeam :: !Team
   , wsActive :: !Int
@@ -164,6 +175,8 @@ data WSide = WSide
   , wsTotalFainted :: !(Maybe Int)
   , wsFaintedLastTurn :: !(Maybe Int)
   , wsMons :: ![WMon]
+  , wsFlag :: !(Maybe WFlag) -- ^ @switch_flag@ (with @switch_move@): the active Pokemon's switch flag at a mid-turn switch request
+  , wsMovePending :: !Bool -- ^ @move_pending@: this side's move action of the turn is still to run
   }
   deriving (Eq, Show)
 
@@ -175,6 +188,7 @@ data View = View
   , vWeather :: !(Maybe WEffect)
   , vTerrain :: !(Maybe WEffect)
   , vPseudo :: ![WEffect]
+  , vResidualPending :: !Bool -- ^ @residual_pending@: the turn's residual action is still to run
   , vSides :: !(WSide, WSide)
   }
   deriving (Eq, Show)
@@ -499,7 +513,7 @@ parseView dx bytes = case A.eitherDecodeStrict' bytes of
 viewOf :: Dex -> Value -> P View
 viewOf dx v = do
   o <- objectOf v
-  allowKeys ["version", "format", "turn", "request", "last_move", "field", "sides"] o
+  allowKeys ["version", "format", "turn", "request", "last_move", "field", "residual_pending", "sides"] o
   ver <- maybe (failP "version is missing") (inCtx "version" . intOf) (field o "version")
   when (ver /= 1) (failP ("version " <> T.pack (show ver) <> " is not supported (only 1)"))
   fmt <- optional o "format" textOf
@@ -507,12 +521,14 @@ viewOf dx v = do
     Just f | idOf f /= "gen9ou" -> failP ("format " <> quoted f <> " is not supported (only gen9ou)")
     _ -> pure ()
   turn <- maybe (failP "turn is missing") (inCtx "turn" . intOf) (field o "turn")
-  when (turn < 1) (failP "turn must be at least 1")
   switch <- optional o "request" (\x -> textOf x >>= \t -> case t of
     "move" -> Right False
     "switch" -> Right True
     _ -> failP "must be \"move\" or \"switch\"")
+  -- (turn 0 is the battle's start: a lead's Intimidate can leave an Eject Pack's switch request there; an Eject Button needs a move's hit)
+  when (turn < (if switch == Just True then 0 else 1)) (failP ("turn must be at least " <> (if switch == Just True then "0 at a switch request" else "1")))
   lastMove <- optional o "last_move" (moveKey dx)
+  residualPending <- maybe (Right False) (inCtx "residual_pending" . boolOf) (field o "residual_pending")
   (weather, terrain, pseudo) <- maybe (Right (Nothing, Nothing, [])) (inCtx "field" . fieldOf dx) (field o "field")
   sides <- case field o "sides" of
     Just (Array xs) | [a, b] <- V.toList xs -> do
@@ -521,7 +537,7 @@ viewOf dx v = do
       pure (s1, s2)
     Just _ -> failP "sides must be an array of two"
     Nothing -> failP "sides is missing"
-  pure (View turn (fromMaybe False switch) lastMove weather terrain pseudo sides)
+  pure (View turn (fromMaybe False switch) lastMove weather terrain pseudo residualPending sides)
 
 fieldOf :: Dex -> Value -> P (Maybe WEffect, Maybe WEffect, [WEffect])
 fieldOf dx v = do
@@ -546,7 +562,7 @@ fieldOf dx v = do
 parseSide :: Dex -> Value -> P WSide
 parseSide dx v = do
   o <- objectOf v
-  allowKeys ["team", "active", "slots", "conditions", "slot_conditions", "tera_used", "total_fainted", "fainted_last_turn", "pokemon"] o
+  allowKeys ["team", "active", "slots", "conditions", "slot_conditions", "tera_used", "total_fainted", "fainted_last_turn", "switch_flag", "switch_move", "move_pending", "pokemon"] o
   team <- case field o "team" of
     Nothing -> failP "team is missing"
     Just t -> either (failP . ("team: " <>) . T.pack) Right (parseTeam dx t)
@@ -566,15 +582,35 @@ parseSide dx v = do
   case faintedLast of
     Just i | i < -1 || i >= n -> failP "fainted_last_turn is not a member of the team (or -1)"
     _ -> pure ()
+  flag <- switchFlagOf dx o
+  movePending <- maybe (Right False) (inCtx "move_pending" . boolOf) (field o "move_pending")
   mons <- case field o "pokemon" of
     Nothing -> Right (replicate n noMon)
     Just (Array xs)
       | V.length xs /= n -> failP ("pokemon has " <> T.pack (show (V.length xs)) <> " entries, the team has " <> T.pack (show n))
       | otherwise -> sequence [inCtx ("pokemon[" <> T.pack (show i) <> "]") (parseMon dx x) | (i, x) <- zip [0 :: Int ..] (V.toList xs)]
     Just _ -> failP "pokemon must be an array"
-  pure (WSide team active slots conds slotConds teraUsed totalFainted faintedLast mons)
+  pure (WSide team active slots conds slotConds teraUsed totalFainted faintedLast mons flag movePending)
   where
     dedup = M.keys . M.fromList . map (\i -> (i, ()))
+
+-- | The side's @switch_flag@ and @switch_move@. A move's flag names the move (@switch_move@, which any move that Showdown gives a @selfSwitch@ can be, Revival Blessing's own flag aside), the
+-- other two flags name none.
+switchFlagOf :: Dex -> A.Object -> P (Maybe WFlag)
+switchFlagOf dx o = do
+  kind <- optional o "switch_flag" textOf
+  mv <- optional o "switch_move" (\x -> textOf x >>= moveIdx dx)
+  case (kind, mv) of
+    (Nothing, Nothing) -> Right Nothing
+    (Nothing, Just _) -> failP "switch_move needs switch_flag \"move\""
+    (Just "forced", Nothing) -> Right (Just WFlagForced)
+    (Just "revive", Nothing) -> Right (Just WFlagRevive)
+    (Just "move", Nothing) -> failP "switch_flag \"move\" needs switch_move (the move that set it)"
+    (Just k, Just _) | k `elem` ["forced", "revive"] -> failP ("switch_move belongs to switch_flag \"move\" only, not \"" <> k <> "\"")
+    (Just "move", Just m)
+      | not (mvSelfSwitch (moveData dx m)) || m == dxMvRevivalblessing dx -> failP ("switch_move: " <> quoted (mvId (moveData dx m)) <> " does not set a switch flag (a move with selfSwitch does: U-turn, Volt Switch, Flip Turn, Parting Shot, Teleport, Baton Pass, Chilly Reception, Shed Tail; Revival Blessing is \"revive\")")
+      | otherwise -> Right (Just (WFlagMove m))
+    (Just k, _) -> failP ("switch_flag " <> quoted k <> " is not forced, move or revive")
 
 noMon :: WMon
 noMon = WMon Nothing Nothing Nothing Nothing noSlots Nothing Nothing noSlots Nothing Nothing noSlots noBoosts [] Nothing Nothing Nothing Nothing Nothing Nothing False Nothing [] MoveUndefined [] MoveUndefined [] 0 False
@@ -762,23 +798,38 @@ buildBattle dx view = do
         , bField = field0
         , bEffectOrder = 0
         , bLastMove = fromMaybe (-1) (vLastMove view)
+        -- (-1 always. A battle in the middle of a turn holds the move that the flagged Pokemon used just now, which Fusion Flare and Fusion Bolt read, when a move is pending: only an
+        -- ability that switches its holder out after the hit, Emergency Exit, Wimp Out or Cotton Down, could reach that in a request, and the engine supports none. A limit; no key)
         , bLastSuccessfulMoveThisTurn = -1
         , bP1 = s1
         , bP2 = s2
         }
       b1 = refreshHeard dx (assignOrders b0)
   let dead p = let a = activeMon p b1 in monFainted a || monHp a <= 0
+      wside p = if p == P1 then w1 else w2
+      flagOf = wsFlag . wside
+      flagged = [p | p <- [P1, P2], isJust (flagOf p)]
+      pendingMove = [p | p <- [P1, P2], wsMovePending (wside p)]
+      pending = vResidualPending view
+      -- (something is queued behind the request: a fainted active Pokemon is flagged for replacement by @checkFainted@ only when the queue is empty, so it is not asked yet)
+      queued = pending || not (null pendingMove)
+      whoOf p = "side " <> T.pack (show (playerIx p + 1)) <> ": "
   forM_ [P1, P2] $ \p -> do
     let s = sideOf p b1
-        who = "side " <> T.pack (show (playerIx p + 1)) <> ": "
+        who = whoOf p
     when (dead p && not (vSwitch view)) (failP (who <> "the active Pokemon has fainted (a move decision point has none; a replacement is described with \"request\": \"switch\")"))
     when (sLeft s < 1) (failP (who <> "no Pokemon left"))
-  when (vSwitch view && not (dead P1 || dead P2)) (failP "a switch request needs a side whose active Pokemon has fainted")
+  when (vSwitch view && not (dead P1 || dead P2 || not (null flagged))) (failP "a switch request needs a side whose active Pokemon has fainted or has a switch_flag")
   when (not (vSwitch view) && or [wmThisTurnResult wm /= MoveUndefined | ws <- [w1, w2], wm <- wsMons ws]) (failP "this_turn_result belongs to a switch request (a move decision point has no move of the turn yet)")
-  -- a replacement request: the fainted active Pokemon is the one to be replaced, and the turn it fainted in is this one
+  midTurnChecks dx view b1 (dead P1, dead P2)
+  -- a replacement request: the fainted active Pokemon is the one to be replaced, and the turn it fainted in is this one (with the turn's queue not empty it is not flagged yet: a pivot
+  -- that knocked out the foe asks its own side first). A mid-turn switch request: the switch flag of the active Pokemon
+  -- that was flagged to leave (what set it decides what its switch copies, and whether the foe's move queued behind it is read in this turn)
   let b1' = foldl (\b p -> if dead p
-                      then modifyMon (activeActor p b) (\m -> m {monSwitchFlag = SwitchForced}) (modifySide p (\s -> s {sFaintedThisTurn = activeOrig s}) b)
-                      else b) b1 [P1, P2]
+                      then (if queued then id else modifyMon (activeActor p b) (\m -> m {monSwitchFlag = SwitchForced})) (modifySide p (\s -> s {sFaintedThisTurn = activeOrig s}) b)
+                      else case flagOf p of
+                        Just f -> modifyMon (activeActor p b) (\m -> m {monSwitchFlag = switchFlagOfW f}) b
+                        Nothing -> b) b1 [P1, P2]
   -- the speeds of the Pokemon in play, as the engine refreshes them (the Speed stat where that would draw)
   let b2 = case runBuild (EM.runEng (mapM_ speed [p | p <- [P1, P2], not (dead p)]) b1') of
         Right ((), b') -> b'
@@ -788,7 +839,68 @@ buildBattle dx view = do
         let a = activeActor p b
         sp <- getActionSpeed dx a
         EM.modify' (modifyMon a (\m -> m {monSpeed = sp}))
-  Right (b2 {bSpeedOrder = speedOrder b2})
+      -- the rest of the turn's queue at a mid-turn switch request: the move of a side that has not moved yet, then the residual (the engine's order: moves are order 200, the residual 300)
+      standIn p = let a = activeActor p b2 in Action
+        { acKind = KMove, acOrder = orderMove, acPriority = 0, acSpeed = monSpeed (monOf b2 a) * speedScale, acActor = Just a
+        , acArg = standInSlot, acPranksterBoosted = False, acFractional = 0, acSource = -1 }
+      residual = Action {acKind = KResidual, acOrder = orderResidual, acPriority = 0, acSpeed = 1 * speedScale, acActor = Nothing, acArg = 0, acPranksterBoosted = False, acFractional = 0, acSource = -1}
+      queue = SV.fromList (map standIn pendingMove ++ [residual | pending])
+  Right (b2 {bSpeedOrder = speedOrder b2, bQueue = queue})
+  where
+    switchFlagOfW f = case f of
+      WFlagForced -> SwitchForced
+      WFlagMove ix -> SwitchMove ix
+      WFlagRevive -> SwitchRevive
+    -- (the orders of 'Engine.Queue.orderOf')
+    orderMove = 200
+    orderResidual = 300
+    -- the slot of the stand-in move action: -2, the lock @recharge@'s ('Engine.Turn.choiceActions'), which names no move of the dex. A description does not know which move the side chose, and the stand-in
+    -- is never run. No damage query reads the identity, the priority or the speed of a queued move ('Engine.DamageQuery' never runs @onTry@, where Sucker Punch, Thunderclap, Upper Hand and
+    -- Round read the queue); the readers of the queue that a query does reach read only whether a move of the Pokemon is queued (Payback, Analytic, Zoom Lens, Cud Chew's empty-queue
+    -- test, the re-sort of the queue), and the stand-in answers them as the real move does
+    standInSlot = -2
+
+-- | What a description of a mid-turn switch request must satisfy, from Showdown's own rules (battle.ts @runAction@, @checkFainted@, @makeRequest@; battle-actions.ts @runMoveEffects@; side.ts):
+-- the keys @switch_flag@, @move_pending@ and @residual_pending@ belong to a switch request; a flag is on a living active Pokemon (a fainted one is flagged by @checkFainted@, and only when the queue is
+-- empty); a request is made only for a flagged side, so a queue with anything left in it has a flagged side, and a queued move implies the queued residual; a flag that is an item's or an
+-- ability's (forced) or a move's needs a bench Pokemon to switch to (@canSwitch@; a flag is cleared otherwise), Revival Blessing's needs the slot condition and a fainted teammate; the flags of
+-- moves (a pivot's, Revival Blessing's) are set by the move in use, which is followed at once by the request: one side at most, and while the residual is still queued.
+midTurnChecks :: Dex -> View -> Battle -> (Bool, Bool) -> P ()
+midTurnChecks dx view b (dead1, dead2) = do
+  let (w1, w2) = vSides view
+      sides = [(P1, w1, dead1), (P2, w2, dead2)]
+      who p = "side " <> T.pack (show (playerIx p + 1)) <> ": "
+      keyed = [who p <> k | (p, w, _) <- sides, (k, True) <- [("switch_flag", isJust (wsFlag w)), ("move_pending", wsMovePending w)]] ++ ["residual_pending" | vResidualPending view]
+  when (not (vSwitch view) && not (null keyed)) (failP (T.intercalate ", " keyed <> ": belongs to a switch request (\"request\": \"switch\")"))
+  forM_ sides $ \(p, w, dead) -> do
+    let revivalCond = any (\(CondEntry i _) -> fieldCondName dx i == "revivalblessing") (SV.toList (sSlotConds (sideOf p b)))
+        faintedMates = length [() | m <- SV.toList (sMons (sideOf p b)), monFainted m || monHp m <= 0]
+    case wsFlag w of
+      Nothing -> when (vSwitch view && revivalCond) (failP (who p <> "a slot condition revivalblessing at a switch request needs switch_flag \"revive\" (the request is the choice of the Pokemon to revive)"))
+      Just f -> do
+        when dead (failP (who p <> "switch_flag on a fainted active Pokemon (a fainted one is replaced without a flag: leave it out)"))
+        case f of
+          WFlagRevive -> do
+            when (not revivalCond) (failP (who p <> "switch_flag \"revive\" needs the slot condition revivalblessing"))
+            when (faintedMates == 0) (failP (who p <> "switch_flag \"revive\" needs a fainted Pokemon on the side (Revival Blessing fails without one)"))
+          _ -> do
+            when (canSwitch b p == 0) (failP (who p <> "switch_flag needs a Pokemon on the bench that can switch in (Showdown clears the flag otherwise)"))
+            when revivalCond (failP (who p <> "a slot condition revivalblessing needs switch_flag \"revive\""))
+        when (isMoveFlag f && not (vResidualPending view)) (failP (who p <> "a switch flag that a move set (\"move\", \"revive\") needs residual_pending: the residual action of the turn comes after every move"))
+    when (wsMovePending w) $ do
+      when dead (failP (who p <> "move_pending on a fainted active Pokemon (its move is cancelled)"))
+      when (isJust (wsFlag w)) (failP (who p <> "move_pending on a Pokemon that is flagged to switch (its switch cancels its move; leave it out)"))
+  -- (turn 0 is the battle's start, before any move and with no residual queued: a request there is a switch-in effect's, an Eject Pack's after a lead's Intimidate)
+  when (vTurn view == 0 && (vResidualPending view || any (\(_, w, _) -> wsMovePending w || maybe False isMoveFlag (wsFlag w)) sides))
+    (failP "residual_pending, move_pending and a switch flag that a move set describe a request after a move, which turn 0 (the battle's start) has none of")
+  when (length [() | (_, w, _) <- sides, maybe False isMoveFlag (wsFlag w)] > 1) (failP "both sides have a switch flag that a move set (the request follows the move at once)")
+  when (any (\(_, w, _) -> wsMovePending w) sides && not (vResidualPending view)) (failP "move_pending needs residual_pending: the residual action of the turn comes after every move")
+  when ((vResidualPending view || any (\(_, w, _) -> wsMovePending w) sides) && all (\(_, w, _) -> isNothing (wsFlag w)) sides)
+    (failP "residual_pending and move_pending describe a request in the middle of a turn, which is made for a side with a switch_flag (a fainted Pokemon is replaced when the turn's queue is empty)")
+  where
+    isMoveFlag f = case f of
+      WFlagForced -> False
+      _ -> True
 
 -- | @battle.speedOrder@ of the pair in play: the player indexes by cached speed, the faster first, a tie in the order P1, P2 (Showdown breaks it with a draw; nothing at a decision
 -- point reads the order: the switch-in event sets it before it is read).
@@ -861,7 +973,7 @@ buildSideOf fmt dx view p ws = do
   when (wsTeraUsed ws == Just False && teras > 0) (failP (who <> "tera_used is false and a Pokemon is Terastallized"))
   slotConds <- traverse (\e@(WEffect i _) -> either (failP . (who <>) . ("slot_conditions: " <>)) (Right . CondEntry i) (slotState dx view p ws mons e)) (wsSlotConds ws)
   pure side0
-    { sMons = SV.fromList (zipWith (abilityDefault dx (vSwitch view) (wsActive ws) totalFainted) [0 ..] (zip mons (wsMons ws)))
+    { sMons = SV.fromList (zipWith (abilityDefault dx (afterResidual view) (wsActive ws) totalFainted) [0 ..] (zip mons (wsMons ws)))
     , sSlots = U.fromList slots
     , sLeft = alive
     , sHasActive = True
@@ -871,6 +983,10 @@ buildSideOf fmt dx view p ws = do
     , sTotalFainted = totalFainted
     , sFaintedLastTurn = fromMaybe (-1) (wsFaintedLastTurn ws)
     }
+
+-- | Whether the turn's residual action has run: at a switch request whose description does not say it is still queued (a replacement at the end of a turn, or a request made by the residual itself).
+afterResidual :: View -> Bool
+afterResidual view = vSwitch view && not (vResidualPending view)
 
 -- | The state of a slot condition. Wish's two slots hold the amount it heals, the wisher and the turn it was used; a future move's hold the turn it ends on and its user and move; the
 -- description gives those as @amount@, @source@, @used_turn@ and @move@ and the defaults are those of a condition made on the turn before (on this turn at a replacement request) (the wisher is the side's active Pokemon, the future
@@ -900,7 +1016,7 @@ slotState dx view p ws mons e@(WEffect i (Slots _ a b named)) = case fieldCondNa
   where
     base = fieldState dx e
     -- (made on the turn before at a move decision point; at a replacement request the residual of this turn has run, and it was made on this one)
-    usedDefault = if vSwitch view then vTurn view else vTurn view - 1
+    usedDefault = if afterResidual view then vTurn view else vTurn view - 1
     raw = isNothing a && isNothing b
     get k = lookup k named
 
@@ -1008,7 +1124,8 @@ buildMon fmt dx view p spread set active wm m0 = do
         | otherwise -> max 1 (min maxHp ((2 * h * maxHp + d) `quot` (2 * d)))
     fainted = hp <= 0
     -- (a fainted Pokemon that is still in the active slot has the status fnt; one that was replaced has none: turn 3 of 'switchIn', `oldActive.status = ''`)
-    status = fromMaybe (if fainted && active then StatusFainted else StatusNone) (wmStatus wm)
+    -- (with the residual still queued, a fainted active Pokemon has not been flagged by @checkFainted@, which sets the status: it has the one it fainted with)
+    status = fromMaybe (if fainted && active && not (vResidualPending view) then StatusFainted else StatusNone) (wmStatus wm)
     statusDefault = case status of
       StatusTox -> noEffectState {esA = 1}
       StatusSlp -> noEffectState {esA = 2, esB = 3}

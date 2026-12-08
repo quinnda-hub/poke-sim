@@ -30,19 +30,23 @@ import Engine
 import Engine.Dex (Dex (..), Condition (..), MoveData (..), SpeciesData (..), abilityId, itemId, moveData, speciesData)
 import Engine.Event (CondId (..), condName)
 import Engine.Heard (refreshHeard)
-import Engine.DamageQuery (DamageCell (..), replaceSets)
+import Engine.DamageQuery (replaceSets)
 import Engine.World (StateKind (..), namedSlotKeys)
 import Engine.State
 import Engine.Team (spreadStats)
-import DamageQuery (Where (..), genCells, genPointWith, genReplacements, kitTeams, teamsGen)
+import DamageQuery (Where (..), ejectButtonTeams, forcedTeams, genCells, genPointUntil, genPointWith, genReplacements, kitTeams, pivotTeams, reviveTeams, slowPivotTeams, teamsGen)
 import Playout (checkBattle, genLockTeams)
 
 worldProps :: Dex -> Int -> (Property -> Property) -> [(PropertyName, Property)]
 worldProps dex n stat =
-  [ ( fromString "a battle built from the description of a move decision point or a replacement switch request answers the damage batch as the original does, with no side replaced and with sides replaced, and holds every invariant of a decision point"
+  [ ( fromString "a battle built from the description of a move decision point or a switch request (a replacement, or one in the middle of a turn: a pivot's, an Eject Button's or Pack's, Revival Blessing's) answers the damage batch as the original does, with no side replaced and with sides replaced, and holds every invariant of a decision point"
     , stat (roundTrip dex) )
   , ( fromString "a description that cannot be taken is refused with a reason and builds nothing: a bad version or format, an unknown id or key, a pokemon list of another length than the team, a fainted active Pokemon, a transformed or disguised Pokemon, an active index out of the team; a duplicate condition, layers where there are none, a contradiction (fnt with HP, fainted with HP, two Terastallized Pokemon, tera_used false with one), stats, types or boosts on a benched Pokemon, a Tera type that is ???"
     , withTests (fromIntegral n) (refusals dex) )
+  , ( fromString "a description of a switch request in the middle of a turn that Showdown cannot produce is refused with a reason: its keys at a move request, a flag on a fainted Pokemon, a move's flag with no move or with a move that sets none, a flag of a move with no residual queued, a flag with no bench to switch to, Revival Blessing's with no slot condition, two flags that moves set, a pending move on a flagged Pokemon or without the residual, a queue behind a request that flags no side"
+    , withTests (fromIntegral n) (midTurnRefusals dex) )
+  , ( fromString "a description with the mid-turn keys written as false (or left out) builds the battle it builds without them, at move requests and replacement switch requests"
+    , withTests (fromIntegral n) (absentKeys dex) )
   , ( fromString "a description whose every state is reduced to its id (no duration, no raw slot, no optional key) except the keys that the docs list as changing a damage answer builds a battle that answers the damage batch as the full description does, with and without the sides replaced"
     , stat (strippedDefaults dex) )
   , ( fromString "an HP given as a fraction is the HP it stands for (the exact HP when the denominator is the maximum HP, the largest HP that Showdown shows as that percentage for a denominator of 100, else the nearest, at least 1 unless the numerator is 0), and a Pokemon is fainted exactly when its HP is 0"
@@ -56,19 +60,30 @@ worldCovered dex = [("a battle built from a view against the original", roundTri
 -- ---------------------------------------------------------------------------
 -- The description of a battle
 
--- | The description of a battle at a move decision point, as the format carries it: the true sets of both sides (the sets as they were built), exact HP, and for each field
--- of the format the value the battle holds where it differs from what the builder takes for a description that leaves it out.
+-- | The description of a battle at a decision point, as the format carries it: the true sets of both sides (the sets as they were built), exact HP, and for each field
+-- of the format the value the battle holds where it differs from what the builder takes for a description that leaves it out. At a switch request in the middle of a turn it
+-- gives what is queued and why each side is asked: the flag of an active Pokemon that is alive and the move that set it, the side whose move is still queued, and the residual.
 describe :: Dex -> Battle -> Value
 describe dx b = object
-  [ "version" .= (1 :: Int)
-  , "format" .= ("gen9ou" :: T.Text)
-  , "turn" .= bTurn b
-  , "request" .= (if bRequest b == ReqSwitch then "switch" else "move" :: T.Text)
-  , "last_move" .= (if bLastMove b < 0 then Null else String (mvId (moveData dx (bLastMove b))))
-  , "field" .= fieldJson
-  , "sides" .= [sideJson P1, sideJson P2]
-  ]
+  ( [ "version" .= (1 :: Int)
+    , "format" .= ("gen9ou" :: T.Text)
+    , "turn" .= bTurn b
+    , "request" .= (if bRequest b == ReqSwitch then "switch" else "move" :: T.Text)
+    , "last_move" .= (if bLastMove b < 0 then Null else String (mvId (moveData dx (bLastMove b))))
+    , "field" .= fieldJson
+    , "sides" .= [sideJson P1, sideJson P2]
+    ]
+    ++ ["residual_pending" .= True | midResidual] )
   where
+    gone p = let a = activeMon p b in monFainted a || monHp a <= 0
+    -- (what the queue holds behind a switch request; a flagged Pokemon's own queued move is cancelled by its switch, a fainted one's by its faint)
+    flagOf p = case monSwitchFlag (activeMon p b) of
+      SwitchForced | not (gone p) -> [("switch_flag" :: K.Key, String "forced")]
+      SwitchMove ix | not (gone p) -> [("switch_flag", String "move"), ("switch_move", String (mvId (moveData dx ix)))]
+      SwitchRevive | not (gone p) -> [("switch_flag", String "revive")]
+      _ -> []
+    pending p = not (gone p) && null (flagOf p) && SV.any (\ac -> acKind ac == KMove && acActor ac == Just (activeActor p b)) (bQueue b)
+    midResidual = bRequest b == ReqSwitch && SV.any ((== KResidual) . acKind) (bQueue b)
     f = bField b
     fcName i = maybe "" cnId (dxFieldConds dx V.!? i)
     fieldJson = object
@@ -79,7 +94,7 @@ describe dx b = object
       , "pseudo" .= [state StateCondition (fcName i) st | CondEntry i st <- SV.toList (fPseudo f)]
       ]
     sideJson p = object
-      [ "team" .= [setJson p i | i <- [0 .. SV.length (sMons s) - 1]]
+      ( [ "team" .= [setJson p i | i <- [0 .. SV.length (sMons s) - 1]]
       , "active" .= activeOrig s
       , "slots" .= U.toList (sSlots s)
       , "conditions" .= [state StateCondition (fcName i) st | CondEntry i st <- SV.toList (sConds s)]
@@ -89,6 +104,7 @@ describe dx b = object
       , "fainted_last_turn" .= sFaintedLastTurn s
       , "pokemon" .= [monJson p i | i <- [0 .. SV.length (sMons s) - 1]]
       ]
+      ++ (if bRequest b == ReqSwitch then flagOf p ++ ["move_pending" .= True | pending p] else []) )
       where s = sideOf p b
     -- the state of a condition: its duration, and the engine's two slots where the state has them
     state :: StateKind -> T.Text -> EffectState -> Value
@@ -198,8 +214,7 @@ excluded :: Battle -> Maybe String
 excluded b
   | any (\m -> monTransformed m) mons = Just "a Pokemon has transformed (refused)"
   | any (\m -> monIllusion m >= 0) mons = Just "a Pokemon is under Illusion (refused)"
-  | bRequest b == ReqSwitch && not (SV.null (bQueue b)) = Just "a switch request with an action still queued behind it (a pivot's: refused)"
-  | bRequest b == ReqSwitch && any (\p -> let a = activeMon p b in monSwitchFlag a /= NoSwitch && not (monFainted a && monSwitchFlag a == SwitchForced)) [P1, P2] = Just "a switch request that is not the replacement of a fainted Pokemon (a pivot, an Eject Button or Pack, Revival Blessing: refused)"
+  | bRequest b == ReqSwitch && SV.any (\ac -> acKind ac `notElem` [KMove, KResidual]) (bQueue b) = Just "a switch request with an action queued that a description has no key for (a switch)"
   | otherwise = Nothing
   where mons = [m | p <- [P1, P2], m <- SV.toList (sMons (sideOf p b))]
 
@@ -208,8 +223,11 @@ excluded b
 
 roundTrip :: Dex -> Property
 roundTrip dex = property $ do
-  w <- forAll (Gen.frequency [(3, pure AtMove), (1, pure AtSwitch)])
-  b <- genPointWith dex (Gen.frequency [(5, teamsGen dex), (1, genLockTeams dex)]) w
+  -- (a request that a Revival Blessing user makes needs a fainted teammate and the move chosen: the playout is run to the first such request, which a plain stop at a switch request reaches too rarely)
+  (w, revive) <- forAll (Gen.frequency [(6, pure (AtMove, False)), (3, pure (AtSwitch, False)), (1, pure (AtSwitch, True))])
+  b <- if revive
+    then genPointUntil dex (reviveTeams dex) (\x -> bRequest x == ReqSwitch && any (\p -> monSwitchFlag (activeMon p x) == SwitchRevive) [P1, P2])
+    else genPointWith dex (if w == AtSwitch then switchTeams dex else Gen.frequency [(5, teamsGen dex), (1, genLockTeams dex)]) w
   if not (atWhereIs w b)
     then label "the battle ended before the request"
     else case excluded b of
@@ -239,7 +257,21 @@ roundTrip dex = property $ do
         label (if someMon "stats" then "a stats key written" else "no stats key written")
         label (if someMon "base_species" then "a base_species key written" else "no base_species key written")
         cover 50 "built and compared" True
-        cover 5 "a replacement switch request built and compared" (w == AtSwitch)
+        let midTurn = w == AtSwitch && (any (\p -> monSwitchFlag (activeMon p b) /= NoSwitch && not (monFainted (activeMon p b))) [P1, P2] || not (SV.null (bQueue b)))
+            flagged k = w == AtSwitch && or [monSwitchFlag (activeMon p b) == k && not (monFainted (activeMon p b)) | p <- [P1, P2]]
+            queuedMove = w == AtSwitch && SV.any ((== KMove) . acKind) (bQueue b)
+        cover 5 "a switch request built and compared" (w == AtSwitch)
+        cover 2 "a switch request in the middle of a turn built and compared" midTurn
+        cover 1 "a move's flag (a pivot's) built and compared" (any (\p -> case monSwitchFlag (activeMon p b) of SwitchMove _ -> not (monFainted (activeMon p b)); _ -> False) [P1, P2] && w == AtSwitch)
+        cover 1 "a forced flag on a living Pokemon (an Eject Button's or Pack's) built and compared" (flagged SwitchForced)
+        cover 3 "a Revival Blessing request built and compared" (flagged SwitchRevive)
+        cover 4 "a move queued behind the request, built and compared" queuedMove
+
+-- | The teams for a switch request: the usual ones, and kits whose Pokemon pivot (U-turn, fast and slow), or hold an Eject Button or an Eject Pack with Intimidate across the field.
+-- (The requests of a Revival Blessing user come from 'reviveTeams', in 'roundTrip'.)
+switchTeams :: Dex -> Gen (Team, Team)
+switchTeams dex = Gen.frequency
+  [ (3, teamsGen dex), (1, genLockTeams dex), (3, pivotTeams dex), (2, slowPivotTeams dex), (2, ejectButtonTeams dex), (1, forcedTeams dex) ]
 
 -- ---------------------------------------------------------------------------
 -- Refusals
@@ -310,7 +342,7 @@ strippedDefaults dex = property $ do
             comparable rs t1 t2 = [ if brStatus r == BatchStandIn && (stateful (dcPlayer c) (dcMon c) || stateful (other (dcPlayer c)) (dcFoe c)) then r {brHigh = 0, brLow = 0} else r
                                   | (c, r) <- zip cells (rs t1 t2) ]
         footnote (unlines ("the battle built from the reduced description differs from the full one's in:" : stateDiff bFull bStripped))
-        let units = ["field"] ++ concat [[sideName' si <> " conditions", sideName' si <> " slot_conditions"] ++ [sideName' si <> " pokemon " <> T.pack (show j) <> " " <> k | j <- [0 .. 5], k <- ["volatiles", "status_state", "item_state", "ability_state"]] | si <- [0, 1 :: Int]]
+        let units = ["field"] ++ concat [[sideName' si <> " conditions", sideName' si <> " slot_conditions"] ++ [sideName' si <> " pokemon " <> T.pack (show j) <> " " <> k | j <- [0 .. 5 :: Int], k <- ["volatiles", "status_state", "item_state", "ability_state"]] | si <- [0, 1 :: Int]]
             sideName' si = "side" <> T.pack (show si)
             culprits = [u | u <- units, let v = stripStatesExcept dex b (== u) full, Right x <- [parseView dex (BL.toStrict (A.encode v)) >>= buildBattle dex], comparable (answers x) Nothing Nothing == comparable (answers bFull) Nothing Nothing, comparable (answers bStripped) Nothing Nothing /= comparable (answers bFull) Nothing Nothing]
         footnote ("keeping one of these whole makes the answers equal: " ++ show culprits)
@@ -407,6 +439,117 @@ refusals dex = property $ do
           [] -> pure ()
       where
         setKey k v = editKey k (const v)
+
+-- | Whether a description is refused, with a reason.
+refusedWith :: Dex -> Value -> Either T.Text ()
+refusedWith dex v = case parseView dex (BL.toStrict (A.encode v)) >>= buildBattle dex of
+  Left e | not (T.null e) -> Right ()
+  Left _ -> Left "refused with no reason"
+  Right _ -> Left "not refused"
+
+midTurnRefusals :: Dex -> Property
+midTurnRefusals dex = property $ do
+  revive <- forAll (Gen.frequency [(3, pure False), (1, pure True)])
+  b <- if revive
+    then genPointUntil dex (reviveTeams dex) (\x -> bRequest x == ReqSwitch && any (\p -> monSwitchFlag (activeMon p x) == SwitchRevive) [P1, P2])
+    else genPointWith dex (Gen.frequency [(3, pivotTeams dex), (2, slowPivotTeams dex), (2, ejectButtonTeams dex), (1, forcedTeams dex)]) AtSwitch
+  let flagged = [p | p <- [P1, P2], monSwitchFlag (activeMon p b) /= NoSwitch, not (monFainted (activeMon p b))]
+      replacement = null flagged && SV.null (bQueue b) && any (\p -> monFainted (activeMon p b)) [P1, P2]
+  if not (atWhereIs AtSwitch b) || isJust (excluded b)
+    then label "no switch request to describe"
+    else if replacement
+      then do
+        -- the slot condition of Revival Blessing goes with its flag: at a replacement request there is none
+        let good = describe dex b
+        refused "the slot condition revivalblessing with no flag" (editSide 0 addRevivalSlot good)
+        cover 3 "a replacement request" True
+      else if null flagged
+        then label "no mid-turn switch request to describe"
+        else do
+          let good = describe dex b
+              ix p = if p == P1 then 0 else 1 :: Int
+              hasKey k v = case v of Object o -> KM.member (K.fromText k) o; _ -> False
+              sideAt p = case good of
+                Object o | Just (Array xs) <- KM.lookup "sides" o -> xs V.! ix p
+                _ -> Null
+              dropKey k = editKey' (\o -> KM.delete (K.fromText k) o)
+              setK k v = editKey' (KM.insert (K.fromText k) v)
+              fp = case flagged of
+                f : _ -> f
+                [] -> P1  -- (not reached: the case of no flagged side is set aside above)
+              other' = other fp
+              move = hasKey "switch_move" (sideAt fp)
+              residual = hasKey "residual_pending" good
+              sides = [P1, P2]
+              reviveFlag = monSwitchFlag (activeMon fp b) == SwitchRevive
+              setsByMove = move || reviveFlag
+          case parseView dex (BL.toStrict (A.encode good)) >>= buildBattle dex of
+            Right _ -> pure ()
+            Left e -> footnote (T.unpack e) >> failure
+          refused "keys at a move request" (setK "request" (String "move") good)
+          refused "an unknown flag" (editSide (ix fp) (setK "switch_flag" (String "pass")) good)
+          refused "a flag of no name" (editSide (ix fp) (setK "switch_flag" (String "")) good)
+          refused "a move with no flag" (editSide (ix fp) (dropKey "switch_flag") good)
+          refused "a flag on a fainted Pokemon" (editSide (ix fp) (editMon (activeOrig (sideOf fp b)) (setKey "hp" (Number 0))) good)
+          refused "a pending move on the flagged Pokemon" (editSide (ix fp) (setK "move_pending" (Bool True)) good)
+          when setsByMove (refused "a flag that a move set, with the residual left out" (dropKey "residual_pending" good))
+          if reviveFlag
+            then do
+              -- Revival Blessing fails with no fainted teammate, and its flag goes with its slot condition
+              let healed v = foldr (\o -> editSide (ix fp) (editMon o (setKey "hp" (Number 1)))) v [o | (o, m) <- zip [0 ..] (SV.toList (sMons (sideOf fp b))), monFainted m]
+              refused "revive with no fainted teammate" (healed good)
+              refused "revive with no slot condition" (editSide (ix fp) (dropKey "slot_conditions") good)
+              refused "a move named for the flag of Revival Blessing" (editSide (ix fp) (setK "switch_move" (String "uturn")) good)
+              refused "a move's flag on the user of Revival Blessing, with its slot condition" (editSide (ix fp) (setK "switch_flag" (String "move") . setK "switch_move" (String "uturn")) good)
+              refused "two flags that moves set" (editSide (ix other') (setK "switch_flag" (String "move") . setK "switch_move" (String "uturn")) good)
+            else do
+              refused "the flag of Revival Blessing with no slot condition" (editSide (ix fp) (setK "switch_flag" (String "revive") . dropKey "switch_move") good)
+              refused "the slot condition revivalblessing with a forced or move flag" (editSide (ix fp) addRevivalSlot good)
+          if move
+            then do
+              refused "a move's flag with no move" (editSide (ix fp) (dropKey "switch_move") good)
+              refused "a move that sets no flag" (editSide (ix fp) (setK "switch_move" (String "tackle")) good)
+              refused "Revival Blessing as a move's flag" (editSide (ix fp) (setK "switch_move" (String "revivalblessing")) good)
+              refused "two flags that moves set" (editSide (ix other') (setK "switch_flag" (String "move") . setK "switch_move" (String "uturn")) good)
+            else when (not reviveFlag) $
+              refused "a move named for a flag that is not a move's" (editSide (ix fp) (setK "switch_move" (String "uturn")) good)
+          -- no bench Pokemon to switch to
+          let benchless v = foldr (\o -> editSide (ix fp) (editMon o (setKey "hp" (Number 0)))) v [o | o <- [0 .. SV.length (sMons (sideOf fp b)) - 1], o /= activeOrig (sideOf fp b)]
+          when (not reviveFlag) (refused "a flag with no bench" (benchless good))
+          -- a queue behind a request that flags no side (a fainted Pokemon alone is replaced when the queue is empty: with no residual that is a replacement request, which is valid)
+          let unflagged v = foldr (\p -> editSide (ix p) (dropKey "switch_flag" . dropKey "switch_move")) v sides
+              fainted = any (\p -> monFainted (activeMon p b)) sides
+          when (residual || not fainted) $
+            refused "a request that flags no side (with a queue, or with no fainted Pokemon)" (unflagged good)
+          when (not residual) $
+            refused "a pending move with no residual" (editSide (ix other') (setK "move_pending" (Bool True)) good)
+          label (if residual then "a residual queued" else "no residual queued")
+          cover 5 "the flag of Revival Blessing" reviveFlag
+          label (if reviveFlag then "the flag of Revival Blessing" else if move then "a move's flag" else "a forced flag")
+  where
+    refused what v = case refusedWith dex v of
+      Right () -> pure ()
+      Left why -> footnote (what ++ ": " ++ T.unpack why) >> failure
+    -- the slot condition that goes with Revival Blessing's flag, added to a side's description
+    addRevivalSlot = editKey' (\o -> KM.insert "slot_conditions" (Array (V.fromList [object ["id" .= ("revivalblessing" :: T.Text)]])) o)
+    setKey k v = editKey k (const v)
+    editKey' f v = case v of Object o -> Object (f o); _ -> v
+
+-- | The mid-turn keys written as false (a client that always writes them) or left out build the same battle, at the requests that did not have them.
+absentKeys :: Dex -> Property
+absentKeys dex = property $ do
+  w <- forAll (Gen.element [AtMove, AtSwitch])
+  b <- genPointWith dex (teamsGen dex) w
+  if not (atWhereIs w b) || isJust (excluded b) || not (SV.null (bQueue b)) || any (\p -> monSwitchFlag (activeMon p b) /= NoSwitch && not (monFainted (activeMon p b))) [P1, P2]
+    then label "a request with mid-turn keys, or none to describe"
+    else do
+      let good = describe dex b
+          built v = evalEither (parseView dex (BL.toStrict (A.encode v)) >>= buildBattle dex)
+          explicit = editKey "residual_pending" (const (Bool False)) (editSide 0 (editKey "move_pending" (const (Bool False))) (editSide 1 (editKey "move_pending" (const (Bool False))) good))
+      b1 <- built good
+      b2 <- built explicit
+      b1 === b2
+      assert (SV.null (bQueue b1))
 
 fractions :: Dex -> Property
 fractions dex = property $ do

@@ -904,7 +904,7 @@ data Battle = Battle
   -- @null@, and for the @recharge@ placeholder, which the dex has under no id). Nothing reads it yet.
   , bLastSuccessfulMoveThisTurn :: !Int
   -- ^ @battle.lastSuccessfulMoveThisTurn@ (battle.ts 170, battle-actions.ts 366, battle.ts 1642): the move in use after the chosen move's @useMove@ when it did
-  -- something, else -1 (@null@); reset at the start of @endTurn@. Nothing reads it yet.
+  -- something, else -1 (@null@); reset at the start of @endTurn@. Read by Fusion Flare and Fusion Bolt ('Engine.Dispatch', their base power). A battle built from a view always has -1 ('Engine.World').
   , bP1 :: !Side
   , bP2 :: !Side
   }
