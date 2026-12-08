@@ -7,6 +7,7 @@
 -- ('Build') fails on any draw, and every gender a set leaves open is fixed first. A switch request is built too: the replacement of a fainted Pokemon, and with
 -- the optional keys @switch_flag@, @switch_move@, @move_pending@ and @residual_pending@ the request in the middle of a turn (a pivot's, an Eject Button's, ...):
 -- the flags go on the active Pokemon, and the queue holds a never-run stand-in move action for each side whose move is pending, then the residual.
+-- Limit: 'bLastSuccessfulMoveThisTurn' is always -1 in a built battle, as the move a flagged Pokemon just used is not described (see the field's comment at the build).
 --
 -- The built battle answers the read-only queries ('Engine.DamageQuery.damageBatch' above all) as the original would wherever the description carries what the answer depends on.
 -- It is not a battle to step: nothing in it records how the state came about (the log, the queue's history, Showdown's counters of the turn), and the
@@ -524,7 +525,7 @@ viewOf dx v = do
     "move" -> Right False
     "switch" -> Right True
     _ -> failP "must be \"move\" or \"switch\"")
-  -- (turn 0 is the battle's start: a lead's switch-in effect can leave a switch request there, an Eject Button's or Pack's)
+  -- (turn 0 is the battle's start: a lead's Intimidate can leave an Eject Pack's switch request there; an Eject Button needs a move's hit)
   when (turn < (if switch == Just True then 0 else 1)) (failP ("turn must be at least " <> (if switch == Just True then "0 at a switch request" else "1")))
   lastMove <- optional o "last_move" (moveKey dx)
   residualPending <- maybe (Right False) (inCtx "residual_pending" . boolOf) (field o "residual_pending")
@@ -797,6 +798,8 @@ buildBattle dx view = do
         , bField = field0
         , bEffectOrder = 0
         , bLastMove = fromMaybe (-1) (vLastMove view)
+        -- (-1 always. A battle in the middle of a turn holds the move that the flagged Pokemon used just now, which Fusion Flare and Fusion Bolt read, when a move is pending: only an
+        -- ability that switches its holder out after the hit, Emergency Exit, Wimp Out or Cotton Down, could reach that in a request, and the engine supports none. A limit; no key)
         , bLastSuccessfulMoveThisTurn = -1
         , bP1 = s1
         , bP2 = s2
@@ -852,7 +855,9 @@ buildBattle dx view = do
     orderMove = 200
     orderResidual = 300
     -- the slot of the stand-in move action: -2, the lock @recharge@'s ('Engine.Turn.choiceActions'), which names no move of the dex. A description does not know which move the side chose, and the stand-in
-    -- is never run; the readers of a queued move's identity (Sucker Punch, Thunderclap, Upper Hand, Round) find no move there, as they find none in the empty queue of a move request
+    -- is never run. No damage query reads the identity, the priority or the speed of a queued move ('Engine.DamageQuery' never runs @onTry@, where Sucker Punch, Thunderclap, Upper Hand and
+    -- Round read the queue); the readers of the queue that a query does reach read only whether a move of the Pokemon is queued (Payback, Analytic, Zoom Lens, Cud Chew's empty-queue
+    -- test, the re-sort of the queue), and the stand-in answers them as the real move does
     standInSlot = -2
 
 -- | What a description of a mid-turn switch request must satisfy, from Showdown's own rules (battle.ts @runAction@, @checkFainted@, @makeRequest@; battle-actions.ts @runMoveEffects@; side.ts):
@@ -885,6 +890,9 @@ midTurnChecks dx view b (dead1, dead2) = do
     when (wsMovePending w) $ do
       when dead (failP (who p <> "move_pending on a fainted active Pokemon (its move is cancelled)"))
       when (isJust (wsFlag w)) (failP (who p <> "move_pending on a Pokemon that is flagged to switch (its switch cancels its move; leave it out)"))
+  -- (turn 0 is the battle's start, before any move and with no residual queued: a request there is a switch-in effect's, an Eject Pack's after a lead's Intimidate)
+  when (vTurn view == 0 && (vResidualPending view || any (\(_, w, _) -> wsMovePending w || maybe False isMoveFlag (wsFlag w)) sides))
+    (failP "residual_pending, move_pending and a switch flag that a move set describe a request after a move, which turn 0 (the battle's start) has none of")
   when (length [() | (_, w, _) <- sides, maybe False isMoveFlag (wsFlag w)] > 1) (failP "both sides have a switch flag that a move set (the request follows the move at once)")
   when (any (\(_, w, _) -> wsMovePending w) sides && not (vResidualPending view)) (failP "move_pending needs residual_pending: the residual action of the turn comes after every move")
   when ((vResidualPending view || any (\(_, w, _) -> wsMovePending w) sides) && all (\(_, w, _) -> isNothing (wsFlag w)) sides)

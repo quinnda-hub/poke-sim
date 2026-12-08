@@ -803,47 +803,19 @@ class MidTurnFromView(unittest.TestCase):
         built = Battle.from_view(DEX, view)
         self.assert_same(real, built)
 
-    def test_the_mid_turn_keys_are_refused_where_showdown_cannot_make_them(self):
+    def test_a_refused_combination_is_a_parse_error_with_the_reason(self):
+        # the refusals themselves are the hedgehog property's (`midTurnRefusals`); this is the C ABI's error path for two of them
         real, p1, p2 = self.real(0, 0)
         good = dict(side1={"switch_flag": "move", "switch_move": "uturn"}, side2={"move_pending": True}, residual_pending=True)
         Battle.from_view(DEX, self.view(real, p1, p2, **good))  # (the description itself is fine)
-
-        def refused(word, **change):
-            args = dict(good)
-            args.update(change)
-            with self.assertRaises(EngineError) as cm:
-                Battle.from_view(DEX, self.view(real, p1, p2, **args))
-            self.assertEqual(cm.exception.code, pokesim.PS_ERR_PARSE)
-            self.assertIn(word, cm.exception.message)
-
-        refused("switch_move", side1={"switch_flag": "move"})  # a move's flag needs the move
-        refused("does not set a switch flag", side1={"switch_flag": "move", "switch_move": "tackle"})
-        refused("revive", side1={"switch_flag": "move", "switch_move": "revivalblessing"})
-        refused("switch_move belongs", side1={"switch_flag": "forced", "switch_move": "uturn"})
-        refused("not forced, move or revive", side1={"switch_flag": "pass"})
-        refused("slot condition revivalblessing", side1={"switch_flag": "revive"})
-        refused("needs residual_pending", residual_pending=False)  # a move set the flag and a move is pending, with no residual behind them
-        refused("a switch request needs a side", side1={}, side2={})  # a queue behind a request that flags no side
-        refused("move_pending on a Pokemon that is flagged", side1={"switch_flag": "move", "switch_move": "uturn", "move_pending": True})
-        refused("both sides", side2={"switch_flag": "move", "switch_move": "uturn"})
-        # the keys belong to a switch request
+        no_move = dict(good, side1={"switch_flag": "move"})
         move_request = self.view(real, p1, p2, **good)
         move_request["request"] = "move"
-        with self.assertRaises(EngineError) as cm:
-            Battle.from_view(DEX, move_request)
-        self.assertEqual(cm.exception.code, pokesim.PS_ERR_PARSE)
-        self.assertIn("belongs to a switch request", cm.exception.message)
-        # a flag on a fainted Pokemon, and a flag with no bench to go to
-        fainted = self.view(real, p1, p2, **good)
-        fainted["sides"][0]["pokemon"][0]["hp"] = 0
-        with self.assertRaises(EngineError) as cm:
-            Battle.from_view(DEX, fainted)
-        self.assertIn("fainted", cm.exception.message)
-        benchless = self.view(real, p1, p2, **good)
-        benchless["sides"][0]["pokemon"][1]["hp"] = 0
-        with self.assertRaises(EngineError) as cm:
-            Battle.from_view(DEX, benchless)
-        self.assertIn("bench", cm.exception.message)
+        for spec, word in ((self.view(real, p1, p2, **no_move), "switch_move"), (move_request, "belongs to a switch request")):
+            with self.assertRaises(EngineError) as cm:
+                Battle.from_view(DEX, spec)
+            self.assertEqual(cm.exception.code, pokesim.PS_ERR_PARSE)
+            self.assertIn(word, cm.exception.message)
 
     def test_a_description_without_the_keys_is_what_it_was(self):
         # a replacement request after a faint, as before: the fainted Pokemon is asked, nothing is queued, and a client that writes the keys as false or null gets the same battle
