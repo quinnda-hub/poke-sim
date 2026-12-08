@@ -725,6 +725,141 @@ class FromView(unittest.TestCase):
             self.assertIn(word, cm.exception.message)
 
 
+class MidTurnFromView(unittest.TestCase):
+    """`Battle.from_view` at a switch request in the middle of a turn: a pivot's and an Eject Button's. The built battle asks the sides the real battle asks, offers and accepts the same
+    choices, and answers `damage_batch` as the real battle does; a description that Showdown cannot produce is a parse error with the reason."""
+
+    BASE = {"level": 100, "nature": "Hardy", "evs": {"hp": 0, "atk": 0, "def": 0, "spa": 0, "spd": 0, "spe": 0}, "ivs": {"hp": 31, "atk": 31, "def": 31, "spa": 31, "spd": 31, "spe": 31}}
+
+    def mon(self, species, moves, ability="noability", item="", gender="M", **extra):
+        return dict(self.BASE, species=species, moves=moves, ability=ability, item=item, gender=gender, teraType="Normal", **extra)
+
+    def teams(self, p2_item=""):
+        # Scizor (65 base Speed) moves before Snorlax (30), and both have a bench Pokemon
+        p1 = [self.mon("scizor", ["uturn", "tackle"], ability="technician"), self.mon("garchomp", ["earthquake", "tackle"], ability="roughskin")]
+        p2 = [self.mon("snorlax", ["tackle", "bodyslam"], ability="immunity", item=p2_item), self.mon("blissey", ["tackle", "softboiled"], ability="naturalcure")]
+        return p1, p2
+
+    def real(self, a1, a2, p2_item=""):
+        p1, p2 = self.teams(p2_item)
+        b = Battle(DEX, Team(DEX, p1), Team(DEX, p2), 1)
+        b.step_team([1, 2], [1, 2])
+        self.assertEqual(b.step(a1, a2), "ok")
+        return b, p1, p2
+
+    @staticmethod
+    def hp(b, player):
+        """A side's HP by team index, from its own request (the sides' orders are the teams': nothing has switched)."""
+        pokemon = (b.request_json(player) or {}).get("side", {}).get("pokemon", [])
+        return [[int(x) for x in p["condition"].split()[0].split("/")] for p in pokemon]
+
+    def view(self, b, p1, p2, side1=None, side2=None, residual_pending=None):
+        """The description of the battle at its switch request: both sets, each side's HP, and the mid-turn keys given for each side (`side1`, `side2`), `residual_pending` at the top."""
+        d = {"version": 1, "turn": 1, "request": "switch", "sides": []}
+        extra = {1: dict(side1 or {}), 2: dict(side2 or {})}
+        if residual_pending is not None:
+            d["residual_pending"] = residual_pending
+        for player, team in ((1, p1), (2, p2)):
+            d["sides"].append(dict(team=team, active=0, pokemon=[{"hp": hp[0]} for hp in self.hp(b, player)], **extra[player]))
+        return d
+
+    def assert_same(self, real, built):
+        self.assertEqual(built.request(), real.request())
+        for p in (1, 2):
+            self.assertEqual(built.offered_mask(p).tolist(), real.offered_mask(p).tolist())
+            self.assertEqual(built.legal_mask(p).tolist(), real.legal_mask(p).tolist())
+        cells = DamageBatch.all_cells(2, 2)
+        a, b = real.damage_batch(cells), built.damage_batch(cells)
+        self.assertEqual(b.tolist(), a.tolist())
+        return a
+
+    def test_a_pivot_with_the_foes_move_still_queued(self):
+        real, p1, p2 = self.real(0, 0)  # U-turn, Tackle: Scizor moves first and flags itself
+        self.assertEqual((real.request().kind, real.request().p1_asked, real.request().p2_asked), ("switch", True, False))
+        built = Battle.from_view(DEX, self.view(real, p1, p2, side1={"switch_flag": "move", "switch_move": "uturn"}, side2={"move_pending": True}, residual_pending=True))
+        rows = self.assert_same(real, built)
+        self.assertTrue((rows[:, 0] == CONSTS["PS_OK"]).any())  # the answers are damage, not only invalid rows
+        # the battle is read-only, as every battle from a view
+        with self.assertRaises(EngineError) as cm:
+            built.step(8, None)
+        self.assertEqual(cm.exception.code, CONSTS["PS_ERR_READ_ONLY"])
+
+    def test_a_pivot_after_the_foe_has_moved_leaves_only_the_residual(self):
+        # Snorlax moves second: with the roles swapped Scizor is the slow one, so Snorlax's Tackle comes first and Scizor's U-turn leaves the residual alone
+        p1 = [self.mon("scizor", ["uturn", "tackle"], ability="technician", evs={"hp": 0, "atk": 0, "def": 0, "spa": 0, "spd": 0, "spe": 0}), self.mon("garchomp", ["earthquake", "tackle"], ability="roughskin")]
+        p2 = [self.mon("jolteon", ["tackle", "bodyslam"], ability="voltabsorb"), self.mon("blissey", ["tackle", "softboiled"], ability="naturalcure")]
+        real = Battle(DEX, Team(DEX, p1), Team(DEX, p2), 1)
+        real.step_team([1, 2], [1, 2])
+        self.assertEqual(real.step(0, 0), "ok")
+        self.assertEqual((real.request().kind, real.request().p1_asked, real.request().p2_asked), ("switch", True, False))
+        built = Battle.from_view(DEX, self.view(real, p1, p2, side1={"switch_flag": "move", "switch_move": "uturn"}, residual_pending=True))
+        self.assert_same(real, built)
+
+    def test_an_eject_button_holder_that_was_hit_before_it_moved(self):
+        real, p1, p2 = self.real(1, 0, p2_item="ejectbutton")  # Scizor's Tackle hits Snorlax, which has not moved: its Eject Button forces it out
+        self.assertEqual((real.request().kind, real.request().p1_asked, real.request().p2_asked), ("switch", False, True))
+        view = self.view(real, p1, p2, side2={"switch_flag": "forced"}, residual_pending=True)
+        view["sides"][1]["pokemon"][0]["item"] = ""  # the button is used
+        built = Battle.from_view(DEX, view)
+        self.assert_same(real, built)
+
+    def test_the_mid_turn_keys_are_refused_where_showdown_cannot_make_them(self):
+        real, p1, p2 = self.real(0, 0)
+        good = dict(side1={"switch_flag": "move", "switch_move": "uturn"}, side2={"move_pending": True}, residual_pending=True)
+        Battle.from_view(DEX, self.view(real, p1, p2, **good))  # (the description itself is fine)
+
+        def refused(word, **change):
+            args = dict(good)
+            args.update(change)
+            with self.assertRaises(EngineError) as cm:
+                Battle.from_view(DEX, self.view(real, p1, p2, **args))
+            self.assertEqual(cm.exception.code, pokesim.PS_ERR_PARSE)
+            self.assertIn(word, cm.exception.message)
+
+        refused("switch_move", side1={"switch_flag": "move"})  # a move's flag needs the move
+        refused("does not set a switch flag", side1={"switch_flag": "move", "switch_move": "tackle"})
+        refused("revive", side1={"switch_flag": "move", "switch_move": "revivalblessing"})
+        refused("switch_move belongs", side1={"switch_flag": "forced", "switch_move": "uturn"})
+        refused("not forced, move or revive", side1={"switch_flag": "pass"})
+        refused("slot condition revivalblessing", side1={"switch_flag": "revive"})
+        refused("needs residual_pending", residual_pending=False)  # a move set the flag and a move is pending, with no residual behind them
+        refused("a switch request needs a side", side1={}, side2={})  # a queue behind a request that flags no side
+        refused("move_pending on a Pokemon that is flagged", side1={"switch_flag": "move", "switch_move": "uturn", "move_pending": True})
+        refused("both sides", side2={"switch_flag": "move", "switch_move": "uturn"})
+        # the keys belong to a switch request
+        move_request = self.view(real, p1, p2, **good)
+        move_request["request"] = "move"
+        with self.assertRaises(EngineError) as cm:
+            Battle.from_view(DEX, move_request)
+        self.assertEqual(cm.exception.code, pokesim.PS_ERR_PARSE)
+        self.assertIn("belongs to a switch request", cm.exception.message)
+        # a flag on a fainted Pokemon, and a flag with no bench to go to
+        fainted = self.view(real, p1, p2, **good)
+        fainted["sides"][0]["pokemon"][0]["hp"] = 0
+        with self.assertRaises(EngineError) as cm:
+            Battle.from_view(DEX, fainted)
+        self.assertIn("fainted", cm.exception.message)
+        benchless = self.view(real, p1, p2, **good)
+        benchless["sides"][0]["pokemon"][1]["hp"] = 0
+        with self.assertRaises(EngineError) as cm:
+            Battle.from_view(DEX, benchless)
+        self.assertIn("bench", cm.exception.message)
+
+    def test_a_description_without_the_keys_is_what_it_was(self):
+        # a replacement request after a faint, as before: the fainted Pokemon is asked, nothing is queued, and a client that writes the keys as false or null gets the same battle
+        real, p1, p2 = self.real(0, 0)
+        plain = self.view(real, p1, p2)
+        plain["sides"][1]["pokemon"][0]["hp"] = 0
+        a = Battle.from_view(DEX, plain)
+        self.assertEqual((a.request().kind, a.request().p1_asked, a.request().p2_asked), ("switch", False, True))
+        explicit = self.view(real, p1, p2, side1={"move_pending": False, "switch_flag": None}, side2={"move_pending": False}, residual_pending=False)
+        explicit["sides"][1]["pokemon"][0]["hp"] = 0
+        b = Battle.from_view(DEX, explicit)
+        cells = DamageBatch.all_cells(2, 2)
+        self.assertEqual(b.damage_batch(cells).tolist(), a.damage_batch(cells).tolist())
+        self.assertEqual((b.offered_mask(1).tolist(), b.offered_mask(2).tolist()), (a.offered_mask(1).tolist(), a.offered_mask(2).tolist()))
+
+
 class Boundaries(unittest.TestCase):
     def test_entry_points_before_init_start_the_runtime(self):
         # a Haskell export called before the runtime is up kills the process: in a fresh process, ask for the schema and the last error first

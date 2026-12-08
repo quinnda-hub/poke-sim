@@ -10,6 +10,18 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 ## Unreleased
 
+### Mid-turn switch requests in a battle from a view
+
+`parseView` and `buildBattle` (`Engine`; `Engine.World`) also describe a switch request in the middle of a turn: a pivot's (U-turn, Volt Switch, Flip Turn, Parting Shot, Teleport, Baton Pass,
+Chilly Reception, Shed Tail), an Eject Button's, Eject Pack's, Emergency Exit's or Wimp Out's, Revival Blessing's. The new keys are optional and absent means what it meant before, so every
+earlier description builds the same battle (JSON version stays 1): a side's `switch_flag` (`forced`, `move` with `switch_move`, or `revive`) is the switch flag of its living active Pokemon,
+`move_pending` says its move of the turn is still to run (the engine queues a stand-in move action that is never run), and the top level's `residual_pending` says the turn's residual is. A
+description Showdown cannot produce (a flag on a fainted Pokemon, a `move_pending` or `residual_pending` with no flagged side, a pending move without the residual, a flag that needs a bench
+Pokemon on a side that has none, Revival Blessing without its slot condition or a fainted teammate, two flags that moves set) is refused with the reason. `damageBatch` of the built battle reads
+the same turn and the same next turn as the real battle's (`docs/ffi.md`). A fainted active Pokemon is asked for only when nothing is queued behind the request, as Showdown's `checkFainted` does, and a switch request at turn 0 is accepted. No C ABI change. The `world-snapshot` suite builds every
+switch request of the corpus, the mid-turn ones included (the flags and the queue from the engine's battle replayed from the trace, checked against the snapshot first), compares each with
+Showdown's recorded state and legal choices, and a hedgehog property compares the damage batch with the real battle's for generated battles.
+
 ### A battle from a view
 
 `parseView` and `buildBattle` (`Engine`; `Engine.World`) build a `Battle` at a move decision point, or at the replacement switch request after a faint, from a description (JSON, version 1) that a
