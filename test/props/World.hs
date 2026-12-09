@@ -47,7 +47,7 @@ worldProps dex n stat =
     , withTests (fromIntegral n) (midTurnRefusals dex) )
   , ( fromString "a description with the mid-turn keys written as false (or left out) builds the battle it builds without them, at move requests and replacement switch requests"
     , withTests (fromIntegral n) (absentKeys dex) )
-  , ( fromString "a description whose every state is reduced to its id (no duration, no raw slot, no optional key) except the keys that the docs list as changing a damage answer builds a battle that answers the damage batch as the full description does, with and without the sides replaced"
+  , ( fromString "a description whose every state is reduced to its id (no duration unless the request is in the middle of a turn, no raw slot, no optional key) except the keys that the docs list as changing a damage answer builds a battle that answers the damage batch as the full description does, with and without the sides replaced"
     , stat (strippedDefaults dex) )
   , ( fromString "an HP given as a fraction is the HP it stands for (the exact HP when the denominator is the maximum HP, the largest HP that Showdown shows as that percentage for a denominator of 100, else the nearest, at least 1 unless the numerator is 0), and a Pokemon is fainted exactly when its HP is 0"
     , withTests (fromIntegral n) (fractions dex) )
@@ -113,8 +113,8 @@ describe dx b = object
     stateFields :: StateKind -> T.Text -> EffectState -> [Pair]
     stateFields kind i st =
       ["turns" .= esDuration st]
-        -- (an ability's state is given in full: a client cannot say -1, "not started", and 0 is the same to every reader, but the default of an absent key is what the ability's start would leave)
-        ++ [ fromString (T.unpack k) .= namedValue kd (max 0 v) | kind == StateAbility, (k, sl, kd) <- named, let v = slot sl, v == -1 ]
+        -- (an ability's or an item's state is given in full: a client cannot say -1, "not started", and 0 is the same to every reader, but the default of an absent key is what the ability's start would leave)
+        ++ [ fromString (T.unpack k) .= namedValue kd (max 0 v) | kind `elem` [StateAbility, StateItem], (k, sl, kd) <- named, let v = slot sl, v == -1 ]
         ++ [ fromString (T.unpack k) .= namedValue kd v | (k, sl, kd) <- named, let v = slot sl, v /= -1 ]
         ++ ["a" .= esA st | esA st /= -1, 0 `notElem` [sl | (_, sl, _) <- named]]
         ++ ["b" .= esB st | esB st /= -1, 1 `notElem` [sl | (_, sl, _) <- named]]
@@ -124,7 +124,7 @@ describe dx b = object
         namedValue :: Int -> Int -> A.Value
         namedValue kd v = case kd of
           1 -> A.toJSON (v == 1)
-          2 -> A.toJSON (mvId (moveData dx v))
+          2 -> A.toJSON (if v == -2 then "struggle" else mvId (moveData dx v)) -- (the Metronome item's volatile keeps Struggle as -2)
           3 -> A.toJSON (["atk", "def", "spa", "spd", "spe"] !! v :: T.Text)
           _ -> A.toJSON v
     typeName t = if t == -2 then "???" else dxTypeNames dx V.! t
@@ -168,7 +168,7 @@ describe dx b = object
             ++ [ "status_state" .= object (stateFields StateStatus (statusName (monStatus m)) (monStatusState m)) | monStatus m `notElem` [StatusNone, StatusFainted] ]
             ++ [ "terastallized" .= typeName (monTeraType m) | monTerastallized m ]
             ++ [ "item" .= itemId dx (monItem m) | monItem m /= sSetItems s U.! i ]
-            ++ [ "item_state" .= object (stateFields StateCondition (itemId dx (monItem m)) (monItemState m)) | monItem m /= noItem ]
+            ++ [ "item_state" .= object (stateFields StateItem (itemId dx (monItem m)) (monItemState m)) | monItem m /= noItem ]
             ++ [ "ability" .= abilityId dx (monAbility m) | monAbility m /= monSetAbility m ]
             ++ [ "base_ability" .= abilityId dx (monBaseAbility m) | monBaseAbility m /= monSetAbility m ]
             ++ [ "ability_state" .= object (stateFields StateAbility (abilityId dx (monAbility m)) (monAbilityState m)) ]
@@ -282,18 +282,22 @@ switchTeams dex = Gen.frequency
 damageKeys :: [(T.Text, T.Text)]
 damageKeys =
   [ ("protosynthesis", "stat"), ("protosynthesis", "from_booster"), ("quarkdrive", "stat"), ("quarkdrive", "from_booster"), ("slowstart", "counter"), ("protean", "used"), ("libero", "used"), ("rollout", "hit_count"), ("furycutter", "multiplier"), ("metronome", "count"), ("metronome", "move")
-  , ("spikes", "layers"), ("toxicspikes", "layers"), ("echoedvoice", "multiplier") ]
+  , ("spikes", "layers"), ("toxicspikes", "layers"), ("echoedvoice", "multiplier"), ("boosterenergy", "started"), ("lockedmove", "true_duration"), ("encore", "move"), ("choicelock", "move") ]
 
--- | The description with every state reduced to its id, and what 'damageKeys' lists kept: no duration (nor the weather's and the terrain's), no raw slot, no other named key.
+-- | The description with every state reduced to its id, and what 'damageKeys' lists kept: no duration (nor the weather's and the terrain's), no raw slot, no other named key. A description
+-- with @residual_pending@ keeps its durations too: the Residual still to run counts them down and ends what has one turn left before the turn that is read after it.
 stripStates :: Dex -> Battle -> Value -> Value
 stripStates dx b = stripStatesExcept dx b (const False)
 
 -- | 'stripStates' leaving the named units whole (for finding which state an answer reads): @field@, @side0 conditions@, @side1 slot_conditions@, @side0 pokemon 2 volatiles@, and so on.
 stripStatesExcept :: Dex -> Battle -> (T.Text -> Bool) -> Value -> Value
-stripStatesExcept dx b whole = editKey "field" (unless "field" (dropKeys ["weather_turns", "terrain_turns"] . editKey "pseudo" stripList)) . editKey "sides" (\v -> case v of
+stripStatesExcept dx b whole v0 = (editKey "field" (unless "field" (dropKeys (durationKeys ["weather_turns", "terrain_turns"]) . editKey "pseudo" stripList)) . editKey "sides" (\v -> case v of
   Array xs -> Array (V.imap side xs)
-  o -> o)
+  o -> o)) v0
   where
+    pending = case v0 of Object o -> KM.lookup "residual_pending" o == Just (Bool True); _ -> False
+    durationKeys ks = if pending then [] else ks
+    keepsTurn k = pending && k == "turns"
     unless name f = if whole name then id else f
     sideName si = "side" <> T.pack (show (si :: Int))
     pokeName si j k = sideName si <> " pokemon " <> T.pack (show (j :: Int)) <> " " <> k
@@ -301,18 +305,21 @@ stripStatesExcept dx b whole = editKey "field" (unless "field" (dropKeys ["weath
     dropKeys ks (Object o) = Object (foldr (KM.delete . K.fromText) o ks)
     dropKeys _ v = v
     idOf o = case KM.lookup "id" o of Just (String t) -> t; _ -> ""
-    stripEntry (Object o) = Object (KM.filterWithKey (\k _ -> K.toText k == "id" || keep (idOf o) (K.toText k)) o)
+    stripEntry (Object o) = Object (KM.filterWithKey (\k _ -> K.toText k == "id" || keepsTurn (K.toText k) || keep (idOf o) (K.toText k)) o)
     stripEntry v = v
     stripList (Array es) = Array (V.map stripEntry es)
     stripList v = v
-    stripOwned i (Object o) = Object (KM.filterWithKey (\k _ -> keep i (K.toText k)) o)
+    stripOwned i (Object o) = Object (KM.filterWithKey (\k _ -> keepsTurn (K.toText k) || keep i (K.toText k)) o)
     stripOwned _ v = v
+    -- an active Booster Energy holder's `started` is left out too when it is set, so that the build's default (started) is what is tested; a holder that has not started it (its item was taken
+    -- and put back by a Trick that failed: `takeItem` clears the state and a plain assignment restores the item) keeps the key
+    stripItem mon v = (if itemId dx (monItem mon) == "boosterenergy" && monActive mon && esA (monItemState mon) == 1 then dropKeys ["started"] else id) (stripOwned (itemId dx (monItem mon)) v)
     side si sd = editKey "conditions" (unless (sideName si <> " conditions") stripList) (editKey "slot_conditions" (unless (sideName si <> " slot_conditions") stripList) (editKey "pokemon" (pokemon si (if si == 0 then P1 else P2)) sd))
     pokemon si p v = case v of
       Array ms -> Array (V.imap (\j m ->
         let mon = monOf b (Actor p j)
             nm = pokeName si j
-        in editKey "volatiles" (unless (nm "volatiles") stripList) (editKey "status_state" (unless (nm "status_state") (stripOwned "")) (editKey "item_state" (unless (nm "item_state") (stripOwned "")) (editKey "ability_state" (unless (nm "ability_state") (stripOwned (abilityId dx (monAbility mon)))) m)))) ms)
+        in editKey "volatiles" (unless (nm "volatiles") stripList) (editKey "status_state" (unless (nm "status_state") (stripOwned "")) (editKey "item_state" (unless (nm "item_state") (stripItem mon)) (editKey "ability_state" (unless (nm "ability_state") (stripOwned (abilityId dx (monAbility mon)))) m)))) ms)
       o -> o
 
 strippedDefaults :: Dex -> Property
@@ -349,12 +356,17 @@ strippedDefaults dex = property $ do
         footnote ("the full description: " ++ T.unpack (T.take 6000 (T.pack (show (A.encode full)))))
         comparable (answers bStripped) Nothing Nothing === comparable (answers bFull) Nothing Nothing
         comparable (answers bStripped) r1 r2 === comparable (answers bFull) r1 r2
+        -- an active Booster Energy holder has started the item (its Start runs at every switch-in, ignored or not: battle.ts 614, 881), or has not been given the state back (a failed Trick); the build's
+        -- default is that: a holder whose `started` the reduced description leaves out has it as the full description says
+        assert (and [esA (monItemState m) `elem` [-1, 1] | p <- [P1, P2], let m = activeMon p b, monActive m, itemId dex (monItem m) == "boosterenergy"])
+        assert (and [esA (monItemState (activeMon p bStripped)) == esA (monItemState (activeMon p bFull)) | p <- [P1, P2], let m = activeMon p b, monActive m, itemId dex (monItem m) == "boosterenergy"])
         cover 1 "a Supreme Overlord holder in play with a fallen ally" (or [ab p == "supremeoverlord" && sTotalFainted (sideOf p b) > 0 | p <- [P1, P2]])
         cover 1 "a Protean or Libero holder that has changed type" (or [ab p `elem` ["protean", "libero"] && esA (monAbilityState (activeMon p b)) == 1 | p <- [P1, P2]])
         cover 1 "Spikes or Toxic Spikes on a side" (or [sideHas p ["spikes", "toxicspikes"] | p <- [P1, P2]])
         cover 1 "Echoed Voice in play" (or [fcId i == "echoedvoice" | CondEntry i _ <- SV.toList (fPseudo (bField b))])
         cover 1 "a Slow Start holder in play" (or [ab p == "slowstart" | p <- [P1, P2]])
         cover 1 "a Gluttony holder in play" (or [ab p == "gluttony" | p <- [P1, P2]])
+        cover 1 "a Booster Energy holder in play" (or [itemId dex (monItem (activeMon p b)) == "boosterenergy" | p <- [P1, P2]])
         cover 1 "a Metronome item holder in play" (or [itemId dex (monItem (activeMon p b)) == "metronome" | p <- [P1, P2]])
         cover 1 "built and compared" True
 
@@ -427,6 +439,7 @@ refusals dex = property $ do
         refused "tera_used false with a Terastallized Pokemon" (tweak (editSide side (setKey "tera_used" (Bool False) . editActive b side (setKey "terastallized" (String "Fire")))))
         refused "a Tera type that is ???" (tweak (editSide side (editActive b side (setKey "terastallized" (String "???")))))
         refused "a Stellar-boosted type that is ???" (tweak (editSide side (editActive b side (setKey "stellar_boosted" (Array (V.fromList [String "???"]))))))
+        refused "an item_state key of another item" (tweak (editSide side (editActive b side (setKey "item" (String "leftovers") . setKey "item_state" (object ["started" .= True])))))
         refused "an ability_state key of another ability" (tweak (editSide side (editActive b side (setKey "ability" (String "pressure") . setKey "ability_state" (object ["fallen" .= (2 :: Int)])))))
         case benched of
           o : _ -> do
