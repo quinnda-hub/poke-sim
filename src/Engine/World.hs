@@ -27,6 +27,7 @@ module Engine.World
   , viewTeams
   , StateKind (..)
   , namedSlotKeys
+  , startedItem
   ) where
 
 import Control.Monad (forM, forM_, when, zipWithM)
@@ -1054,6 +1055,12 @@ abilityDefault dx atSwitch active totalFainted i (m, wm)
 itemDefault :: Dex -> Int -> Int -> Mon -> WMon -> Mon
 itemDefault dx active i m wm
   | i /= active || monFainted m || isJust (slA (wmItemState wm)) = m
+  | otherwise = startedItem dx m
+
+-- | The Pokemon in play with the state that its item's Start leaves: Booster Energy has started. The one place that says it, for a battle built from a description ('itemDefault') and
+-- for a Pokemon that a replaced set gives a new item ("Engine.DamageQuery"). It runs no Start event.
+startedItem :: Dex -> Mon -> Mon
+startedItem dx m
   | itemId dx (monItem m) == "boosterenergy" = m {monItemState = (monItemState m) {esA = 1}}
   | otherwise = m
 

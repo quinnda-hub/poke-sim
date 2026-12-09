@@ -15,7 +15,7 @@ import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Map.Strict as M
 import Data.Bits (testBit)
-import Data.List (isPrefixOf)
+import Data.List (isPrefixOf, nub)
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.String (fromString)
 import qualified Data.Text as T
@@ -27,14 +27,14 @@ import qualified Hedgehog.Gen as Gen
 import qualified Hedgehog.Range as Range
 
 import Engine
-import Engine.Dex (Dex (..), Condition (..), MoveData (..), SpeciesData (..), abilityId, itemId, moveData, speciesData)
+import Engine.Dex (Dex (..), Condition (..), MoveData (..), SpeciesData (..), abilityId, itemId, moveData, speciesData, supportedItems)
 import Engine.Event (CondId (..), condName)
 import Engine.Heard (refreshHeard)
 import Engine.DamageQuery (replaceSets)
 import Engine.World (StateKind (..), namedSlotKeys)
 import Engine.State
-import Engine.Team (spreadStats)
-import DamageQuery (Where (..), ejectButtonTeams, forcedTeams, genCells, genPointUntil, genPointWith, genReplacements, kitTeams, pivotTeams, reviveTeams, slowPivotTeams, teamsGen)
+import Engine.Team (SetSpec (..), spreadStats, teamSets)
+import DamageQuery (Where (..), ejectButtonTeams, forcedTeams, genCells, genPointUntil, genPointWith, genReplacements, kitTeams, ownSetJson, pivotTeams, reviveTeams, slowPivotTeams, teamsGen)
 import Playout (checkBattle, genLockTeams)
 
 worldProps :: Dex -> Int -> (Property -> Property) -> [(PropertyName, Property)]
@@ -49,13 +49,15 @@ worldProps dex n stat =
     , withTests (fromIntegral n) (absentKeys dex) )
   , ( fromString "a description whose every state is reduced to its id (no duration unless the request is in the middle of a turn, no raw slot, no optional key) except the keys that the docs list as changing a damage answer builds a battle that answers the damage batch as the full description does, with and without the sides replaced"
     , stat (strippedDefaults dex) )
+  , ( fromString "a replaced set that changes an active Pokemon's item gives the item the state of a battle built from a description with that item (Booster Energy started), and the damage batch answers with sets replaced as it does on the battle described with the new items, at move requests and switch requests"
+    , stat (replacedItemStarts dex) )
   , ( fromString "an HP given as a fraction is the HP it stands for (the exact HP when the denominator is the maximum HP, the largest HP that Showdown shows as that percentage for a denominator of 100, else the nearest, at least 1 unless the numerator is 0), and a Pokemon is fainted exactly when its HP is 0"
     , withTests (fromIntegral n) (fractions dex) )
   ]
 
 -- | The property with coverage statements, for the long tier's full count with the statements set aside.
 worldCovered :: Dex -> [(String, Property)]
-worldCovered dex = [("a battle built from a view against the original", roundTrip dex), ("a battle built from a view with its states reduced to their defaults", strippedDefaults dex)]
+worldCovered dex = [("a battle built from a view against the original", roundTrip dex), ("a battle built from a view with its states reduced to their defaults", strippedDefaults dex), ("a replaced set's new item on an active Pokemon", replacedItemStarts dex)]
 
 -- ---------------------------------------------------------------------------
 -- The description of a battle
@@ -384,6 +386,84 @@ strippedTeams dex = kitTeams
   , ("gluttony", "", pure ["earthquake", "flamethrower"])
   , ("intimidate", "metronome", pure ["earthquake", "closecombat"]) ]
   ["tackle"] dex
+
+-- | Teams whose Pokemon make Booster Energy matter once it is held: Protosynthesis and Quark Drive with no item (a replaced set gives one) or with the item, and what ends their activation
+-- (Neutralizing Gas leaving, the sun or the terrain ending).
+boosterTeams :: Dex -> Gen (Team, Team)
+boosterTeams dex = Gen.frequency [(1, mixed), (3, gasAgainstHolders)]
+  where
+    mixed = kitTeams
+      [ ("neutralizinggas", "", pure ["earthquake", "flamethrower"])
+      , ("protosynthesis", "", pure ["closecombat", "earthquake"])
+      , ("quarkdrive", "", pure ["closecombat", "earthquake"])
+      , ("protosynthesis", "boosterenergy", pure ["closecombat", "earthquake"])
+      , ("drought", "", pure ["earthquake", "flamethrower"])
+      , ("electricsurge", "", pure ["earthquake", "closecombat"])
+      , ("pressure", "", pure ["earthquake", "closecombat"]) ]
+      ["tackle"] dex
+    -- a side with a Neutralizing Gas holder among its Pokemon, against one of Pokemon that Booster Energy would start (the leads are the first of each team, drawn at random)
+    gasAgainstHolders = do
+      gas <- fst <$> kitTeams [("neutralizinggas", "", pure ["earthquake", "flamethrower"]), ("neutralizinggas", "", pure ["closecombat", "earthquake"]), ("pressure", "", pure ["earthquake", "closecombat"])] ["tackle"] dex
+      holders <- snd <$> kitTeams [("protosynthesis", "", pure ["closecombat", "earthquake"]), ("quarkdrive", "", pure ["closecombat", "earthquake"]), ("pressure", "", pure ["earthquake", "closecombat"])] ["tackle"] dex
+      Gen.element [(gas, holders), (holders, gas)]
+
+putKey :: T.Text -> Value -> Value -> Value
+putKey k v = editKey k (const v)
+
+withoutKey :: T.Text -> Value -> Value
+withoutKey k (Object o) = Object (KM.delete (K.fromText k) o)
+withoutKey _ v = v
+
+-- | A side's own sets with the items redrawn (Booster Energy most often, the item it has, none, or any), and nothing else changed.
+genItemReplacement :: Dex -> Battle -> Player -> Gen Team
+genItemReplacement dex b p = do
+  sets <- traverse one [0 .. SV.length (sMons (sideOf p b)) - 1]
+  either (\e -> error ("a generated replacement team was rejected: " ++ e)) pure (parseTeam dex (Array (V.fromList sets)))
+  where
+    one o = do
+      it <- Gen.frequency [(2, pure (itemId dex (monItem (monOf b (Actor p o))))), (5, pure "boosterenergy"), (1, pure ""), (1, Gen.element (supportedItems dex))]
+      pure (case ownSetJson dex b p o of
+        Object x -> Object (KM.insert "item" (String it) (KM.mapWithKey (\k v -> case v of Array ms | k == "moves" -> Array (V.fromList (nub (V.toList ms))); _ -> v) x))
+        v -> v)
+
+-- | A replaced set that changes the item of an active Pokemon that is alive gives it the state that a battle built from a description with that item has (Booster Energy started: its Start
+-- runs at every switch-in), and with the sets replaced the damage batch answers as the battle described with the new items does, where the description leaves the item's state out. The
+-- coverage statements ask for the case where it matters: an active holder that the replacement gives Booster Energy, and a cell that reads a different answer when that holder has not started it.
+replacedItemStarts :: Dex -> Property
+replacedItemStarts dex = property $ do
+  w <- forAll (Gen.frequency [(3, pure AtMove), (1, pure AtSwitch)])
+  b <- genPointWith dex (boosterTeams dex) w
+  if not (atWhereIs w b) || isJust (excluded b)
+    then label "no point to describe"
+    else do
+      cells0 <- forAll (genCells b)
+      r1 <- forAll (Gen.frequency [(1, pure Nothing), (4, Just <$> genItemReplacement dex b P1)])
+      r2 <- forAll (Gen.frequency [(1, pure Nothing), (4, Just <$> genItemReplacement dex b P2)])
+      let -- (and every move of each active Pokemon against each Pokemon of the foe, which the cells drawn at random reach too rarely: the switch of a foe that takes the Neutralizing Gas away is one)
+          cells = cells0 ++ [DamageCell p (activeOrig (sideOf p b)) sl False f | p <- [P1, P2], sl <- [0 .. 3], f <- [0 .. SV.length (sMons (sideOf (other p) b)) - 1]]
+          bSets = replaceSets dex r1 r2 b
+          replaced = [(si, p, j, s) | (si, p, mt) <- [(0, P1, r1), (1, P2, r2)], Just t <- [mt], (j, s) <- zip [0 ..] (teamSets t)]
+          changed (_, p, j, s) = ssItem s /= monItem (monOf b (Actor p j))
+          live p j = let m = monOf b (Actor p j) in monActive m && not (monFainted m) && monHp m > 0
+          booster s = itemId dex (ssItem s) == "boosterenergy"
+          -- the battle described with the new items (and no state for them), with the replaced holders' `started` false in the other
+          describedWith unstarted = foldl (\v r@(si, p, j, s) -> if changed r
+              then editSide si (editMon j ((if unstarted && live p j && booster s then putKey "item_state" (object ["started" .= False]) else withoutKey "item_state") . putKey "item" (String (itemId dex (ssItem s))))) v
+              else v) (describe dex b) replaced
+          built unstarted = evalEither (parseView dex (BL.toStrict (A.encode (describedWith unstarted))) >>= buildBattle dex)
+      bFresh <- built False
+      bUnstarted <- built True
+      let answers x t1 t2 = SV.toList (damageBatch dex x t1 t2 (SV.fromList cells))
+          started x p j = esA (monItemState (monOf x (Actor p j)))
+          holders = [r | r@(_, p, j, s) <- replaced, changed r, live p j, booster s]
+      forM_ [r | r@(_, p, j, _) <- replaced, changed r, live p j] $ \(_, p, j, _) -> started bSets p j === started bFresh p j
+      answers bFresh Nothing Nothing === answers b r1 r2
+      cover 20 "an active Pokemon that is alive was given Booster Energy by a replaced set" (not (null holders))
+      let differs = answers bUnstarted Nothing Nothing /= answers bFresh Nothing Nothing
+          gasFacing = or [abilityId dex (monAbility (activeMon (other p) b)) == "neutralizinggas" | (_, p, _, _) <- holders]
+      cover 2 "an active Pokemon given Booster Energy by a replaced set, and a cell answering differently when it has not started it" (not (null holders) && differs)
+      -- (the case a consistent guess meets: the holder faces a Neutralizing Gas holder, whose leaving lets the started item act)
+      cover 1 "the same, with the holder facing an active Neutralizing Gas holder" (not (null holders) && differs && gasFacing)
 
 refusals :: Dex -> Property
 refusals dex = property $ do
