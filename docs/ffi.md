@@ -296,7 +296,8 @@ abilities and items that start) and its tail:
   engine finishes the turn as it does (a slow pivot's residual phase runs, a replacement that ends a turn has nothing left), and the cell is the damage range at the next move request.
   The per-turn state (a Pokemon newly switched in, its active turns, the stats raised or lowered this turn, the Pokemon fainted this turn) is then the next turn's: Stakeout does not
   double for a Pokemon that has been in a turn, Lash Out does not double for a stat that was lowered on entry. A weather or status damage of the residual phase, Leftovers and the like
-  are not applied where no residual phase runs.
+  are not applied where no residual phase runs. A switch of the side that is not asked, still queued (its slower chosen switch, behind a faster Pokemon's entry that set off an Eject Pack), runs
+  as the rest of the turn does (`commitChoices` keeps the old queue): the Pokemon it takes out has no cell at the next move request (`BatchInvalid`), and the one it brings in does.
 
 At a switch request, a Pokemon of the side that was not asked to switch comes in as a chosen switch in the turn that is being finished (after the replacement and its entry effects, by
 the queue's order), not at the start of the next turn as a real choice would bring it in: an approximation that shows where its turns on the field are read (Stakeout).

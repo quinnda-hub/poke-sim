@@ -1407,7 +1407,12 @@ finishedTurnSwitch dex = property $ do
     picks <- forM asked (\p -> forAll (Gen.element (options p)))
     seed <- forAll (Gen.word64 Range.linearBounded)
     let chosen = zip asked picks
-        newActive p = maybe (activeOrig (sideOf p b0)) (\n -> sSlots (sideOf p b0) U.! (n - 1)) (lookup p chosen)
+        -- a side that is not asked has its active Pokemon unless a switch of its own is still queued (a Pokemon that came in with an Eject Pack ahead of the slower side's chosen switch): that
+        -- switch runs when the turn finishes, and the Pokemon it brings in is the one at the next move request
+        queuedSwitchTo p = listToMaybe [acArg a | a <- SV.toList (bQueue b0), acKind a == KSwitch, Just (Actor q _) <- [acActor a], q == p]
+        newActive p = case lookup p chosen of
+          Just n -> sSlots (sideOf p b0) U.! (n - 1)
+          Nothing -> fromMaybe (activeOrig (sideOf p b0)) (queuedSwitchTo p)
         choiceOf p = Switch <$> lookup p chosen
         cells = [DamageCell p (newActive p) sl t (newActive (other p)) | p <- [P1, P2], sl <- [0 .. 3], t <- [False, True]]
         got = batchOf dex b0 Nothing Nothing cells
