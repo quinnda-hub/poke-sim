@@ -10,6 +10,13 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 ## Unreleased
 
+### Fixes
+
+The damage query of a charge move (Electro Shot) now runs the `AfterMove` events of the charge turn, as a real use does, before it reads the second turn's hit: a user that had used Charge was
+answered with the hit doubled by a Charge that the charge turn had already ended. A hedgehog property checks the query against the real hit from that state. The playout checks of every step no
+longer ask a revived member that a drag brought in during the step (Dragon Tail, Roar, ...) to be statusless or alive: its own Flame Orb or Toxic Orb acts at the Residual
+and hazards act on entry, as on Showdown, and a revived member left on the bench keeps the full check; a second property drives a battle down that path.
+
 ### Mid-turn switch requests in a battle from a view
 
 `parseView` and `buildBattle` (`Engine`; `Engine.World`) also describe a switch request in the middle of a turn: a pivot's (U-turn, Volt Switch, Flip Turn, Parting Shot, Teleport, Baton Pass,

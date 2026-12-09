@@ -52,6 +52,7 @@ module Playout
   -- slice 10x
   , genCallerTeams
   , playChecked
+  , playScript
   , Seen (..)
   , advanceWhile
   , startBattle
@@ -1658,6 +1659,24 @@ playChecked dx t1 t2 = startBattle dx t1 t2 >>= go 0 mempty
     -- the Pokemon of both sides, as (species, HP, item, active, switch flag): what a failed step started from and left
     glance bb = show [ (spId (speciesData dx (monSpecies m)), monHp m, itemId dx (monItem m), monActive m, monSwitchFlag m) | p <- [P1, P2], m <- SV.toList (sMons (sideOf p bb)) ]
 
+-- | Play a script of choices (one pair for each decision point, the checks of 'playChecked' on every state and step). The battle and the last step's log after the script, or 'Nothing' when
+-- the battle ended or a choice of the script was not accepted before it ran out (a move that missed and changed what is asked: the caller sets the case aside).
+playScript :: Dex -> Team -> Team -> [(Maybe Choice, Maybe Choice)] -> Sample (Either String (Maybe (Battle, [Msg])))
+playScript dx t1 t2 script0 = startBattle dx t1 t2 >>= go script0 []
+  where
+    go :: [(Maybe Choice, Maybe Choice)] -> [Msg] -> Battle -> Sample (Either String (Maybe (Battle, [Msg])))
+    go script lastMsgs b
+      | Left e <- checkBattle dx b = pure (Left e)
+      | otherwise = case (request b, script) of
+          (Finished _, []) -> pure (Right (Just (b, lastMsgs)))
+          (Finished _, _) -> pure (Right Nothing)
+          (_, []) -> pure (Right (Just (b, lastMsgs)))
+          (_, cs : rest) -> do
+            (r, msgs) <- runLogged (const 0) (step dx b cs)
+            case r of
+              Left _ -> pure (Right Nothing)
+              Right b' -> either (\e -> pure (Left (e ++ "\n  step " ++ show cs))) (\_ -> go rest msgs b') (checkStep dx msgs b b' cs)
+
 -- | slice 10z. Whether a Pokemon that started a step might eat a Leppa Berry in it: it holds one, has one in its Cud Chew state, or has one to get back (Recycle, Harvest).
 leppaMayEat :: Dex -> Mon -> Bool
 leppaMayEat dx m0 =
@@ -2382,10 +2401,18 @@ checkStep9 dx msgs b b' (c1, c2) = (mappend (stallSeen <> seen8d <> pressureSeen
         if monFainted m0 then Right () else Left (who ++ "the member had not fainted")
         -- (a battle that ended in the step, a foe's Life Orb or Rocky Helmet after the revive, has nothing more to say)
         if bResult b' /= Ongoing then Right () else do
-         if not (monFainted m1) && monStatus m1 == StatusNone then Right () else Left (who ++ "still fainted or with a status")
+         -- (the revived member is not fainted after the step; and it has no status unless it came in during the step. A drag-in (Dragon Tail, Roar, Whirlwind, Circle Throw, Red Card) of
+         -- the revived member, which `getRandomSwitchable` samples as it is unfainted (battle.ts 1584-1597, `possibleSwitches`), puts it on the field before the Residual, where its own held Flame Orb or
+         -- Toxic Orb gives it a status (items.ts 2163-2165 `onResidual`: `pokemon.trySetStatus('brn', pokemon)`), as it would any switch-in's. A Showdown trace (revive, then the foe's Dragon Tail
+         -- drags the member in, then its Flame Orb burns it: `|-heal|` 12/25, `|drag|`, `|-status|...|brn|[from] item: Flame Orb`), 21 of 24 seeds, matches the engine. A member still on the
+         -- bench, which no step event entered, keeps the full check: not fainted, no status. One that came in may also faint on entry, to Stealth Rock or Spikes at half its HP.)
+         let entered = not (null [() | msg <- msgs, Just i <- [joined msg], idPlayer i == p, idTeam i == o])
+             joined msg = case msg of MSwitch i _ _ _ -> Just i; MDrag i _ _ _ -> Just i; _ -> Nothing
+         if entered || not (monFainted m1) then Right () else Left (who ++ "still fainted on the bench")
+         if entered || monStatus m1 == StatusNone then Right () else Left (who ++ "on the bench with a status")
          -- (a member that came in during the rest of the turn, dragged in by a Roar that samples every unfainted member (battle.ts 1584-1587), has its waiting Healing Wish or Lunar Dance
          -- or the hit that follows: a hand-made trace with a Roar after the Blessing, 20 of 60 with the revived member dragged in, matches the engine)
-         if monActive m1 || monHp m1 == max 1 (monMaxHp m1 `quot` 2) then Right () else Left (who ++ "HP " ++ show (monHp m1) ++ " of " ++ show (monMaxHp m1) ++ " is not half, truncated " ++ show (monActive m1, monActive m0, U.toList (sSlots (sideOf p b)), U.toList (sSlots (sideOf p b')), [(monHp x, monFainted x, monActive x) | x <- SV.toList (sMons (sideOf p b))], [(monHp x, monFainted x, monActive x) | x <- SV.toList (sMons (sideOf p b'))], [(q, chose q) | q <- [P1, P2]], bTurn b, bTurn b', request b', [cnId c | CondEntry ci _ <- SV.toList (sSlotConds (sideOf p b)), Just c <- [dxFieldConds dx V.!? ci]]))
+         if entered || monActive m1 || monHp m1 == max 1 (monMaxHp m1 `quot` 2) then Right () else Left (who ++ "HP " ++ show (monHp m1) ++ " of " ++ show (monMaxHp m1) ++ " is not half, truncated " ++ show (monActive m1, monActive m0, U.toList (sSlots (sideOf p b)), U.toList (sSlots (sideOf p b')), [(monHp x, monFainted x, monActive x) | x <- SV.toList (sMons (sideOf p b))], [(monHp x, monFainted x, monActive x) | x <- SV.toList (sMons (sideOf p b'))], [(q, chose q) | q <- [P1, P2]], bTurn b, bTurn b', request b', [cnId c | CondEntry ci _ <- SV.toList (sSlotConds (sideOf p b)), Just c <- [dxFieldConds dx V.!? ci]]))
          -- (less the members that fainted in the rest of the turn: the user at the Residual, for one)
          let newFaints = length [() | (n0, n1) <- pairs p, not (monFainted n0), monFainted n1]
          if sLeft (sideOf p b') == sLeft (sideOf p b) + 1 - newFaints then Right () else Left (who ++ "pokemonLeft did not rise by one, less the faints of the step")

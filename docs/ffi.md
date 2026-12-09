@@ -244,7 +244,7 @@ The numbers. They are `getDamage`'s value, so:
 * **Run**, because they decide what the hit is: the move as the engine builds it for a use (`ModifyType` and `ModifyMove`, so Tera Blast, the -ate
   abilities, Weather Ball and the like have their real type and power), the `TryMove` events (Echoed Voice's chain, the
   Metronome item's count; a move that fails there, Double Shock without an Electric user, is `PS_DAMAGE_NONE`; a charge move answers the hit after its charge: the
-  charge turn runs, with Meteor Beam's and Electro Shot's Special Attack boost and Power Herb, then the second turn's `TryMove`; a move of `selfdestruct: always` then takes the user's HP, as the use does before its hit steps), Fling's `PrepareHit` (its power from the item) and the `PrepareHit` events
+  charge turn runs, with Meteor Beam's and Electro Shot's Special Attack boost and Power Herb and the `AfterMove` events of the turn that only charged (Charge's volatile ends there after Electro Shot), then the second turn's `TryMove`; a move of `selfdestruct: always` then takes the user's HP, as the use does before its hit steps), Fling's `PrepareHit` (its power from the item) and the `PrepareHit` events
   (Protean and Libero change the user's type, which decides STAB), the type immunity test, the move's own `TryHit` (Brick Break and kin break the
   target's screens before the damage is read), and `getDamage` with `move.hit = 1`.
 

@@ -150,6 +150,7 @@ main = do
             , ("random playouts over the item teams", itemPlayouts dex)
             -- slice 10a
             , ("random playouts over the modifier teams", modifierPlayouts dex), ("modifier abilities", modifierAbilities dex)
+            , ("a revived member dragged in the same turn", reviveDragged dex)
             -- slice 10b
             , ("random playouts over the slice 10b item teams", items10bPlayouts dex)
             -- slice 10e
@@ -371,6 +372,8 @@ main = do
             stat (modifierPlayouts dex))
         , ("modifier abilities: each one only raises or only lowers the damage of the hits it names, and leaves every other hit alone",
             stat (modifierAbilities dex))
+        , ("Revival Blessing: the step's checks hold when the foe's Dragon Tail drags the revived member in later in the same turn, and when the member stays on the bench",
+            stat (reviveDragged dex))
         , ("Quick Feet: a holder with a status is faster than the same Pokemon with no ability, and one with none is as fast",
             withTests (fromIntegral n) (quickFeetSpeed dex))
         , ("Heavy Metal and Light Metal: Low Kick and Grass Knot never give less against a heavier holder, and Heavy Slam never gives more, and the holder of neither is between them",
@@ -1505,6 +1508,34 @@ modifierPlayouts dex = property $ do
       case request b of
         Finished _ -> success
         Awaiting {} -> footnote "playout ended without a result" >> failure
+
+-- | Revival Blessing, then a drag of the revived member in the same turn. P1 leads Giratina (Revival Blessing) with a level-5 Abomasnow behind it, both holding a Flame Orb; P2's lone Abomasnow
+-- knows Dragon Tail (or, in the control, Growl). The script: Abomasnow comes in and is knocked out by Dragon Tail, Giratina replaces it, and next turn Giratina uses Revival Blessing (it moves
+-- first: Dragon Tail's priority is -6) and revives the Abomasnow. Where Dragon Tail then hits, it drags the revived member in (`getRandomSwitchable` samples the unfainted benched members,
+-- battle.ts 1584-1597 `possibleSwitches`) and the member's own Flame Orb burns it at the Residual (items.ts 2163-2165): Showdown's log of the sequence, 21 of 24 recorded seeds, is
+-- `|-heal|p1: Abomasnow|12/25|[from] move: Revival Blessing`, `|drag|p1a: Abomasnow|...|12/25`, `|-status|p1a: Abomasnow|brn|[from] item: Flame Orb`, and the engine's logs matched it line by line.
+-- The property states no result of its own: it drives the battle down this path, where the step's checks ('checkStep', the revive invariants among them) must hold, and covers the drag.
+reviveDragged :: Dex -> Property
+reviveDragged dex = property $ do
+  drag <- forAll Gen.bool
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  let set sp it mvs lvl = Object (KM.fromList
+        [ (K.fromText "name", String sp), (K.fromText "species", String sp), (K.fromText "item", String it), (K.fromText "ability", String "No Ability")
+        , (K.fromText "moves", Array (V.fromList (map String mvs))), (K.fromText "nature", String "Hardy"), (K.fromText "level", Number lvl), (K.fromText "gender", String "M") ])
+      team sets = either (\e -> error ("reviveDragged: " ++ e)) id (parseTeam dex (Array (V.fromList sets)))
+      t1 = team [set "Giratina" "Flame Orb" ["Dark Pulse", "Revival Blessing", "Quick Attack"] 100, set "Abomasnow" "Flame Orb" ["Quick Attack"] 5]
+      t2 = team [set "Abomasnow" "Custap Berry" ["Growl", "Dynamic Punch", "Dragon Tail"] 100]
+      foeMove = if drag then Move 3 else Move 1
+      script = [(Just (Team [1, 2]), Just (Team [1])), (Just (Switch 2), Just (Move 3)), (Just (Switch 2), Nothing), (Just (Move 2), Just foeMove), (Just (Switch 2), Nothing)]
+  case fst (runSample (mkSMGen seed) (playScript dex t1 t2 script)) of
+    Left e -> footnote e >> failure
+    Right Nothing -> label "the script was cut short (a choice not accepted, or the battle over): the steps it ran were checked" >> success
+    Right (Just (b, msgs)) -> do
+      let revived = monOf b (Actor P1 1)
+          draggedIn = not (null [() | MDrag i _ _ _ <- msgs, idPlayer i == P1, idTeam i == 1])
+      cover 30 "Dragon Tail dragged the revived member in" (drag && draggedIn)
+      cover 30 "the control: Growl, the revived member left on the bench" (not drag && not (monActive revived))
+      success
 
 -- | slice 10a. As 'damageAbilities' (slice 8b): a random state, one hit with the move, and an ability on one Pokemon against the damage without it, over
 -- the abilities whose handler is a plain modifier. Each only raises or only lowers the hits it names, and the others come out the same:
