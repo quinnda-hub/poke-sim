@@ -115,6 +115,7 @@ import Engine.Monad (get, gets, modify')
 import Engine.Rule
 import Engine.State
 import Engine.Team (SetSpec (..), Team, spreadStats, teamSets)
+import Engine.World (startedItem)
 import Engine.DamageQuery.Finish (finishTurn)
 import Engine.Queue (resolveAction, sortQueue)
 import Engine.Turn (SwitchHow (..), afterAction, endTurn, hitDamage, noDamageHit, prepareMoveInUse, runSwitch, startAction, switchInWith, terastallize)
@@ -703,8 +704,10 @@ replaceMember dx p o s b
         let md = moveData dx mv
             pp = if mvNoPPBoosts md || mvId md == "trumpcard" then mvPP md else mvPP md * 8 `quot` 5
         in MoveSlot mv pp pp False False
+    -- a new item of an active Pokemon has the state that its Start leaves, as a battle built from a description gives it (the Start itself runs no event here)
+    startNew = if active && freshItem && not (monFainted m) then startedItem dx else id
     update x =
-      refreshMonHeard dx ((if sameMoves then id else modTurn (\t -> t {mtBaseMoves = SV.empty, mtMimicMask = 0})) x
+      refreshMonHeard dx (startNew ((if sameMoves then id else modTurn (\t -> t {mtBaseMoves = SV.empty, mtMimicMask = 0})) x
         { monLevel = ssLevel s
         , monMaxHp = maxHp'
         , monHp = hp'
@@ -720,4 +723,4 @@ replaceMember dx p o s b
         , monAbilityState = if freshAbility then noEffectState {esOrder = abilityOrder} else monAbilityState x
         , monItem = item'
         , monItemState = if freshItem then noEffectState {esOrder = itemOrder} else monItemState x
-        })
+        }))
