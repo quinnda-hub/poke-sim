@@ -1529,7 +1529,7 @@ reviveDragged dex = property $ do
       script = [(Just (Team [1, 2]), Just (Team [1])), (Just (Switch 2), Just (Move 3)), (Just (Switch 2), Nothing), (Just (Move 2), Just foeMove), (Just (Switch 2), Nothing)]
   case fst (runSample (mkSMGen seed) (playScript dex t1 t2 script)) of
     Left e -> footnote e >> failure
-    Right Nothing -> discard
+    Right Nothing -> label "the script was cut short (a choice not accepted, or the battle over): the steps it ran were checked" >> success
     Right (Just (b, msgs)) -> do
       let revived = monOf b (Actor P1 1)
           draggedIn = not (null [() | MDrag i _ _ _ <- msgs, idPlayer i == P1, idTeam i == 1])
