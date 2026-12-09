@@ -345,6 +345,16 @@ abilityKeys i = case i of
 allAbilityKeys :: [(T.Text, Slot, KeyKind)]
 allAbilityKeys = [("fallen", SlotA, KInt), ("used", SlotA, KBool), ("counter", SlotA, KInt), ("gluttony", SlotA, KBool)]
 
+-- | The named keys of an item's state, by the item's id: Booster Energy's flag that its start has run.
+itemKeys :: T.Text -> [(T.Text, Slot, KeyKind)]
+itemKeys i = case i of
+  "boosterenergy" -> [("started", SlotA, KBool)]
+  _ -> []
+
+-- | Every named key of an item's state (the entry of a Pokemon is read before its item is known; the build checks the key belongs to the item).
+allItemKeys :: [(T.Text, Slot, KeyKind)]
+allItemKeys = [("started", SlotA, KBool)]
+
 -- | The named keys of a side condition, a slot condition or a pseudo-weather, by its id: the layers of the hazards that have layers, Echoed Voice's multiplier, and the keys that
 -- Wish's and a future move's two slots are made of.
 condKeys :: T.Text -> [(T.Text, Slot, KeyKind)]
@@ -357,7 +367,7 @@ condKeys i = case i of
   _ -> []
 
 -- | The kinds of state a description gives, for 'namedSlotKeys'.
-data StateKind = StateVolatile | StateAbility | StateStatus | StateCondition
+data StateKind = StateVolatile | StateAbility | StateStatus | StateCondition | StateItem
   deriving (Eq, Show)
 
 -- | The named keys of a state that stand for one of its two slots, by the effect's id: the key, the slot (0 for 'esA', 1 for 'esB') and the kind of value (0 a number, 1 a flag, 2 a move,
@@ -370,6 +380,7 @@ namedSlotKeys kind i = [(k, if sl == SlotA then 0 else 1, code kd) | (k, sl, kd)
       StateAbility -> abilityKeys i
       StateStatus -> namedKeys i
       StateCondition -> condKeys i
+      StateItem -> itemKeys i
     code kd = case kd of KInt -> 0; KBool -> 1; KMoveKey -> 2; KStat -> 3
 
 -- | The state object of an effect, with the named keys of 'namedKeys' @named@ and the common ones.
@@ -395,7 +406,7 @@ statIx v = do
   t <- textOf v
   maybe (failP "must be atk, def, spa, spd or spe") Right (lookup (idOf t) (zip ["atk", "def", "spa", "spd", "spe"] [0 ..]))
 
--- | A move named in a state (@struggle@ is -1, Struggle being no move of the dex).
+-- | A move named in a state (@struggle@ is Struggle's dex index, 'dxMvStruggle'; the Metronome volatile's own -2 is made from it in 'volatileState').
 moveKey :: Dex -> Value -> P Int
 moveKey dx v = do
   n <- textOf v
@@ -633,7 +644,9 @@ parseMon dx v = do
     Just x -> inCtx "status_state" (objectOf x >>= \so -> allowKeys (stateKeys (statusKeys status)) so >> slotsOf dx (statusKeys status) so)
   tera <- optional o "terastallized" (\x -> textOf x >>= \t -> if T.null t then Right (-1) else realTypeIdx dx t)
   item <- optional o "item" (\x -> textOf x >>= itemIdx dx)
-  itemSt <- stateOf "item_state"
+  itemSt <- case field o "item_state" of
+    Nothing -> Right noSlots
+    Just x -> inCtx "item_state" (objectOf x >>= \so -> allowKeys (stateKeys allItemKeys) so >> slotsOf dx allItemKeys so)
   ability <- optional o "ability" (\x -> textOf x >>= abilityIdx dx)
   baseAbility <- optional o "base_ability" (\x -> textOf x >>= abilityIdx dx)
   abilitySt <- case field o "ability_state" of
@@ -669,11 +682,6 @@ parseMon dx v = do
     _ -> Right hp
   let status' = status
   pure (WMon species baseSpecies hp' status' statusSt tera item itemSt ability baseAbility abilitySt boosts vols moves types added stats gender turns trapped lastMove stellar lastResult triggered thisResult attackedBy timesAttacked statsLowered)
-  where
-    stateOf k = case field' k of
-      Nothing -> Right noSlots
-      Just x -> inCtx k (objectOf x >>= \so -> allowKeys (stateKeys []) so >> slotsOf dx [] so)
-    field' k = case v of Object o -> field o k; _ -> Nothing
 
 -- | @pokemon.moveLastTurnResult@ by its JavaScript value: a move that succeeded, one that failed (Stomping Tantrum reads it), one that did nothing (a Protect-blocked move: @null@); a
 -- Pokemon that used no move the turn before is the key left out (@undefined@).
@@ -973,7 +981,7 @@ buildSideOf fmt dx view p ws = do
   when (wsTeraUsed ws == Just False && teras > 0) (failP (who <> "tera_used is false and a Pokemon is Terastallized"))
   slotConds <- traverse (\e@(WEffect i _) -> either (failP . (who <>) . ("slot_conditions: " <>)) (Right . CondEntry i) (slotState dx view p ws mons e)) (wsSlotConds ws)
   pure side0
-    { sMons = SV.fromList (zipWith (abilityDefault dx (afterResidual view) (wsActive ws) totalFainted) [0 ..] (zip mons (wsMons ws)))
+    { sMons = SV.fromList (zipWith (\i x -> itemDefault dx (wsActive ws) i (abilityDefault dx (afterResidual view) (wsActive ws) totalFainted i x) (snd x)) [0 ..] (zip mons (wsMons ws)))
     , sSlots = U.fromList slots
     , sLeft = alive
     , sHasActive = True
@@ -1040,6 +1048,15 @@ abilityDefault dx atSwitch active totalFainted i (m, wm)
     sd = speciesData dx (monSpecies m)
     changed = not (monTerastallized m) && (monType1 m, monType2 m) /= (spType1 sd, spType2 sd)
 
+-- | An item's state for the Pokemon in play when the description gave none of it: Booster Energy has started, as the Start that Showdown runs at every switch-in leaves it (`onStart` sets
+-- `effectState.started`, data/items.ts 641-653). The Start runs ignored items too (battle.ts 614, 881); only an item that a failed Trick or Switcheroo took and put back (a cleared state) has not started it: the description says `started: false`.
+-- A Pokemon on the bench keeps the state of a new item (not started): Showdown deletes the flag at switch-out, nothing reads it there, and its Start runs when it comes in.
+itemDefault :: Dex -> Int -> Int -> Mon -> WMon -> Mon
+itemDefault dx active i m wm
+  | i /= active || monFainted m || isJust (slA (wmItemState wm)) = m
+  | itemId dx (monItem m) == "boosterenergy" = m {monItemState = (monItemState m) {esA = 1}}
+  | otherwise = m
+
 -- | One Pokemon, from the Pokemon the engine builds from its set and the description's entry.
 buildMon :: Format -> Dex -> View -> Player -> SetSpread -> SetSpec -> Bool -> WMon -> Mon -> P Mon
 buildMon fmt dx view p spread set active wm m0 = do
@@ -1057,6 +1074,8 @@ buildMon fmt dx view p spread set active wm m0 = do
   when (hp <= 0 && not active && status `notElem` [StatusNone, StatusFainted]) (failP "a fainted Pokemon that is not in the active slot has no status but fnt")
   forM_ (slNamed (wmAbilityState wm)) $ \(k, _) ->
     when (k `notElem` [n | (n, _, _) <- abilityKeys (abilityId dx ability)]) (failP ("ability_state: the key " <> k <> " does not belong to the ability " <> quoted (abilityId dx ability)))
+  forM_ (slNamed (wmItemState wm)) $ \(k, _) ->
+    when (k `notElem` [n | (n, _, _) <- itemKeys (itemId dx item)]) (failP ("item_state: the key " <> k <> " does not belong to the item " <> quoted (itemId dx item)))
   let foeSize = length (teamSets (wsTeam ((if p == P1 then snd else fst) (vSides view))))
       foeActive = wsActive ((if p == P1 then snd else fst) (vSides view))
   when (not active && not (null (wmAttackedBy wm))) (failP "attacked_by belongs to the active Pokemon only")
@@ -1174,6 +1193,8 @@ buildMon fmt dx view p spread set active wm m0 = do
             _ -> (-1, -1)
           a' = fromMaybe da a
           b' = case (b, c) of
+            -- (the Metronome item's volatile keeps Struggle as -2, and a move's index otherwise: the engine's own start of it, `NMetronomeTryMove`)
+            (Just v, CMetronome) | v == dxMvStruggle dx -> -2
             (Just v, _) -> v
             (Nothing, CRollout) -> a'
             (Nothing, CStockpile) -> a' * 5
