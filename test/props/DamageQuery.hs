@@ -17,6 +17,7 @@ import Data.List (find, nub)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.String (fromString)
+import Data.Word (Word64)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import Text.Read (readMaybe)
@@ -45,6 +46,8 @@ damageProps :: Dex -> Int -> (Property -> Property) -> [(PropertyName, Property)
 damageProps dex n stat =
   [ ( fromString "the damage query agrees with a real hit: with the crit and roll draws it assumed, the target loses min(the query's entry, its HP), and an immune or damage-free answer deals no damage"
     , stat (agreesWithRealHit dex) )
+  , ( fromString "after Charge, the damage query of Electro Shot is its second-turn hit as the engine makes it (the first turn ends the user's Charge): the check of the real-hit property, from a state where the user has used Charge"
+    , stat (agreesAfterCharge dex) )
   , ( fromString "the damage query's rolls never increase along the roll draw, a crit is at least a plain hit unless the crit chance is certain, a status move deals none, and it is invalid exactly when its conditions fail"
     , withTests (fromIntegral n) (queryInvariants dex) )
   , ( fromString "the damage range is entries 0 and 15 of the damage query's rolls, with the same outcome otherwise"
@@ -81,6 +84,7 @@ damageProps dex n stat =
 damageCovered :: Dex -> [(String, Property)]
 damageCovered dex =
   [ ("the damage query against a real hit", agreesWithRealHit dex)
+  , ("the damage query against a real hit after Charge", agreesAfterCharge dex)
   , ("the damage batch against a real switch and hit", benchTargetRealHit dex)
   , ("the damage batch of a bench attacker against the next move request", benchAttackerNextTurn dex)
   , ("the damage batch against the state the engine's switch builds", batchIsSwitchedRange dex)
@@ -235,8 +239,7 @@ agreesWithRealHit dex = property $ do
   flags <- case mb of
     Nothing -> pure noFlags
     Just b0 -> do
-      let user = activeActor who b0
-          target = activeActor (other who) b0
+      let target = activeActor (other who) b0
           am = activeMon who b0
           slots = [0 .. SV.length (monMoves am) - 1]
           moveAt i = moveData dex (msMove (monMoves am SV.! i))
@@ -247,6 +250,16 @@ agreesWithRealHit dex = property $ do
           teraStabbing = [i | i <- damaging, mvType (moveAt i) == monTeraType am]
       -- the slot: any, one that damages, one with STAB, one of the Tera type or one that is super effective (random moves seldom are, so these are asked for)
       slot <- forAll (Gen.frequency [(w, Gen.element xs) | (w, xs) <- [(1, slots), (3, damaging), (2, stabbing), (2, teraStabbing), (3, superEffective)], not (null xs)])
+      realHitAgrees dex b0 who teraWanted wantCrit r genSeed slot
+  reportFlags flags
+
+-- | The checks of the property for one decision point, player, slot, Terastallization asked, crit wanted, roll and seed of the real use's draws (the body of 'agreesWithRealHit', so that
+-- a state of its own can be checked: see 'agreesAfterCharge').
+realHitAgrees :: Dex -> Battle -> Player -> Bool -> Bool -> Int -> Word64 -> Int -> PropertyT IO Flags
+realHitAgrees dex b0 who teraWanted wantCrit r genSeed slot = do
+      let user = activeActor who b0
+          target = activeActor (other who) b0
+          am = activeMon who b0
       -- a Terastallization is only asked for where it can happen (the invariants property asks for the others)
       let tera = teraWanted && conditionsHold b0 who slot True
           result = damageQuery dex b0 who slot tera
@@ -348,6 +361,10 @@ agreesWithRealHit dex = property $ do
                     if behindSubstitute then pure (excluded "substitute") else if survives expected then pure (excluded "survives") else if gemHolder then pure (excluded "gem") else do
                       hpBefore - hpOfHealth h === min expected hpBefore
                       pure (flagsOf msgsB)
+
+-- | The labels and coverage statements of the cases the property checked.
+reportFlags :: Flags -> PropertyT IO ()
+reportFlags flags = do
   -- one label per reason a case was set aside
   mapM_ (label . fromString . ("excluded: " ++)) (fReason flags)
   when (fCharge flags) (label "a charge move's second-turn hit was checked")
@@ -359,6 +376,28 @@ agreesWithRealHit dex = property $ do
   cover 5 "resisted" (fResisted flags)
   cover 3 "STAB" (fStab flags)
   cover 3 "Terastallized" (fTera flags)
+
+-- | Electro Shot's second-turn hit after the user has used Charge. The real use's first turn (a whole 'runMove', whose AfterMove events run when the move only charges) ends the Charge
+-- volatile (data/moves.ts 2304-2308: `onAfterMove` removes it after an Electric move that is not Charge), so the hit that follows is not doubled by it; the query answers that hit too.
+-- The check is 'realHitAgrees', from the state where Charge has just been used, on teams whose every set has both moves.
+agreesAfterCharge :: Dex -> Property
+agreesAfterCharge dex = property $ do
+  b0 <- genPointUntil dex (kitTeams [("pressure", "", pure ["charge", "electroshot"])] [] dex) isMovePoint
+  who <- forAll Gen.enumBounded
+  wantCrit <- forAll Gen.bool
+  r <- forAll (Gen.int (Range.linear 0 15))
+  genSeed <- forAll (Gen.word64 Range.linearBounded)
+  let user = activeActor who b0
+      slotOf name = find (\i -> mvId (moveData dex (msMove (monMoves (activeMon who b0) SV.! i))) == name) [0 .. SV.length (monMoves (activeMon who b0)) - 1]
+      holdsCharge b = SV.any (\(Volatile i _) -> i == fromEnum CCharge) (monVolatiles (monOf b user))
+  case (isMovePoint b0, slotOf "charge", slotOf "electroshot") of
+    (True, Just chargeSlot, Just shotSlot) -> do
+      let bCharged = snd (fst (runPin M.empty (mkSMGen genSeed) (EM.runEng (runMove (bFormat b0) dex user chargeSlot) b0)))
+      assert (holdsCharge bCharged)
+      flags <- realHitAgrees dex bCharged who False wantCrit r genSeed shotSlot
+      -- (the hit lands but for the target's immunity and the like: the kit teams have no ability or item that stops it)
+      cover 50 "the second turn's hit landed and was checked" (fLanded flags && fCharge flags)
+    _ -> discard
 
 -- | Whether a Pokemon's Tera type is one an Ogerpon can Terastallize into (Fire, Grass, Rock, Water), which the turn loop accepts.
 teraTypeOk :: Dex -> Mon -> Bool

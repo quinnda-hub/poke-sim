@@ -27,8 +27,8 @@
 --    that Tera Blast, the -ate abilities, Weather Ball, Hidden Power and kin have the type and power the real use gives them;
 -- 3. the @TryMove@ events ('Engine.Dispatch.moveTryMove'): Echoed Voice's chain, the Metronome item's count of consecutive uses, and the moves that fail here
 --    (Double Shock and Burn Up without their type: 'DamageNone'). A charge move (Solar Beam, Meteor Beam, Phantom Force, Dive, Electro Shot, ...) answers the
---    hit that follows its charge: the charge turn runs (Meteor Beam's and Electro Shot's Special Attack boost, Power Herb), then the second turn's @TryMove@,
---    which removes the charge's volatiles again. A move of `selfdestruct: always` (Explosion, Misty Explosion) then takes the user's HP, as the use does before its
+--    hit that follows its charge: the charge turn runs (Meteor Beam's and Electro Shot's Special Attack boost, Power Herb, and the @AfterMove@ events of a use that
+--    only charged: the user's Charge ends after Electro Shot), then the second turn's @TryMove@, which removes the charge's volatiles again. A move of `selfdestruct: always` (Explosion, Misty Explosion) then takes the user's HP, as the use does before its
 --    hit steps;
 -- 4. Fling's @PrepareHit@ (its power comes from the item), then the move's own @PrepareHit@ event and the @PrepareHit@ event of the user's handlers (Protean
 --    and Libero change the user's type here, which decides STAB);
@@ -95,7 +95,7 @@ module Engine.DamageQuery
   , hypotheticalSwitch
   ) where
 
-import Control.Monad (forM, forM_, unless, when)
+import Control.Monad (forM, forM_, unless, void, when)
 import Data.Maybe (fromMaybe)
 import qualified Data.Text as T
 import qualified Data.Vector as V
@@ -377,6 +377,14 @@ prepareQuery atPoint dx b0 p slot tera = case invalid of
                 Just (BNative n) -> n `elem` [NSolarTryMove, NMeteorBeamTryMove, NPhantomForceTryMove, NElectroShotTryMove]
                 _ -> False
           tried0 <- moveTryMove dx user target mv1
+          -- The charge turn is a whole use of the move (runMove, battle-actions.ts 366-368): after `useMove` returns, `singleEvent('AfterMove', move, ...)` and
+          -- `runEvent('AfterMove', pokemon, target, move)` run whatever the move did, so the charge turn's AfterMove handlers act before the second turn: Charge's
+          -- `onAfterMove` (data/moves.ts 2304-2308) ends the user's Charge volatile on the first turn of an Electric charge move (Electro Shot), and the hit that follows
+          -- is not doubled by it. (`runMove` does the same, in 'Engine.Turn'; the type is the one the use ended with, 'mv1''s.)
+          when (charges && tried0 == RNull) $ do
+            void (singleMoveEvent dx EvAfterMove user (Just target) mv1)
+            moveAfterMove dx user target mv1
+            void (runEvent dx EvAfterMove user (Just target) (Just mv1) RNone)
           tried <- if charges && tried0 == RNull then moveTryMove dx user target mv1 else pure tried0
           if modifyRelay == RBool False || not stillThere || not (mrDamaging (mvRule mv1)) || not (relayTruthy tried) then pure PrepNone else do
             -- useMoveInner (568-570): `selfdestruct === 'always'` (Explosion, Misty Explosion) takes the user's HP before any hit step, so the hit is the one of a user at 0 HP
