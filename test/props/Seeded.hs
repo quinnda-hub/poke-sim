@@ -247,8 +247,9 @@ noOrders str = case str of
 -- * the apparent type of a Terastallized Pokemon, and of a fainted one (a faint, battle.ts 2612-2616, leaves it, and a fainted Pokemon is not in play for endTurn's loop): its Tera type (battle-actions.ts 2009), kept while it is Terastallized, which no key of the description gives. It is read by the compare of the
 --   real types with the apparent ones that endTurn makes for a Pokemon that is not Terastallized (battle.ts 1729), so for no one here.
 -- * mtNewlySwitched, mtAttackedBy and the two move results of a Pokemon that is not in play: clearVolatile (pokemon.ts 1566-1572), which runs on a Pokemon that leaves the field (battle-actions.ts 134)
---   and on one that faints (battle.ts 2612), gives them true, none, undefined and undefined. The engine's own state of a Pokemon that fainted in this turn keeps what it had (nothing reads it there: a revived or returning Pokemon is
---   set again by its switch-in), and the description carries `attacked_by` for the active Pokemon only.
+--   and on one that faints (battle.ts 2612), gives them true, none, undefined and undefined. What happens to a Pokemon after its faint in the same action is not undone, in Showdown as in
+--   the engine: a hit that knocked it out is followed by `gotAttacked` (battle-actions.ts 1038, 1055), the end of its own move by `moveThisTurnResult` (438), so a Pokemon that fainted
+--   in this turn can hold them (nothing reads them there: a revived or returning Pokemon is set again by its switch-in), and the description carries `attacked_by` for the active Pokemon only.
 -- * mtActiveMoveActions of a Pokemon that is not in play: set to 0 at its switch-in (battle-actions.ts 158-159) and read nowhere before, so what a Pokemon that left the field during the step
 --   holds in it does not matter.
 normalise :: Dex -> Battle -> Battle -> Battle
