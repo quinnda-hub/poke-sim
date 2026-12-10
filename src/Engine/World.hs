@@ -1079,7 +1079,7 @@ startedItem dx m
 buildMon :: Format -> Dex -> View -> Player -> SetSpread -> SetSpec -> Bool -> WMon -> Mon -> P Mon
 buildMon fmt dx view p spread set active wm m0 = do
   moves <- case wmMoves wm of
-    Nothing -> Right (monMoves m0)
+    Nothing -> Right (SV.map (\ms -> ms {msUsed = active && msMove ms == lastMove}) (monMoves m0))
     Just ws -> do
       when (null ws || length ws > 4) (failP "moves must list 1 to 4 slots")
       SV.fromList <$> sequence [moveSlotFor j w | (j, w) <- zip [0 :: Int ..] ws]
@@ -1115,9 +1115,7 @@ buildMon fmt dx view p spread set active wm m0 = do
     , monTeraType = fromMaybe (monTeraType m0) teraNow
     , monMoves = moves
     , monSpeed = stSpe stats
-    , monFormeFlags = if isJust teraNow && baseSp /= setSp then setBit (monFormeFlags m0) 0 else monFormeFlags m0
-      -- (`formeRegression`, pokemon.ts 1473, 1490 and battle-actions.ts 2018-2023: the Tera formes of Ogerpon and Terapagos and Morpeko's change at its Terastallization set it, and an ability's change
-      -- (Terapagos-Terastal) does not. A Terastallized Pokemon whose base species is not its set's has been through one of the first)
+    , monFormeFlags = (if formeRegression then (`setBit` 0) else id) ((if heroShown then (`setBit` 1) else id) (monFormeFlags m0))
     , monFainted = fainted
     , monFaintQueued = fainted -- (`faintQueued` is set when a faint is queued and goes only with Revival Blessing's revive, as `fainted` does)
     , monActive = active && not fainted -- (Showdown's faintMessages sets isActive false: a fainted active Pokemon still sits in the first slot)
@@ -1139,7 +1137,9 @@ buildMon fmt dx view p spread set active wm m0 = do
     , monBondTriggered = "battlebond" `elem` wmTriggered wm
     , monSyrupTriggered = "supersweetsyrup" `elem` wmTriggered wm
     , monTypeBits = foldl setBit 0 (wmStellar wm)
-    , monTurn = (monTurn m0) {mtActiveMoveActions = if active && moved then 1 else 0, mtNewlySwitched = not active, mtAteBerry = active && isJust (wmMoves wm) && any (\ms -> mvId (moveData dx (msMove ms)) == "belch" && not (msDisabled ms)) (SV.toList moves), mtMoveLastTurnResult = wmLastTurnResult wm, mtMoveThisTurnResult = wmThisTurnResult wm, mtTimesAttacked = wmTimesAttacked wm, mtStatsLoweredThisTurn = wmStatsLowered wm, mtAttackedBy = SV.fromList [Attacker (Actor (other p) (waSource a)) (fromMaybe 0 (waDamage a)) (isJust (waDamage a)) (waThisTurn a) (waMove a) (other p) | a <- wmAttackedBy wm]}
+    -- (`ateBerry` (Belch, data/moves.ts 1207-1210) from the slot's flag: Belch is disabled by `onDisableMove` at the start of each turn when no berry has been eaten, so a Belch that is not disabled
+    -- means one was. A disabled Belch is read as no berry, which is wrong at a request in the middle of a turn after a berry eaten in that turn: the docs list it)
+    , monTurn = (monTurn m0) {mtActiveMoveActions = if active && moved then 1 else 0, mtNewlySwitched = not active, mtAteBerry = active && any (\ms -> mvId (moveData dx (msMove ms)) == "belch" && not (msDisabled ms)) (SV.toList moves), mtMoveLastTurnResult = wmLastTurnResult wm, mtMoveThisTurnResult = wmThisTurnResult wm, mtTimesAttacked = wmTimesAttacked wm, mtStatsLoweredThisTurn = wmStatsLowered wm, mtAttackedBy = SV.fromList [Attacker (Actor (other p) (waSource a)) (fromMaybe 0 (waDamage a)) (isJust (waDamage a)) (waThisTurn a) (waMove a) (other p) | a <- wmAttackedBy wm]}
     }
   where
     setSp = ssSpecies set
@@ -1227,12 +1227,25 @@ buildMon fmt dx view p spread set active wm m0 = do
     item = fromMaybe (ssItem set) (wmItem wm)
     ability = fromMaybe (ssAbility set) (wmAbility wm)
     lastMove = fromMaybe (-1) (wmLastMove wm)
+    -- `pokemon.formeRegression` (set by a permanent forme change with no source, pokemon.ts 1471-1473, or with an Item source, 1490; by Power Construct, abilities.ts 3394; by Morpeko's Terastallization,
+    -- battle-actions.ts 2018-2021) puts the base species back when the Pokemon faints (battle.ts 2607-2623). An ability's or a status's permanent change sets none (Disguise, Zero to Hero, Ice Face,
+    -- Terapagos's Tera Shift, Shaymin's thaw), so the flag is taken from the base species, and only for what sets it: Zygarde-Complete (Power Construct); the Tera formes of Ogerpon and
+    -- Terapagos-Stellar and a Morpeko whose base species is not its set's, each on a Terastallized Pokemon (the Terastallization is what changes them)
+    -- `pokemon.heroMessageDisplayed` (abilities.ts 5631-5642): Zero to Hero's switch-in line has been shown for a Palafin in play in its Hero forme, and a Palafin that fainted in it keeps the flag
+    -- (a faint clears none, and it was in play as the Hero); one on the bench that left alive has it cleared at the switch-out
+    heroShown = (active || fainted) && spId spData == "palafinhero"
+    formeRegression = baseSp /= setSp && case () of
+      _ | spId baseData == "zygardecomplete" -> True
+        | isJust teraNow -> spBaseSpecies baseData `elem` ["Ogerpon", "Morpeko"] || spId baseData == "terapagosstellar"
+        | otherwise -> False
     -- (what stepping reads of the Pokemon's history that the description does not carry, derived from what it does: see "Playing a view forward" in docs/ffi.md)
-    -- `pokemon.activeMoveActions` (battle-actions.ts 274, one for every move action that runs, Fake Out's and First Impression's `> 1` reads it) is 0 from the switch-in. The Pokemon has run a
-    -- move if its last move is set, or if it has been through enough turn ends: it came in at the turn with the request or before, and has run the move of every turn since (a lead came in before
-    -- turn 1 and has run one in every turn before the request, so one turn end is enough for it, and an entrant needs two). The count itself is not known, and only whether it is above 1 is read
-    moved = lastMove >= 0 || wmActiveTurnsOr1 >= (if vSwitch view then 1 else 2)
-    wmActiveTurnsOr1 = fromMaybe 1 (wmActiveTurns wm)
+    -- `pokemon.activeMoveActions` (battle-actions.ts 274: one for every move action that starts, a prevented one too; Fake Out's and First Impression's `> 1` reads it) is 0 from the switch-in.
+    -- `active_turns` is the number of turn ends since then (battle.ts 1782), and a lead has been through the end of turn 0, so a lead at turn 1 has 1. A Pokemon has no move in the turn it came in,
+    -- so it had `active_turns - 1` turns to run a move before the turn of the request, and one that has had one has run it (the first test below: 2 or more). In the turn of a request in the
+    -- middle of a turn it may have run its move already: `last_move` is set if the move did something, and `this_turn_result` if it ran at all (a move not yet run leaves it undefined, and
+    -- a flagged Pokemon's queued move has not run). The one that was prevented in an earlier turn and has no `last_move` is read as one that did not run (a gap in docs/ffi.md). Only whether
+    -- the count is above 0 is read
+    moved = lastMove >= 0 || fromMaybe 1 (wmActiveTurns wm) >= 2 || wmThisTurnResult wm /= MoveUndefined
     (t1, t2) = fromMaybe (spType1 spData, spType2 spData) (wmTypes wm)
     teraNow = case wmTera wm of
       Just t | t >= 0 -> Just t
@@ -1247,8 +1260,9 @@ buildMon fmt dx view p spread set active wm m0 = do
           -- (a slot that Mimic or Sketch filled has the copied move's own PP and no PP Ups: `maxpp: move.pp`, moves.ts; the description says so with @max_pp@)
           derived = if mvNoPPBoosts md || mvId md == "trumpcard" then mvPP md else mvPP md * 8 `quot` 5
           full = fromMaybe derived (wvMaxPP w)
-      -- (`moveSlot.used`, which Last Resort reads, is not carried: it is set by a deduction of PP and reset at every switch-in, while the PP stays spent, so the PP does not say it)
-      Right (MoveSlot mv (min full (fromMaybe full (wvPP w))) full (wvDisabled w) False)
+      -- (`moveSlot.used`, which Last Resort reads (data/moves.ts 10073-10090), is set by a deduction of PP and reset at every switch-in, while the PP stays spent, so the PP does not say it. The slot
+      -- of the active Pokemon's `last_move` has it, since last_move is cleared at the switch-out too; the other slots are a gap, docs/ffi.md)
+      Right (MoveSlot mv (min full (fromMaybe full (wvPP w))) full (wvDisabled w) (active && mv == lastMove))
 
 fromSlots :: Int -> Slots -> EffectState
 fromSlots dflt (Slots dur a b _) = noEffectState {esDuration = fromMaybe dflt dur, esA = fromMaybe (-1) a, esB = fromMaybe (-1) b}
