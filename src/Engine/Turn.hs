@@ -826,9 +826,10 @@ switchInWith dx how src p target = do
         -- chosen move; the actions it still has queued go, except a runSwitch); oldActive.clearVolatile() (resets the stat stages, the volatiles, both switch flags (`includeSwitchFlags`, pokemon.ts 1530, 1558-1561: a U-turn user dragged out by Red Card keeps none) and the cached speed; the status, and toxic's stage, stay)
         -- (slice 9 base: `clearVolatile` also puts both move results back to undefined, empties `attackedBy`, sets `newlySwitched` and clears
         -- `volatileStaleness` (pokemon.ts 1565-1576): 'clearVolatileTurnState')
+        -- (and `delete this.itemState.started` (pokemon.ts 1579): 'clearItemStarted' lifts Booster Energy's flag)
         -- (slice 10 base: and `setSpecies(baseSpecies)` (pokemon.ts 1581): 'revertForme' gives back the species, its types (Libero and Protean's setType is undone: slice 8e),
         -- `addedType`, the stats and the cached speed)
-        modify' (\b -> modifyMon o (refreshMonHeard dx . clearVolatileTurnState . revertForme (bFormat b) dx (setSpreadOf b o) . revertAbility {- slice 10c -} . \m -> m {monBoosts = noBoosts, monVolatiles = SV.empty, monLastMove = -1 {- slice 7c: clearVolatile, pokemon.ts 1563 -}, monLastMoveUsed = -1 {- slice 10 base: 1565 -}, monLastMoveUsedType = noType, 
+        modify' (\b -> modifyMon o (refreshMonHeard dx . clearVolatileTurnState . clearItemStarted dx . revertForme (bFormat b) dx (setSpreadOf b o) . revertAbility {- slice 10c -} . \m -> m {monBoosts = noBoosts, monVolatiles = SV.empty, monLastMove = -1 {- slice 7c: clearVolatile, pokemon.ts 1563 -}, monLastMoveUsed = -1 {- slice 10 base: 1565 -}, monLastMoveUsedType = noType, 
           monSwitchFlag = NoSwitch, monForceSwitchFlag = False}) b {bQueue = cancelAction o (bQueue b)})
       _ -> pure ()
     case old of

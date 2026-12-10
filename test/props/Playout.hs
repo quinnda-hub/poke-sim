@@ -2545,7 +2545,39 @@ checkBattle dx b = do
   tenIRules -- slice 10i
   transformRules -- slice 10x
   heardMasks -- speed pass 2
+  clearedWhenOut -- clearVolatile
   where
+    -- @clearVolatile@ (pokemon.ts 1530-1582) runs when a Pokemon switches out (battle-actions.ts 134) and when it faints (battle.ts 2612), and nothing writes the fields it resets while
+    -- the Pokemon is off the field, so at every decision point each Pokemon that is not active has them as 'clearVolatileTurnState' leaves them (the move results, @attackedBy@,
+    -- @newlySwitched@, @hurtThisTurn@, @volatileStaleness@, the transform, the Tera bar, the move slots and the request fields), and as Showdown's own values say for the rest (no stat stages, no
+    -- volatiles, no last move, the base ability and species). A Pokemon that has been replaced in the slot also has the three flags of battle-actions.ts 140-142 down, and a fainted one no status (146).
+    clearedWhenOut = mapM_ outOne [Actor p i | p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1]]
+    outOne a@(Actor p i) = do
+      let m = monOf b a
+          cleared = clearVolatileTurnState m
+          who = show p ++ " member " ++ show i ++ " out of play: "
+          t = monTurn m
+          t' = monTurn cleared
+          replaced = i /= U.head (sSlots (sideOf p b))
+          check what ok = if ok then Right () else Left (who ++ what)
+      if monActive m then Right () else do
+        -- (@attackedBy@ and @moveThisTurnResult@ of a fainted Pokemon, or of a revived one when the battle has Revival Blessing (the revive leaves them), are no matter: both are written after the faint that @clearVolatile@ goes with, in the same action, and nothing clears them
+        -- again. A hit that knocks its target out is followed by @resolveFaints@ (battle-actions.ts 1038) and then @gotAttacked@ (1055); a user that faints in its own move (recoil, Explosion,
+        -- Rocky Helmet) has the move's result written when @useMoveInner@ returns (438), after the faint. The same holds for the forme: Relic Song's @onAfterMoveSecondarySelf@ changes a Meloetta that
+        -- fainted in its own move, with no regard to its HP, and nothing changes it back.)
+        let late = monFainted m || battleRevives dx b
+            turnFields x = (if late then MoveUndefined else mtMoveThisTurnResult x, mtMoveLastTurnResult x, if late then SV.empty else mtAttackedBy x, mtNewlySwitched x, mtHurtThisTurn x, mtVolatileStaleness x)
+        check ("move results, attackedBy, newlySwitched, hurtThisTurn or volatileStaleness not cleared: " ++ show (turnFields t, monFainted m, monHp m, monSwitchFlag m, spId (speciesData dx (monSpecies m)))) (turnFields t == turnFields t')
+        check "transform, Tera bar, base slots or request fields not cleared" $
+          (mtTransformed t, mtNoTera t, mtHidden t, mtBaseMoves t, mtMimicMask t) == (mtTransformed t', mtNoTera t', mtHidden t', mtBaseMoves t', mtMimicMask t')
+        check ("stat stages, volatiles or last moves not cleared: " ++ show (monBoosts m, monVolatiles m, monLastMove m, monLastMoveUsed m)) $
+          monBoosts m == noBoosts && SV.null (monVolatiles m) && monLastMove m == -1 && monLastMoveUsed m == -1 && monLastMoveUsedType m == noType
+        check ("ability or species is not the base one: " ++ show (spId (speciesData dx (monSpecies m)), spId (speciesData dx (monBaseSpecies m)), abilityId dx (monAbility m), abilityId dx (monBaseAbility m), monFainted m, monHp m, monTransformed m, monFormeFlags m)) (late || (monAbility m == monBaseAbility m && monSpecies m == monBaseSpecies m))
+        check "Booster Energy's started flag is set (itemState.started is deleted: pokemon.ts 1579)" (monItem m /= dxItBoosterenergy dx || esA (monItemState m) /= 1)
+        check "a fainted Pokemon is still terastallized" (not (monFainted m && monTerastallized m))
+        if not replaced then Right () else do
+          check "usedItemThisTurn, statsRaisedThisTurn or statsLoweredThisTurn still set" (not (mtUsedItemThisTurn t || mtStatsRaisedThisTurn t || mtStatsLoweredThisTurn t))
+          check "a fainted Pokemon that was replaced keeps a status" (not (monFainted m) || monStatus m == StatusNone)
     -- speed pass 2 (work package 2). The event masks stored on every Pokemon, side and the field ('Engine.State.monHeard', 'sCondsHeard', 'sSlotHeard', 'sReach', 'fHeard') are the unions of
     -- the 'Engine.Dex.cnEvents' of the effects the state holds: each equals the mask recomputed from the state. And what they exist for: 'eventHeard' (which ORs them) agrees with
     -- 'eventHeardScan' (which loads each effect) for every event, for each active Pokemon as the target, with no source, its own side's active Pokemon and the foe's as the source.

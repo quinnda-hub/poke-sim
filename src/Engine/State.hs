@@ -664,9 +664,11 @@ monPendingStaleness = mtPendingStaleness . monTurn
 lastAttackedBy :: Mon -> Maybe Attacker
 lastAttackedBy m = monAttackedBy m SV.!? (SV.length (monAttackedBy m) - 1)
 
--- | The part of @pokemon.clearVolatile@ (pokemon.ts 1530-1582) that touches the per-turn state: both move results back to @undefined@,
--- @attackedBy@ emptied, @newlySwitched@ true and @volatileStaleness@ cleared (1565-1576). Used where the engine clears a Pokemon's volatile
--- state: a switch-out and a faint.
+-- | The part of @pokemon.clearVolatile@ (pokemon.ts 1530-1582) that is the per-turn record and the move slots: both move results back to @undefined@, @attackedBy@ emptied,
+-- @newlySwitched@ true, @hurtThisTurn@ null and @volatileStaleness@ cleared (1566-1576), @transformed@ false and the Tera bar lifted (1543, 1547), and @moveSlots@ the base slots (1541).
+-- Used where the engine clears a Pokemon's volatile state: a switch-out and a faint. The rest of @clearVolatile@ is written beside it at both places: the stat stages, the volatiles
+-- and their links, the last moves, the ability ('Engine.Dispatch.revertAbility'), the species ('Engine.Dispatch.revertForme') and the item's @started@ flag
+-- ('Engine.Dispatch.clearItemStarted'). Fields that @clearVolatile@ does not name stay as they are (@statusState@, @lastItem@, @timesAttacked@, the once-only flags).
 clearVolatileTurnState :: Mon -> Mon
 clearVolatileTurnState m0 = modTurn (\t -> t
   { mtMoveThisTurnResult = MoveUndefined

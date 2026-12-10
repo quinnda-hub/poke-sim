@@ -99,6 +99,7 @@ module Engine.Dispatch
   , battleStartSpecies
   , moveOwnDisable -- slice 10c
   , revertAbility
+  , clearItemStarted
   , clampStage
   , trySetStatus
   -- slice 8d
@@ -8488,7 +8489,9 @@ resolveFaints dx checkWinIfNoFaints checkWin' = do
               endAbilityAndItem dx a False
               -- pokemon.clearVolatile(false) resets the stat stages, the volatiles and the cached speed (setSpecies)
               -- slice 8e: `setSpecies(baseSpecies)` (pokemon.ts 1581) also gives back the species' types (Libero and Protean's setType)
-              -- slice 9 base: and the per-turn state, 'clearVolatileTurnState' (move results, attackedBy, newlySwitched, volatileStaleness)
+              -- slice 9 base: and the per-turn state, 'clearVolatileTurnState' (move results, attackedBy, newlySwitched, hurtThisTurn, volatileStaleness); `delete this.itemState.started` (1579): 'clearItemStarted'
+              -- (what happens to the Pokemon after this point in the same action is not undone: a hit that knocked it out is followed by `gotAttacked` (battle-actions.ts 1055), the end of its own move by
+              -- `moveThisTurnResult` (438), Relic Song by a forme change; Showdown leaves those fields set too)
               -- slice 10 base: pokemon.ts 1581, `setSpecies(baseSpecies)` ('revertForme'), after the faint path's `baseSpecies = set.species` ('regressForme'); then
               -- battle.ts 2618-2623, for a `formeRegression` Pokemon: `updateMaxHp()` (the Pokemon has no HP, so only the maximum can change)
               removeLinkedVolatiles dx a -- slice 10g: pokemon.ts 1548-1552
@@ -8498,7 +8501,7 @@ resolveFaints dx checkWinIfNoFaints checkWin' = do
                   regressed = monFormeRegression (monOf bF a) -- (slice 10i: `if (pokemon.formeRegression)` of battle.ts 2618)
               -- slice 10x: `pokemon.illusion = null` (battle.ts 2614)
               -- speed pass 2: the volatiles and the ability change, so the Pokemon's stored event mask is recomputed at the end of the composition
-              modify' (modifyMon a (refreshMonHeard dx . (if regressed then updateMaxHpMon fmtF dx spreadF else id) . modTurn (\tn -> tn {mtIllusion = -1}) . clearVolatileTurnState . revertForme fmtF dx spreadF . regressForme dx . \mm -> mm
+              modify' (modifyMon a (refreshMonHeard dx . (if regressed then updateMaxHpMon fmtF dx spreadF else id) . modTurn (\tn -> tn {mtIllusion = -1}) . clearVolatileTurnState . clearItemStarted dx . revertForme fmtF dx spreadF . regressForme dx . \mm -> mm
                 { monBoosts = noBoosts
                 , monVolatiles = SV.empty
                 , monLastMove = -1 -- slice 7c: clearVolatile's `this.lastMove = null` (pokemon.ts 1563)
@@ -8532,6 +8535,14 @@ regressForme dx m
   | otherwise = revertAbility m
   where
     sp = speciesData dx (monBaseSpecies m)
+
+-- | @clearVolatile@'s `delete this.itemState.started` (pokemon.ts 1579), for a switch-out and a faint. The only effect state that sets @started@ is Booster Energy's (@esA@ is 1 once it has started, -1 when the key is absent, and 0 for a battle built from a description that says `started: false`; data/items.ts 641-646);
+-- `delete this.abilityState.started` (1578) has nothing to delete, no ability sets the key. A Pokemon that comes in gets a fresh item state (battle-actions.ts 186), so the flag is
+-- not read again, but a Pokemon out of play must not hold it.
+clearItemStarted :: Dex -> Mon -> Mon
+clearItemStarted dx m
+  | monItem m == dxItBoosterenergy dx && esA (monItemState m) == 1 = m {monItemState = (monItemState m) {esA = -1}} -- (-1: the key is absent, 'Engine.State.EffectState')
+  | otherwise = m
 
 -- | slice 10c. @clearVolatile@'s `this.ability = this.baseAbility` (pokemon.ts 1544), for a switch-out and a faint. It keeps the ability state object, whose keys are those of the
 -- ability that Skill Swap or Worry Seed put there; the base ability reads none of them (Cud Chew's `berry`, Berserk's `checkedBerserk`, Gluttony's `gluttony` are different keys),
