@@ -12,6 +12,8 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 ### Fixes
 
+The damage batch's replaced sets (`as_p1`, `as_p2`) no longer bring a Pokemon that has lost HP to full HP. The HP kept as the same fraction of the new maximum was rounded up, so a Pokemon one HP below full whose replacement set has a lower maximum answered at full HP, and Multiscale, Shadow Shield, Tera Shell, Sturdy, Focus Sash and the other checks of a full HP applied to a state the battle does not have. A Pokemon below full now stays below the new maximum (at least 1 while alive); one at full stays at full. The property that compares replaced spreads with Pokemon built fresh states the new rounding. No C ABI change.
+
 The damage query of a charge move (Electro Shot) now runs the `AfterMove` events of the charge turn, as a real use does, before it reads the second turn's hit: a user that had used Charge was
 answered with the hit doubled by a Charge that the charge turn had already ended. A hedgehog property checks the query against the real hit from that state. The playout checks of every step no
 longer ask a revived member that a drag brought in during the step (Dragon Tail, Roar, ...) to be statusless or alive: its own Flame Orb or Toxic Orb acts at the Residual

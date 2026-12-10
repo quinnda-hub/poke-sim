@@ -1199,13 +1199,15 @@ swapAtkDefRef st = st {stAtk = stDef st, stDef = stAtk st}
 -- | A spread replaced in the middle of a battle, over battles at any request with Power Trick and altered stored stats (Power Split, Guard Split, Speed Swap leave the stats so) put on some of
 -- the Pokemon: for each replaced Pokemon that has not transformed and whose spread differs, either its stored stats are not what its old spread gives for its current species (Power
 -- Trick's swap allowed for) and every cell it takes part in is unsupported, or its stats and maximum HP are those of a Pokemon the engine's own builder makes from the replacement set for
--- the same species (with the swap again where it holds Power Trick) and its HP follows the stated rounding rule (the same fraction of the new maximum, rounded up, at least 1, 0 for a
--- Pokemon that fainted). A Pokemon whose spread is not replaced keeps its stats, maximum HP and HP.
+-- the same species (with the swap again where it holds Power Trick) and its HP keeps what the docs state: 0 for a Pokemon that fainted, the new maximum for one at full, and for one below
+-- full a value of at least 1, below the new maximum and within the old fraction of it rounded down and rounded up. Some Pokemon are put a few HP below full first, so that the rounded-up
+-- fraction reaches the new maximum (the case a Pokemon below full must not answer at full in). A Pokemon whose spread is not replaced keeps its stats, maximum HP and HP.
 replacedSpreadMatchesFresh :: Dex -> Property
 replacedSpreadMatchesFresh dex = property $ do
   w <- forAll (Gen.element [AtMove, AtSwitch, AtAny])
   b0 <- genPointAt dex w
   injects <- forAll (Gen.list (Range.linear 0 3) ((,,) <$> Gen.enumBounded <*> Gen.int (Range.linear 0 5) <*> Gen.element [True, False]))
+  losses <- forAll (Gen.list (Range.linear 1 6) ((,,) <$> Gen.enumBounded <*> Gen.int (Range.linear 0 5) <*> Gen.int (Range.linear 1 3)))
   let sizeOf p bb = SV.length (sMons (sideOf p bb))
       inject bb (p, i, trick)
         | i >= sizeOf p bb || monTransformed m = bb
@@ -1213,7 +1215,12 @@ replacedSpreadMatchesFresh dex = property $ do
         | otherwise = modifyMon a (\x -> x {monStats = (monStats x) {stSpa = stSpa (monStats x) + 1}}) bb
         where a = Actor p i
               m = monOf bb a
-      b = foldl inject b0 injects
+      -- (a living Pokemon put k HP below full)
+      lose bb (p, i, k)
+        | i >= sizeOf p bb || monHp m <= 0 || monFainted m = bb
+        | otherwise = modifyMon (Actor p i) (\x -> x {monHp = max 1 (monMaxHp x - k)}) bb
+        where m = monOf bb (Actor p i)
+      b = foldl lose (foldl inject b0 injects) losses
       finished = case request b of Finished _ -> True; _ -> False
   (r1, r2) <- forAll (genReplacements dex b)
   let b1 = replaceSets dex r1 r2 b
@@ -1232,10 +1239,10 @@ replacedSpreadMatchesFresh dex = property $ do
               stays x = not (monActive x && beingReplaced x)
               foes = [j | j <- [0 .. sizeOf (other p) b - 1], alive (monOf b (Actor (other p) j)), stays (monOf b (Actor (other p) j))]
           case (monTransformed m, respread, freshMon dex (monSpecies m) oldTuple set, freshMon dex (monSpecies m) newTuple set) of
-            (True, _, _, _) -> pure (False, False, False)
+            (True, _, _, _) -> pure (False, False, False, False)
             (_, False, _, _) -> do
               (monStats m1, monMaxHp m1, monHp m1) === (monStats m, monMaxHp m, monHp m)
-              pure (False, False, False)
+              pure (False, False, False, False)
             (_, True, Just fOld, Just fNew) -> do
               let expectedOld = if powerTrickOn m then swapAtkDefRef (monStats fOld) else monStats fOld
                   altered = monStats m /= expectedOld
@@ -1244,17 +1251,32 @@ replacedSpreadMatchesFresh dex = property $ do
                   -- every cell it takes part in is unsupported (while both Pokemon of the cell are alive and neither is being replaced)
                   when (alive m && stays m && not finished) $ forM_ (take 1 foes) $ \j ->
                     map brStatus (batchOf dex b r1 r2 [DamageCell p i 0 False j]) === [BatchUnsupported]
-                  pure (False, True, False)
+                  pure (False, True, False, False)
                 else do
                   monStats m1 === (if powerTrickOn m then swapAtkDefRef (monStats fNew) else monStats fNew)
                   monMaxHp m1 === monMaxHp fNew
-                  monHp m1 === (if monHp m <= 0 then 0 else max 1 ((monHp m * monMaxHp fNew + monMaxHp m - 1) `div` monMaxHp m))
-                  pure (True, False, powerTrickOn m)
-            _ -> label "excluded: the engine does not accept the Pokemon's species as a set" >> pure (False, False, False)
+                  let hp = monHp m
+                      oldMax = monMaxHp m
+                      newMax = monMaxHp fNew
+                      hp1 = monHp m1
+                      down = hp * newMax `div` oldMax
+                      up = (hp * newMax + oldMax - 1) `div` oldMax
+                      belowFull = hp > 0 && hp < oldMax
+                  if hp <= 0
+                    then hp1 === 0
+                    else if hp >= oldMax
+                      then hp1 === newMax
+                      else do
+                        footnote ("HP " ++ show hp ++ "/" ++ show oldMax ++ " -> " ++ show hp1 ++ "/" ++ show newMax)
+                        assert (hp1 >= 1 && hp1 <= up && hp1 >= min (newMax - 1) down)
+                        when (newMax > 1) (assert (hp1 < newMax))
+                  pure (True, False, powerTrickOn m, belowFull && up >= newMax)
+            _ -> label "excluded: the engine does not accept the Pokemon's species as a set" >> pure (False, False, False, False)
   rs <- (++) <$> one P1 r1 <*> one P2 r2
-  cover 15 "a spread was recomputed and checked against a fresh Pokemon" (or [x | (x, _, _) <- rs])
-  cover 2 "a Pokemon with Power Trick had its spread replaced" (or [x | (_, _, x) <- rs])
-  cover 2 "a Pokemon with altered stored stats had its spread replaced" (or [x | (_, x, _) <- rs])
+  cover 15 "a spread was recomputed and checked against a fresh Pokemon" (or [x | (x, _, _, _) <- rs])
+  cover 2 "a Pokemon with Power Trick had its spread replaced" (or [x | (_, _, x, _) <- rs])
+  cover 2 "a Pokemon with altered stored stats had its spread replaced" (or [x | (_, x, _, _) <- rs])
+  cover 2 "a Pokemon below full whose fraction of the new maximum, rounded up, is the new maximum" (or [x | (_, _, _, x) <- rs])
 
 -- | At team preview, for every pair of leads (i, j), the cells of that pair (every slot, both Tera flags, both directions) are the damage range at the turn-1 move request of the real battle
 -- started with those leads, where that start made no draw: the leads' switch-in effects and the end of turn that opens turn 1 are the engine's own, and the per-turn state (Stakeout's

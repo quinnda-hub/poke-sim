@@ -656,7 +656,7 @@ replaceSets dx mt1 mt2 b0 = case [(p, t) | (p, Just t) <- [(P1, mt1), (P2, mt2)]
     speed a = getActionSpeed dx a >>= \sp -> modify' (modifyMon a (\m -> m {monSpeed = sp}))
 
 -- | One member of a side with its set replaced, as 'damageBatch' documents it. From the set: nature, EVs, IVs and level (the stats and the maximum HP are those of the
--- Pokemon's current species with them, HP the same fraction of the new maximum rounded up and at least 1 for a Pokemon alive), the ability and item (the set's own; the state of
+-- Pokemon's current species with them, HP the same fraction of the new maximum rounded up, at least 1 for a Pokemon alive and below the new maximum for one below full), the ability and item (the set's own; the state of
 -- an ability or item that stays the same is kept, a new one starts fresh), the Tera type (unless the Pokemon has Terastallized), and the moves (in the set's order: a move the Pokemon
 -- has keeps its slot's PP and flags, another starts at full PP). Everything else is the battle's. The ability the set names is the Pokemon's base ability; the current ability follows it
 -- unless the battle changed it (a Pokemon whose set names the ability it was built with is left as it is). A transformed Pokemon is left alone.
@@ -680,7 +680,10 @@ replaceMember dx p o s b
     hp'
       | monHp m <= 0 = 0
       | maxHp' == monMaxHp m = monHp m
-      | otherwise = min maxHp' (max 1 ((monHp m * maxHp' + monMaxHp m - 1) `quot` max 1 (monMaxHp m)))
+      | monHp m >= monMaxHp m = maxHp'
+      -- (below full stays below full: rounding up alone can turn a Pokemon that has lost HP into one at full HP, and Multiscale, Shadow Shield, Tera Shell, Sturdy and
+      -- the other checks of a full HP would then answer for a state the battle does not have. A maximum of 1 HP has no state below full, and gives 1)
+      | otherwise = max 1 (min (maxHp' - 1) ((monHp m * maxHp' + monMaxHp m - 1) `quot` max 1 (monMaxHp m)))
     -- the ability: the set's, as the base ability; the current one follows unless the battle changed it
     ab = ssAbility s
     sameAbility = ab == monSetAbility m

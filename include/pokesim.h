@@ -195,7 +195,7 @@ int32_t ps_damage(ps_battle *b, int32_t player, int32_t slot, int32_t tera, int3
  * included: every row is PS_DAMAGE_INVALID once the battle is over).
  *
  * `as_p1`, `as_p2`: NULL for the side as it is, or a team (ps_team_parse) with as many sets as the side has Pokemon (otherwise PS_ERR_ARG), whose set i replaces the set of the
- * side's Pokemon i: its nature, EVs, IVs and level (so its stats and maximum HP: the HP is the same fraction of the new maximum), ability, item, Tera type (unless the Pokemon has
+ * side's Pokemon i: its nature, EVs, IVs and level (so its stats and maximum HP: the HP is the same fraction of the new maximum, and stays below it for a Pokemon below full), ability, item, Tera type (unless the Pokemon has
  * Terastallized) and moves. What the battle has made public stays: species and forme, HP as a fraction, status, stat stages, volatiles, types, Terastallization. An ability
  * changed in the battle (Skill Swap, Mummy, ...) stays; the set's item is the Pokemon's item, held or not. A Pokemon that has transformed on a replaced side gives PS_DAMAGE_UNSUPPORTED.
  *
