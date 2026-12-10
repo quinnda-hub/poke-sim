@@ -318,8 +318,8 @@ switch-in effects (the other statuses stay as they are). A draw whose range has 
 **Replaced sets.** `as_p1` and `as_p2` are `NULL` for a side as it is, or a team (`ps_team_parse`) with as many sets as the side has Pokemon (otherwise
 `PS_ERR_ARG`), whose set `i` replaces the set of the side's Pokemon `i`, applied before any switch, to every Pokemon of the side. From the set: its
 nature, EVs, IVs and level (so the stats, as the engine computes them for the Pokemon's current species, and the maximum HP, with the HP kept as the same
-fraction of the new maximum, rounded up, at least 1 for a Pokemon that is alive and below the new maximum for one that is below full: a Pokemon that has lost HP never
-answers as one at full HP, which Multiscale, Shadow Shield, Tera Shell, Sturdy and Focus Sash read), its ability and item (the set's own: a set with no item gives a
+fraction of the new maximum, rounded up and at least 1 for a Pokemon that is alive, and below the new maximum for one below full, so that a Pokemon that has lost HP does not
+answer as one at full HP, which Multiscale, Shadow Shield, Tera Shell, Sturdy and Focus Sash read), its ability and item (the set's own: a set with no item gives a
 Pokemon with none, held or not before), its Tera type (unless the Pokemon has Terastallized) and its moves, in the set's order (a move the Pokemon has keeps
 its PP and flags, another starts at full PP; the cell's move slot indexes the replaced moves). What the battle has made public stays: the species and forme,
 the types, status, stat stages, volatiles, Terastallization, gender, fainted, the field. An ability that the battle changed (Skill Swap, Mummy, ...)
