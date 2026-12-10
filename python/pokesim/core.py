@@ -187,11 +187,13 @@ class Battle:
             self._adopt(_ptr)
 
     @classmethod
-    def from_view(cls, dex, spec):
-        """A battle at a move decision point built from the description of one side's view (`ps_battle_from_view`; docs/ffi.md, "A battle from a view"): `spec` is a dict, a JSON
-        string or UTF-8 bytes, version 1, with both sides' sets and the public state as a Showdown client sees it. It answers every read (`request_json`, the masks, `damage`,
-        `damage_batch`, the log) and cannot be stepped: `step` and `step_team` raise `EngineError` (code `PS_ERR_READ_ONLY`). A description that cannot be taken raises `EngineError`
-        (code `PS_ERR_PARSE`) with the reason."""
+    def from_view(cls, dex, spec, seed=None):
+        """A battle at a move decision point built from the description of one side's view (docs/ffi.md, "A battle from a view"): `spec` is a dict, a JSON string or UTF-8 bytes,
+        version 1, with both sides' sets and the public state as a Showdown client sees it. It answers every read (`request_json`, the masks, `damage`, `damage_batch`, the log).
+        With `seed` None (the default) it is `ps_battle_from_view`: the battle cannot be stepped, `step` and `step_team` raise `EngineError` (code `PS_ERR_READ_ONLY`), and neither can its
+        forks. With an integer `seed` it is `ps_battle_from_view_seeded`: the battle is played forward as any other, from a generator seeded with `seed` (`fork`, `reseed`, `step`
+        and `BattleBatch` work), and a description whose turn cannot be played on (a request in the middle of a turn with `move_pending`, whose queued move the description does not
+        name) is refused. A description that cannot be taken raises `EngineError` (code `PS_ERR_PARSE`) with the reason."""
         if isinstance(spec, str):
             data = spec.encode("utf-8")
         elif isinstance(spec, (bytes, bytearray)):
@@ -199,7 +201,10 @@ class Battle:
         else:
             data = json.dumps(spec).encode("utf-8")
         out = ffi.new("ps_battle **")
-        _check(lib().ps_battle_from_view(dex._p, data, len(data), out))
+        if seed is None:
+            _check(lib().ps_battle_from_view(dex._p, data, len(data), out))
+        else:
+            _check(lib().ps_battle_from_view_seeded(dex._p, data, len(data), int(seed), out))
         return cls(dex, None, None, 0, _ptr=out[0])
 
     def _adopt(self, ptr):
