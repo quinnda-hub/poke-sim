@@ -68,8 +68,8 @@ All functions return an `int32_t` status (the `*_free` functions and `ps_exit` r
 | `PS_ERR_MISSING` | -3 | a side that must choose was given no action |
 | `PS_ERR_UNEXPECTED` | -4 | a side that is not asked was given an action |
 | `PS_ERR_ARG` | -5 | bad index, NULL, bad length, buffer too small |
-| `PS_ERR_PARSE` | -6 | a team that is not JSON, or that the engine does not accept (the message is `parseTeam`'s); a line of a known kind that `ps_parser_feed` cannot parse (the message has the line number, the line and the reason); a description that `ps_battle_from_view` refuses (the message is the reason) |
-| `PS_ERR_READ_ONLY` | -7 | `ps_step`, `ps_step_team` or `ps_step_many` (as that battle's status) on a battle made by `ps_battle_from_view`: it answers reads and does not step; nothing changed |
+| `PS_ERR_PARSE` | -6 | a team that is not JSON, or that the engine does not accept (the message is `parseTeam`'s); a line of a known kind that `ps_parser_feed` cannot parse (the message has the line number, the line and the reason); a description that `ps_battle_from_view` or `ps_battle_from_view_seeded` refuses (the message is the reason) |
+| `PS_ERR_READ_ONLY` | -7 | `ps_step`, `ps_step_team` or `ps_step_many` (as that battle's status) on a battle made by `ps_battle_from_view` (not `ps_battle_from_view_seeded`): it answers reads and does not step; nothing changed |
 | `PS_ERR_INTERNAL` | -100 | a Haskell exception: an engine bug. Every export catches every exception, keeps its message for `ps_last_error`, and returns this |
 
 Handles are opaque pointers (`StablePtr`s): `ps_dex` and `ps_team` point at immutable values, `ps_parser` at a mutable cell holding the parse state and the dex, `ps_battle` at a mutable cell holding the
@@ -77,11 +77,12 @@ battle, its generator, its log mode, its pending messages, and the dex it was ma
 a no-op. A `ps_battle` keeps what it needs of the dex and teams, so they may be freed first. (`ps_step`'s `dex` argument is only checked
 for NULL: a battle always steps, renders and reads with the dex it was created with.)
 
-* `ps_abi_version` (returns `PS_ABI_VERSION`, 5 since version 5 added `ps_battle_from_view` and `PS_ERR_READ_ONLY`, 4 since version 4 added `ps_damage_batch`, 3 since version 3 added the parser, 2 since version 2 added `ps_damage`; a version changes whenever a function or constant is added or changed, and `cbits/init.c` asserts the number (`_Static_assert`), so that a bump edits that file too: cabal does not rebuild it when only the header changes; plain C, so it can be asked before the runtime starts), `ps_init`, `ps_exit` (also C), `ps_last_error`.
+* `ps_abi_version` (returns `PS_ABI_VERSION`, 6 since version 6 added `ps_battle_from_view_seeded`, 5 since version 5 added `ps_battle_from_view` and `PS_ERR_READ_ONLY`, 4 since version 4 added `ps_damage_batch`, 3 since version 3 added the parser, 2 since version 2 added `ps_damage`; a version changes whenever a function or constant is added or changed, and `cbits/init.c` asserts the number (`_Static_assert`), so that a bump edits that file too: cabal does not rebuild it when only the header changes; plain C, so it can be asked before the runtime starts), `ps_init`, `ps_exit` (also C), `ps_last_error`.
 * `ps_dex_load(dir, &dex)` loads `data/gen9`. `ps_team_parse(dex, json, len, &team)` reads a Showdown PokemonSet JSON array.
 * `ps_battle_new(dex, p1, p2, seed, name1, name2, &battle)` makes a battle at team preview. The roster (player names, nicknames from the
   teams) is fixed here; NULL names are `P1` and `P2`, avatars and ratings are empty (as the recorder writes them). The randomness is the
   `Sample` interpreter seeded with `mkSMGen seed`; there is no compatibility with Showdown's seeds.
+* `ps_battle_from_view(dex, json, len, &battle)` and `ps_battle_from_view_seeded(dex, json, len, seed, &battle)` make a battle from a description: see *A battle from a view*.
 * `ps_battle_fork` copies the cell in O(1): the two evolve independently, and a fork stepped with the same actions reaches the same state
   (it keeps the generator). `ps_battle_reseed(b, seed)` replaces the generator, for search branches that must diverge.
 * `ps_battle_set_logging(b, on)`, `ps_battle_set_time(b, t)`: see *The log*.
@@ -355,13 +356,12 @@ shape or layout is a `TypeError` or `ValueError` before the library is called. `
 `ps_battle_from_view(dex, json, len, &battle)` builds a battle from the description of what one side of a battle shows: a client that holds one side's view of a battle at a decision
 point (its own sets as they are; for the other side, any sets it supplies, such as guesses; and the public state as a Showdown client reads it) gets a `ps_battle` that answers
 the reads and queries, above all `ps_damage_batch` and `ps_damage`, as the battle itself would wherever the description carries what the answer depends on. It makes no random draw.
-The description is structured JSON that the client fills from what it has read; the engine does not fold a protocol log. This is the first slice of building a world from a view
-(a handle to read, not to search).
+The description is structured JSON that the client fills from what it has read; the engine does not fold a protocol log. `ps_battle_from_view` makes a handle to read; `ps_battle_from_view_seeded` makes one that can also be played forward (*Playing a view forward*).
 
 * **What it is.** The battle is at a move request (both sides asked, both active Pokemon in play) of the turn given, or, with `"request": "switch"`, at a request to switch: the
   replacement of a fainted Pokemon at the end of a turn, or a request in the middle of a turn (a pivot's, an Eject Button's or Pack's, Revival Blessing's),
   which the keys `switch_flag`, `switch_move`, `move_pending` and `residual_pending` describe (see *A switch request in the middle of a turn*). Stepping is refused
-  with `PS_ERR_READ_ONLY` (the refusal is a flag of the handle, not of the engine's `Battle`), and a fork of the handle is read-only too. `ps_request`, `ps_request_json`, the masks,
+  with `PS_ERR_READ_ONLY` (the refusal is a flag of the handle, not of the engine's `Battle`), and a fork of the handle is read-only too; `ps_battle_from_view_seeded` makes the handle that steps (*Playing a view forward*). `ps_request`, `ps_request_json`, the masks,
   `ps_damage`, `ps_damage_batch`, `ps_battle_debug` and the log reads work. The roster names are `P1` and `P2`; the log is empty.
 * **Derived, never taken.** Stats and maximum HP (from the set, the forme and `base_species`), the number of Pokemon left, the set's item, ability and spreads, the cached speeds and
   the speed order, the effect orders, the heard caches (`refreshHeard`). A Pokemon's speed is derived fresh, a tie goes to P1 (Showdown draws; no query reads the order at a decision point).
@@ -520,6 +520,52 @@ A key that is left out takes the value the engine's own start of that state woul
   (a Terastallization or a switch still to run, a queued `priorityChargeMove`: the charge of Focus Punch, Shell Trap or Beak Blast) is not described: a request that Showdown makes after a Pokemon's switch-in effect while the turn's switches or
   Terastallizations are still queued is out of the format.
 
+### Playing a view forward
+
+`ps_battle_from_view_seeded(dex, json, len, seed, &battle)` reads the same version-1 description, builds the same battle, and seeds its generator as `ps_battle_new` does (`mkSMGen seed`). The
+handle steps (`ps_step`, `ps_step_team`, `ps_step_many`, `BattleBatch`), forks (a fork keeps the handle's flag) and reseeds (`ps_reseed`) as any battle does. `ps_battle_from_view` is
+unchanged: its handle is read-only, and so are its forks. The two calls differ in the flag of the handle and in one refusal, nothing else.
+
+**Refused on the seeded path** (`PS_ERR_PARSE`, message `ps_battle_from_view_seeded: ...`; the read-only call still accepts it):
+
+* `move_pending`, a request in the middle of a turn at which a side's chosen move is still queued. The queue of such a battle holds a stand-in for that move (it is never run: the answers read it
+  only for its place in the order), and its real content, the move and the target, is not in the description. Stepping would run the stand-in. The key `pending_action` that would carry it is not
+  in this slice. A mid-turn switch request with `residual_pending` and no `move_pending` (a pivot after the foe's move, an Eject Button, a forced switch, a Revival Blessing user), and the
+  replacement request at the end of a turn, do step: the queue that the build gives them is the real one (the replacement and the residual), and stepping runs it.
+
+**Derived** (in the build, so the read-only battle has them too; what stepping reads of the history of a Pokemon that the description does not give, taken from what it does give):
+
+* `lastMoveUsed` and its type from `last_move` (Conversion 2, `sim/battle-actions.ts` 455; Struggle's type is `???`, its `onModifyType`).
+* `activeMoveActions` (Fake Out, First Impression, Mat Block read whether it is above 1; `sim/battle-actions.ts` 274, `data/moves.ts` 5103, 5489, 11003): 1 for the active Pokemon that has run a move
+  since it came in, 0 otherwise. It has when `last_move` is set or when `active_turns` is 1 at a switch request or 2 at a move request (a lead has run one move in each turn since the first, an entrant
+  needs one turn end more before a move request).
+* `ateBerry` (Belch, `data/moves.ts` 1207-1210) for the active Pokemon whose `moves` list has Belch not disabled (`onDisableMove` disables it for the turn without a berry eaten).
+* `faintQueued` of a fainted Pokemon, and `formeRegression` of a Terastallized Pokemon whose `base_species` is not its set's (the Tera formes, Morpeko; `sim/pokemon.ts` 1473, 1490,
+  `sim/battle-actions.ts` 2018-2023), so that a faint puts its base species back.
+
+**Documented gaps.** What a built battle does not have, because no key carries it and it cannot be derived. Each is read by one mechanic or by none that a request which stepping accepts reaches; a
+client that needs it exact plays from a state that it described at the start of a turn, where these are the engine's own.
+
+* `lastItem` (`sim/pokemon.ts`; Harvest, Recycle, Pickup): the last item used up or eaten.
+* The count of `activeMoveActions` above 1, and a Pokemon that was prevented from moving (flinch, sleep) since it came in.
+* `lastMoveUsed` of a Pokemon whose last move called another (Metronome, Sleep Talk, Copycat): it is the calling move.
+* `moveSlot.used` (Last Resort, `data/moves.ts` 10073-10090): set by a deduction of PP and reset at every switch-in, while the PP stays spent.
+* `ateBerry` of a Pokemon on the bench, which no key says, and the exact flag of the active one where Belch is disabled for another reason too.
+* The effect orders of states of different kinds relative to each other (a status, an ability and an item against the volatiles): the order of each list is the list's. Showdown's counter
+  (`sim/battle.ts` 3381-3392) has its own absolute value, which is not read. `battle.speedOrder` is written by every switch-in before it is read (`sim/battle-actions.ts` 236, `sim/battle.ts` 1019).
+* `esHasTarget` of the weather, terrain and pseudo-weathers (`sim/battle.ts` 908-909, 548-561): only the tie-break between two pseudo-weathers that have no `subOrder` of their own reads it.
+* `bLastSuccessfulMoveThisTurn` at a request in the middle of a turn (Fusion Flare, Fusion Bolt): -1, as the section on that request says. No move runs before the turn ends at a request that
+  stepping accepts.
+* `statsRaisedThisTurn`, `usedItemThisTurn` and `hurtThisTurn` of turn 0, in a battle described in turn 1 (`sim/battle.ts` 1693-1699 keep them through the end of turn 0): Burning Jealousy, Pickup,
+  Assurance in turn 1.
+* The staleness counters of the Endless Battle Clause (`sim/battle.ts` 1683-1790): the clause acts after turn 100, and a battle described later counts from its own start.
+* `newlySwitched` of the Pokemon that came in earlier in the turn at a switch request (Payback reads it; no move runs after the request).
+* A Mimic'd slot's original move (`mtBaseMoves`, `mtMimicMask`): the slot does not revert at the switch-out.
+* The apparent type of a Terastallized Pokemon (`sim/battle-actions.ts` 2009): read only by the endTurn compare, which skips a Terastallized Pokemon (`sim/battle.ts` 1729).
+
+A Pokemon that is not in play has, in the built battle, what Showdown's `clearVolatile` leaves (`attackedBy` empty, `newlySwitched`, both move results undefined). The engine's own battle keeps what a
+Pokemon that fainted or left the field had in these fields until it comes in again; nothing reads them in between.
+
 ### Checks
 
 Two tests stand in for a referee, since Showdown cannot build a state from a description. A hedgehog property describes generated battles at move requests and replacement switch requests
@@ -539,7 +585,14 @@ trace's recorded draws and choices (checked against the snapshot first, as every
 `legalChoices` to be the choices Showdown recorded as legal; the damage batch of the built battle against the original's is the property's work (a snapshot lacks the history that the
 engine's own state holds).
 
-Python: `Battle.from_view(dex, spec)` takes a dict, a JSON string or bytes and returns a `Battle` that raises `EngineError` (`PS_ERR_READ_ONLY`) from `step` and `step_team`.
+Two more properties cover the seeded call. One builds a generated battle at a move request, at a replacement or in the middle of a turn, plays it forward with random legal choices and a seed until it
+ends, and requires every request to offer legal choices and no step to give `PS_ERR_INTERNAL`. The other steps the generated battle and the battle built from its description with the same choice and the
+same generator, and requires the same draws, the same messages and the same state at the next decision point, apart from the fields above (each set equal in both before the comparison, with the
+reason written beside it in `test/props/Seeded.hs`) and from the order between the effect lists, for which it compares the order within each list. The handle's own property (`ffi`) checks that the seeded
+handle's battle is the built one, that its generator is the seed's, that a fork and a reseed behave as for any handle, and that the read-only call still refuses.
+
+Python: `Battle.from_view(dex, spec, seed=None)` takes a dict, a JSON string or bytes. Without a seed it returns a `Battle` that raises `EngineError` (`PS_ERR_READ_ONLY`) from `step` and `step_team`;
+with an integer seed it calls `ps_battle_from_view_seeded` and returns a `Battle` that steps, forks, reseeds and goes into a `BattleBatch`.
 
 ## Python
 
@@ -585,4 +638,4 @@ Run the tests with `python3 -m unittest discover python/tests` and the benchmark
 
 ## What this is not (yet)
 
-Hashing, a battle built from a view that can be stepped (worlds for search; today's from-view battle only answers queries), a battle described in the middle of a turn that holds a queued switch or Terastallization, and wheels or packaging beyond the source tree are for later slices.
+Hashing, a battle described in the middle of a turn with a move still pending (`move_pending`; the seeded call refuses it), a battle described in the middle of a turn that holds a queued switch or Terastallization, and wheels or packaging beyond the source tree are for later slices.
