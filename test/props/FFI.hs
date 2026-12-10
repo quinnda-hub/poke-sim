@@ -49,7 +49,7 @@ import Engine.Dex (Dex (..), supportedAbilities, supportedMoves, supportedSpecie
 import PokeSim.FFI
 import PokeSim.FFI.Wire (msgSchema)
 import DamageQuery (Where (..), genCells, genPointWith, genReplacements, ownSetJson, teamsGen)
-import World (atWhereIs, describe, excluded)
+import World (atWhereIs, describe, excluded, genSnapshot)
 import Playout (checkBattle, genTeams)
 
 -- ---------------------------------------------------------------------------
@@ -72,6 +72,8 @@ ffiProps dex n stat =
     , withTests (fromIntegral n) (damageBatchCall dex) )
   , ( fromString "C ABI: ps_battle_from_view makes the battle buildBattle makes from the description, answers ps_damage_batch as damageBatch does, refuses every step (ps_step, ps_step_team, ps_step_many) and keeps that in a fork, and a description it cannot take is PS_ERR_PARSE with a reason, a NULL argument PS_ERR_ARG"
     , withTests (fromIntegral n) (fromViewCall dex) )
+  , ( fromString "C ABI: ps_battle_from_view_seeded makes the battle buildBattle makes, with the generator of its seed and not read-only; each step through the handle is the engine's step, a fork keeps the flag and stays equal when stepped alike, a reseed is the new generator, and a description whose pending move is unknown, a bad one, or a NULL argument is refused (PS_ERR_PARSE with the reason, PS_ERR_ARG) with no handle made"
+    , withTests (fromIntegral n) (fromViewSeededCall dex) )
   , ( fromString "C ABI: logging on or off gives the same battles and draws, and the text of every channel is renderMsg of projectChannel of the messages and the binary encoding decodes (by the schema) to the same messages"
     , withTests (fromIntegral n) (logging dex) )
   ]
@@ -184,6 +186,88 @@ fromViewCall dex = property $ do
         rnull <- alloca $ \out -> psBattleFromView (wSDex wd) nullPtr 0 out
         expect (rnull == psErrArg) ("a NULL description returned " ++ show rnull)
         rnull2 <- BS.useAsCStringLen json (\(ptr, len) -> psBattleFromView (wSDex wd) ptr (fromIntegral len) nullPtr)
+        expect (rnull2 == psErrArg) ("a NULL out returned " ++ show rnull2))
+
+-- | The seeded handle of a described battle: the battle of 'buildBattle' with the generator of the seed, steps that are the engine's, forks and reseeds as for any battle; and the refusals.
+fromViewSeededCall :: Dex -> Property
+fromViewSeededCall dex = property $ do
+  (w, b) <- genSnapshot dex
+  case (atWhereIs w b, excluded b) of
+    (False, _) -> label "the battle ended before the request"
+    (_, Just _) -> label "set aside"
+    _ -> do
+      teams <- forAll (genTeams dex)
+      seed <- forAll (Gen.word64 Range.linearBounded)
+      pickSeed <- forAll (Gen.word64 Range.linearBounded)
+      newSeed <- forAll (Gen.word64 Range.linearBounded)
+      let json = BL.toStrict (A.encode (describe dex b))
+      view <- evalEither (parseView dex json)
+      expected <- evalEither (buildBattle dex view)
+      verdict (withWorld dex teams $ \wd -> do
+        let fromSeeded bytes = BS.useAsCStringLen bytes (\(ptr, len) -> alloca $ \out -> do
+              r <- psBattleFromViewSeeded (wSDex wd) ptr (fromIntegral len) seed out
+              h <- peek out
+              pure (r, h))
+            lastError = allocaBytes 512 $ \buf -> fillBytes buf 0 512 >> psLastError buf 512 >> BS.packCString (castPtr buf)
+            -- steps with random legal actions to the end, each checked against the engine's step by 'probe'
+            playOn h g i = do
+              c <- cellOf h
+              expect (either id (const "") (checkBattle dex (cBattle c)) == "") ("invariant: " ++ either id (const "") (checkBattle dex (cBattle c)))
+              case pointOf c of
+                Nothing -> pure ()
+                Just pt -> do
+                  expect (i < (5000 :: Int)) "the playout did not end"
+                  (a1, a2, g') <- actionsFor wd h pt g
+                  r <- probe wd h (a1, a2)
+                  expect (r == psOk) ("a legal step through the seeded handle returned " ++ show r)
+                  playOn h g' (i + 1)
+        case steppableRefusal view of
+          Just _ -> do
+            -- the live move that the description cannot name: refused with the reason, nothing made; the read-only call takes it
+            (r, _) <- fromSeeded json
+            expect (r == psErrParse) ("a description with a pending move returned " ++ show r)
+            msg <- lastError
+            expect ("ps_battle_from_view_seeded: " `BS.isPrefixOf` msg && "move_pending" `BS.isInfixOf` msg) ("the reason is missing: " ++ show msg)
+            ro <- BS.useAsCStringLen json (\(ptr, len) -> alloca $ \out -> psBattleFromView (wSDex wd) ptr (fromIntegral len) out)
+            expect (ro == psOk) ("ps_battle_from_view returned " ++ show ro)
+          Nothing -> do
+            (r, sp) <- fromSeeded json
+            expect (r == psOk) ("ps_battle_from_view_seeded returned " ++ show r)
+            _ <- register wd sp
+            c0 <- cellOf sp
+            expect (cBattle c0 == expected) "the handle's battle is not the one buildBattle makes"
+            expect (show (cGen c0) == show (mkSMGen seed)) "the handle's generator is not the seed's"
+            expect (not (cReadOnly c0)) "the seeded handle is read-only"
+            -- a fork keeps the flag and the generator, and stays equal to its original when stepped with the same actions
+            fk <- forkH wd sp
+            cf <- cellOf fk
+            expect (snapshot cf == snapshot c0 && not (cReadOnly cf)) "a fork of a seeded handle is not its equal and steppable"
+            playOn sp (mkSMGen pickSeed) 0
+            playOn fk (mkSMGen pickSeed) 0
+            ca <- cellOf sp
+            cb <- cellOf fk
+            expect (snapshot ca == snapshot cb) "a fork stepped with the same actions differs from its original"
+            -- a reseed is the new generator, and the handle goes on being the engine's
+            again <- fromSeeded json >>= register wd . snd
+            cAgain <- cellOf again
+            forM_ (pointOf cAgain) $ \pt -> do
+              (a1, a2, _) <- actionsFor wd again pt (mkSMGen pickSeed)
+              r1 <- probe wd again (a1, a2)
+              expect (r1 == psOk) ("a legal step through the seeded handle returned " ++ show r1)
+            rr <- psBattleReseed again newSeed
+            expect (rr == psOk) "reseed failed"
+            cr <- cellOf again
+            expect (show (cGen cr) == show (mkSMGen newSeed)) "a reseed did not set the seed's generator"
+            playOn again (mkSMGen pickSeed) 0
+        -- a description that cannot be taken, and NULL arguments
+        forM_ ["not json", "{}", "{\"version\": 2}", BS.take (BS.length json `div` 2) json] $ \bad -> do
+          (rbad, _) <- fromSeeded bad
+          expect (rbad == psErrParse) ("a bad description returned " ++ show rbad)
+          msg <- lastError
+          expect ("ps_battle_from_view_seeded" `BS.isPrefixOf` msg && BS.length msg > BS.length "ps_battle_from_view_seeded: ") ("the reason is missing: " ++ show msg)
+        rnull <- alloca $ \out -> psBattleFromViewSeeded (wSDex wd) nullPtr 0 seed out
+        expect (rnull == psErrArg) ("a NULL description returned " ++ show rnull)
+        rnull2 <- BS.useAsCStringLen json (\(ptr, len) -> psBattleFromViewSeeded (wSDex wd) ptr (fromIntegral len) seed nullPtr)
         expect (rnull2 == psErrArg) ("a NULL out returned " ++ show rnull2))
 
 -- | The handles of a run: the dex and the two teams, and every battle made, freed at the end.

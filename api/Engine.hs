@@ -48,6 +48,7 @@ module Engine
   , parseView
   , buildBattle
   , viewTeams
+  , steppableRefusal
     -- * The request each player is sent
   , RequestView (..)
   , SideView (..)
@@ -111,7 +112,7 @@ import Engine.Log (Clock, Logged, MonadEngine, MonadLog (..), runLogged)
 import Engine.State (Battle, Gender (..), Player (..), Stats (..))
 import Engine.Team (Team, parseTeam)
 import Engine.Turn (newBattle, step)
-import Engine.World (View, buildBattle, parseView, viewTeams)
+import Engine.World (View, buildBattle, parseView, steppableRefusal, viewTeams)
 import Engine.View (canonicalMsg, parseMsg, projectChannel, renderMsg)
 import Engine.View.Msg
 import Engine.View.Parse (ParseError (..), ParseState, newParseState)

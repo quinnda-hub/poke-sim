@@ -56,6 +56,7 @@ module PokeSim.FFI
   , psTeamParse
   , psBattleNew
   , psBattleFromView
+  , psBattleFromViewSeeded
   , psBattleFork
   , psBattleReseed
   , psBattleSetLogging
@@ -207,7 +208,8 @@ newCell dx t1 t2 seed n1 n2 = case runSample (mkSMGen seed) (runLogged (const 0)
     , cReadOnly = False
     }
 
--- | A battle built from a description ('buildBattle'): its roster is the one of the teams the description gave, it has no log, and it refuses to step.
+-- | A battle built from a description ('buildBattle'): its roster is the one of the teams the description gave, it has no log, and it refuses to step ('viewCellSeeded' is the one
+-- that steps).
 viewCell :: Dex -> (Team, Team) -> Battle -> Cell
 viewCell dx (t1, t2) b = Cell
   { cDex = dx
@@ -219,6 +221,10 @@ viewCell dx (t1, t2) b = Cell
   , cPending = []
   , cReadOnly = True
   }
+
+-- | A battle built from a description that can be played forward: 'viewCell' with the generator seeded as 'newCell' seeds its own, and the handle not read-only.
+viewCellSeeded :: Dex -> (Team, Team) -> Battle -> Word64 -> Cell
+viewCellSeeded dx teams b seed = (viewCell dx teams b) {cGen = mkSMGen seed, cReadOnly = False}
 
 -- | Force what a step built: the battle, the generator, and every pending entry (an engine bug that the lazy parts of it would
 -- hide until a read must surface at the call that made it, where it is caught).
@@ -656,15 +662,29 @@ psDamageBatch sp st1 st2 n cells out
 -- | @ps_battle_from_view@: the battle at the move request that a description (JSON, see "Engine.World") gives, as a handle that reads and does not step. A description that
 -- cannot be taken is 'psErrParse', with the reason for 'psLastError'.
 psBattleFromView :: StablePtr Dex -> CString -> CSize -> Ptr (StablePtr BattleRef) -> IO Int32
-psBattleFromView sdx json len out
-  | json == nullPtr || out == nullPtr = failWith psErrArg "ps_battle_from_view: NULL argument"
-  | not (fitsInt len) = failWith psErrArg "ps_battle_from_view: length too large"
+psBattleFromView = fromView "ps_battle_from_view" Nothing
+
+-- | @ps_battle_from_view_seeded@: the same description, as a handle that steps: its generator is seeded with @seed@ as @ps_battle_new@'s is. A description whose turn cannot be played on
+-- ('steppableRefusal') is 'psErrParse' too.
+psBattleFromViewSeeded :: StablePtr Dex -> CString -> CSize -> Word64 -> Ptr (StablePtr BattleRef) -> IO Int32
+psBattleFromViewSeeded sdx json len seed = fromView "ps_battle_from_view_seeded" (Just seed) sdx json len
+
+fromView :: String -> Maybe Word64 -> StablePtr Dex -> CString -> CSize -> Ptr (StablePtr BattleRef) -> IO Int32
+fromView name seed sdx json len out
+  | json == nullPtr || out == nullPtr = failWith psErrArg (name ++ ": NULL argument")
+  | not (fitsInt len) = failWith psErrArg (name ++ ": length too large")
   | otherwise = guarded $ withHandle "dex" sdx $ \dx -> do
       bs <- BS.packCStringLen (json, fromIntegral len)
-      case parseView dx bs >>= \v -> (,) v <$> buildBattle dx v of
-        Left e -> failWith psErrParse ("ps_battle_from_view: " ++ T.unpack e)
+      let built = do
+            v <- parseView dx bs
+            r <- (,) v <$> buildBattle dx v
+            -- (after the build, so that a description that is not valid reports its own reason first)
+            forM_ (seed >> steppableRefusal v) Left
+            pure r
+      case built of
+        Left e -> failWith psErrParse (name ++ ": " ++ T.unpack e)
         Right (v, b) -> do
-          c <- forceCell (viewCell dx (viewTeams v) b)
+          c <- forceCell (maybe (viewCell dx (viewTeams v) b) (viewCellSeeded dx (viewTeams v) b) seed)
           ref <- newIORef c
           sp <- newStablePtr ref
           poke out sp

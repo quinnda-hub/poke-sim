@@ -281,7 +281,7 @@ class ProtocolParser(unittest.TestCase):
         return b
 
     def test_abi_version(self):
-        self.assertEqual(pokesim.PS_ABI_VERSION, 5)
+        self.assertEqual(pokesim.PS_ABI_VERSION, 6)
         # the built library reports the header's version (a stale cbits/init.c object would not)
         self.assertEqual(pokesim.core._raw_lib().ps_abi_version(), pokesim.PS_ABI_VERSION)
 
@@ -725,6 +725,77 @@ class FromView(unittest.TestCase):
             self.assertIn(word, cm.exception.message)
 
 
+class SeededFromView(unittest.TestCase):
+    """`Battle.from_view(dex, spec, seed=...)`: the described battle played forward from a seeded generator. `seed=None` stays the read-only battle."""
+
+    description = staticmethod(FromView.description)
+
+    def test_a_seeded_view_steps_forks_reseeds_and_plays_to_the_end(self):
+        built = Battle.from_view(DEX, self.description(1), seed=123)
+        self.assertEqual(built.request().kind, "move")
+        before = built.debug()
+        # a fork keeps the generator: the same actions reach the same state; a reseeded one is its own
+        fork = built.fork()
+        a1, a2 = support.pick(built.offered_mask(1), random.Random(1)), support.pick(built.offered_mask(2), random.Random(2))
+        self.assertEqual(built.step(a1, a2), "ok")
+        self.assertEqual(fork.step(a1, a2), "ok")
+        self.assertNotEqual(built.debug(), before)
+        self.assertEqual(built.debug(), fork.debug())
+        again = Battle.from_view(DEX, self.description(1), seed=123)
+        self.assertEqual(again.step(a1, a2), "ok")
+        self.assertEqual(again.debug(), built.debug())
+        # a reseed is the new generator: two copies reseeded alike agree, whatever their history
+        left, right = Battle.from_view(DEX, self.description(1), seed=1), Battle.from_view(DEX, self.description(1), seed=2)
+        left.reseed(77)
+        right.reseed(77)
+        support.play(left, random.Random(4))
+        support.play(right, random.Random(4))
+        self.assertEqual(left.debug(), right.debug())
+        self.assertIn(left.request().winner, (1, 2, 3))
+        self.assertIn(fork.fork().request().kind, ("move", "switch", "finished"))
+
+    def test_seeded_views_play_to_completion_in_a_batch(self):
+        battles = [Battle.from_view(DEX, self.description(i), seed=1000 + i) for i in range(16)]
+        batch = BattleBatch(battles)
+        rng = np.random.default_rng(11)
+        for _ in range(5000):
+            req = batch.requests()
+            if (req[:, 0] == 3).all():
+                break
+            a = []
+            for player in (1, 2):
+                m = batch.offered_masks(player)
+                choice = np.where(m.any(axis=1), (rng.random(m.shape) * m).argmax(axis=1), -1).astype(np.int32)
+                a.append(choice)
+            status = batch.step(a[0], a[1])
+            finished = req[:, 0] == 3
+            self.assertTrue(((status >= 0) | (finished & (status == -2))).all(), status)
+        else:
+            self.fail("the batch did not end")
+        self.assertTrue((batch.requests()[:, 3] > 0).all())
+
+    def test_no_seed_is_still_read_only(self):
+        built = Battle.from_view(DEX, self.description(1), seed=None)
+        for b in (built, built.fork()):
+            with self.assertRaises(EngineError) as cm:
+                b.step(0, 0)
+            self.assertEqual(cm.exception.code, CONSTS["PS_ERR_READ_ONLY"])
+        seeded = Battle.from_view(DEX, self.description(1), seed=0)
+        self.assertEqual(seeded.step(support.pick(seeded.offered_mask(1), random.Random(1)), support.pick(seeded.offered_mask(2), random.Random(2))), "ok")
+
+    def test_a_description_that_cannot_be_taken_is_a_parse_error_with_the_seed_too(self):
+        with self.assertRaises(EngineError) as cm:
+            Battle.from_view(DEX, self.description(0, turn=0), seed=5)
+        self.assertEqual(cm.exception.code, pokesim.PS_ERR_PARSE)
+        self.assertIn("turn", cm.exception.message)
+
+    def test_a_seed_outside_the_64_bits_or_not_an_integer_is_a_value_error(self):
+        for bad in (-1, 2**64, True, 1.5, "3"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                Battle.from_view(DEX, self.description(1), seed=bad)
+        Battle.from_view(DEX, self.description(1), seed=2**64 - 1)
+
+
 class MidTurnFromView(unittest.TestCase):
     """`Battle.from_view` at a switch request in the middle of a turn: a pivot's and an Eject Button's. The built battle asks the sides the real battle asks, offers and accepts the same
     choices, and answers `damage_batch` as the real battle does; a description that Showdown cannot produce is a parse error with the reason."""
@@ -794,6 +865,29 @@ class MidTurnFromView(unittest.TestCase):
         self.assertEqual((real.request().kind, real.request().p1_asked, real.request().p2_asked), ("switch", True, False))
         built = Battle.from_view(DEX, self.view(real, p1, p2, side1={"switch_flag": "move", "switch_move": "uturn"}, residual_pending=True))
         self.assert_same(real, built)
+
+    def test_a_seeded_pivot_view_steps_through_the_residual_and_refuses_the_pending_move(self):
+        real, p1, p2 = self.real(0, 0)
+        pending = self.view(real, p1, p2, side1={"switch_flag": "move", "switch_move": "uturn"}, side2={"move_pending": True}, residual_pending=True)
+        # the queued move of the foe is not in the description: the seeded battle is refused, the read-only one is still built
+        with self.assertRaises(EngineError) as cm:
+            Battle.from_view(DEX, pending, seed=1)
+        self.assertEqual(cm.exception.code, pokesim.PS_ERR_PARSE)
+        self.assertIn("move_pending", cm.exception.message)
+        Battle.from_view(DEX, pending)
+        # the residual alone is played on: the switch, the residual, and the next turn's request
+        p1 = [self.mon("scizor", ["uturn", "tackle"], ability="technician"), self.mon("garchomp", ["earthquake", "tackle"], ability="roughskin")]
+        p2 = [self.mon("jolteon", ["tackle", "bodyslam"], ability="voltabsorb"), self.mon("blissey", ["tackle", "softboiled"], ability="naturalcure")]
+        slow = Battle(DEX, Team(DEX, p1), Team(DEX, p2), 1)
+        slow.step_team([1, 2], [1, 2])
+        self.assertEqual(slow.step(0, 0), "ok")
+        view = self.view(slow, p1, p2, side1={"switch_flag": "move", "switch_move": "uturn"}, residual_pending=True)
+        built = Battle.from_view(DEX, view, seed=9)
+        self.assertEqual((built.request().kind, built.request().p1_asked, built.request().p2_asked), ("switch", True, False))
+        self.assertEqual(built.step(support.pick(built.offered_mask(1), random.Random(3)), None), "ok")
+        self.assertEqual(built.request().kind, "move")
+        support.play(built, random.Random(5))
+        self.assertIn(built.request().winner, (1, 2, 3))
 
     def test_an_eject_button_holder_that_was_hit_before_it_moved(self):
         real, p1, p2 = self.real(1, 0, p2_item="ejectbutton")  # Scizor's Tackle hits Snorlax, which has not moved: its Eject Button forces it out

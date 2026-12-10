@@ -4,7 +4,7 @@
 -- There is no referee for a built state, so the reference is the original battle: 'describe' writes the description of a battle at a move decision point (the true sets of both sides,
 -- exact HP, and what each field of the format carries), 'buildBattle' builds it, and every cell of 'genCells' is answered the same by both, with no side replaced and with sides replaced by
 -- generated teams. A battle holding state the description does not carry is set aside only by a named predicate ('excluded'), and the cases it set aside are counted.
-module World (worldProps, worldCovered, describe, excluded, atWhereIs) where
+module World (worldProps, worldCovered, describe, excluded, atWhereIs, genSnapshot, stateDiff) where
 
 import Control.Monad (forM_, when)
 import Data.Aeson (Value (..), object, (.=))
@@ -223,13 +223,20 @@ excluded b
 -- ---------------------------------------------------------------------------
 -- The round trip
 
-roundTrip :: Dex -> Property
-roundTrip dex = property $ do
+-- | A battle at a decision point of the kinds the descriptions are for: a move request, a switch request (a replacement, or one in the middle of a turn: a pivot's, an Eject Button's or Pack's)
+-- or a Revival Blessing request, with the kind asked for (the battle may have ended first, which 'atWhereIs' says).
+genSnapshot :: Dex -> PropertyT IO (Where, Battle)
+genSnapshot dex = do
   -- (a request that a Revival Blessing user makes needs a fainted teammate and the move chosen: the playout is run to the first such request, which a plain stop at a switch request reaches too rarely)
   (w, revive) <- forAll (Gen.frequency [(6, pure (AtMove, False)), (3, pure (AtSwitch, False)), (1, pure (AtSwitch, True))])
   b <- if revive
     then genPointUntil dex (reviveTeams dex) (\x -> bRequest x == ReqSwitch && any (\p -> monSwitchFlag (activeMon p x) == SwitchRevive) [P1, P2])
     else genPointWith dex (if w == AtSwitch then switchTeams dex else Gen.frequency [(5, teamsGen dex), (1, genLockTeams dex)]) w
+  pure (w, b)
+
+roundTrip :: Dex -> Property
+roundTrip dex = property $ do
+  (w, b) <- genSnapshot dex
   if not (atWhereIs w b)
     then label "the battle ended before the request"
     else case excluded b of

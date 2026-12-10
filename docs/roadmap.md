@@ -35,8 +35,10 @@ abilities 85/85, items 71/71, Tera types 19/19.
   Pokemon on the field or not (a Pokemon not on the field comes in by the engine's own switch on a copy, with no draw) and optionally with a side's sets replaced, at every request
   but the end of the battle; it has no referee, and the properties tie it to real switches and hits (`docs/ffi.md`, "The damage batch"; speed in `docs/profiling.md`).
 - **Battle from a view (2026-12-06):** `parseView` and `buildBattle` (`Engine.World`, `ps_battle_from_view`, `Battle.from_view`, ABI version 5) build a battle at a move decision point from a client's
-  description of both sides' sets and the public state, with no draw; it answers queries (`damageBatch` above all) and refuses to step. A round-trip property and the `world-snapshot` suite
-  (built battles against Showdown's recorded state) check it (`docs/ffi.md`, "A battle from a view"). Stepping such a battle, and worlds for search, are later slices.
+  description of both sides' sets and the public state, with no draw; it answers queries (`damageBatch` above all). A round-trip property and the `world-snapshot` suite
+  (built battles against Showdown's recorded state) check it (`docs/ffi.md`, "A battle from a view").
+- **Playing a view forward (2026-12-10):** `ps_battle_from_view_seeded` (ABI version 6, `Battle.from_view(dex, spec, seed=...)`) makes the same battle with a seeded generator, so that it steps, forks and reseeds; a request
+  with a move still pending is refused, the gaps of the description are listed (`docs/ffi.md`, "Playing a view forward"), and two properties play built battles to their ends and compare their first step with the real battle's.
 - **Protocol parser export (2026-11-30):** `parseMsg` through the C ABI (`ps_parser_*`, ABI version 3) and Python (`pokesim.Parser`): Showdown's text lines from outside
   the engine as the same typed messages the engine's log gives, per channel, with each side's team given or learned from the log (`docs/ffi.md`, "The protocol parser").
 - **Scope (owner decision 2026-11-27):** full Gen 9 singles, meaning everything
