@@ -10,8 +10,9 @@
 -- Limit: 'bLastSuccessfulMoveThisTurn' is always -1 in a built battle, as the move a flagged Pokemon just used is not described (see the field's comment at the build).
 --
 -- The built battle answers the read-only queries ('Engine.DamageQuery.damageBatch' above all) as the original would wherever the description carries what the answer depends on.
--- It is not a battle to step: nothing in it records how the state came about (the log, the queue's history, Showdown's counters of the turn), and the
--- FFI layer refuses to step one.
+-- It can also be played forward (the FFI's seeded call), with the gaps that the docs list ("Playing a view forward" in docs/ffi.md): nothing in it records how the state came about
+-- (the log, the queue's history, Showdown's counters of the turn) beyond what 'buildMon' derives from the description's keys ('steppableRefusal' says which descriptions are refused:
+-- a request with a move still pending, whose move is not in the description). The FFI's read-only call does not step it.
 --
 -- == What is derived, and what is taken from the description
 --
@@ -25,6 +26,7 @@ module Engine.World
   , buildBattle
   , viewTurn
   , viewTeams
+  , steppableRefusal
   , StateKind (..)
   , namedSlotKeys
   , startedItem
@@ -201,6 +203,14 @@ viewTurn = vTurn
 -- | The two teams of the description, in team order (the sets the client gave for each side).
 viewTeams :: View -> (Team, Team)
 viewTeams v = (wsTeam (fst (vSides v)), wsTeam (snd (vSides v)))
+
+-- | Why a description cannot be played forward ('Nothing' when it can): the side whose move of the turn is still to run (@move_pending@) has queued a move that the description does not name,
+-- and playing the turn on needs it (the built queue holds a stand-in that never runs). Nothing is invented for it: the description is refused for stepping, and still builds the read-only
+-- battle that the damage queries read. (A request in the middle of a turn that has only @residual_pending@ is played forward: the queue holds the residual, which is all of it.)
+steppableRefusal :: View -> Maybe T.Text
+steppableRefusal v = case [p | (p, w) <- [(1 :: Int, fst (vSides v)), (2, snd (vSides v))], wsMovePending w] of
+  [] -> Nothing
+  ps -> Just ("cannot step a mid-turn switch view with move_pending (side " <> T.intercalate ", " (map (T.pack . show) ps) <> "): the move it has queued is unknown")
 
 -- ---------------------------------------------------------------------------
 -- Reading JSON
@@ -975,7 +985,8 @@ buildSideOf fmt dx view p ws = do
       fainted = length (filter monFainted mons)
       alive = n - fainted
       totalFainted = fromMaybe fainted (wsTotalFainted ws)
-      cond (WEffect i st) = CondEntry i (fieldState dx (WEffect i st))
+      -- (a side's states are made with their target, and no reader looks at the bit: the engine's own side conditions have it clear)
+      cond (WEffect i st) = CondEntry i ((fieldState dx (WEffect i st)) {esHasTarget = False})
       teras = length (filter monTerastallized mons)
   when (maybe False (< fainted) (wsTotalFainted ws)) (failP (who <> "total_fainted is below the number of fainted Pokemon the side shows"))
   when (teras > 1) (failP (who <> "more than one Pokemon is Terastallized"))
@@ -1023,7 +1034,7 @@ slotState dx view p ws mons e@(WEffect i (Slots _ a b named)) = case fieldCondNa
     Right base {esA = used + 1, esB = playerIx (other p) * 8 + src + (if doom then 16 else 0)}
   _ -> Right base
   where
-    base = fieldState dx e
+    base = (fieldState dx e) {esHasTarget = False} -- (a slot condition is a side's state: as above)
     -- (made on the turn before at a move decision point; at a replacement request the residual of this turn has run, and it was made on this one)
     usedDefault = if afterResidual view then vTurn view else vTurn view - 1
     raw = isNothing a && isNothing b
@@ -1104,7 +1115,11 @@ buildMon fmt dx view p spread set active wm m0 = do
     , monTeraType = fromMaybe (monTeraType m0) teraNow
     , monMoves = moves
     , monSpeed = stSpe stats
+    , monFormeFlags = if isJust teraNow && baseSp /= setSp then setBit (monFormeFlags m0) 0 else monFormeFlags m0
+      -- (`formeRegression`, pokemon.ts 1473, 1490 and battle-actions.ts 2018-2023: the Tera formes of Ogerpon and Terapagos and Morpeko's change at its Terastallization set it, and an ability's change
+      -- (Terapagos-Terastal) does not. A Terastallized Pokemon whose base species is not its set's has been through one of the first)
     , monFainted = fainted
+    , monFaintQueued = fainted -- (`faintQueued` is set when a faint is queued and goes only with Revival Blessing's revive, as `fainted` does)
     , monActive = active && not fainted -- (Showdown's faintMessages sets isActive false: a fainted active Pokemon still sits in the first slot)
     , monStatus = status
     , monStatusState = statusState
@@ -1116,13 +1131,15 @@ buildMon fmt dx view p spread set active wm m0 = do
     , monVolatiles = volatiles
     , monActiveTurns = fromMaybe (if active then 1 else 0) (wmActiveTurns wm)
     , monTrapped = wmTrapped wm
-    , monLastMove = fromMaybe (-1) (wmLastMove wm)
+    , monLastMove = lastMove
+    , monLastMoveUsed = lastMove
+    , monLastMoveUsedType = if lastMove >= 0 && mvId (moveData dx lastMove) /= "struggle" then mvType (moveData dx lastMove) else noType {- (Struggle's onModifyType makes it '???', data/moves.ts) -}
     , monShieldBoost = "dauntlessshield" `elem` wmTriggered wm
     , monSwordBoost = "intrepidsword" `elem` wmTriggered wm
     , monBondTriggered = "battlebond" `elem` wmTriggered wm
     , monSyrupTriggered = "supersweetsyrup" `elem` wmTriggered wm
     , monTypeBits = foldl setBit 0 (wmStellar wm)
-    , monTurn = (monTurn m0) {mtNewlySwitched = not active, mtMoveLastTurnResult = wmLastTurnResult wm, mtMoveThisTurnResult = wmThisTurnResult wm, mtTimesAttacked = wmTimesAttacked wm, mtStatsLoweredThisTurn = wmStatsLowered wm, mtAttackedBy = SV.fromList [Attacker (Actor (other p) (waSource a)) (fromMaybe 0 (waDamage a)) (isJust (waDamage a)) (waThisTurn a) (waMove a) (other p) | a <- wmAttackedBy wm]}
+    , monTurn = (monTurn m0) {mtActiveMoveActions = if active && moved then 1 else 0, mtNewlySwitched = not active, mtAteBerry = active && isJust (wmMoves wm) && any (\ms -> mvId (moveData dx (msMove ms)) == "belch" && not (msDisabled ms)) (SV.toList moves), mtMoveLastTurnResult = wmLastTurnResult wm, mtMoveThisTurnResult = wmThisTurnResult wm, mtTimesAttacked = wmTimesAttacked wm, mtStatsLoweredThisTurn = wmStatsLowered wm, mtAttackedBy = SV.fromList [Attacker (Actor (other p) (waSource a)) (fromMaybe 0 (waDamage a)) (isJust (waDamage a)) (waThisTurn a) (waMove a) (other p) | a <- wmAttackedBy wm]}
     }
   where
     setSp = ssSpecies set
@@ -1209,6 +1226,13 @@ buildMon fmt dx view p spread set active wm m0 = do
       in noEffectState {esDuration = fromMaybe dflt dur, esA = a', esB = b'}
     item = fromMaybe (ssItem set) (wmItem wm)
     ability = fromMaybe (ssAbility set) (wmAbility wm)
+    lastMove = fromMaybe (-1) (wmLastMove wm)
+    -- (what stepping reads of the Pokemon's history that the description does not carry, derived from what it does: see "Playing a view forward" in docs/ffi.md)
+    -- `pokemon.activeMoveActions` (battle-actions.ts 274, one for every move action that runs, Fake Out's and First Impression's `> 1` reads it) is 0 from the switch-in. The Pokemon has run a
+    -- move if its last move is set, or if it has been through enough turn ends: it came in at the turn with the request or before, and has run the move of every turn since (a lead came in before
+    -- turn 1 and has run one in every turn before the request, so one turn end is enough for it, and an entrant needs two). The count itself is not known, and only whether it is above 1 is read
+    moved = lastMove >= 0 || wmActiveTurnsOr1 >= (if vSwitch view then 1 else 2)
+    wmActiveTurnsOr1 = fromMaybe 1 (wmActiveTurns wm)
     (t1, t2) = fromMaybe (spType1 spData, spType2 spData) (wmTypes wm)
     teraNow = case wmTera wm of
       Just t | t >= 0 -> Just t
@@ -1223,6 +1247,7 @@ buildMon fmt dx view p spread set active wm m0 = do
           -- (a slot that Mimic or Sketch filled has the copied move's own PP and no PP Ups: `maxpp: move.pp`, moves.ts; the description says so with @max_pp@)
           derived = if mvNoPPBoosts md || mvId md == "trumpcard" then mvPP md else mvPP md * 8 `quot` 5
           full = fromMaybe derived (wvMaxPP w)
+      -- (`moveSlot.used`, which Last Resort reads, is not carried: it is set by a deduction of PP and reset at every switch-in, while the PP stays spent, so the PP does not say it)
       Right (MoveSlot mv (min full (fromMaybe full (wvPP w))) full (wvDisabled w) False)
 
 fromSlots :: Int -> Slots -> EffectState
