@@ -1248,7 +1248,7 @@ replacedSpreadMatchesFresh dex = property $ do
                 else do
                   monStats m1 === (if powerTrickOn m then swapAtkDefRef (monStats fNew) else monStats fNew)
                   monMaxHp m1 === monMaxHp fNew
-                  monHp m1 === (if monHp m <= 0 then 0 else max 1 ((monHp m * monMaxHp fNew + monMaxHp m - 1) `div` monMaxHp m))
+                  monHp m1 === (if monHp m <= 0 then 0 else if monHp m >= monMaxHp m then monMaxHp fNew else max 1 (min (monMaxHp fNew - 1) ((monHp m * monMaxHp fNew + monMaxHp m - 1) `div` monMaxHp m)))
                   pure (True, False, powerTrickOn m)
             _ -> label "excluded: the engine does not accept the Pokemon's species as a set" >> pure (False, False, False)
   rs <- (++) <$> one P1 r1 <*> one P2 r2
