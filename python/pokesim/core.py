@@ -1,6 +1,7 @@
 """Dex, Team, Battle and BattleBatch over libpokesim.so (include/pokesim.h; docs/ffi.md)."""
 import atexit
 import json
+import numbers
 import operator
 import weakref
 from collections import namedtuple
@@ -204,6 +205,8 @@ class Battle:
         if seed is None:
             _check(lib().ps_battle_from_view(dex._p, data, len(data), out))
         else:
+            if isinstance(seed, bool) or not isinstance(seed, numbers.Integral) or not 0 <= int(seed) < 2**64:
+                raise ValueError("seed must be an integer from 0 to 2**64 - 1 or None")
             _check(lib().ps_battle_from_view_seeded(dex._p, data, len(data), int(seed), out))
         return cls(dex, None, None, 0, _ptr=out[0])
 

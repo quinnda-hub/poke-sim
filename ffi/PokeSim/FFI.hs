@@ -677,8 +677,10 @@ fromView name seed sdx json len out
       bs <- BS.packCStringLen (json, fromIntegral len)
       let built = do
             v <- parseView dx bs
+            r <- (,) v <$> buildBattle dx v
+            -- (after the build, so that a description that is not valid reports its own reason first)
             forM_ (seed >> steppableRefusal v) Left
-            (,) v <$> buildBattle dx v
+            pure r
       case built of
         Left e -> failWith psErrParse (name ++ ": " ++ T.unpack e)
         Right (v, b) -> do
