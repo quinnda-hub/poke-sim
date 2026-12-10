@@ -29,8 +29,8 @@ Echoed Voice's duration is 2 after a use that turn, where a second use does not 
 `ps_battle_from_view_seeded` (ABI version 6; Python `Battle.from_view(dex, spec, seed=...)`) builds the same battle as `ps_battle_from_view` from the same description and seeds its generator as `ps_battle_new` does, and the
 handle steps, forks and reseeds as any battle's. The read-only call is unchanged. The seeded call refuses `move_pending` (the move that the request leaves queued is not in the description, so the queue holds a stand-in
 that must not run) with `PS_ERR_PARSE`; a request in the middle of a turn with `residual_pending` and none pending, and the replacement request after a faint, step through the engine's own queue. The build now derives
-what stepping reads of a Pokemon's history and the description does not carry: `lastMoveUsed` and its type from `last_move`, `activeMoveActions` (Fake Out, First Impression, Mat Block), `ateBerry` from a Belch
-that is not disabled, `faintQueued`, and `formeRegression` for a Terastallized Pokemon whose base species is not its set's; what it cannot derive is listed in `docs/ffi.md` ("Playing a view forward") with the Showdown
+what stepping reads of a Pokemon's history and the description does not carry: `lastMoveUsed` and its type from `last_move`, `activeMoveActions` (Fake Out, First Impression), `ateBerry` from a Belch
+that is not disabled, the used slot of the last move (Last Resort), `faintQueued`, `heroMessageDisplayed` and `formeRegression` for the formes that set it; what it cannot derive is listed in `docs/ffi.md` ("Playing a view forward") with the Showdown
 source of each. `steppableRefusal` (`Engine`) says whether a description is refused. Two properties play generated battles built from descriptions to their ends and compare the first step with the real battle's.
 
 ### Mid-turn switch requests in a battle from a view

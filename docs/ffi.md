@@ -432,6 +432,8 @@ Names are Showdown's (ids are compared as `toID`). The two parts are plain JSON:
 * **A move slot** has `id` (default the set's move of that index), `pp` (remaining; default full), `max_pp` and `disabled`. `moves` lists the slots in order, one to four; absent, each
   move of the set has full PP (`max_pp` is the set's PP with PP Ups, 8/5 of the base, but a slot that Mimic or Sketch filled has the move's own base PP, and the description says so
   with `max_pp`).
+  On a battle that is played forward a Belch that is not disabled (and one that `moves` leaves out) means that the Pokemon has eaten a berry: Belch is disabled at the start of each turn when none was
+  (*Playing a view forward*).
 
 ### A switch request in the middle of a turn
 
@@ -523,7 +525,7 @@ A key that is left out takes the value the engine's own start of that state woul
 ### Playing a view forward
 
 `ps_battle_from_view_seeded(dex, json, len, seed, &battle)` reads the same version-1 description, builds the same battle, and seeds its generator as `ps_battle_new` does (`mkSMGen seed`). The
-handle steps (`ps_step`, `ps_step_team`, `ps_step_many`, `BattleBatch`), forks (a fork keeps the handle's flag) and reseeds (`ps_reseed`) as any battle does. `ps_battle_from_view` is
+handle steps (`ps_step`, `ps_step_team`, `ps_step_many`, `BattleBatch`), forks (a fork keeps the handle's flag) and reseeds (`ps_battle_reseed`) as any battle does. `ps_battle_from_view` is
 unchanged: its handle is read-only, and so are its forks. The two calls differ in the flag of the handle and in one refusal, nothing else.
 
 **Refused on the seeded path** (`PS_ERR_PARSE`, message `ps_battle_from_view_seeded: ...`; the read-only call still accepts it):
@@ -535,33 +537,42 @@ unchanged: its handle is read-only, and so are its forks. The two calls differ i
 
 **Derived** (in the build, so the read-only battle has them too; what stepping reads of the history of a Pokemon that the description does not give, taken from what it does give):
 
-* `lastMoveUsed` and its type from `last_move` (Conversion 2, `sim/battle-actions.ts` 455; Struggle's type is `???`, its `onModifyType`).
-* `activeMoveActions` (Fake Out, First Impression, Mat Block read whether it is above 1; `sim/battle-actions.ts` 274, `data/moves.ts` 5103, 5489, 11003): 1 for the active Pokemon that has run a move
-  since it came in, 0 otherwise. It has when `last_move` is set or when `active_turns` is 1 at a switch request or 2 at a move request (a lead has run one move in each turn since the first, an entrant
-  needs one turn end more before a move request).
-* `ateBerry` (Belch, `data/moves.ts` 1207-1210) for the active Pokemon whose `moves` list has Belch not disabled (`onDisableMove` disables it for the turn without a berry eaten).
-* `faintQueued` of a fainted Pokemon, and `formeRegression` of a Terastallized Pokemon whose `base_species` is not its set's (the Tera formes, Morpeko; `sim/pokemon.ts` 1473, 1490,
-  `sim/battle-actions.ts` 2018-2023), so that a faint puts its base species back.
+* `lastMoveUsed` from `last_move`, and its type as that move's dex type (Struggle's is `???`, its `onModifyType`): Conversion 2 reads both (`sim/battle-actions.ts` 455, `data/moves.ts` 2827-2831).
+* `activeMoveActions` of the active Pokemon (Fake Out and First Impression read whether it is 0; `sim/battle-actions.ts` 274, `data/moves.ts` 5103, 5489): 1 if it has run a move since it came in, else
+  0. It has when `last_move` is set, when `active_turns` is 2 or more (`active_turns` counts the turn ends since it came in, a lead having been through the end of turn 0, and a Pokemon has no move in
+  the turn it comes in, so one with 2 had a whole turn to move; a prevented move counts as run), or, at a request in the middle of a turn, when `this_turn_result` is given (its move of this turn has run).
+* `ateBerry` (Belch, `data/moves.ts` 1207-1210) of the active Pokemon from the Belch slot: Belch is disabled at the start of each turn when no berry was eaten, so a Belch that is **not disabled means
+  that the Pokemon has eaten a berry** (a description that leaves out `moves` or the slot's `disabled` says so too). A disabled Belch is read as no berry.
+* `moveSlot.used` (Last Resort, `data/moves.ts` 10073-10090) of the slot of the active Pokemon's `last_move`: it is set by every deduction of PP and reset at the switch-in, as `last_move` is.
+* `faintQueued` of a fainted Pokemon; `heroMessageDisplayed` of a Palafin in the Hero forme that is in play or fainted in it (`data/abilities.ts` 5631-5642); and `formeRegression`
+  (`sim/pokemon.ts` 1471-1473, 1490; `data/abilities.ts` 3394; `sim/battle-actions.ts` 2018-2021), which puts the base species back when the Pokemon faints, for what sets it: a `base_species` of
+  Zygarde-Complete (Power Construct), and, for a Terastallized Pokemon, a `base_species` that is a Tera forme of Ogerpon, Terapagos-Stellar, or a Morpeko form that is not the set's. A forme that an ability or
+  a status gave (Disguise's, Ice Face's, Zero to Hero's, Terapagos's Tera Shift, Shaymin's thaw) sets none.
 
 **Documented gaps.** What a built battle does not have, because no key carries it and it cannot be derived. Each is read by one mechanic or by none that a request which stepping accepts reaches; a
 client that needs it exact plays from a state that it described at the start of a turn, where these are the engine's own.
 
 * `lastItem` (`sim/pokemon.ts`; Harvest, Recycle, Pickup): the last item used up or eaten.
-* The count of `activeMoveActions` above 1, and a Pokemon that was prevented from moving (flinch, sleep) since it came in.
-* `lastMoveUsed` of a Pokemon whose last move called another (Metronome, Sleep Talk, Copycat): it is the calling move.
-* `moveSlot.used` (Last Resort, `data/moves.ts` 10073-10090): set by a deduction of PP and reset at every switch-in, while the PP stays spent.
-* `ateBerry` of a Pokemon on the bench, which no key says, and the exact flag of the active one where Belch is disabled for another reason too.
+* The count of `activeMoveActions` above 1, and a Pokemon that was prevented from moving (flinch, sleep) in an earlier turn with no `last_move`: it is read as one that did not.
+* `lastMoveUsed` of a Pokemon whose last move called another (Metronome, Sleep Talk, Copycat, Me First), was reflected (Magic Bounce) or was copied (Dancer): it is that move and not the one `last_move` names.
+* The type of `lastMoveUsed` where the move changed its own type (the ActiveMove's type after ModifyType: Tera Blast of a Terastallized user, Weather Ball, Ivy Cudgel, Raging Bull, Revelation Dance,
+  Judgment, Terrain Pulse, Aura Wheel, the -ate abilities, Normalize, Liquid Voice): the dex type is taken. Conversion 2 is the one reader of both.
+* `moveSlot.used` of the slots that are not the last move's (Last Resort needs every other slot used): a described Pokemon with Last Resort fails it where the real one may hit.
+* `ateBerry` of a Pokemon on the bench (a Belch user that comes in after eating a berry has Belch disabled for its first turn), of one without Belch (Metronome can call it), and of the active one at a
+  request in the middle of a turn at which Belch is disabled but a berry was eaten in that turn (the disabled flags are recomputed at the turn's end, `sim/battle.ts` 1707-1711).
+* `heroMessageDisplayed` of a Palafin in the Hero forme on the bench: true if it was the Hero already at its switch-out, false if it became the Hero then (`data/abilities.ts` 5631-5636); it is read as false.
 * The effect orders of states of different kinds relative to each other (a status, an ability and an item against the volatiles): the order of each list is the list's. Showdown's counter
   (`sim/battle.ts` 3381-3392) has its own absolute value, which is not read. `battle.speedOrder` is written by every switch-in before it is read (`sim/battle-actions.ts` 236, `sim/battle.ts` 1019).
 * `esHasTarget` of the weather, terrain and pseudo-weathers (`sim/battle.ts` 908-909, 548-561): only the tie-break between two pseudo-weathers that have no `subOrder` of their own reads it.
 * `bLastSuccessfulMoveThisTurn` at a request in the middle of a turn (Fusion Flare, Fusion Bolt): -1, as the section on that request says. No move runs before the turn ends at a request that
   stepping accepts.
-* `statsRaisedThisTurn`, `usedItemThisTurn` and `hurtThisTurn` of turn 0, in a battle described in turn 1 (`sim/battle.ts` 1693-1699 keep them through the end of turn 0): Burning Jealousy, Pickup,
-  Assurance in turn 1.
+* `statsRaisedThisTurn`, `usedItemThisTurn` and `hurtThisTurn` (Burning Jealousy, Pickup, Assurance): what the turn's moves left at a request in the middle of a turn (set until the turn ends, `sim/battle.ts`
+  1693-1699, so a replacement of a Pokemon that fainted in the Residual comes first), and in a battle described in turn 1 what the end of turn 0 kept. No move runs before the reset in the first case.
 * The staleness counters of the Endless Battle Clause (`sim/battle.ts` 1683-1790): the clause acts after turn 100, and a battle described later counts from its own start.
 * `newlySwitched` of the Pokemon that came in earlier in the turn at a switch request (Payback reads it; no move runs after the request).
 * A Mimic'd slot's original move (`mtBaseMoves`, `mtMimicMask`): the slot does not revert at the switch-out.
-* The apparent type of a Terastallized Pokemon (`sim/battle-actions.ts` 2009): read only by the endTurn compare, which skips a Terastallized Pokemon (`sim/battle.ts` 1729).
+* The apparent type of a Terastallized Pokemon (`sim/battle-actions.ts` 2009): read only by the endTurn compare, which skips a Terastallized Pokemon (`sim/battle.ts` 1729), and of a fainted one.
+* The request's hints `maybeDisabled`, `maybeTrapped` and the hidden trap (`sim/pokemon.ts` 1129-1160), which only `ps_request_json` shows and the turn's start recomputes.
 
 A Pokemon that is not in play has, in the built battle, what Showdown's `clearVolatile` leaves (`attackedBy` empty, `newlySwitched`, both move results undefined). The engine's own battle keeps what a
 Pokemon that fainted or left the field had in these fields until it comes in again; nothing reads them in between.
@@ -588,7 +599,10 @@ engine's own state holds).
 Two more properties cover the seeded call. One builds a generated battle at a move request, at a replacement or in the middle of a turn, plays it forward with random legal choices and a seed until it
 ends, and requires every request to offer legal choices and no step to give `PS_ERR_INTERNAL`. The other steps the generated battle and the battle built from its description with the same choice and the
 same generator, and requires the same draws, the same messages and the same state at the next decision point, apart from the fields above (each set equal in both before the comparison, with the
-reason written beside it in `test/props/Seeded.hs`) and from the order between the effect lists, for which it compares the order within each list. The handle's own property (`ffi`) checks that the seeded
+reason written beside it in `test/props/Seeded.hs`) and from the order between the effect lists, for which it compares the order within each list. It also compares the two battles before the step (what the
+build derives: `activeMoveActions` as 0 or more, `ateBerry`, bit 0 and 1 of `monFormeFlags`, `faintQueued`, `lastMoveUsed` and its type, the used slot), and sets aside by name, and counts, the snapshots with a gap
+that changes what a turn draws (Last Resort with a used slot that no key carries, Conversion 2 against a `lastMoveUsed` that the build cannot derive, a Belch user's berry on the bench or eaten after the
+turn's start, a Palafin that left as the Hero). Its snapshots include teams with those moves, berries and the species that change forme. The handle's own property (`ffi`) checks that the seeded
 handle's battle is the built one, that its generator is the seed's, that a fork and a reseed behave as for any handle, and that the read-only call still refuses.
 
 Python: `Battle.from_view(dex, spec, seed=None)` takes a dict, a JSON string or bytes. Without a seed it returns a `Battle` that raises `EngineError` (`PS_ERR_READ_ONLY`) from `step` and `step_team`;
