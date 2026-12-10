@@ -789,6 +789,12 @@ class SeededFromView(unittest.TestCase):
         self.assertEqual(cm.exception.code, pokesim.PS_ERR_PARSE)
         self.assertIn("turn", cm.exception.message)
 
+    def test_a_seed_outside_the_64_bits_or_not_an_integer_is_a_value_error(self):
+        for bad in (-1, 2**64, True, 1.5, "3"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                Battle.from_view(DEX, self.description(1), seed=bad)
+        Battle.from_view(DEX, self.description(1), seed=2**64 - 1)
+
 
 class MidTurnFromView(unittest.TestCase):
     """`Battle.from_view` at a switch request in the middle of a turn: a pivot's and an Eject Button's. The built battle asks the sides the real battle asks, offers and accepts the same
