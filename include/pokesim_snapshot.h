@@ -116,6 +116,60 @@
 #define PS_DEX_TYPE_CHART               3  /* types x types: the engine's code for (defender row, attacker column): 0 neutral, 1 super effective, 2 resisted, 3 immune */
 #define PS_DEX_ITEMS                    4  /* item rows: supported, fling power (0 when it cannot be flung) */
 #define PS_DEX_ABILITIES                5  /* ability rows: supported */
+/* Columns of the PS_DEX_COUNTS row (the number of entries of each table) */
+#define PS_DEX_COUNTS_COLS              8
+#define PS_DEX_COUNT_SPECIES            0
+#define PS_DEX_COUNT_MOVES              1
+#define PS_DEX_COUNT_ITEMS              2
+#define PS_DEX_COUNT_ABILITIES          3
+#define PS_DEX_COUNT_TYPES              4
+#define PS_DEX_COUNT_CONDS              5
+#define PS_DEX_COUNT_FIELD_CONDS        6
+#define PS_DEX_COUNT_NATURES            7
+
+/* Columns of a PS_DEX_SPECIES row */
+#define PS_DEX_SPECIES_COLS             11
+#define PS_DEX_SPECIES_BASE_HP          0
+#define PS_DEX_SPECIES_BASE_ATK         1
+#define PS_DEX_SPECIES_BASE_DEF         2
+#define PS_DEX_SPECIES_BASE_SPA         3
+#define PS_DEX_SPECIES_BASE_SPD         4
+#define PS_DEX_SPECIES_BASE_SPE         5
+#define PS_DEX_SPECIES_TYPE1            6
+#define PS_DEX_SPECIES_TYPE2            7
+#define PS_DEX_SPECIES_WEIGHT           8
+#define PS_DEX_SPECIES_BASE_SPECIES     9
+#define PS_DEX_SPECIES_SUPPORTED        10
+
+/* Columns of a PS_DEX_MOVES row (PS_MOVE_PHYSICAL.. are the values of the category column) */
+#define PS_DEX_MOVES_COLS               16
+#define PS_DEX_MOVE_POWER               0
+#define PS_DEX_MOVE_ACCURACY            1
+#define PS_DEX_MOVE_PRIORITY            2
+#define PS_DEX_MOVE_CATEGORY            3
+#define PS_DEX_MOVE_TYPE                4
+#define PS_DEX_MOVE_PP                  5
+#define PS_DEX_MOVE_CRIT_RATIO          6
+#define PS_DEX_MOVE_FLAGS               7
+#define PS_DEX_MOVE_TARGET              8
+#define PS_DEX_MOVE_DRAIN_NUM           9
+#define PS_DEX_MOVE_DRAIN_DEN           10
+#define PS_DEX_MOVE_RECOIL_NUM          11
+#define PS_DEX_MOVE_RECOIL_DEN          12
+#define PS_DEX_MOVE_HITS_MIN            13
+#define PS_DEX_MOVE_HITS_MAX            14
+#define PS_DEX_MOVE_SUPPORTED           15
+#define PS_MOVE_PHYSICAL                0
+#define PS_MOVE_SPECIAL                 1
+#define PS_MOVE_STATUS                  2
+
+/* Columns of a PS_DEX_ITEMS row, and of a PS_DEX_ABILITIES row */
+#define PS_DEX_ITEMS_COLS               2
+#define PS_DEX_ITEM_SUPPORTED           0
+#define PS_DEX_ITEM_FLING_POWER         1
+#define PS_DEX_ABILITIES_COLS           1
+#define PS_DEX_ABILITY_SUPPORTED        0
+
 /* ps_dex_name kinds (the toID name of an entry) */
 #define PS_DEXNAME_SPECIES              1
 #define PS_DEXNAME_MOVES                2

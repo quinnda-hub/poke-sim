@@ -5,7 +5,7 @@
 -- the Haskell types: every word is a field of the engine's own state, with ids in the engine's own id spaces (the species, move, item,
 -- ability, type, condition and field-condition tables of the 'Dex', which 'dexTables' exports as integers and 'dexName' names).
 -- Nothing is derived beyond what the engine itself computes (the current types, the speed it sorts by, whether the active Pokemon is
--- trapped as its request would say).
+-- trapped as its request says at a move request).
 --
 -- The layout is version 1 ('snapshotVersion'): 'snapshotWords' words, a header, then side 1 and side 2, each a block of side fields
 -- and six Pokemon blocks in team (original) order. The offsets and codes are in @include/pokesim_snapshot.h@ as @#define@s, and
@@ -258,6 +258,52 @@ snapshotLayout =
   , ("PS_DEX_TYPE_CHART", kindTypeChart)
   , ("PS_DEX_ITEMS", kindItems)
   , ("PS_DEX_ABILITIES", kindAbilities)
+  , ("PS_DEX_COUNTS_COLS", 8)
+  , ("PS_DEX_COUNT_SPECIES", 0)
+  , ("PS_DEX_COUNT_MOVES", 1)
+  , ("PS_DEX_COUNT_ITEMS", 2)
+  , ("PS_DEX_COUNT_ABILITIES", 3)
+  , ("PS_DEX_COUNT_TYPES", 4)
+  , ("PS_DEX_COUNT_CONDS", 5)
+  , ("PS_DEX_COUNT_FIELD_CONDS", 6)
+  , ("PS_DEX_COUNT_NATURES", 7)
+  , ("PS_DEX_SPECIES_COLS", 11)
+  , ("PS_DEX_SPECIES_BASE_HP", 0)
+  , ("PS_DEX_SPECIES_BASE_ATK", 1)
+  , ("PS_DEX_SPECIES_BASE_DEF", 2)
+  , ("PS_DEX_SPECIES_BASE_SPA", 3)
+  , ("PS_DEX_SPECIES_BASE_SPD", 4)
+  , ("PS_DEX_SPECIES_BASE_SPE", 5)
+  , ("PS_DEX_SPECIES_TYPE1", 6)
+  , ("PS_DEX_SPECIES_TYPE2", 7)
+  , ("PS_DEX_SPECIES_WEIGHT", 8)
+  , ("PS_DEX_SPECIES_BASE_SPECIES", 9)
+  , ("PS_DEX_SPECIES_SUPPORTED", 10)
+  , ("PS_DEX_MOVES_COLS", 16)
+  , ("PS_DEX_MOVE_POWER", 0)
+  , ("PS_DEX_MOVE_ACCURACY", 1)
+  , ("PS_DEX_MOVE_PRIORITY", 2)
+  , ("PS_DEX_MOVE_CATEGORY", 3)
+  , ("PS_DEX_MOVE_TYPE", 4)
+  , ("PS_DEX_MOVE_PP", 5)
+  , ("PS_DEX_MOVE_CRIT_RATIO", 6)
+  , ("PS_DEX_MOVE_FLAGS", 7)
+  , ("PS_DEX_MOVE_TARGET", 8)
+  , ("PS_DEX_MOVE_DRAIN_NUM", 9)
+  , ("PS_DEX_MOVE_DRAIN_DEN", 10)
+  , ("PS_DEX_MOVE_RECOIL_NUM", 11)
+  , ("PS_DEX_MOVE_RECOIL_DEN", 12)
+  , ("PS_DEX_MOVE_HITS_MIN", 13)
+  , ("PS_DEX_MOVE_HITS_MAX", 14)
+  , ("PS_DEX_MOVE_SUPPORTED", 15)
+  , ("PS_DEX_ITEMS_COLS", 2)
+  , ("PS_DEX_ITEM_SUPPORTED", 0)
+  , ("PS_DEX_ITEM_FLING_POWER", 1)
+  , ("PS_DEX_ABILITIES_COLS", 1)
+  , ("PS_DEX_ABILITY_SUPPORTED", 0)
+  , ("PS_MOVE_PHYSICAL", 0)
+  , ("PS_MOVE_SPECIAL", 1)
+  , ("PS_MOVE_STATUS", 2)
   , ("PS_DEXNAME_SPECIES", nameSpecies)
   , ("PS_DEXNAME_MOVES", nameMoves)
   , ("PS_DEXNAME_ITEMS", nameItems)
@@ -392,13 +438,14 @@ writeMon dx p o isActiveSlot switchable m = do
         StatusTox -> 4
         StatusFrz -> 5
         StatusSlp -> 6 :: Int
-  put p (o + mStatus) code
-  when (code /= 0) $ do
+      fainted = monFainted m || st == StatusFainted
+  put p (o + mStatus) (if fainted then 0 else code)
+  when (code /= 0 && not fainted) $ do
     let ss = monStatusState m
     put p (o + mStatusDur) (esDuration ss)
     put p (o + mStatusA) (esA ss)
     put p (o + mStatusB) (esB ss)
-  putB p (o + mFainted) (monFainted m || st == StatusFainted)
+  putB p (o + mFainted) fainted
   putB p (o + mActive) (monActive m)
   put p (o + mActiveTurns) (monActiveTurns m)
   putB p (o + mTrapped) (isActiveSlot && monActive m && trappedAsRequested switchable m)
@@ -469,8 +516,8 @@ writeMon dx p o isActiveSlot switchable m = do
     Just (Volatile _ es) -> put p (o + mSubHp) (esA es)
     Nothing -> pure ()
 
--- | The request's @trapped@ for the active Pokemon (pokemon.ts 1105-1138, as 'Engine.Request.requestView' reads it): a hard lock, a visible trap while a member can
--- come in, or a rejected switch. It reads the Pokemon's volatiles for the lock ('Engine.Choice.hardLocked') instead of running the event.
+-- | The move request's formula for @trapped@ (pokemon.ts 1105-1138, as 'Engine.Request.requestView' reads it), applied at every decision point to the Pokemon on the field in slot 0: a hard lock, a visible trap
+-- while a member can come in, or a rejected switch. It equals the request's @trapped@ at a move request; elsewhere no request carries it. It reads the Pokemon's volatiles for the lock ('Engine.Choice.hardLocked') instead of running the event.
 trappedAsRequested :: Bool -> Mon -> Bool
 trappedAsRequested switchable am =
   holdsLock am || (switchable && monTrapped am && not (monTrapHidden am)) || hasReq reqTrappedNow am

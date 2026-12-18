@@ -39,6 +39,7 @@ abilities 85/85, items 71/71, Tera types 19/19.
   (built battles against Showdown's recorded state) check it (`docs/ffi.md`, "A battle from a view").
 - **Playing a view forward (2026-12-10):** `ps_battle_from_view_seeded` (ABI version 6, `Battle.from_view(dex, spec, seed=...)`) makes the same battle with a seeded generator, so that it steps, forks and reseeds; a request
   with a move still pending is refused, the gaps of the description are listed (`docs/ffi.md`, "Playing a view forward"), and two properties play built battles to their ends and compare their first step with the real battle's.
+- **Battle snapshot (2026-12-18):** `Engine.Snapshot` (`writeSnapshot`, `snapshot`, `dexTables`, `dexName`; `ps_snapshot_words`, `ps_battle_snapshot`, `ps_dex_table`, `ps_dex_name`, `Battle.snapshot()`, `Dex.table`, `Dex.name`, ABI version 7) exports the battle as a flat int32 image (layout version 1, 1,552 words, `include/pokesim_snapshot.h`) and the static dex tables its ids index, with nothing in the engine changed; properties check every word against the requests (`docs/ffi.md`, "The snapshot").
 - **Protocol parser export (2026-11-30):** `parseMsg` through the C ABI (`ps_parser_*`, ABI version 3) and Python (`pokesim.Parser`): Showdown's text lines from outside
   the engine as the same typed messages the engine's log gives, per channel, with each side's team given or learned from the log (`docs/ffi.md`, "The protocol parser").
 - **Scope (owner decision 2026-11-27):** full Gen 9 singles, meaning everything

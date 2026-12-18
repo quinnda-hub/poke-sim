@@ -102,13 +102,15 @@ viewBuiltInvariants :: Dex -> Property
 viewBuiltInvariants dex = property $ do
   (w, b) <- genSnapshot dex
   if not (atWhereIs w b) || excluded b /= Nothing
-    then discard
+    then label "set aside: the battle ended before the request, or its state is one that a description cannot carry"
     else do
       view <- evalEither (parseView dex (BL.toStrict (A.encode (describe dex b))))
       b' <- evalEither (buildBattle dex view)
       case checkSnapshot dex b' of
         Left e -> footnote e >> failure
         Right () -> pure ()
+      -- the words that a description carries, read back from the built battle, are those of the described battle (a transposed word would differ)
+      carried dex b' === carried dex b
 
 functionOfTheBattle :: Dex -> Property
 functionOfTheBattle dex = property $ do
@@ -230,6 +232,9 @@ tablesAreConsistent dex = property $ do
   forM_ [0 .. 5] $ \k -> do
     Just tab <- pure (S.tableOfKind t k)
     U.length (S.tabData tab) === S.tabRows tab * S.tabCols tab
+  [S.tabCols (S.dtCounts t), S.tabCols (S.dtSpecies t), S.tabCols (S.dtMoves t), S.tabCols (S.dtItems t), S.tabCols (S.dtAbilities t)]
+    === map l ["PS_DEX_COUNTS_COLS", "PS_DEX_SPECIES_COLS", "PS_DEX_MOVES_COLS", "PS_DEX_ITEMS_COLS", "PS_DEX_ABILITIES_COLS"]
+  counts === [fromIntegral (S.tabData (S.dtCounts t) U.! l n) | n <- ["PS_DEX_COUNT_SPECIES", "PS_DEX_COUNT_MOVES", "PS_DEX_COUNT_ITEMS", "PS_DEX_COUNT_ABILITIES", "PS_DEX_COUNT_TYPES", "PS_DEX_COUNT_CONDS", "PS_DEX_COUNT_FIELD_CONDS", "PS_DEX_COUNT_NATURES"]]
   S.tableOfKind t 6 === Nothing
   -- the chart is the engine's: (defender, attacker)
   let chart = S.dtTypeChart t
@@ -238,16 +243,16 @@ tablesAreConsistent dex = property $ do
   -- the species' base species ids are species, types are types or -1
   let sp = S.dtSpecies t
       col c = [fromIntegral (S.tabData sp U.! (r * S.tabCols sp + c)) :: Int | r <- [0 .. S.tabRows sp - 1]]
-  assert (all (\x -> x >= 0 && x < nSpeciesT) (col 9))
-  assert (all (\x -> x >= -1 && x < typeCount dex) (col 6 ++ col 7))
+  assert (all (\x -> x >= 0 && x < nSpeciesT) (col (l "PS_DEX_SPECIES_BASE_SPECIES")))
+  assert (all (\x -> x >= -1 && x < typeCount dex) (col (l "PS_DEX_SPECIES_TYPE1") ++ col (l "PS_DEX_SPECIES_TYPE2")))
   -- the moves: category, target and hits are in their ranges, the flags fit their 16 bits
   let mv = S.dtMoves t
       mcol c = [fromIntegral (S.tabData mv U.! (r * S.tabCols mv + c)) :: Int | r <- [0 .. S.tabRows mv - 1]]
-  assert (all (`elem` [0, 1, 2]) (mcol 3))
-  assert (all (\x -> x >= 0 && x < 65536) (mcol 7))
-  assert (all (\x -> x >= -1 && x <= 14) (mcol 8))
-  assert (and (zipWith (<=) (mcol 13) (mcol 14)) && all (>= 1) (mcol 13))
-  assert (all (\x -> x >= -1 && x < typeCount dex) (mcol 4))
+  assert (all (`elem` map l ["PS_MOVE_PHYSICAL", "PS_MOVE_SPECIAL", "PS_MOVE_STATUS"]) (mcol (l "PS_DEX_MOVE_CATEGORY")))
+  assert (all (\x -> x >= 0 && x < 2 ^ (16 :: Int)) (mcol (l "PS_DEX_MOVE_FLAGS")))
+  assert (all (\x -> x >= -1 && x <= 14) (mcol (l "PS_DEX_MOVE_TARGET")))
+  assert (and (zipWith (<=) (mcol (l "PS_DEX_MOVE_HITS_MIN")) (mcol (l "PS_DEX_MOVE_HITS_MAX"))) && all (>= 1) (mcol (l "PS_DEX_MOVE_HITS_MIN")))
+  assert (all (\x -> x >= -1 && x < typeCount dex) (mcol (l "PS_DEX_MOVE_TYPE")))
   -- every id has a name and the first id past the count has none; names are unique within a kind that is a table of entries
   forM_ [1 .. 8] $ \k -> do
     let c = nameCount dex k
@@ -274,6 +279,23 @@ headerMatchesLayout = withTests 1 . property $ do
 
 -- ---------------------------------------------------------------------------
 -- The invariants of one snapshot
+
+-- | The words of a snapshot that a description of the battle carries: the weather, the terrain, the pseudo-weathers and, for each side, the active slot, each Pokemon's hp, status, stages and
+-- volatile ids, the side conditions (id and layers) and the slot conditions' ids; as sets where the order of a list is not part of the description.
+carried :: Dex -> Battle -> ([Int], [[Int]])
+carried dx b = (header, [sideWords si | si <- [0, 1]])
+  where
+    v = S.snapshot dx b
+    at i = fromIntegral (v VS.! i) :: Int
+    header = [at (l "PS_SNAP_H_WEATHER"), at (l "PS_SNAP_H_TERRAIN"), at (l "PS_SNAP_H_PSEUDO_COUNT")] ++ sort [at (l "PS_SNAP_H_PSEUDO" + 4 * i) | i <- [0 .. l "PS_SNAP_PSEUDO_CAP" - 1]]
+    sideWords si =
+      let sb = l "PS_SNAP_SIDE1" + si * l "PS_SNAP_SIDE_WORDS"
+          entries start cap k = sort [(at (sb + start + 4 * i), if k then at (sb + start + 4 * i + 2) else 0) | i <- [0 .. cap - 1]]
+          mon o = let mb = sb + l "PS_SNAP_S_MONS" + o * l "PS_SNAP_MON_WORDS"
+                   in [at (mb + l "PS_SNAP_M_HP"), at (mb + l "PS_SNAP_M_STATUS")] ++ [at (mb + l "PS_SNAP_M_BOOSTS" + i) | i <- [0 .. 6]]
+                        ++ [at (mb + l "PS_SNAP_M_VOLATILE_COUNT")] ++ sort [at (mb + l "PS_SNAP_M_VOLATILES" + 4 * i) | i <- [0 .. l "PS_SNAP_M_VOLATILE_CAP" - 1]]
+       in [at (sb + l "PS_SNAP_S_ACTIVE"), at (sb + l "PS_SNAP_S_COND_COUNT")] ++ concat [[a, c] | (a, c) <- entries (l "PS_SNAP_S_CONDS") (l "PS_SNAP_S_COND_CAP") True]
+            ++ concat [[a] | (a, _) <- entries (l "PS_SNAP_S_SLOT_CONDS") (l "PS_SNAP_S_SLOT_COND_CAP") False] ++ concatMap mon [0 .. 5]
 
 -- | Which of the words that carry state a snapshot has set: a status, a volatile, a side condition, a slot condition, a pseudo-weather, a weather, a Terastallized Pokemon, a trapped one, a Substitute.
 featuresOf :: Dex -> Battle -> [String]
@@ -383,6 +405,7 @@ checkSnapshot dx b
           , (hp >= 0 && hp <= mx && mx >= 1, mon ++ "hp " ++ show hp ++ "/" ++ show mx)
           , ((hp == 0) == (w "PS_SNAP_M_FAINTED" == 1), mon ++ "hp is 0 exactly when fainted")
           , (inRange 0 7 (w "PS_SNAP_M_STATUS"), mon ++ "status")
+          , (w "PS_SNAP_M_FAINTED" == 0 || (w "PS_SNAP_M_STATUS", w "PS_SNAP_M_STATUS_DURATION", w "PS_SNAP_M_STATUS_A", w "PS_SNAP_M_STATUS_B") == (0, 0, 0, 0), mon ++ "a fainted Pokemon has no status and no state")
           , (w "PS_SNAP_M_STATUS" /= 0 || (w "PS_SNAP_M_STATUS_DURATION", w "PS_SNAP_M_STATUS_A", w "PS_SNAP_M_STATUS_B") == (0, 0, 0), mon ++ "no status, no state")
           , (w "PS_SNAP_M_ACTIVE" `elem` [0, 1] && w "PS_SNAP_M_TRAPPED" `elem` [0, 1] && w "PS_SNAP_M_TERASTALLIZED" `elem` [0, 1], mon ++ "flags")
           , (w "PS_SNAP_M_TRAPPED" == 0 || w "PS_SNAP_M_ACTIVE" == 1, mon ++ "only a Pokemon on the field is trapped")
@@ -391,7 +414,7 @@ checkSnapshot dx b
           , (inRange (-1) nItems (w "PS_SNAP_M_ITEM"), mon ++ "item")
           , (inRange 0 nAbilities (w "PS_SNAP_M_ABILITY") && inRange 0 nAbilities (w "PS_SNAP_M_BASE_ABILITY"), mon ++ "ability")
           , (inRange (-1) nMoves (w "PS_SNAP_M_LAST_MOVE"), mon ++ "last move")
-          , (all (> 0) [at' "PS_SNAP_M_STATS" i | i <- [0 .. 4]] && w "PS_SNAP_M_SPEED" > 0, mon ++ "stats")
+          , (all (> 0) [at' "PS_SNAP_M_STATS" i | i <- [0 .. 4]] && w "PS_SNAP_M_SPEED" >= 0, mon ++ "stats (the cached speed can be 0: a paralysed Pokemon with a base speed of 6 at -6)")
           , (all (\i -> let x = at' "PS_SNAP_M_BOOSTS" i in x >= -6 && x <= 6) [0 .. 6], mon ++ "boosts")
           , (inRange 0 5 moveCount, mon ++ "move count")
           , (and [ (i < min moveCount (l "PS_SNAP_M_MOVE_CAP")) == (s !! 0 >= 0) | (i, s) <- zip [0 :: Int ..] slotsW ], mon ++ "move slots are written first: " ++ show slotsW)

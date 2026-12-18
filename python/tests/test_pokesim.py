@@ -996,15 +996,17 @@ class Snapshot(unittest.TestCase):
                     b.step(a[0], a[1])
 
     def test_a_fork_and_a_stepped_fork(self):
-        C = self.C
         b = make(1, seed=5)
-        b.step_team([1, 2, 3, 4, 5, 6][:len(b.request_json(1)["side"]["pokemon"])], [1, 2, 3, 4, 5, 6][:len(b.request_json(2)["side"]["pokemon"])])
+        b.step_team(list(range(1, len(b.request_json(1)["side"]["pokemon"]) + 1)), list(range(1, len(b.request_json(2)["side"]["pokemon"]) + 1)))
         before = b.snapshot()
         f = b.fork()
         self.assertTrue(np.array_equal(f.snapshot(), before))
         f.step(0, 0)
         self.assertTrue(np.array_equal(b.snapshot(), before), "stepping a fork changed the original's image")
-        self.assertEqual(f.snapshot()[C["PS_SNAP_H_TURN"]], before[C["PS_SNAP_H_TURN"]] + 1)
+        self.assertFalse(np.array_equal(f.snapshot(), before), "a step changed nothing in the image")
+        # the same step on the original reaches the same image (a fork keeps the generator)
+        b.step(0, 0)
+        self.assertTrue(np.array_equal(b.snapshot(), f.snapshot()))
         f.close()
 
     def test_a_buffer_that_is_too_small_is_refused(self):
@@ -1020,17 +1022,19 @@ class Snapshot(unittest.TestCase):
     def test_dex_tables_and_names(self):
         C = self.C
         counts = DEX.table(C["PS_DEX_COUNTS"])
-        self.assertEqual(counts.shape, (1, 8))
+        self.assertEqual(counts.shape, (1, C["PS_DEX_COUNTS_COLS"]))
         n_species, n_moves, n_items, n_abilities, n_types, n_conds, n_fields, n_natures = (int(x) for x in counts[0])
-        self.assertEqual(DEX.table(C["PS_DEX_SPECIES"]).shape, (n_species, 11))
-        self.assertEqual(DEX.table(C["PS_DEX_MOVES"]).shape, (n_moves, 16))
+        self.assertEqual(DEX.table(C["PS_DEX_SPECIES"]).shape, (n_species, C["PS_DEX_SPECIES_COLS"]))
+        self.assertEqual(DEX.table(C["PS_DEX_MOVES"]).shape, (n_moves, C["PS_DEX_MOVES_COLS"]))
         self.assertEqual(DEX.table(C["PS_DEX_TYPE_CHART"]).shape, (n_types, n_types))
-        self.assertEqual(DEX.table(C["PS_DEX_ITEMS"]).shape, (n_items, 2))
-        self.assertEqual(DEX.table(C["PS_DEX_ABILITIES"]).shape, (n_abilities, 1))
+        self.assertEqual(DEX.table(C["PS_DEX_ITEMS"]).shape, (n_items, C["PS_DEX_ITEMS_COLS"]))
+        self.assertEqual(DEX.table(C["PS_DEX_ABILITIES"]).shape, (n_abilities, C["PS_DEX_ABILITIES_COLS"]))
         chart = DEX.table(C["PS_DEX_TYPE_CHART"])
         self.assertTrue(((chart >= 0) & (chart <= 3)).all())
         species = DEX.table(C["PS_DEX_SPECIES"])
-        self.assertTrue(((species[:, 9] >= 0) & (species[:, 9] < n_species)).all())
+        base = species[:, C["PS_DEX_SPECIES_BASE_SPECIES"]]
+        self.assertTrue(((base >= 0) & (base < n_species)).all())
+        self.assertTrue((counts[0, [C["PS_DEX_COUNT_SPECIES"], C["PS_DEX_COUNT_MOVES"]]] == [n_species, n_moves]).all())
         for kind, count in ((C["PS_DEXNAME_SPECIES"], n_species), (C["PS_DEXNAME_MOVES"], n_moves), (C["PS_DEXNAME_ITEMS"], n_items), (C["PS_DEXNAME_ABILITIES"], n_abilities),
                             (C["PS_DEXNAME_TYPES"], n_types), (C["PS_DEXNAME_CONDS"], n_conds), (C["PS_DEXNAME_FIELD_CONDS"], n_fields), (C["PS_DEXNAME_NATURES"], n_natures)):
             for i in (0, count - 1):

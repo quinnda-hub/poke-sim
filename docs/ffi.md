@@ -670,10 +670,11 @@ Side 1 follows at `PS_SNAP_SIDE1` (48), side 2 at `PS_SNAP_SIDE2` (800), each `P
 | 58, 59 | the true number of volatiles; the Substitute's hp (0 if none) |
 | 64 to 111 | 12 volatile entries (the id is the index of the dex's condition table) |
 
-*Trapped* is the request's `trapped`: a hard lock (a locked, charging or recharging Pokemon), or a visible trap while a member behind it can still switch in, or a rejected switch. It reads the volatiles for the lock rather than running the
-`LockMove` event, as `Engine.Choice.legalChoices` does, and agrees with `requestView`'s `avTrapped` at move requests (a property checks it). It is computed for the active Pokemon only.
+*Trapped* is computed with the move request's formula at every decision point (a hard lock, a visible trap while a member behind the Pokemon can still switch in, or a rejected switch), for the Pokemon in slot 0 that is on the field; it is 0 for the others. At a move request it equals the request's `trapped` (`avTrapped`; a property checks it);
+at other decision points (a switch request, team preview) it is only that formula's value, and no request carries `trapped` there. It reads the volatiles for the lock rather than running the `LockMove` event, as `Engine.Choice.legalChoices` does.
+A fainted Pokemon has status 0 and a zero status state, whatever the engine's record holds (the last Pokemon to faint in a finished battle keeps its major status there).
 
-`ps_dex_table` kinds (`PS_DEX_*`), int32, row-major:
+`ps_dex_table` kinds (`PS_DEX_*`), int32, row-major (the number of columns of each kind is `PS_DEX_<KIND>_COLS` and each column has a `#define`, such as `PS_DEX_SPECIES_BASE_HP` and `PS_DEX_MOVE_FLAGS`, in `include/pokesim_snapshot.h`):
 
 | Kind | Rows | Columns |
 | --- | --- | --- |
@@ -707,7 +708,7 @@ b.messages("p1")                            # typed: one frozen dataclass per Ms
 
 Paths: the library is `POKESIM_LIB`, or the `libpokesim.so*` in the directory `cabal list-bin flib:pokesim` names (run from the source
 tree; Python builds nothing). Any entry point starts the runtime with the defaults if `init` was not called.
-`POKESIM_HEADER` overrides the header the declarations are read from.
+`POKESIM_HEADER` overrides the header the declarations are read from; `pokesim_snapshot.h` (the layout constants) is read from the same directory, so it must sit beside the overridden header.
 
 * `Dex(path)`, `Team(dex, json_or_list)`, `Battle(dex, team1, team2, seed, names=None, log=False)`.
 * `Battle`: `.request()`, `.request_json(player)` (a dict; `None` once over), `.offered_mask(player)` and `.legal_mask(player)` (numpy `uint8`),

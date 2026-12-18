@@ -22,14 +22,14 @@ _DAMAGE_STATUSES = {CONSTS["PS_DAMAGE_NONE"]: "none", CONSTS["PS_DAMAGE_IMMUNE"]
                     CONSTS["PS_DAMAGE_UNSUPPORTED"]: "unsupported", CONSTS["PS_DAMAGE_INVALID"]: "invalid"}
 
 SNAPSHOT_WORDS = CONSTS["PS_SNAP_WORDS"]
-# the table kinds that are not one row per entry: the counts have one row, the type chart is square
-_DEX_TABLE_SHAPE = {
-    CONSTS["PS_DEX_COUNTS"]: lambda n: 1,
-    CONSTS["PS_DEX_SPECIES"]: lambda n: n // 11,
-    CONSTS["PS_DEX_MOVES"]: lambda n: n // 16,
-    CONSTS["PS_DEX_TYPE_CHART"]: lambda n: int(round(n ** 0.5)),
-    CONSTS["PS_DEX_ITEMS"]: lambda n: n // 2,
-    CONSTS["PS_DEX_ABILITIES"]: lambda n: n,
+# the columns of each table kind (include/pokesim_snapshot.h); the type chart is square, so its columns are its rows
+_DEX_TABLE_COLS = {
+    CONSTS["PS_DEX_COUNTS"]: CONSTS["PS_DEX_COUNTS_COLS"],
+    CONSTS["PS_DEX_SPECIES"]: CONSTS["PS_DEX_SPECIES_COLS"],
+    CONSTS["PS_DEX_MOVES"]: CONSTS["PS_DEX_MOVES_COLS"],
+    CONSTS["PS_DEX_TYPE_CHART"]: None,
+    CONSTS["PS_DEX_ITEMS"]: CONSTS["PS_DEX_ITEMS_COLS"],
+    CONSTS["PS_DEX_ABILITIES"]: CONSTS["PS_DEX_ABILITIES_COLS"],
 }
 
 Request = namedtuple("Request", "kind p1_asked p2_asked winner")
@@ -138,8 +138,8 @@ class Dex:
         arr = np.zeros(n, np.int32)
         if n:
             _check(lib().ps_dex_table(self._p, kind, ffi.from_buffer("int32_t[]", arr, require_writable=True), n))
-        rows = _DEX_TABLE_SHAPE[kind](n)
-        return arr.reshape(rows, n // rows if rows else 0)
+        cols = _DEX_TABLE_COLS[kind] or int(round(n ** 0.5))
+        return arr.reshape(n // cols if cols else 0, cols)
 
     def name(self, kind, ident):
         """The `toID` name of an entry: `kind` is a `PS_DEXNAME_*` (species, moves, items, abilities, types, conditions, field conditions, natures)."""
