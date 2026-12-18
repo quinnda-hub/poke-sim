@@ -21,6 +21,17 @@ _STATUS_NAMES = {_OK: "ok", _R1: "rejected_p1", _R2: "rejected_p2"}
 _DAMAGE_STATUSES = {CONSTS["PS_DAMAGE_NONE"]: "none", CONSTS["PS_DAMAGE_IMMUNE"]: "immune",
                     CONSTS["PS_DAMAGE_UNSUPPORTED"]: "unsupported", CONSTS["PS_DAMAGE_INVALID"]: "invalid"}
 
+SNAPSHOT_WORDS = CONSTS["PS_SNAP_WORDS"]
+# the table kinds that are not one row per entry: the counts have one row, the type chart is square
+_DEX_TABLE_SHAPE = {
+    CONSTS["PS_DEX_COUNTS"]: lambda n: 1,
+    CONSTS["PS_DEX_SPECIES"]: lambda n: n // 11,
+    CONSTS["PS_DEX_MOVES"]: lambda n: n // 16,
+    CONSTS["PS_DEX_TYPE_CHART"]: lambda n: int(round(n ** 0.5)),
+    CONSTS["PS_DEX_ITEMS"]: lambda n: n // 2,
+    CONSTS["PS_DEX_ABILITIES"]: lambda n: n,
+}
+
 Request = namedtuple("Request", "kind p1_asked p2_asked winner")
 """`kind` is "preview", "move", "switch" or "finished"; `winner` is 0 (none yet), 1, 2 or 3 (tie)."""
 
@@ -119,6 +130,23 @@ class Dex:
         self._p = out[0]
         self._fin = weakref.finalize(self, _free, "ps_dex_free", self._p)
         self._fin.atexit = False
+
+    def table(self, kind):
+        """A static table of the dex as an int32 array of shape (rows, columns): `kind` is a `PS_DEX_*` (counts, species, moves, type chart, items,
+        abilities; the columns are in include/pokesim_snapshot.h and docs/ffi.md). The ids in a snapshot index these tables. Built again by each call."""
+        n = _check(lib().ps_dex_table(self._p, kind, ffi.NULL, 0))
+        arr = np.zeros(n, np.int32)
+        if n:
+            _check(lib().ps_dex_table(self._p, kind, ffi.from_buffer("int32_t[]", arr, require_writable=True), n))
+        rows = _DEX_TABLE_SHAPE[kind](n)
+        return arr.reshape(rows, n // rows if rows else 0)
+
+    def name(self, kind, ident):
+        """The `toID` name of an entry: `kind` is a `PS_DEXNAME_*` (species, moves, items, abilities, types, conditions, field conditions, natures)."""
+        n = _check(lib().ps_dex_name(self._p, kind, ident, ffi.NULL, 0))
+        buf = ffi.new("char[]", n + 1)
+        _check(lib().ps_dex_name(self._p, kind, ident, buf, n + 1))
+        return ffi.string(buf, n).decode("ascii")
 
 
 class Team:
@@ -298,6 +326,16 @@ class Battle:
         cp = ffi.from_buffer("int32_t[]", cells) if n else ffi.NULL
         op = ffi.from_buffer("int32_t[]", out, require_writable=True) if n else ffi.NULL
         _check(lib().ps_damage_batch(self._p, ffi.NULL if as_p1 is None else as_p1._p, ffi.NULL if as_p2 is None else as_p2._p, n, cp, op))
+        return out
+
+    def snapshot(self, out=None):
+        """The flat int32 image of the battle (`PS_SNAP_WORDS` words; the layout is in include/pokesim_snapshot.h and docs/ffi.md). With `out`, a writable
+        C-contiguous int32 array of at least that many words, it is filled and returned (no allocation per call); else a new array. Reads the battle only."""
+        if out is None:
+            out = np.zeros(SNAPSHOT_WORDS, np.int32)
+        elif not isinstance(out, np.ndarray) or out.dtype != np.int32 or not out.flags["C_CONTIGUOUS"] or not out.flags["WRITEABLE"]:
+            raise TypeError("out must be a writable C-contiguous numpy array of dtype int32")
+        _check(lib().ps_battle_snapshot(self._p, ffi.from_buffer("int32_t[]", out, require_writable=True), out.size))
         return out
 
     def step(self, a1, a2):

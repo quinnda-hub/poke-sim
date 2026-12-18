@@ -9,6 +9,8 @@ import cffi
 _ROOT = Path(__file__).resolve().parents[2]
 HEADER = Path(os.environ.get("POKESIM_HEADER", _ROOT / "include" / "pokesim.h"))
 
+SNAPSHOT_HEADER = HEADER.with_name("pokesim_snapshot.h")
+
 ffi = cffi.FFI()
 
 
@@ -33,6 +35,9 @@ def _parse_header(text):
 
 with open(HEADER, encoding="utf-8") as _f:
     CONSTS, _DECLS = _parse_header(_f.read())
+# the layout offsets and codes of the snapshot are in a header of their own (no declarations)
+with open(SNAPSHOT_HEADER, encoding="utf-8") as _f:
+    CONSTS.update(_parse_header(_f.read())[0])
 ffi.cdef(_DECLS)
 
 _lib = None
