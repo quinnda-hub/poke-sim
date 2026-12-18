@@ -52,6 +52,7 @@ module Playout
   -- slice 10x
   , genCallerTeams
   , playChecked
+  , pickBoth
   , playScript
   , Seen (..)
   , advanceWhile

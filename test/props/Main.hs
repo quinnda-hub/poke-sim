@@ -55,6 +55,7 @@ import Playout
 import DamageQuery (damageCovered, damageProps)
 import World (worldCovered, worldProps)
 import Seeded (seededProps)
+import Snapshot (snapshotProps)
 import FFI (ffiCovered, ffiProps)
 import Request (requestCovered, requestProps)
 import View (viewProps)
@@ -454,6 +455,7 @@ main = do
     , Group "damage query (the damage of a move at a decision point, for every roll)" $ sel (damageProps dex n stat)
     , Group "world (a battle built from the description of one side's view)" $ sel (worldProps dex n stat)
     , Group "seeded world (a battle built from a view, played forward)" $ sel (seededProps dex n)
+    , Group "snapshot (the flat numeric export of a battle and the static tables)" $ sel (snapshotProps dex n)
     ]
   -- POKESIM_RECHECK="seed1 seed2 skip" with POKESIM_ONLY=name replays one failure printed as `recheckAt (Seed a b) "skip"` (a debugging aid)
   recheckEnv <- lookupEnv "POKESIM_RECHECK"
