@@ -11,7 +11,7 @@
 --   for 'psLastError' and returns 'psErrInternal', and leaves the handle as it was;
 -- * the handle: an 'IORef' of a 'Cell', so a fork is a copy of one immutable value.
 --
--- Only the public "Engine" module is used.
+-- Only the public modules "Engine" and "Engine.Snapshot" are used.
 module PokeSim.FFI
   ( -- * Status codes and the action space
     psOk, psRejectedP1, psRejectedP2
@@ -67,6 +67,9 @@ module PokeSim.FFI
   , psLegalMask
   , psDamage
   , psDamageBatch
+  , psBattleSnapshot
+  , psDexTable
+  , psDexName
   , psStep
   , psStepTeam
   , psStepMany
@@ -108,10 +111,12 @@ import Foreign.Marshal.Utils (copyBytes, fillBytes)
 import Foreign.Ptr (Ptr, castPtr, nullPtr, plusPtr)
 import Foreign.StablePtr (StablePtr, castStablePtrToPtr, deRefStablePtr, freeStablePtr, newStablePtr)
 import Foreign.Storable (Storable, peekElemOff, poke, pokeElemOff)
+import qualified Data.Vector.Unboxed as U
 import System.IO.Unsafe (unsafePerformIO)
 import System.Random.SplitMix (SMGen, mkSMGen)
 
 import Engine
+import Engine.Snapshot (Table (..), dexName, dexTables, snapshotWords, tableOfKind, writeSnapshot)
 
 import PokeSim.FFI.Wire (encodeMsgs, msgSchema)
 
@@ -658,6 +663,43 @@ psDamageBatch sp st1 st2 n cells out
             pokeElemOff out (3 * i + 1) (fromIntegral hi)
             pokeElemOff out (3 * i + 2) (fromIntegral lo)
           pure psOk
+
+-- | @ps_battle_snapshot@: the flat image of the battle ("Engine.Snapshot", include/pokesim_snapshot.h) into @n@ words at @out@, which must hold at least
+-- 'snapshotWords' of them: a NULL @out@ or a smaller @n@ is 'psErrArg' and writes nothing. It reads the handle and changes nothing, for a battle that steps and for a
+-- battle built from a view alike.
+psBattleSnapshot :: StablePtr BattleRef -> Ptr Int32 -> Int32 -> IO Int32
+psBattleSnapshot sp out n
+  | out == nullPtr = failWith psErrArg "ps_battle_snapshot: NULL out"
+  | fromIntegral n < snapshotWords = failWith psErrArg ("ps_battle_snapshot: " ++ show snapshotWords ++ " words needed, " ++ show n ++ " given")
+  | otherwise = guarded $ readCell sp $ \c -> writeSnapshot (cDex c) (cBattle c) out >> pure psOk
+
+-- | @ps_dex_table@: a static table of the dex (a @PS_DEX_*@ kind) as row-major int32 words. Returns the number of words the table has; writes them to @out@ only when
+-- @n@ is at least that (@out@ may be NULL, with @n@ 0, to ask the size). A kind that is no table is 'psErrArg'. The tables are rebuilt by each call: ask once and keep them.
+psDexTable :: StablePtr Dex -> Int32 -> Ptr Int32 -> Int32 -> IO Int32
+psDexTable sdx kind out n = guarded $ withHandle "dex" sdx $ \dx -> case tableOfKind (dexTables dx) (fromIntegral kind) of
+  Nothing -> failWith psErrArg ("ps_dex_table: no table of kind " ++ show kind)
+  Just t -> do
+    let vals = tabData t
+        len = U.length vals
+    if n < 0 || (len > 0 && fromIntegral n >= len && out == nullPtr)
+      then failWith psErrArg "ps_dex_table: NULL out or negative n"
+      else do
+        when (fromIntegral n >= len) (U.iforM_ vals (pokeElemOff out))
+        pure (fromIntegral len)
+
+-- | @ps_dex_name@: the @toID@ name of an entry (a @PS_DEXNAME_*@ kind and an id) as a NUL-terminated string. Returns the length in bytes without the NUL; writes the
+-- name and the NUL to @buf@ only when @n@ is at least the length plus 1. A kind that has no names or an id outside its table is 'psErrArg'.
+psDexName :: StablePtr Dex -> Int32 -> Int32 -> Ptr Word8 -> Int32 -> IO Int32
+psDexName sdx kind ident buf n = guarded $ withHandle "dex" sdx $ \dx -> case dexName dx (fromIntegral kind) (fromIntegral ident) of
+  Nothing -> failWith psErrArg ("ps_dex_name: no entry " ++ show ident ++ " of kind " ++ show kind)
+  Just name -> do
+    let bs = TE.encodeUtf8 name
+        len = BS.length bs
+    if n < 0 || (fromIntegral n >= len + 1 && buf == nullPtr)
+      then failWith psErrArg "ps_dex_name: NULL buf or negative n"
+      else do
+        when (fromIntegral n >= len + 1) (putRaw bs buf >> pokeElemOff buf len 0)
+        pure (fromIntegral len)
 
 -- | @ps_battle_from_view@: the battle at the move request that a description (JSON, see "Engine.World") gives, as a handle that reads and does not step. A description that
 -- cannot be taken is 'psErrParse', with the reason for 'psLastError'.

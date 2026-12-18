@@ -26,7 +26,7 @@
 extern "C" {
 #endif
 
-#define PS_ABI_VERSION 6
+#define PS_ABI_VERSION 7
 
 /* ---- Status codes ---- */
 #define PS_OK 0
@@ -274,6 +274,26 @@ int32_t ps_parser_feed(ps_parser *p, const char *text, size_t text_len, uint8_t 
 
 /* A copy of the parser in O(1); the two evolve independently. */
 int32_t ps_parser_fork(ps_parser *p, ps_parser **out);
+
+/* ---- The battle as numbers (pokesim_snapshot.h) ----
+ * A flat, versioned, read-only image of a battle and the static tables that its ids index, for a reader that wants numbers instead of the
+ * request and the log. pokesim_snapshot.h (a separate header, which this one does not include) has the layout: every offset and code as a #define. docs/ffi.md describes each word. */
+
+/* The number of int32 words of a snapshot (PS_SNAP_WORDS). Needs no runtime. */
+int32_t ps_snapshot_words(void);
+
+/* Write the snapshot of the battle to out[0..n): n must be at least ps_snapshot_words(), else PS_ERR_ARG and nothing is written. It reads the
+ * handle and changes nothing (a battle from a view works too). */
+int32_t ps_battle_snapshot(ps_battle *b, int32_t *out, int32_t n);
+
+/* A static table of the dex (a PS_DEX_* kind) as row-major int32 words. Returns the number of words of the table (>= 0), and writes them to
+ * `out` only when n is at least that: call with out NULL and n 0 to size. A kind that is no table is PS_ERR_ARG. Each call builds the table
+ * again: ask once and keep it. */
+int32_t ps_dex_table(ps_dex *dex, int32_t kind, int32_t *out, int32_t n);
+
+/* The toID name of an entry (a PS_DEXNAME_* kind and an id) as a NUL-terminated string. Returns the length in bytes without the NUL (>= 0),
+ * and writes the name and the NUL to buf only when n is at least the length plus 1. A kind with no names, or an id outside its table, is PS_ERR_ARG. */
+int32_t ps_dex_name(ps_dex *dex, int32_t kind, int32_t id, char *buf, int32_t n);
 
 /* ---- Debugging ---- */
 

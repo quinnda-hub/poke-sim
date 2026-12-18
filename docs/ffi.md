@@ -5,7 +5,7 @@ they let a Python program create, step, fork and batch battles, and play one as 
 player's channel of the log (as Showdown's text and as typed messages), and its request. The header `include/pokesim.h` is the one
 contract; this document explains it.
 
-Nothing here changes the engine's behaviour. The ABI is built only on `Engine` (the library `poke-sim`, not `poke-sim:internal`).
+Nothing here changes the engine's behaviour. The ABI is built only on the public modules `Engine` and `Engine.Snapshot` (the library `poke-sim`, not `poke-sim:internal`).
 
 ## Build
 
@@ -26,6 +26,7 @@ Layout:
 | Path | What |
 | --- | --- |
 | `include/pokesim.h` | the C API: the contract for C and for Python's cffi `cdef` |
+| `include/pokesim_snapshot.h` | the layout of the battle snapshot and the codes of the dex tables, every offset a `#define` (see *The snapshot*) |
 | `ffi/PokeSim/FFI.hs` | the library `poke-sim:ffi` (public): the API as plain Haskell functions over handles |
 | `ffi/PokeSim/FFI/Wire.hs` | the binary log encoding and its schema, derived from `GHC.Generics` |
 | `ffi-export/PokeSim/Export.hs` | the `foreign-library pokesim`'s one module: only `foreign export` declarations, each a call into `PokeSim.FFI` |
@@ -77,7 +78,7 @@ battle, its generator, its log mode, its pending messages, and the dex it was ma
 a no-op. A `ps_battle` keeps what it needs of the dex and teams, so they may be freed first. (`ps_step`'s `dex` argument is only checked
 for NULL: a battle always steps, renders and reads with the dex it was created with.)
 
-* `ps_abi_version` (returns `PS_ABI_VERSION`, 6 since version 6 added `ps_battle_from_view_seeded`, 5 since version 5 added `ps_battle_from_view` and `PS_ERR_READ_ONLY`, 4 since version 4 added `ps_damage_batch`, 3 since version 3 added the parser, 2 since version 2 added `ps_damage`; a version changes whenever a function or constant is added or changed, and `cbits/init.c` asserts the number (`_Static_assert`), so that a bump edits that file too: cabal does not rebuild it when only the header changes; plain C, so it can be asked before the runtime starts), `ps_init`, `ps_exit` (also C), `ps_last_error`.
+* `ps_abi_version` (returns `PS_ABI_VERSION`, 7 since version 7 added the snapshot and the dex tables, 6 since version 6 added `ps_battle_from_view_seeded`, 5 since version 5 added `ps_battle_from_view` and `PS_ERR_READ_ONLY`, 4 since version 4 added `ps_damage_batch`, 3 since version 3 added the parser, 2 since version 2 added `ps_damage`; a version changes whenever a function or constant is added or changed, and `cbits/init.c` asserts the number (`_Static_assert`), so that a bump edits that file too: cabal does not rebuild it when only the header changes; plain C, so it can be asked before the runtime starts), `ps_init`, `ps_exit` (also C), `ps_last_error`.
 * `ps_dex_load(dir, &dex)` loads `data/gen9`. `ps_team_parse(dex, json, len, &team)` reads a Showdown PokemonSet JSON array.
 * `ps_battle_new(dex, p1, p2, seed, name1, name2, &battle)` makes a battle at team preview. The roster (player names, nicknames from the
   teams) is fixed here; NULL names are `P1` and `P2`, avatars and ratings are empty (as the recorder writes them). The randomness is the
@@ -92,6 +93,7 @@ for NULL: a battle always steps, renders and reads with the dex it was created w
 * `ps_step(dex, b, a1, a2)`, `ps_step_team(dex, b, order1, n1, order2, n2)`, `ps_step_many(dex, bs, a1, a2, status, n)`, and
   `ps_request_many`, `ps_offered_mask_many`, `ps_legal_mask_many` over `n` handles into caller arrays (row-major, masks `n x 14`).
 * `ps_damage(b, player, slot, tera, out)`: see *The damage query*. `ps_damage_batch(b, as_p1, as_p2, n, cells, out)`: see *The damage batch*.
+* `ps_snapshot_words()`, `ps_battle_snapshot(b, out, n)`, `ps_dex_table(dex, kind, out, n)`, `ps_dex_name(dex, kind, id, buf, n)`: see *The snapshot*.
 * `ps_parser_new`, `ps_parser_feed`, `ps_parser_fork`, `ps_parser_free`: see *The protocol parser*.
 * `ps_log_text`, `ps_log_binary`, `ps_log_clear`, `ps_msg_schema`; `ps_battle_debug` (`show` of the `Battle`, full information, for tests).
 
@@ -609,6 +611,85 @@ handle's battle is the built one, that its generator is the seed's, that a fork 
 Python: `Battle.from_view(dex, spec, seed=None)` takes a dict, a JSON string or bytes. Without a seed it returns a `Battle` that raises `EngineError` (`PS_ERR_READ_ONLY`) from `step` and `step_team`;
 with an integer seed it calls `ps_battle_from_view_seeded` and returns a `Battle` that steps, forks, reseeds and goes into a `BattleBatch`.
 
+## The snapshot
+
+A flat, versioned, read-only image of a battle as 32-bit integers, and the static tables that its ids index, for a reader that wants numbers rather than the request and the log. It is the engine's own state with the engine's own ids (the
+species, move, item, ability, type, condition and field-condition tables of the dex), with nothing derived beyond what the engine itself computes: the current types, the speed the turn order sorts by, and whether the active Pokemon is trapped
+as its request would say. The Haskell side is the public module `Engine.Snapshot` (`snapshotVersion`, `snapshotWords`, `writeSnapshot dex battle ptr`, `snapshot dex battle`, `dexTables`, `dexName`, `snapshotLayout`), the C side four functions.
+`writeSnapshot` changes nothing in the battle and draws nothing; it needs the `Dex` because the current types are read through `Engine.Damage.monTypes` (Arceus's plate, the Stellar test).
+
+* `ps_snapshot_words()` returns the number of words (`PS_SNAP_WORDS`, 1552 in layout version 1). It is plain C and needs no runtime.
+* `ps_battle_snapshot(b, out, n)` writes the snapshot to `out[0..n)`; `n` below `ps_snapshot_words()` (or a NULL `out`) is `PS_ERR_ARG` and nothing is written. It works on a battle made by `ps_battle_from_view` too. Every word is written, whatever `out` held.
+* `ps_dex_table(dex, kind, out, n)` returns the number of words of table `kind` (a `PS_DEX_*`) and writes them, row-major, only when `n` is at least that: ask with `out` NULL and `n` 0. An unknown kind is `PS_ERR_ARG`. Each call builds the table again, so ask once and keep it.
+* `ps_dex_name(dex, kind, id, buf, n)` returns the byte length of the `toID` name of entry `id` of a `PS_DEXNAME_*` kind and writes the name and a NUL only when `n` is at least the length plus 1. An unknown kind or an id outside the table is `PS_ERR_ARG`.
+
+`include/pokesim_snapshot.h` has every offset as a `#define` (`PS_SNAP_*`), and a test checks them against `snapshotLayout`. Layout version 1 (all int32; -1 is none unless a word says otherwise; a list has a fixed capacity, keeps the engine's insertion order, drops
+what does not fit, and its count word is the true count; a list entry is four words: id, duration, `esA`, `esB`, the effect's state; unused entries have id -1 and zeros; reserved words are 0):
+
+| Header word | Field |
+| --- | --- |
+| 0 | the layout version (1) |
+| 1, 2 | the turn; 0/1 a decision in the middle of a turn |
+| 3 | the request: 0 none (finished), 1 team preview, 2 move, 3 switch |
+| 4, 5 | 0/1 side 1, side 2 is asked to choose |
+| 6 | the result: 0 ongoing, 1 side 1 won, 2 side 2 won, 3 tie |
+| 7, 8 / 9, 10 | the weather's field-condition id and duration / the terrain's |
+| 11 | the true number of pseudo-weathers; 12 to 15 reserved |
+| 16 to 47 | 8 pseudo-weather entries |
+
+Side 1 follows at `PS_SNAP_SIDE1` (48), side 2 at `PS_SNAP_SIDE2` (800), each `PS_SNAP_SIDE_WORDS` (752) words:
+
+| Side word | Field |
+| --- | --- |
+| 0 | the team index of the active Pokemon (slot 0), -1 before the lead is out |
+| 1 to 6 | the team index in each slot (a permutation of the team), -1 past the team |
+| 7, 8, 9 | Pokemon left, Terastallization used (0/1), Pokemon fainted so far |
+| 10 | the team index that fainted last turn, -1 none |
+| 11, 12 | the true number of side conditions, of slot conditions (Wish, Healing Wish, Future Sight) |
+| 16 to 63 | 12 side-condition entries (field-condition ids; `esA` is the layers of a hazard) |
+| 64 to 79 | 4 slot-condition entries |
+| 80 to 751 | 6 Pokemon blocks of `PS_SNAP_MON_WORDS` (112) words, in team (original) order |
+
+| Pokemon word | Field |
+| --- | --- |
+| 0, 1, 2, 3 | species, base species, level, gender (0 none, 1 male, 2 female) |
+| 4, 5 | hp, max hp |
+| 6 | status: 0 none, 1 brn, 2 par, 3 psn, 4 tox, 5 frz, 6 slp (a fainted Pokemon: 0, see word 10) |
+| 7, 8, 9 | the status state: duration, `esA` (the toxic stage, the sleep turns), `esB`; 0 without a status |
+| 10, 11, 12 | fainted, on the field (0/1), turns on the field |
+| 13 | 0/1 trapped as the active Pokemon's request would say it (see below); 0 for the others |
+| 14, 15 | Terastallized (0/1), the Tera type |
+| 16, 17, 18 | the current types (type ids; -1 none; -2 the `???` type) |
+| 19, 20, 21 | item (-1 none), ability, base ability |
+| 22, 23 | the move last used (-1 none); the item state's `esA` |
+| 24 to 28 | atk, def, spa, spd, spe, unboosted |
+| 29 | the cached speed that the turn order sorts by |
+| 30 to 36 | stages: atk, def, spa, spd, spe, accuracy, evasion |
+| 37 | the number of move slots |
+| 38 to 57 | 4 move slots of 5 words: move id, pp, max pp, disabled (0/1), used (0/1); unused: -1, 0, 0, 0, 0 |
+| 58, 59 | the true number of volatiles; the Substitute's hp (0 if none) |
+| 64 to 111 | 12 volatile entries (the id is the index of the dex's condition table) |
+
+*Trapped* is computed with the move request's formula at every decision point (a hard lock, a visible trap while a member behind the Pokemon can still switch in, or a rejected switch), for the Pokemon in slot 0 that is on the field; it is 0 for the others. At a move request it equals the request's `trapped` (`avTrapped`; a property checks it);
+at other decision points (a switch request, team preview) it is only that formula's value, and no request carries `trapped` there. It reads the volatiles for the lock rather than running the `LockMove` event, as `Engine.Choice.legalChoices` does.
+A fainted Pokemon has status 0 and a zero status state, whatever the engine's record holds (the last Pokemon to faint in a finished battle keeps its major status there).
+
+`ps_dex_table` kinds (`PS_DEX_*`), int32, row-major (the number of columns of each kind is `PS_DEX_<KIND>_COLS` and each column has a `#define`, such as `PS_DEX_SPECIES_BASE_HP` and `PS_DEX_MOVE_FLAGS`, in `include/pokesim_snapshot.h`):
+
+| Kind | Rows | Columns |
+| --- | --- | --- |
+| 0 counts | 1 | species, moves, items, abilities, types, conditions (the `CondId` table volatiles index), field conditions, natures |
+| 1 species | species | base hp, atk, def, spa, spd, spe, type 1, type 2 (-1 none), weight (tenths of a kilogram), base species id, supported (0/1) |
+| 2 moves | moves | power, accuracy (-1 never misses), priority, category (0 physical, 1 special, 2 status), type, pp, critical-hit ratio, flags, target code, drain numerator and denominator, recoil numerator and denominator (0 0 for none), fewest and most hits, supported |
+| 3 type chart | types x types | the engine's code for (defender row, attacker column): 0 neutral, 1 super effective, 2 resisted, 3 immune |
+| 4 items | items | supported, fling power (0 if the item cannot be flung) |
+| 5 abilities | abilities | supported |
+
+Move flag bits (`PS_MOVE_FLAG_*`, from the move's `MoveRule`): 0 contact, 1 protect, 2 sound, 3 bullet, 4 slicing, 5 powder, 6 self-switch, 7 force-switch, 8 heals (drain or a heal effect), 9 sets a side condition, 10 sets weather, 11 sets terrain,
+12 self-boost, 13 breaks protect, 14 bypasses a Substitute, 15 reflectable. Target codes index Showdown's `target`: normal, self, allAdjacentFoes, adjacentFoe, any, all, allAdjacent, allySide, randomNormal, adjacentAlly, scripted, allies, foeSide,
+allyTeam, adjacentAllyOrSelf. An unsupported move's row has the data the dex has for it and flags from a plain rule, and `supported` 0. `ps_dex_name` kinds (`PS_DEXNAME_*`): 1 species, 2 moves, 3 items, 4 abilities, 5 types, 6 conditions,
+7 field conditions, 8 natures.
+
 ## Python
 
 ```python
@@ -627,7 +708,7 @@ b.messages("p1")                            # typed: one frozen dataclass per Ms
 
 Paths: the library is `POKESIM_LIB`, or the `libpokesim.so*` in the directory `cabal list-bin flib:pokesim` names (run from the source
 tree; Python builds nothing). Any entry point starts the runtime with the defaults if `init` was not called.
-`POKESIM_HEADER` overrides the header the declarations are read from.
+`POKESIM_HEADER` overrides the header the declarations are read from; `pokesim_snapshot.h` (the layout constants) is read from the same directory, so it must sit beside the overridden header.
 
 * `Dex(path)`, `Team(dex, json_or_list)`, `Battle(dex, team1, team2, seed, names=None, log=False)`.
 * `Battle`: `.request()`, `.request_json(player)` (a dict; `None` once over), `.offered_mask(player)` and `.legal_mask(player)` (numpy `uint8`),
@@ -637,6 +718,7 @@ tree; Python builds nothing). Any entry point starts the runtime with the defaul
   or `"omniscient"`, `"spectator"`, `"p1"`, `"p2"`.
 * `Parser(dex, channel, p1=None, p2=None)`: see *The protocol parser*. `.feed(text)`, `.fork()`, `.close()`.
 * `Battle.damage_batch(cells, as_p1=None, as_p2=None, out=None)`: see *The damage batch*.
+* `Battle.snapshot(out=None)` (an int32 array of `pokesim.SNAPSHOT_WORDS`; with `out`, that array is filled), `Dex.table(kind)` (an int32 array of shape `(rows, columns)`), `Dex.name(kind, id)`: see *The snapshot*. The `PS_SNAP_*`, `PS_DEX_*`, `PS_DEXNAME_*` and `PS_MOVE_FLAG_*` constants of `include/pokesim_snapshot.h` are attributes of `pokesim`.
 * `BattleBatch(battles)`: `.step(a1, a2)` over int32 arrays returns the int32 status of each battle (the codes above); `.requests()` (`n x 4`),
   `.offered_masks(player)` and `.legal_masks(player)` (`n x 14`), `.replace(i, battle)`. One C call each. Do not close a member battle
   while the batch is in use.

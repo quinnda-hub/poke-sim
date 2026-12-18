@@ -124,7 +124,7 @@ Showdown's own throughput on the same teams:
 
 ## C API and Python
 
-`libpokesim.so` (`cabal build flib:pokesim`) is a small C API over the public `Engine` module, and `python/pokesim` a Python package over
+`libpokesim.so` (`cabal build flib:pokesim`) is a small C API over the public `Engine` and `Engine.Snapshot` modules, and `python/pokesim` a Python package over
 it (cffi, no compiler step): create, step, fork and batch battles, and play one as a player would, with the actions its request offers,
 its channel of the log (Showdown's text and typed messages) and its request. The header is `include/pokesim.h`; the description, with
 the action space, the two masks (what the request offers, what the engine accepts), the binary message encoding and threading, is
@@ -140,7 +140,7 @@ taskset -c 1 python3 python/bench_random.py
 
 | Path | Contents |
 |---|---|
-| `api/` | The public library: the `Engine` module, the only one the package exposes. |
+| `api/` | The public library: the `Engine` module, and `Engine.Snapshot` (a flat numeric export of the battle state and the static dex tables). |
 | `src/Engine/` | The internal library (`poke-sim:internal`): state, turn loop, event dispatcher, rule vocabulary, damage, data tables. Tests, benchmark and tools use it; nothing outside the package can. |
 | `test/parity/` | The parity test against recorded Showdown traces. |
 | `test/props/` | Hedgehog property tests of engine invariants. |

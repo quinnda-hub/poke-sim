@@ -4,6 +4,7 @@ import os
 import random
 import re
 import sys
+import unicodedata
 import unittest
 from collections import Counter
 
@@ -281,7 +282,7 @@ class ProtocolParser(unittest.TestCase):
         return b
 
     def test_abi_version(self):
-        self.assertEqual(pokesim.PS_ABI_VERSION, 6)
+        self.assertEqual(pokesim.PS_ABI_VERSION, 7)
         # the built library reports the header's version (a stale cbits/init.c object would not)
         self.assertEqual(pokesim.core._raw_lib().ps_abi_version(), pokesim.PS_ABI_VERSION)
 
@@ -924,6 +925,154 @@ class MidTurnFromView(unittest.TestCase):
         cells = DamageBatch.all_cells(2, 2)
         self.assertEqual(b.damage_batch(cells).tolist(), a.damage_batch(cells).tolist())
         self.assertEqual((b.offered_mask(1).tolist(), b.offered_mask(2).tolist()), (a.offered_mask(1).tolist(), a.offered_mask(2).tolist()))
+
+
+class Snapshot(unittest.TestCase):
+    """The flat battle image and the static dex tables (include/pokesim_snapshot.h)."""
+
+    C = CONSTS
+
+    def mon(self, snap, side, orig):
+        base = self.C["PS_SNAP_SIDE1"] + side * self.C["PS_SNAP_SIDE_WORDS"] + self.C["PS_SNAP_S_MONS"] + orig * self.C["PS_SNAP_MON_WORDS"]
+        return snap[base:base + self.C["PS_SNAP_MON_WORDS"]]
+
+    def side(self, snap, side):
+        base = self.C["PS_SNAP_SIDE1"] + side * self.C["PS_SNAP_SIDE_WORDS"]
+        return snap[base:base + self.C["PS_SNAP_S_MONS"]]
+
+    def test_sizes_agree(self):
+        n = pokesim.core._raw_lib().ps_snapshot_words()
+        self.assertEqual(n, self.C["PS_SNAP_WORDS"])
+        self.assertEqual(n, pokesim.SNAPSHOT_WORDS)
+        self.assertEqual(n, self.C["PS_SNAP_HEADER_WORDS"] + 2 * self.C["PS_SNAP_SIDE_WORDS"])
+        self.assertEqual(self.C["PS_SNAP_SIDE_WORDS"], self.C["PS_SNAP_S_MONS"] + 6 * self.C["PS_SNAP_MON_WORDS"])
+        snap = make(0).snapshot()
+        self.assertEqual((snap.dtype, snap.shape), (np.int32, (n,)))
+        self.assertEqual(snap[self.C["PS_SNAP_H_VERSION"]], self.C["PS_SNAP_VERSION"])
+
+    def test_a_playout_keeps_the_image_consistent_with_the_requests(self):
+        C = self.C
+        for i in range(6):
+            b = make(i, seed=i)
+            rng = random.Random(i)
+            buf = np.full(C["PS_SNAP_WORDS"], 12345, np.int32)  # a dirty buffer: every word is written
+            steps = 0
+            while True:
+                req = b.request()
+                snap = b.snapshot(out=buf)
+                self.assertIs(snap, buf)
+                self.assertTrue(np.array_equal(snap, b.snapshot()))
+                self.assertEqual(snap[C["PS_SNAP_H_REQUEST"]], {"preview": 1, "move": 2, "switch": 3, "finished": 0}[req.kind])
+                self.assertEqual(snap[C["PS_SNAP_H_RESULT"]], req.winner)
+                self.assertEqual(bool(snap[C["PS_SNAP_H_ASKED_P1"]]), req.p1_asked)
+                self.assertEqual(bool(snap[C["PS_SNAP_H_ASKED_P2"]]), req.p2_asked)
+                for side in (0, 1):
+                    pokemon = b.request_json(side + 1)["side"]["pokemon"] if req.kind != "finished" else []
+                    sd = self.side(snap, side)
+                    slots = list(sd[C["PS_SNAP_S_SLOTS"]:C["PS_SNAP_S_SLOTS"] + 6])
+                    self.assertEqual(sorted(slots), list(range(6)))
+                    for slot, mon_json in enumerate(pokemon):
+                        m = self.mon(snap, side, slots[slot])
+                        cond = mon_json["condition"].split()
+                        hp, _, max_hp = cond[0].partition("/")
+                        self.assertEqual(int(hp), m[C["PS_SNAP_M_HP"]])
+                        if max_hp:  # a fainted Pokemon's condition is "0 fnt"
+                            self.assertEqual(int(max_hp), m[C["PS_SNAP_M_MAX_HP"]])
+                        status = {"": 0, "brn": 1, "par": 2, "psn": 3, "tox": 4, "frz": 5, "slp": 6, "fnt": 0}[cond[1] if len(cond) > 1 else ""]
+                        self.assertEqual(status, m[C["PS_SNAP_M_STATUS"]])
+                        self.assertLessEqual(m[C["PS_SNAP_M_HP"]], m[C["PS_SNAP_M_MAX_HP"]])
+                        self.assertEqual(m[C["PS_SNAP_M_HP"]] == 0, bool(m[C["PS_SNAP_M_FAINTED"]]))
+                        self.assertEqual(re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKD", mon_json["details"].split(",")[0]).encode("ascii", "ignore").decode().lower()),
+                                         DEX.name(C["PS_DEXNAME_SPECIES"], int(m[C["PS_SNAP_M_BASE_SPECIES"]])))
+                        self.assertEqual(DEX.name(C["PS_DEXNAME_ITEMS"], int(m[C["PS_SNAP_M_ITEM"]])) if m[C["PS_SNAP_M_ITEM"]] >= 0 else "", mon_json["item"])
+                        self.assertEqual(DEX.name(C["PS_DEXNAME_ABILITIES"], int(m[C["PS_SNAP_M_BASE_ABILITY"]])), mon_json["baseAbility"])
+                if req.kind == "finished" or steps > 400:
+                    break
+                steps += 1
+                if req.kind == "preview":
+                    b.step_team(support.preview_order(b, rng, 1), support.preview_order(b, rng, 2))
+                else:
+                    a = [support.pick(b.offered_mask(p), rng) if asked else None for p, asked in ((1, req.p1_asked), (2, req.p2_asked))]
+                    b.step(a[0], a[1])
+
+    def test_a_fork_and_a_stepped_fork(self):
+        b = make(1, seed=5)
+        b.step_team(list(range(1, len(b.request_json(1)["side"]["pokemon"]) + 1)), list(range(1, len(b.request_json(2)["side"]["pokemon"]) + 1)))
+        before = b.snapshot()
+        f = b.fork()
+        self.assertTrue(np.array_equal(f.snapshot(), before))
+        f.step(0, 0)
+        self.assertTrue(np.array_equal(b.snapshot(), before), "stepping a fork changed the original's image")
+        self.assertFalse(np.array_equal(f.snapshot(), before), "a step changed nothing in the image")
+        # the same step on the original reaches the same image (a fork keeps the generator)
+        b.step(0, 0)
+        self.assertTrue(np.array_equal(b.snapshot(), f.snapshot()))
+        f.close()
+
+    def test_a_buffer_that_is_too_small_is_refused(self):
+        b = make(0)
+        out = pokesim._lib.ffi.new("int32_t[]", pokesim.SNAPSHOT_WORDS)
+        raw = pokesim.core._raw_lib()
+        self.assertEqual(raw.ps_battle_snapshot(b._p, out, pokesim.SNAPSHOT_WORDS - 1), CONSTS["PS_ERR_ARG"])
+        self.assertEqual(raw.ps_battle_snapshot(b._p, pokesim._lib.ffi.NULL, pokesim.SNAPSHOT_WORDS), CONSTS["PS_ERR_ARG"])
+        self.assertEqual(raw.ps_battle_snapshot(b._p, out, pokesim.SNAPSHOT_WORDS), CONSTS["PS_OK"])
+        with self.assertRaises(TypeError):
+            b.snapshot(out=np.zeros(pokesim.SNAPSHOT_WORDS, np.int64))
+
+    def test_dex_tables_and_names(self):
+        C = self.C
+        counts = DEX.table(C["PS_DEX_COUNTS"])
+        self.assertEqual(counts.shape, (1, C["PS_DEX_COUNTS_COLS"]))
+        n_species, n_moves, n_items, n_abilities, n_types, n_conds, n_fields, n_natures = (int(x) for x in counts[0])
+        self.assertEqual(DEX.table(C["PS_DEX_SPECIES"]).shape, (n_species, C["PS_DEX_SPECIES_COLS"]))
+        self.assertEqual(DEX.table(C["PS_DEX_MOVES"]).shape, (n_moves, C["PS_DEX_MOVES_COLS"]))
+        self.assertEqual(DEX.table(C["PS_DEX_TYPE_CHART"]).shape, (n_types, n_types))
+        self.assertEqual(DEX.table(C["PS_DEX_ITEMS"]).shape, (n_items, C["PS_DEX_ITEMS_COLS"]))
+        self.assertEqual(DEX.table(C["PS_DEX_ABILITIES"]).shape, (n_abilities, C["PS_DEX_ABILITIES_COLS"]))
+        chart = DEX.table(C["PS_DEX_TYPE_CHART"])
+        self.assertTrue(((chart >= 0) & (chart <= 3)).all())
+        species = DEX.table(C["PS_DEX_SPECIES"])
+        base = species[:, C["PS_DEX_SPECIES_BASE_SPECIES"]]
+        self.assertTrue(((base >= 0) & (base < n_species)).all())
+        self.assertTrue((counts[0, [C["PS_DEX_COUNT_SPECIES"], C["PS_DEX_COUNT_MOVES"]]] == [n_species, n_moves]).all())
+        for kind, count in ((C["PS_DEXNAME_SPECIES"], n_species), (C["PS_DEXNAME_MOVES"], n_moves), (C["PS_DEXNAME_ITEMS"], n_items), (C["PS_DEXNAME_ABILITIES"], n_abilities),
+                            (C["PS_DEXNAME_TYPES"], n_types), (C["PS_DEXNAME_CONDS"], n_conds), (C["PS_DEXNAME_FIELD_CONDS"], n_fields), (C["PS_DEXNAME_NATURES"], n_natures)):
+            for i in (0, count - 1):
+                self.assertTrue(re.fullmatch(r"[a-z0-9]+", DEX.name(kind, i)), (kind, i))
+            with self.assertRaises(EngineError):
+                DEX.name(kind, count)
+        self.assertEqual(DEX.name(C["PS_DEXNAME_MOVES"], int(np.flatnonzero([DEX.name(C["PS_DEXNAME_MOVES"], i) == "tackle" for i in range(n_moves)])[0])), "tackle")
+        with self.assertRaises(EngineError):
+            DEX.table(99)
+        with self.assertRaises(EngineError):
+            DEX.name(99, 0)
+
+    def test_the_ids_of_a_snapshot_are_inside_the_tables(self):
+        C = self.C
+        counts = [int(x) for x in DEX.table(C["PS_DEX_COUNTS"])[0]]
+        b = make(2, seed=9)
+        rng = random.Random(2)
+        for _ in range(60):
+            req = b.request()
+            if req.kind == "finished":
+                break
+            snap = b.snapshot()
+            for side in (0, 1):
+                for orig in range(6):
+                    m = self.mon(snap, side, orig)
+                    self.assertTrue(0 <= m[C["PS_SNAP_M_SPECIES"]] < counts[0])
+                    self.assertTrue(-1 <= m[C["PS_SNAP_M_ITEM"]] < counts[2])
+                    self.assertTrue(0 <= m[C["PS_SNAP_M_ABILITY"]] < counts[3])
+                    for t in m[C["PS_SNAP_M_TYPES"]:C["PS_SNAP_M_TYPES"] + 3]:
+                        self.assertTrue(-2 <= t < counts[4])
+                    for k in range(m[C["PS_SNAP_M_VOLATILE_COUNT"]]):
+                        if k < C["PS_SNAP_M_VOLATILE_CAP"]:
+                            self.assertTrue(0 <= m[C["PS_SNAP_M_VOLATILES"] + 4 * k] < counts[5])
+            if req.kind == "preview":
+                b.step_team(support.preview_order(b, rng, 1), support.preview_order(b, rng, 2))
+            else:
+                a = [support.pick(b.offered_mask(p), rng) if asked else None for p, asked in ((1, req.p1_asked), (2, req.p2_asked))]
+                b.step(a[0], a[1])
 
 
 class Boundaries(unittest.TestCase):
