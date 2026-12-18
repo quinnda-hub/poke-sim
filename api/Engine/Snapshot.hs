@@ -47,10 +47,10 @@ import Foreign.Ptr (Ptr)
 import Foreign.Storable (pokeElemOff)
 import System.IO.Unsafe (unsafePerformIO)
 
-import Engine.Choice (Request (..), RequestKind (..), hardLocked, request)
+import Engine.Choice (Request (..), RequestKind (..), request)
 import Engine.Damage (monTypes)
 import Engine.Dex
-import Engine.Event (CondId (CSubstitute))
+import Engine.Event (CondId (CSubstitute), lockVolatiles)
 import Engine.Rule (Hits (..), MoveRule (..))
 import Engine.State
 
@@ -237,6 +237,21 @@ snapshotLayout =
   , ("PS_SNAP_M_SUBSTITUTE_HP", mSubHp)
   , ("PS_SNAP_M_VOLATILES", mVolatiles)
   , ("PS_SNAP_M_VOLATILE_CAP", volatileCap)
+  , ("PS_SNAP_REQ_NONE", 0)
+  , ("PS_SNAP_REQ_PREVIEW", 1)
+  , ("PS_SNAP_REQ_MOVE", 2)
+  , ("PS_SNAP_REQ_SWITCH", 3)
+  , ("PS_SNAP_RESULT_ONGOING", 0)
+  , ("PS_SNAP_RESULT_P1", 1)
+  , ("PS_SNAP_RESULT_P2", 2)
+  , ("PS_SNAP_RESULT_TIE", 3)
+  , ("PS_SNAP_STATUS_NONE", 0)
+  , ("PS_SNAP_STATUS_BRN", 1)
+  , ("PS_SNAP_STATUS_PAR", 2)
+  , ("PS_SNAP_STATUS_PSN", 3)
+  , ("PS_SNAP_STATUS_TOX", 4)
+  , ("PS_SNAP_STATUS_FRZ", 5)
+  , ("PS_SNAP_STATUS_SLP", 6)
   , ("PS_DEX_COUNTS", kindCounts)
   , ("PS_DEX_SPECIES", kindSpecies)
   , ("PS_DEX_MOVES", kindMoves)
@@ -339,8 +354,8 @@ writeSide dx p o s = do
   condEntries p (o + soSlotCondCount) (o + soSlotConds) slotCondCap (sSlotConds s)
   let mons = sMons s
       n = min 6 (SV.length mons)
-      activeO = if sHasActive s && nSlots > 0 then U.unsafeIndex slots 0 else -1
-      switchable = anySwitchable s
+      !activeO = if sHasActive s && nSlots > 0 then U.unsafeIndex slots 0 else -1
+      !switchable = anySwitchable s
       goMon !i
         | i >= 6 = pure ()
         | i < n = writeMon dx p (o + soMons0 + monWords * i) (i == activeO) switchable (SV.unsafeIndex mons i) >> goMon (i + 1)
@@ -386,13 +401,16 @@ writeMon dx p o isActiveSlot switchable m = do
   putB p (o + mFainted) (monFainted m || st == StatusFainted)
   putB p (o + mActive) (monActive m)
   put p (o + mActiveTurns) (monActiveTurns m)
-  putB p (o + mTrapped) (isActiveSlot && trappedAsRequested switchable m)
+  putB p (o + mTrapped) (isActiveSlot && monActive m && trappedAsRequested switchable m)
   putB p (o + mTera) (monTerastallized m)
   put p (o + mTeraType) (monTeraType m)
-  let (t1, t2, t3) = monTypes dx m
-  put p (o + mType1) t1
-  put p (o + mType2) t2
-  put p (o + mType3) t3
+  if plainTypes dx m
+    then put p (o + mType1) (monType1 m) >> put p (o + mType2) (monType2 m) >> put p (o + mType3) noType
+    else do
+      let !(t1, t2, t3) = monTypes dx m
+      put p (o + mType1) t1
+      put p (o + mType2) t2
+      put p (o + mType3) t3
   put p (o + mItem) (monItem m)
   put p (o + mAbility) (monAbility m)
   put p (o + mBaseAbility) (monBaseAbility m)
@@ -455,7 +473,28 @@ writeMon dx p o isActiveSlot switchable m = do
 -- come in, or a rejected switch. It reads the Pokemon's volatiles for the lock ('Engine.Choice.hardLocked') instead of running the event.
 trappedAsRequested :: Bool -> Mon -> Bool
 trappedAsRequested switchable am =
-  hardLocked am || (switchable && monTrapped am && not (monTrapHidden am)) || hasReq reqTrappedNow am
+  holdsLock am || (switchable && monTrapped am && not (monTrapHidden am)) || hasReq reqTrappedNow am
+
+-- | Whether 'Engine.Damage.monTypes' gives the stored types and no third one: not Terastallized, no volatile (Roost is the only listener of the @Type@ event), no added type, and not Multitype on the
+-- field (the Arceus condition). Then the answer is the stored pair, which is read without the boxed triple that 'monTypes' returns. A property compares every word with 'monTypes'.
+plainTypes :: Dex -> Mon -> Bool
+plainTypes dx m =
+  not (monTerastallized m) && SV.null (monVolatiles m) && monAddedType m == noType && not (monActive m && monAbility m == dxMultitype dx)
+{-# INLINE plainTypes #-}
+
+-- | 'Engine.Choice.hardLocked' (the Pokemon holds a volatile that @LockMove@ listens to), over the same list of volatiles, without boxing an id for each volatile it reads.
+holdsLock :: Mon -> Bool
+holdsLock m = go 0
+  where
+    vols = monVolatiles m
+    n = SV.length vols
+    go !i
+      | i >= n = False
+      | otherwise = let Volatile c _ = SV.unsafeIndex vols i in U.elem c lockIds || go (i + 1)
+
+lockIds :: U.Vector Int
+lockIds = U.fromList (map fromEnum lockVolatiles)
+{-# NOINLINE lockIds #-}
 
 -- | The snapshot as a vector of 'snapshotWords' words (for tests and bindings; 'writeSnapshot' writes into a caller's buffer).
 snapshot :: Dex -> Battle -> VS.Vector Int32
