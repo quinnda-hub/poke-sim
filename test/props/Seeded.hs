@@ -7,6 +7,7 @@
 module Seeded (seededProps) where
 
 import Control.Monad (forM_, when)
+import Data.Bits ((.&.), (.|.))
 import qualified Data.Aeson as A
 import qualified Data.ByteString.Lazy as BL
 import Data.List (isPrefixOf, nub, sort)
@@ -37,6 +38,8 @@ seededProps dex n =
     , withTests (fromIntegral n) (sameNextTurn dex) )
   , ( fromString "a pinned case of the long tier: a lead that used its only other move, and chooses Last Resort, draws and hits as the battle built from its description does (the slot of the last move is used)"
     , withTests 1 (pinnedLastResort dex) )
+  , ( fromString "a pinned case of the long tier: a Pokemon that a foe's Shadow Tag has made maybeTrapped and trapped hidden, at a switch request of the foe in the same turn, holds the hints in the original and not in the battle built from its description, and the two reach the next move request alike"
+    , withTests 1 (pinnedTrapHints dex) )
   ]
 
 -- ---------------------------------------------------------------------------
@@ -188,6 +191,34 @@ sameStep dex b b' seed i1 i2 = do
       footnote (show (fmap (const ()) r1, fmap (const ()) r2))
       failure
 
+-- | The request's hints of the Pokemon that a Shadow Tag foe traps (@maybeTrapped@ and the hidden trap, set by endTurn, battle.ts 1743-1773) are state that a description does not carry, and they
+-- are read only when a move request is made, which comes after the next endTurn has cleared and recomputed them: at the switch request that the foe's faint makes in the same turn the
+-- original still has them and the built battle has not, and 'normalise' sets them equal there. The two then reach the next move request alike, with nothing set equal ('normalise' clears them
+-- only for a battle that has ended).
+pinnedTrapHints :: Dex -> Property
+pinnedTrapHints dex = property $ do
+  let set sp ms ab = A.object ["species" A..= (sp :: T.Text), "moves" A..= (ms :: [T.Text]), "level" A..= (100 :: Int), "item" A..= ("" :: T.Text), "ability" A..= (ab :: T.Text)]
+      team ss = either (error . ("pinnedTrapHints: " ++)) id (parseTeam dex (A.Array (V.fromList ss)))
+      isMove x = case request x of Awaiting MoveRequest True True -> True; _ -> False
+      bothHints m = reqOf m .&. (reqMaybeTrapped .|. reqTrapHidden) == reqMaybeTrapped .|. reqTrapHidden
+      pick x p = case legalChoices x p of [] -> Nothing; c : _ -> Just c
+      stepBoth x y seed = let run z = fst (runSample (mkSMGen seed) (step dex z (pick x P1, pick x P2))) in (run x, run y)
+  b <- evalEither (fst (runSample (mkSMGen 1) (startBattle dex (team [set "floette" ["shadowball"] "flowerveil"]) (team [set "shedinja" ["splash"] "shadowtag", set "shedinja" ["splash"] "shadowtag"]) >>= advanceWhile dex 1 isMove)))
+  view <- evalEither (parseView dex (BL.toStrict (A.encode (describe dex b))))
+  b' <- evalEither (buildBattle dex view)
+  assert (bothHints (activeMon P1 b))
+  assert (not (bothHints (activeMon P1 b')))
+  sameStep dex b b' 5 0 0
+  case stepBoth b b' 5 of
+    (Right x1, Right x2) -> do
+      -- (the foe's Shadow Tag Shedinja fainted: its side is asked for a replacement, and the Pokemon that was trapped is not)
+      bRequest x1 === ReqSwitch
+      assert (bothHints (activeMon P1 x1))
+      assert (not (bothHints (activeMon P1 x2)))
+      -- (the next move request: the same draws, the same messages, and nothing left that differs)
+      sameStep dex x1 x2 6 0 0
+    _ -> footnote "a step was refused" >> failure
+
 -- | The text around the first place where two texts differ (for a failure's footnote).
 around :: String -> String -> String
 around a c = "original ..." ++ take 200 (drop (k - 60) a) ++ "\n  built    ..." ++ take 200 (drop (k - 60) c)
@@ -223,8 +254,12 @@ noOrders str = case str of
 -- * mtAteBerry (Belch, data/moves.ts 1207-1210) of the active Pokemon that has Belch, from the move's disabled flag: Belch is disabled at the start of a turn when no berry was eaten (battle.ts
 --   1707-1711), so one that is not disabled means a berry was. Compared for those only: a Pokemon without Belch (Metronome can call it) or on the bench has no key for it, and a request in the
 --   middle of a turn at which Belch is disabled but a berry was eaten in that turn is set aside by 'gapOf'.
--- * the request fields of the Pokemon (maybeTrapped, trapped hidden, the update bits of mtHidden) in a battle that has ended: endTurn recomputes them (battle.ts 1743-1773), so a battle that ended
---   before its next endTurn holds what the turn left and has no request to show it in.
+-- * the request fields of the Pokemon (maybeDisabled, maybeTrapped, trapped hidden, the update bits of mtHidden) in a battle that has ended or is at a switch request: endTurn recomputes them
+--   (maybeDisabled at battle.ts 1702 before the DisableMove event, the trap hints at 1743-1773; maybeDisabled is read only by a move choice, side.ts 847),
+--   so a battle that ended before its next endTurn holds what the turn left and has no request to show it in, and the original at a switch request in the middle of a turn still holds what the
+--   turn's start made while the description has no key for them (docs/ffi.md). The fields are read only by a move request (pokemon.ts 1129-1160, side.ts 996-1010 under `requestState === 'move'`;
+--   here 'Engine.Request' and 'Engine.Choice'), and every move request follows an endTurn that clears and recomputes them for each Pokemon in play (battle.ts 1743) or a switch-in's fresh
+--   Pokemon, so they cannot reach a draw, a message or a later request. The next move request is compared as it is ('pinnedTrapHints').
 -- * monLastMoveUsed and its type of a Pokemon whose snapshot has the move other than its last move: `lastMoveUsed` is the move in use (battle-actions.ts 455), which for a move that calls another
 --   (Metronome, Sleep Talk, Copycat, Me First, ...), a reflected one (Magic Bounce) and a copied one (Dancer) is not the move that `last_move` names. Conversion 2 is the only reader of it.
 -- * monLastMoveUsedType of a Pokemon whose snapshot has a type other than the dex type of its last move: it is the type of the ActiveMove after ModifyType (battle-actions.ts 455, 1220 of this
@@ -263,7 +298,7 @@ normalise dx snap b = (onMons mon b)
       , monLastMoveUsed = if called then -1 else monLastMoveUsed m
       , monLastMoveUsedType = if called || typeChanged then noType else monLastMoveUsedType m }
       where
-        over = if bRequest b == ReqNone then clearReqFlags else id
+        over = if bRequest b `elem` [ReqNone, ReqSwitch] then clearReqFlags . setReqFlag reqMaybeDisabled False else id
         sm = monOf snap (Actor p i)
         st = monTurn sm
         called = monLastMoveUsed sm /= monLastMove sm
