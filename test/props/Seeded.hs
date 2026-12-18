@@ -254,7 +254,8 @@ noOrders str = case str of
 -- * mtAteBerry (Belch, data/moves.ts 1207-1210) of the active Pokemon that has Belch, from the move's disabled flag: Belch is disabled at the start of a turn when no berry was eaten (battle.ts
 --   1707-1711), so one that is not disabled means a berry was. Compared for those only: a Pokemon without Belch (Metronome can call it) or on the bench has no key for it, and a request in the
 --   middle of a turn at which Belch is disabled but a berry was eaten in that turn is set aside by 'gapOf'.
--- * the request fields of the Pokemon (maybeTrapped, trapped hidden, the update bits of mtHidden) in a battle that has ended or is at a switch request: endTurn recomputes them (battle.ts 1743-1773),
+-- * the request fields of the Pokemon (maybeDisabled, maybeTrapped, trapped hidden, the update bits of mtHidden) in a battle that has ended or is at a switch request: endTurn recomputes them
+--   (maybeDisabled at battle.ts 1702 before the DisableMove event, the trap hints at 1743-1773; maybeDisabled is read only by a move choice, side.ts 847),
 --   so a battle that ended before its next endTurn holds what the turn left and has no request to show it in, and the original at a switch request in the middle of a turn still holds what the
 --   turn's start made while the description has no key for them (docs/ffi.md). The fields are read only by a move request (pokemon.ts 1129-1160, side.ts 996-1010 under `requestState === 'move'`;
 --   here 'Engine.Request' and 'Engine.Choice'), and every move request follows an endTurn that clears and recomputes them for each Pokemon in play (battle.ts 1743) or a switch-in's fresh
@@ -297,7 +298,7 @@ normalise dx snap b = (onMons mon b)
       , monLastMoveUsed = if called then -1 else monLastMoveUsed m
       , monLastMoveUsedType = if called || typeChanged then noType else monLastMoveUsedType m }
       where
-        over = if bRequest b `elem` [ReqNone, ReqSwitch] then clearReqFlags else id
+        over = if bRequest b `elem` [ReqNone, ReqSwitch] then clearReqFlags . setReqFlag reqMaybeDisabled False else id
         sm = monOf snap (Actor p i)
         st = monTurn sm
         called = monLastMoveUsed sm /= monLastMove sm
