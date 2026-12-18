@@ -10,6 +10,10 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 ## Unreleased
 
+### The battle snapshot
+
+A new public module `Engine.Snapshot` and C ABI 7: a flat, versioned, read-only image of a battle as 1,552 int32 words (`snapshot`, `writeSnapshot`: the header, then each side's fields and six Pokemon blocks, with the engine's own ids), and the static dex tables that its ids index (`dexTables`: counts, species, moves with flag bits, the type chart, items, abilities; `dexName`: the `toID` name of an entry). The C functions are `ps_snapshot_words`, `ps_battle_snapshot`, `ps_dex_table` and `ps_dex_name`; the layout is `include/pokesim_snapshot.h`, described in `docs/ffi.md` (*The snapshot*), and Python has `Battle.snapshot()`, `Dex.table(kind)` and `Dex.name(kind, id)`. Nothing in the engine changes: a snapshot reads the battle and draws nothing. `bench/Snapshot.hs` times the writer. Properties check every word at the decision points of random playouts and of battles built from a view, against the requests the players are sent.
+
 ### Fixes
 
 The damage batch's replaced sets (`as_p1`, `as_p2`) no longer bring a Pokemon that has lost HP to full HP. The HP kept as the same fraction of the new maximum was rounded up, so a Pokemon one HP below full whose replacement set has a lower maximum answered at full HP, and Multiscale, Shadow Shield, Tera Shell, Sturdy, Focus Sash and the other checks of a full HP applied to a state the battle does not have. A Pokemon below full now stays below the new maximum (at least 1 while alive); one at full stays at full. The property that compares replaced spreads with Pokemon built fresh states the new rounding. No C ABI change.
