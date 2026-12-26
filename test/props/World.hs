@@ -291,7 +291,9 @@ switchTeams dex = Gen.frequency
 damageKeys :: [(T.Text, T.Text)]
 damageKeys =
   [ ("protosynthesis", "stat"), ("protosynthesis", "from_booster"), ("quarkdrive", "stat"), ("quarkdrive", "from_booster"), ("slowstart", "counter"), ("protean", "used"), ("libero", "used"), ("rollout", "hit_count"), ("furycutter", "multiplier"), ("metronome", "count"), ("metronome", "move")
-  , ("spikes", "layers"), ("toxicspikes", "layers"), ("echoedvoice", "multiplier"), ("boosterenergy", "started"), ("lockedmove", "true_duration"), ("encore", "move"), ("choicelock", "move") ]
+  , ("spikes", "layers"), ("toxicspikes", "layers"), ("echoedvoice", "multiplier"), ("boosterenergy", "started"), ("lockedmove", "true_duration"), ("encore", "move"), ("choicelock", "move")
+  -- (the hit that a Counter still to be made remembers, at a request in the middle of a turn: the damage it gives back and the side it goes to)
+  , ("counter", "a"), ("counter", "b"), ("mirrorcoat", "a"), ("mirrorcoat", "b") ]
 
 -- | The description with every state reduced to its id, and what 'damageKeys' lists kept: no duration (nor the weather's and the terrain's), no raw slot, no other named key. A description
 -- with @residual_pending@ keeps its durations too: the Residual still to run counts them down and ends what has one turn left before the turn that is read after it.
@@ -323,12 +325,16 @@ stripStatesExcept dx b whole v0 = (editKey "field" (unless "field" (dropKeys (du
     -- an active Booster Energy holder's `started` is left out too when it is set, so that the build's default (started) is what is tested; a holder that has not started it (its item was taken
     -- and put back by a Trick that failed: `takeItem` clears the state and a plain assignment restores the item) keeps the key
     stripItem mon v = (if itemId dx (monItem mon) == "boosterenergy" && monActive mon && esA (monItemState mon) == 1 then dropKeys ["started"] else id) (stripOwned (itemId dx (monItem mon)) v)
+    -- a Supreme Overlord that came in under a Neutralizing Gas has not counted its fallen allies: its `fallen` is not the default, and is given
+    stripAbility p mon v
+      | abilityId dx (monAbility mon) == "supremeoverlord" && monActive mon && max 0 (esA (monAbilityState mon)) /= min 5 (sTotalFainted (sideOf p b)) = v
+      | otherwise = stripOwned (abilityId dx (monAbility mon)) v
     side si sd = editKey "conditions" (unless (sideName si <> " conditions") stripList) (editKey "slot_conditions" (unless (sideName si <> " slot_conditions") stripList) (editKey "pokemon" (pokemon si (if si == 0 then P1 else P2)) sd))
     pokemon si p v = case v of
       Array ms -> Array (V.imap (\j m ->
         let mon = monOf b (Actor p j)
             nm = pokeName si j
-        in editKey "volatiles" (unless (nm "volatiles") stripList) (editKey "status_state" (unless (nm "status_state") (stripOwned "")) (editKey "item_state" (unless (nm "item_state") (stripItem mon)) (editKey "ability_state" (unless (nm "ability_state") (stripOwned (abilityId dx (monAbility mon)))) m)))) ms)
+        in editKey "volatiles" (unless (nm "volatiles") stripList) (editKey "status_state" (unless (nm "status_state") (stripOwned "")) (editKey "item_state" (unless (nm "item_state") (stripItem mon)) (editKey "ability_state" (unless (nm "ability_state") (stripAbility p mon)) m)))) ms)
       o -> o
 
 strippedDefaults :: Dex -> Property
@@ -353,9 +359,9 @@ strippedDefaults dex = property $ do
         -- a stand-in row is on the stored state of a Pokemon that is not on the field, and the ability state it reads is what is left of the Pokemon's last turn in play: no description
         -- carries it, so a stand-in row whose entering Pokemon has an ability with a state is compared by its status alone (the sets of the replaced sides are the ones that come in)
         -- (the abilities with a named state, and Neutralizing Gas, whose `ending` flag a benched holder keeps from its last turn in play: no key stands for it)
-        let stateful p j = (let ab' = abilityId dex (monAbility (monOf bSets (Actor p j))) in not (null (namedSlotKeys StateAbility ab')) || ab' == "neutralizinggas") && j /= activeOrig (sideOf p b)
-            bSets = replaceSets dex r1 r2 b
-            comparable rs t1 t2 = [ if brStatus r == BatchStandIn && (stateful (dcPlayer c) (dcMon c) || stateful (other (dcPlayer c)) (dcFoe c)) then r {brHigh = 0, brLow = 0} else r
+        -- (of the sets that the answers are for)
+        let stateful t1 t2 p j = (let ab' = abilityId dex (monAbility (monOf (replaceSets dex t1 t2 b) (Actor p j))) in not (null (namedSlotKeys StateAbility ab')) || ab' == "neutralizinggas") && j /= activeOrig (sideOf p b)
+            comparable rs t1 t2 = [ if brStatus r == BatchStandIn && (stateful t1 t2 (dcPlayer c) (dcMon c) || stateful t1 t2 (other (dcPlayer c)) (dcFoe c)) then r {brHigh = 0, brLow = 0} else r
                                   | (c, r) <- zip cells (rs t1 t2) ]
         footnote (unlines ("the battle built from the reduced description differs from the full one's in:" : stateDiff bFull bStripped))
         let units = ["field"] ++ concat [[sideName' si <> " conditions", sideName' si <> " slot_conditions"] ++ [sideName' si <> " pokemon " <> T.pack (show j) <> " " <> k | j <- [0 .. 5 :: Int], k <- ["volatiles", "status_state", "item_state", "ability_state"]] | si <- [0, 1 :: Int]]
