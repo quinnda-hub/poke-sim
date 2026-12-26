@@ -2039,7 +2039,7 @@ multiAccuracy dx user target mv
 gotAttackedNoDamage :: Monad m => Actor -> Actor -> MoveData -> Eng m ()
 gotAttackedNoDamage user target mv = modify' $ modifyMon target $ modTurn $ \m -> m
   { mtAttackedBy = SV.snoc (mtAttackedBy m) Attacker
-      { atSource = user, atDamage = 0, atNumeric = False, atThisTurn = True, atMove = mvIx mv, atSlot = playerOfActor user } }
+      { atSource = user, atDamage = 0, atNumeric = False, atThisTurn = True, atMove = mvIx mv, atSlot = playerOfActor user, atPhysical = False } }
 
 -- | The part of 'hitLoop' after the hits (battle-actions.ts @hitStepMoveHitLoop@ 1018-1060): faint resolution, recoil, the closing @Update@
 -- and @AfterMoveSecondary@. @total@ is @move.totalDamage@, @lastSub@ whether the last hit went to a Substitute and @lastDealt@ the last hit's damage.
@@ -2083,6 +2083,7 @@ afterHits dx user target mv total lastSub lastDealt hitCount = do
         , atThisTurn = True
         , atMove = mvIx mv
         , atSlot = playerOfActor user
+        , atPhysical = mvPhysical mv
         }
     }
   -- battle-actions.ts 1062: `if (move.ohko && !targets[0].hp) this.battle.add('-ohko')`

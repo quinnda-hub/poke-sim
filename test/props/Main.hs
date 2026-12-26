@@ -3190,7 +3190,7 @@ powerCallbacks dex = property $ do
   powerAt stocked (mvOf "spitup") === 100 * layers
   powerAt b0 ((mvOf "triplekick") {mvHit = hit}) === 10 * hit
   -- Metal Burst: with one damaging hit on record, then none
-  let attacker = Attacker {atSource = target, atDamage = dealt, atNumeric = True, atThisTurn = True, atMove = 0, atSlot = if up == P1 then P2 else P1}
+  let attacker = Attacker {atSource = target, atDamage = dealt, atNumeric = True, atThisTurn = True, atMove = 0, atSlot = if up == P1 then P2 else P1, atPhysical = True}
       withHit = modifyMon user (modTurn (\tn -> tn {mtAttackedBy = SV.singleton attacker})) b0
       without = modifyMon user (modTurn (\tn -> tn {mtAttackedBy = SV.empty})) b0
       damageOf bb = fst (runCounter (runEng dex (damageCallback (mvOf "metalburst") user target) bb))

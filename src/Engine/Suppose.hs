@@ -14,11 +14,11 @@
 --   * the turns that a weather, a terrain or a screen has left, which the item of the Pokemon that set it decided ('setTurnsLeft'; the battle does not say which Pokemon that was, so the caller does).
 --
 -- What stays as it is: the exact HP, the lengths that were drawn (sleep, confusion, a binding move, Outrage), an Illusion, a transformed Pokemon with all of its state but the move it has chosen, a stat of the
--- active Pokemon that a move has changed (Speed Swap, Guard Split), and a switch that the side has chosen and not made yet (the other side's switch came first, and an Eject Pack asks it for another).
+-- active Pokemon that a move has changed (Speed Swap, Guard Split), a Substitute that was passed on (its effect has no order; nor has one of a battle built from a description), and a switch that the side has chosen and not made yet (the other side's switch came first, and an Eject Pack asks it for another).
 --
 -- What a battle does not say is taken from what it says now. An ability or an item that the side did not have has seen nothing of the turns before: it is as one that has just come in (Truant, Cud Chew, the item
 -- Metronome but for the last move), or as a battle built from a description takes it to be ("Engine.World": Slow Start by the turns in play, Supreme Overlord by the fainted). Whether an item counted when a move was used is what it
--- does now. The category of a hit by a move that takes it from the stats (Shell Side Arm, Tera Blast) is by the stats of now.
+-- does now.
 --
 -- That the sets agree with what the players have seen is for the caller to see to. No event of a switch-in is run: a supposed Drought brings no sun, and Unburden is not made where the item has gone already.
 module Engine.Suppose
@@ -40,7 +40,7 @@ import System.Random.SplitMix (mkSMGen)
 
 import Engine.Chance (Sample, runSample)
 import Engine.Choice (hardLocked, mustStruggle)
-import Engine.Damage (hasItemNamed, ignoringItem, isStellar)
+import Engine.Damage (hasItemNamed, ignoringItem)
 import Engine.DamageQuery (damageBatchFits, replaceSets)
 import Engine.Dex
 import Engine.Dispatch
@@ -64,7 +64,7 @@ import Engine.World (startedAbility)
 --   * at a move request the same two of the other side's active Pokemon, which the supposed ability (Magnet Pull) and moves (Imprison) can decide. What a rejected choice has told that side of them stays in its
 --     request as far as it is still so; what one has told the supposed side goes, for the other player does not know of it;
 --   * the state that a new ability starts with, and the item Metronome's volatile for a new Metronome;
---   * what was measured by its maximum HP: a Substitute's HP, the damage it has taken this turn, and, for every Pokemon of the side, the HP that a Wish of its will give;
+--   * what was measured by its maximum HP: the HP of a Substitute that it has made, the damage it has taken this turn, and, for every Pokemon of the side, the HP that a Wish of its will give;
 --   * the damage of its binding move, which a Binding Band raises, the type of the move it used last, which a Pixilate changes, and the slot that Mimic has filled, which stays filled (in the place of the set's
 --     Mimic, or of the copied move where the set names that);
 --   * the volatiles that no line of the log shows: Unburden's and Truant's go where the ability is another, the item Metronome's where the item is, and Counter's, Mirror
@@ -88,7 +88,7 @@ supposeTeam dx p t b0
     them = activeActor (other p) b0
     asSet o = monItem (monOf b0 (Actor p o)) == sSetItems s0 U.! o
     b1 = (if sHasActive s0 then modifyMon a (request (const 0)) else id)
-      (modifySide p bench (if p == P1 then replaceSets dx (Just t) Nothing b0 else replaceSets dx Nothing (Just t) b0))
+      (modifySide (other p) benched $ modifySide p (benched . bench) (if p == P1 then replaceSets dx (Just t) Nothing b0 else replaceSets dx Nothing (Just t) b0))
     b2 = b1 {bQueue = SV.filter (\ac -> not (readies a ac || acKind ac == KTerastallize && acActor ac == Just a)) (bQueue b1)}
     -- (what rejected choices have changed in a request, 'reqUpdateBits')
     request f m = let r = reqOf m .&. reqUpdateBits in if f r == r then m else modTurn (modReq (\x -> x .&. complement reqUpdateBits .|. f r)) m
@@ -97,7 +97,9 @@ supposeTeam dx p t b0
     bench s = s { sSetItems = U.imap (\o old -> case drop o (teamSets t) of { x : _ | asSet o -> ssItem x; _ -> old }) (sSetItems s)
                 , sSetSpreads = SV.imap (\o sp -> case drop o (teamSets t) of { x : _ | not (monTransformed (monOf b0 (Actor p o))) -> sp {spMoves = U.fromList (ssMoves x)}; _ -> sp }) (sSetSpreads s)
                 , sSlotConds = SV.map (wish (sMons s)) (sSlotConds s)
-                , sMons = SV.map (\m -> if monActive m || not (SV.any msDisabled (monMoves m)) then m else enable m) (sMons s) }
+                }
+    -- (a Pokemon that has left the field keeps the flags of the moves that were disabled there, the other side's those of an Imprison)
+    benched s = s {sMons = SV.map (\m -> if monActive m || not (SV.any msDisabled (monMoves m)) then m else enable m) (sMons s)}
     -- (half the wisher's maximum HP, with the wisher above it: 'Engine.Dispatch', wish.condition.onStart)
     wish new c@(CondEntry i st)
       | fmap cnId (dxFieldConds dx V.!? i) == Just "wish", (o, hp) <- esA st `divMod` 1024, o >= 0, o < SV.length new, hp == half (sMons s0) o = CondEntry i st {esA = 1024 * o + half new o}
@@ -111,7 +113,7 @@ supposeTeam dx p t b0
               -- (one that no hit has touched has a quarter of the maximum, rounded down)
               substitute n = if n == monMaxHp m0 `quot` 4 then monMaxHp m `quot` 4 else hp n
           in modTurn (\tn -> tn {mtAttackedBy = SV.map (\at -> at {atDamage = hp (atDamage at)}) (mtAttackedBy tn), mtHurtThisTurn = hp (mtHurtThisTurn tn)})
-               (volatile CSubstitute (\st -> st {esA = substitute (esA st)}) m)
+               (volatile CSubstitute (\st -> if esOrder st == 0 then st else st {esA = substitute (esA st)}) m)
     -- (the slots that Mimic has filled, which 'replaceSets' empties with a new list of moves: 'Engine.State.baseMoveSlotsOf')
     mimicked m
       | mtMimicMask (monTurn m) /= 0 = m
@@ -265,10 +267,11 @@ candidates dx p b
     first x mv | left = mvPriority mv + maximum (0 : [n | (ab, n, True) <- [("prankster", 1, mvStatus mv), ("galewings", 1, typeIsId (mvType mv) (dxTyFlying dx)), ("triage", 3, mrHeal (mvRule mv))]
                                                        , SV.any ((== ab) . abilityId dx . monAbility) (sMons (sideOf (other p) x))])
                | otherwise = priority x them a mv
-    -- (the moves were ordered before the other side's was made. Its hit has taken HP, and it may have cost its user some, which Gale Wings asks about; and Grassy Glide may have its priority only since: a terrain at its full length may have come with
-    -- that move, by a Seed Sower that it hit, and the Pokemon may have come to the ground by it)
-    ordered = [y | x <- before : [before {bField = (bField b) {fTerrain = noCond, fTerrainState = noEffectState}} | esDuration (fTerrainState (bField b)) `elem` [5, 8] || grounded], y <- [x, modifyMon them (\u -> u {monHp = monMaxHp u}) x]]
+    -- (the moves were ordered before the other side's was made. Its hit has taken HP, and it may have cost its user some, which Gale Wings asks about; and Grassy Glide may have its priority only since: a terrain at
+    -- its full length may have come with that move, by a Seed Sower that it hit, or with the Pokemon that a pivot brought in, and the Pokemon may have come to the ground by it)
+    ordered = [y | x <- before : [before {bField = (bField b) {fTerrain = noCond, fTerrainState = noEffectState}} | esDuration (fTerrainState (bField b)) `elem` [5, 8] && sown || grounded], y <- [x, modifyMon them (\u -> u {monHp = monMaxHp u}) x]]
     before = if mtUsedItemThisTurn (monTurn m) then b else modifyMon a (\x -> x {monHp = min (monMaxHp x) (monHp x + sum [atDamage at | at <- hits])}) b
+    sown = not (null hits) && abilityId dx (monAbility m) == "seedsower" || left && SV.any ((== "grassysurge") . abilityId dx . monAbility) (sMons (sideOf (other p) b))
     hits = [at | at <- SV.toList (monAttackedBy m), atThisTurn at]
     grounded = not (null hits) && (holds CSmackDown m || monItem m == noItem && itemId dx (sSetItems (sideOf p b) U.! activeOrig (sideOf p b)) == "airballoon")
     m = activeMon p b
@@ -313,14 +316,9 @@ queueMove dx p slot b0
           modify' (modifyMon a (remember (if mvId mv == "mirrorcoat" then CMirrorCoat else CCounter)))
       | otherwise = pure ()
     -- ('Engine.Dispatch', @counter.condition.onDamagingHit@: the last hit of its category, twice its damage)
-    remember c m = case [at | at <- SV.toList (monAttackedBy m), atThisTurn at, atNumeric at, atSlot at /= p, let mv = moveData dx (atMove at), not (mvStatus mv), physical at mv == (c == CCounter)] of
+    remember c m = case [at | at <- SV.toList (monAttackedBy m), atThisTurn at, atNumeric at, atSlot at /= p, let mv = moveData dx (atMove at), not (mvStatus mv), atPhysical at == (c == CCounter)] of
       [] -> m
       ats -> volatile c (\st -> st {esA = 2 * atDamage (last ats), esB = playerIx (atSlot (last ats))}) m
-    -- the category that the hit had: some moves take it from the stats of the two Pokemon (Tera Blast, Shell Side Arm), as they were before a Stellar Tera Blast lowered its user's
-    physical at mv =
-      let user = atSource at
-          undone u = if mvId mv == "terablast" && isStellar dx u then u {monBoosts = (monBoosts u) {bsAtk = bsAtk (monBoosts u) + 1, bsSpa = bsSpa (monBoosts u) + 1}} else u
-      in mvPhysical (fst (reading (modifyMon user undone b0) (prepareMoveInUse dx user a mv)))
 
 -- | An effect that lasts for some turns: the weather, the terrain, or a condition of a side (by its id in the snapshot, "Engine.Snapshot").
 data Lasting = LastingWeather | LastingTerrain | LastingSide !Player !Int

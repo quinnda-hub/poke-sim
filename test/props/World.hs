@@ -723,7 +723,10 @@ stateDiff x y =
     keys ts = drop 1 (scanl (\k (t, nxt) -> if nxt == ("=" :: String) then t else k) "" (zip ts (drop 1 ts ++ [""])))
     tokens = filter (not . null) . words . map (\c -> if c `elem` (",{}[]()" :: String) then ' ' else c) . dropOrders
     pre = "esOrder = " :: String
+    -- (nor the category of a hit taken, which a description does not give)
+    category = "atPhysical = " :: String
     dropOrders str = case str of
       [] -> []
+      _ | category `isPrefixOf` str -> category ++ "True" ++ dropOrders (dropWhile (`elem` ['A' .. 'z']) (drop (length category) str))
       _ | pre `isPrefixOf` str -> "esOrder = 0" ++ dropOrders (dropWhile (`elem` ['0' .. '9']) (drop (length pre) str))
       (c : cs) -> c : dropOrders cs

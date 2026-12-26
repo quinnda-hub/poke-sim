@@ -257,6 +257,9 @@ data Attacker = Attacker
   -- ^ @move@: the 'Engine.Dex' index of the move's id.
   , atSlot :: !Player
   -- ^ @slot@ (@source.getSlot()@): the attacker's side; singles has the one position.
+  , atPhysical :: !Bool
+  -- ^ Whether the move was physical as it was used (Tera Blast and Shell Side Arm can be either). Showdown's entry has none: "Engine.Suppose" reads it for the hit that a Counter remembers. A battle built from a
+  -- description has the category of the move's own data.
   }
   deriving (Eq, Show)
 

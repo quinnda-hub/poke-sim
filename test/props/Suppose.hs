@@ -61,7 +61,9 @@ earlyTeams = kitTeams [(ab, "ejectpack", (\m n -> ["stickyweb", m, n]) <$> Gen.e
 
 -- | Pivots, and moves that prepare themselves before the turn's moves; Pokemon that transform as they come in; a terrain that comes with the pivot's hit and changes a priority.
 readyTeams :: Dex -> Gen (Team, Team)
-readyTeams = kitTeams [(ab, "leftovers", (\m n -> [m, n, "earthquake"]) <$> Gen.element ["uturn", "voltswitch"] <*> Gen.element ["focuspunch", "beakblast", "chillyreception", "counter", "mirrorcoat", "grassyglide", "bravebird"]) | ab <- ["pressure", "pressure", "imposter", "seedsower", "galewings"]] []
+readyTeams = kitTeams ([(ab, "leftovers", (\m n -> [m, n, "earthquake"]) <$> Gen.element ["uturn", "voltswitch"] <*> Gen.element ["focuspunch", "beakblast", "chillyreception", "counter", "mirrorcoat", "grassyglide", "bravebird"]) | ab <- ["pressure", "pressure", "imposter", "seedsower", "galewings"]]
+  -- (a move that is physical or special by the stats, whose contact makes its user leave)
+  <> [("gooey", "ejectpack", (\m -> ["shellsidearm", m, "terablast"]) <$> Gen.element ["counter", "mirrorcoat"])]) []
 
 -- | A decision point: any, or a switch request that one side is asked while the other's move waits; at a move request now and then after a choice that was rejected.
 genAt :: Dex -> PropertyT IO Battle
@@ -160,7 +162,7 @@ ownSets dex = property $ do
       -- (and Prankster's mark on it counts while the Pokemon has the ability; which move a Pokemon that has fainted had queued is not kept)
       still x = x {bQueue = SV.map (\ac -> if acKind ac == KPriorityChargeMove && acActor ac == Just (activeActor p x) then ac {acSpeed = 0} else if mine p x ac then ac {acPriority = 0, acSpeed = 0, acFractional = 0, acArg = if dead then 0 else acArg ac, acPranksterBoosted = acPranksterBoosted ac && not dead && abilityId dex (monAbility m0) == "prankster"} else ac) (bQueue x)}
       unlocked x = if not (loose && sHasActive (sideOf p x)) then x else modifyMon (activeActor p x) (\m -> m {monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CChoiceLock) (monVolatiles m), monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)}) x
-      same x = plain dex p (still (unlocked x))
+      same x = plain dex p (plain dex (if p == P1 then P2 else P1) (still (unlocked x)))
   annotateShow (map (condName . toEnum) (vols m0), itemId dex (monItem m0), abilityId dex (monAbility m0), queued, options)
   annotateShow ([(mvId (moveData dex (msMove ms)), msPP ms) | ms <- SV.toList (monMoves m0)], monLastMove m0, [(i, esA st) | Volatile i st <- SV.toList (monVolatiles m0), i == fromEnum CChoiceLock])
   let them = activeMon (if p == P1 then P2 else P1) b
@@ -226,16 +228,16 @@ blind dex = property $ do
 -- | The same Pokemon with two choices of sets for one side, and a few turns in which both sides use their first move (Splash or Imprison, which draw nothing and hurt nobody): the battle of the one, supposed with the
 -- other's sets, is the battle of the other.
 played :: Dex -> Property
-played dex = property $ do
+played dex = withDiscards 100000 $ property $ do
   teams <- forAllWith (const "the Pokemon") (kitTeams [("pressure", "leftovers", pure ["splash", "earthquake"])] [] dex)
   p <- forAll (Gen.element [P1, P2])
   -- (not both Imprison: one would disable the other)
-  (firstP, firstQ) <- forAll (Gen.element [("imprison", "splash"), ("splash", "imprison"), ("splash", "splash"), ("wish", "splash"), ("infestation", "splash"), ("tackle", "splash")])
+  (firstP, firstQ) <- forAll (Gen.element [("imprison", "splash"), ("imprison", "splash"), ("splash", "imprison"), ("splash", "splash"), ("wish", "splash"), ("infestation", "splash"), ("tackle", "splash")])
   let kit first = do
         ms <- take 3 . filter (/= first) <$> Gen.shuffle ["tackle", "surf", "protect", "earthquake", "gigatonhammer", "thunderbolt"]
         -- (none that leaves something behind in the turns played, as Pressure does in the PP)
         ab <- Gen.element ["magnetpull", "shadowtag", "arenatrap", "innerfocus", "unnerve", "gluttony", "slowstart", "pixilate"]
-        it <- Gen.element ["leftovers", "shedshell", "airballoon", "choiceband", "choicespecs", "metronome", "bindingband"]
+        it <- Gen.element ["leftovers", "shedshell", "airballoon", "choiceband", "choicespecs", "metronome", "bindingband", "bindingband"]
         hp <- Gen.element [0, 252]
         pure (ab, it, hp, first : ms) :: Gen (T.Text, T.Text, Int, [T.Text])
       kits first t = Gen.list (Range.singleton (length (teamSets t))) (kit first)
@@ -245,12 +247,15 @@ played dex = property $ do
   ksA <- forAll (kits firstP mineT)
   ksB <- forAll (kits firstP mineT)
   ksQ <- forAll (kits firstQ theirsT)
-  turns <- forAll (Gen.int (Range.linear 0 2))
+  -- (the other side leaves the field in the last turn, where that hides no damage and an Imprison was there before)
+  leaves <- if firstP == "imprison" then forAll Gen.bool else pure False
+  turns <- forAll (Gen.int (Range.linear (fromEnum leaves) 2))
   let q = if p == P1 then P2 else P1
       start ks = let (x, y) = (dress ks mineT, dress ksQ theirsT) in if p == P1 then startBattle dex x y else startBattle dex y x
       first b = case legalChoices b P1 of { c : _ -> Just c; _ -> Nothing }
       first' b = case legalChoices b P2 of { c : _ -> Just c; _ -> Nothing }
       go n b | n <= 0 = pure (Right b)
+             | leaves, n == 1, c : _ <- [c | c@(Switch _) <- legalChoices b q] = step dex b (if q == P1 then (Just c, first' b) else (first b, Just c)) >>= either (pure . Left) (go 0)
              | otherwise = step dex b (first b, first' b) >>= either (pure . Left) (go (n - 1 :: Int))
       play ks = evalEither (fst (runSample (mkSMGen 7) (start ks >>= go (turns + 1))))
   bA <- play ksA
@@ -262,12 +267,14 @@ played dex = property $ do
   when (any ((/= Awaiting MoveRequest True True) . request) [bA, b]) discard
   -- (nor may it be immune in one of them)
   when (mtTimesAttacked (monTurn (activeMon q bA)) /= mtTimesAttacked (monTurn (activeMon q b)) || any ((> 0) . sTotalFainted . sideOf q) [bA, b]) discard
+  -- (nor may it have been trapped in one of them)
+  when (activeOrig (sideOf q bA) /= activeOrig (sideOf q b)) discard
   let tA = dress ksA mineT
       x = suppose dex p tA b
       -- (the damage that was done was seen, and is that of the battle; so are the uses that the item Metronome has counted)
       plain' = plain dex p . plain dex q . unasked P1 . unasked P2 . hurt q . modifyMon (activeActor p x) (\m -> m {monVolatiles = SV.map (\(Volatile i st) -> Volatile i (if i == fromEnum CMetronome then st {esA = 0} else st)) (monVolatiles m)})
       -- (and which side's move came last, which a halved Speed decides, and with it what was drawn for the length of a binding move)
-      hurt s y = (\z -> z {bLastMove = -1, bLastSuccessfulMoveThisTurn = -1}) $ modifyMon (activeActor s y) (\m -> m {monHp = 1, monTurn = (monTurn m) {mtAttackedBy = SV.empty, mtHurtThisTurn = -1}, monVolatiles = SV.map (\(Volatile i st) -> Volatile i (if i == fromEnum CPartiallyTrapped then st {esDuration = 0} else st)) (monVolatiles m)}) y
+      hurt s y = (\z -> z {bLastMove = -1, bLastSuccessfulMoveThisTurn = -1, bSpeedOrder = U.fromList [0, 1]}) $ modifyMon (activeActor s y) (\m -> m {monHp = 1, monTurn = (monTurn m) {mtAttackedBy = SV.empty, mtHurtThisTurn = -1}, monVolatiles = SV.map (\(Volatile i st) -> Volatile i (if i == fromEnum CPartiallyTrapped then st {esDuration = 0} else st)) (monVolatiles m)}) y
       volatileOf c m = [st | Volatile i st <- SV.toList (monVolatiles m), i == fromEnum c]
       (themA, themB) = (activeMon q bA, activeMon q b)
   stateDiff (plain' x) (plain' bA) === []
@@ -275,6 +282,8 @@ played dex = property $ do
   legalChoices x P2 === legalChoices bA P2
   annotate "the requests offer what is legal, and a rejected choice is told of only while it is so"
   assert (and [c `elem` offeredChoices (requestView dex x s) | s <- [P1, P2], not (mustStruggle x s), c <- legalChoices x s])
+  annotate "no Pokemon that is not in play tells which moves were disabled for it"
+  assert (not (or [msDisabled ms | s <- [P1, P2], m <- SV.toList (sMons (sideOf s x)), not (monActive m), ms <- SV.toList (monMoves m)]))
   annotate "a team of another size is refused"
   assert (and [isNothing (supposeTeam dex p t' x) | Right t' <- [parseTeam dex (Array (V.fromList sets)) | let own = [ownSetJson dex x p o | o <- [0 .. length ksA - 1]], sets <- [drop 1 own, own ++ take 1 own]]])
   cover 5 "the other side is trapped in one of the battles only" (monTrapped themA /= monTrapped themB)
@@ -283,6 +292,7 @@ played dex = property $ do
   cover 2 "a Wish of a Pokemon with another maximum HP" (firstP == "wish" && monMaxHp (activeMon p bA) /= monMaxHp (activeMon p b))
   cover 0.5 "a Binding Band in one of the battles only" (map esB (volatileOf CPartiallyTrapped themA) /= map esB (volatileOf CPartiallyTrapped themB))
   cover 0.5 "a type of the last move that an ability gave" (monLastMoveUsedType (activeMon p bA) /= monLastMoveUsedType (activeMon p b))
+  cover 1 "a Pokemon that has left had a move disabled" (or [msDisabled ms | m <- SV.toList (sMons (sideOf q b)), not (monActive m), ms <- SV.toList (monMoves m)])
   cover 3 "after a rejected choice" (any (\s -> hasReq reqUpdateBits (activeMon s b)) [P1, P2])
 
 turnsSet :: Dex -> Property
