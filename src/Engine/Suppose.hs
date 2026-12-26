@@ -156,6 +156,8 @@ supposeTeam dx p t b0
               added <- addVolatile dx a CMetronome
               when added $ modify' $ modifyMon a (volatile CMetronome (\st -> st {esB = if moved == dxMvStruggle dx then -2 else moved}))
           | otherwise -> pure ()
+      -- (first in the list, where the switch-in puts it, for one that was there and for a new one)
+      modify' (modifyMon a (\m -> m {monVolatiles = let (xs, ys) = SV.partition (\(Volatile i _) -> i == fromEnum CMetronome) (monVolatiles m) in xs <> ys}))
       when (sHasActive (sideOf (other p) b0)) $ do
         when (monLastMoveUsed m0 >= 0) $ modify' (modifyMon a (\m -> m {monLastMoveUsedType = again (monLastMoveUsedType m0) usedType whole}))
         modify' (modifyMon them (volatile CPartiallyTrapped (\st -> if esA st == actorCode a then st {esB = esB st - esB st .&. 15 + again (esB st .&. 15) band whole} else st)))
@@ -239,9 +241,9 @@ holds :: CondId -> Mon -> Bool
 holds c m = SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
 
 -- | Whether the other player knows the move that the Pokemon has chosen for this turn, the queued action, before it is made: it had no other (a lock that has gone since is still seen in an action that
--- names no slot, 'Engine.Turn.choiceActions'), or the move has said so at the turn's start.
+-- names no slot, 'Engine.Turn.choiceActions'), or the move has said so at the turn's start. (-2 is the turn after a Hyper Beam, and also what a battle built from a description has for a move that it does not know.)
 knownMove :: Mon -> Action -> Bool
-knownMove m ac = acArg ac < -1 || hardLocked m || holds CFocusPunch m || holds CBeakBlast m
+knownMove m ac = acArg ac < -2 || acArg ac == -2 && holds CMustRecharge m || hardLocked m || holds CFocusPunch m || holds CBeakBlast m
 
 -- | The moves that a side's active Pokemon may have chosen when it has not made its move of the turn yet, at a switch request that the other side is asked in the middle of the turn (a pivot's): the
 -- 0-based slots, or @[-1]@ for a Pokemon that must Struggle. They are its usable moves, without those that would have come before the move the other side has just made (by priority alone), and without those
@@ -270,9 +272,11 @@ candidates dx p b
     left = monLastMove (activeMon (other p) b) < 0
     theirs = if left then bLastSuccessfulMoveThisTurn b else monLastMove (activeMon (other p) b)
     slower i = theirs < 0 || any (\x -> priority x a them (move i) <= first x (moveData dx theirs)) ordered
-    first x mv | left = mvPriority mv + maximum (0 : [n | (ab, n, True) <- [("prankster", 1, mvStatus mv), ("galewings", 1, typeIsId (mvType mv) (dxTyFlying dx)), ("triage", 3, mrHeal (mvRule mv))]
-                                                       , SV.any ((== ab) . abilityId dx . monAbility) (sMons (sideOf (other p) x))])
+    -- (what the battle keeps of a move that another one called is the called one, and it came with the priority of its caller)
+    first x mv | left = maximum (firstOf x mv : [n | u <- SV.toList (sMons (sideOf (other p) x)), SV.any (mrCallsMove . mvRule . moveData dx . msMove) (monMoves u), n <- [if abilityId dx (monAbility u) == "prankster" then 1 else 0]])
                | otherwise = priority x them a mv
+    firstOf x mv = mvPriority mv + maximum (0 : [n | (ab, n, True) <- [("prankster", 1, mvStatus mv), ("galewings", 1, typeIsId (mvType mv) (dxTyFlying dx)), ("triage", 3, mrHeal (mvRule mv))]
+                                                       , SV.any ((== ab) . abilityId dx . monAbility) (sMons (sideOf (other p) x))])
     -- (the moves were ordered before the other side's was made. Its hit has taken HP, and it may have cost its user some, which Gale Wings asks about; and Grassy Glide may have its priority only since: a terrain at
     -- its full length may have come with that move, by a Seed Sower that it hit, or with the Pokemon that a pivot brought in, and the Pokemon may have come to the ground by it)
     ordered = [y | x <- before : [before {bField = (bField b) {fTerrain = noCond, fTerrainState = noEffectState}} | esDuration (fTerrainState (bField b)) `elem` [5, 8] && sown || grounded], y <- [x, modifyMon them (\u -> u {monHp = monMaxHp u}) x]]

@@ -178,6 +178,8 @@ ownSets dex = property $ do
   annotate "nothing that the other side has not been told is left at a switch request, nor on the bench"
   when (bRequest b /= ReqMove) $
     assert (and [monHiddenDisabled m == 0 && not (monTrapped m) && (monActive m || not (SV.any msDisabled (monMoves m))) | m <- SV.toList (sMons (sideOf (if p == P1 then P2 else P1) b1))])
+  annotate "a move that waits and that the battle does not know, as in one built from a description, is one of the same"
+  when (not (null options)) $ stateDiff (plain dex p (suppose dex p t b {bQueue = SV.map (\ac -> if mine p b ac then ac {acArg = -2} else ac) (bQueue b)})) (plain dex p b1) === []
   annotate "a set with other HP alone leaves the stats as they are, those that a move has changed too"
   when (sHasActive (sideOf p b)) $ monStats (activeMon p (suppose dex p (mapSets (\_ s -> s {ssEvs = ssEvs s U.// [(0, 0)]}) t) b)) === monStats m0
   let locked = fromEnum CChoiceLock `elem` vols m0
@@ -225,6 +227,7 @@ blind dex = property $ do
     let x = unasked (other p) (suppose dex p tA b)
         y = unasked (other p) (suppose dex p tA other2)
     stateDiff (states (plain dex p x)) (states (plain dex p y)) === []
+    vols (activeMon p x) === vols (activeMon p y)
     queuedMoves dex p x === queuedMoves dex p y
   cover 40 "another item before" (any (\(a, c) -> ssItem a /= ssItem c) (zip (teamSets tB) (teamSets own)))
   cover 2 "a lock in the supposed battle or in the real one, and not in both" ((fromEnum CChoiceLock `elem` vols (activeMon p (suppose dex p tA b))) /= (fromEnum CChoiceLock `elem` vols m0))
