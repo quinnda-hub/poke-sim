@@ -11,7 +11,8 @@
 --   * whether the Pokemon can leave the field, which its own item can decide, and what its ability and its moves do to the other side at a move request: whether that one can leave, and the moves that Imprison
 --     disables ('supposeTeam');
 --   * at a switch request in the middle of a turn, the move that the side has chosen and not made yet, with what a move like Counter or Focus Punch has prepared ('queuedMoves', 'queueMove', which ask for the battle at the turn's start too);
---   * the turns that a weather, a terrain or a screen has left, which the item of the Pokemon that set it decided ('setTurnsLeft'; the battle does not say which Pokemon that was, so the caller does).
+--   * the turns that a weather, a terrain, a screen or a binding move has left, which the item of the Pokemon that set it decided ('setTurnsLeft'; the battle does not say which Pokemon that was, or how long ago it
+--     used a binding move, so the caller does).
 --
 -- What stays as it is: the exact HP, the lengths that were drawn (sleep, confusion, a binding move, Outrage), an Illusion, a transformed Pokemon with all of its state but the move it has chosen, a stat of the
 -- active Pokemon that a move has changed (Speed Swap, Guard Split), a Substitute that was passed on (a battle built from a description does not say so: there it is taken for the Pokemon's own unless it has more than a quarter of its HP), and a switch that the side has chosen and not made yet (the other side's switch came first, and an Eject Pack asks it for another).
@@ -74,7 +75,7 @@ import Engine.World (startedAbility)
 --   * the damage of its binding move, which a Binding Band raises, the type of the move it used last, which a Pixilate changes, and the slot that Mimic has filled, which stays filled (in the place of the set's
 --     Mimic, or of the copied move where the set names that);
 --   * the volatiles that no line of the log shows: Unburden's and Truant's go where the ability is another, the item Metronome's where the item is, and Counter's, Mirror
---     Coat's and Chilly Reception's, which are there from the turn's start once the move is chosen, go;
+--     Coat's and Chilly Reception's, which are there from the turn's start once the move is chosen, go, and so does a flinch that has not told yet (a pivot with a King's Rock), which the set may keep away;
 --   * its move that is still queued, which is not known any more (as in a battle built from a description), until 'queueMove' says which it is. A Terastallization that was chosen with the move and has not come
 --     yet goes.
 --
@@ -85,7 +86,7 @@ supposeTeam dx p t b0
   | not (damageBatchFits b0 (if p == P1 then Just t else Nothing) (if p == P2 then Just t else Nothing)) = Nothing
   | not (sHasActive s0) = Just b1
   | gone m0 = Just (unknown (modifyMon a (enable . unseen) b2))
-  | monTransformed m0 = Just (unknown (modifyMon a (without dx [CCounter, CMirrorCoat, CChillyReception]) b2))
+  | monTransformed m0 = Just (unknown (modifyMon a (without dx [CCounter, CMirrorCoat, CChillyReception, CFlinch]) b2))
   | otherwise = Just (unknown (run settle (modifyMon a (\m -> mimicked (measured m {monStats = changed (monStats m)})) b2)))
   where
     s0 = sideOf p b0
@@ -196,7 +197,7 @@ supposeTeam dx p t b0
       in if kept == 0 then 0 else kept .|. (r .&. reqUpdated)
     choiceItem m = monItem m /= noItem && monItem m `elem` [dxItChoiceband dx, dxItChoicescarf dx, dxItChoicespecs dx]
     -- without the volatiles that no line of the log shows, as far as the set does not say that they are there
-    unseen m = without dx ([CCounter, CMirrorCoat, CChillyReception] ++ [c | (c, ab) <- [(CUnburden, "unburden"), (CTruant, "truant")], abilityId dx (monAbility m) /= ab] ++ [CMetronome | monItem m /= dxItMetronome dx]) m
+    unseen m = without dx ([CCounter, CMirrorCoat, CChillyReception, CFlinch] ++ [c | (c, ab) <- [(CUnburden, "unburden"), (CTruant, "truant")], abilityId dx (monAbility m) /= ab] ++ [CMetronome | monItem m /= dxItMetronome dx]) m
 
     disable = disableMoves dx
     -- the same, battle.ts 1742-1748 and the lock of @getMoveRequestData@
@@ -208,7 +209,7 @@ supposeTeam dx p t b0
       when (isJust locked) (modify' (modifyMon x (setTrapState True (.&. complement (reqMaybeDisabled .|. reqMaybeTrapped .|. reqTrapHidden)))))
 
     -- (which move it has chosen is for 'queueMove' to say)
-    unknown b = b {bQueue = SV.map (\ac -> if chosenBy a ac then ac {acArg = -2, acPriority = 0, acSpeed = 0, acPranksterBoosted = False, acFractional = 0, acSource = -1} else ac) (bQueue b)}
+    unknown b = b {bQueue = SV.map (\ac -> if chosenBy a ac then ac {acArg = -2, acOrder = orderOf KMove, acPriority = 0, acSpeed = 0, acPranksterBoosted = False, acFractional = 0, acSource = -1} else ac) (bQueue b)}
 
 -- | Whether a Pokemon has fainted.
 gone :: Mon -> Bool
@@ -310,18 +311,23 @@ queuedMove p b = if not (awaits p b) then Nothing else acArg <$> SV.find (chosen
 
 -- | The battle with the move that a side's active Pokemon has chosen and not made yet replaced by one of 'queuedMoves' (whose arguments the first four are), with the priority (and Prankster's mark) and the
 -- speed it has now, and with what the move has prepared by now, or prepares later in the turn: Counter and Mirror Coat remember the hit that the Pokemon has taken this turn, and a charge is queued until the
--- turn comes to the moves. The battle as it is for a move that is none of 'queuedMoves'.
+-- turn comes to the moves; and a Round after the other side's comes next, at twice its power. The battle as it is for a move that is none of 'queuedMoves'.
 queueMove :: Dex -> Player -> Battle -> Choice -> Int -> Battle -> Battle
 queueMove dx p start theirs slot b0
   | slot `notElem` queuedMoves dx p start theirs b0 = b0
   | otherwise = run (do
-      queue <- mapM (\ac -> if chosenBy a ac then actionSpeedOf dx ac {acArg = slot, acPranksterBoosted = False, acFractional = 0, acSource = -1} else pure ac) (bQueue b1)
-      modify' (\b -> b {bQueue = queue})
+      queue <- mapM (\ac -> if chosenBy a ac then actionSpeedOf dx ac {acArg = slot, acOrder = orderOf KMove, acPranksterBoosted = False, acFractional = 0, acSource = -1} else pure ac) (bQueue b1)
+      -- ('Engine.Dispatch', @round.onTry@: a Round makes one that waits come next, at twice its power)
+      let (called, rest) = SV.partition (chosenBy a) queue
+      modify' (\b -> b {bQueue = if inRound then SV.map (\ac -> ac {acOrder = 3, acSource = dxMvRound dx}) called <> rest else queue})
       forM_ (if slot < 0 then Nothing else monMoves (monOf b1 a) SV.!? slot) (ready . moveData dx . msMove)) b1
   where
     a = activeActor p b0
     b1 = modifyMon a (without dx [CCounter, CMirrorCoat, CChillyReception]) b0 {bQueue = SV.filter (not . readies a) (bQueue b0)}
-    begun = not (null (moveActions dx (other p) start theirs))
+    theirMove = moveActions dx (other p) start theirs
+    begun = not (null theirMove)
+    inRound = isRound (moveInSlot dx (monOf b0 a) slot) && (or [isRound (moveInSlot dx (monOf start (activeActor (other p) start)) (acArg ac)) | ac <- theirMove] || bLastSuccessfulMoveThisTurn b0 == dxMvRound dx)
+    isRound = maybe False ((== dxMvRound dx) . mvIx)
     ready mv
       | charges mv && begun = when (isChilly mv) (movePriorityCharge dx a mv)
       | charges mv = do
@@ -336,8 +342,8 @@ queueMove dx p start theirs slot b0
       [] -> m
       ats -> volatile c (\st -> st {esA = 2 * atDamage (last ats), esB = playerIx (atSlot (last ats))}) m
 
--- | An effect that lasts for some turns: the weather, the terrain, or a condition of a side (by its id in the snapshot, "Engine.Snapshot").
-data Lasting = LastingWeather | LastingTerrain | LastingSide !Player !Int
+-- | An effect that lasts for some turns: the weather, the terrain, a condition of a side (by its id in the snapshot, "Engine.Snapshot"), or the binding move that holds a side's active Pokemon.
+data Lasting = LastingWeather | LastingTerrain | LastingSide !Player !Int | LastingBind !Player
   deriving (Eq, Show)
 
 -- | The battle with the turns that some effects have left (the durations of the snapshot) set; an effect that is not there, or that has no end, is left alone.
@@ -348,6 +354,8 @@ setTurnsLeft xs b0 = foldl (\b (e, n) -> set (max 1 n) e b) b0 xs
     set n e b = case e of
       LastingWeather -> b {bField = (bField b) {fWeatherState = lasts n (fWeatherState (bField b))}}
       LastingTerrain -> b {bField = (bField b) {fTerrainState = lasts n (fTerrainState (bField b))}}
+      LastingBind p | sHasActive (sideOf p b) -> modifyMon (activeActor p b) (volatile CPartiallyTrapped (lasts n)) b
+                    | otherwise -> b
       LastingSide p i -> modifySide p (\s -> s {sConds = SV.map (\x@(CondEntry j st) -> if j == i then CondEntry j (lasts n st) else x) (sConds s)}) b
 
 -- | What an engine action finds in a battle, with the draws of a fixed generator.
