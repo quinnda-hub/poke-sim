@@ -194,7 +194,7 @@ blind dex = property $ do
       other' (o, s) = do
         let m = monOf b (Actor p o)
         it <- if kept o && blank (monItemState m) && fromEnum CMetronome `notElem` vols m then Gen.maybe (Gen.element (supportedItems dex)) else pure Nothing
-        ab <- if monAbility m == monSetAbility m && monBaseAbility m == monSetAbility m && blank (monAbilityState m) && all ((`notElem` vols m) . fromEnum) [CUnburden, CTruant] && monAbilityState (startedAbility dex False (sTotalFainted side) m) == monAbilityState m then Gen.maybe (Gen.element (supportedAbilities dex)) else pure Nothing
+        ab <- if monAbility m == monSetAbility m && monBaseAbility m == monSetAbility m && blank (monAbilityState m) && all ((`notElem` vols m) . fromEnum) [CUnburden, CTruant, CMetronome] && monAbilityState (startedAbility dex False (sTotalFainted side) m) == monAbilityState m then Gen.maybe (Gen.element (supportedAbilities dex)) else pure Nothing
         ty <- Gen.maybe (Gen.int (Range.linear 0 17))
         pure s { ssItem = maybe (ssItem s) (ix (dxItemIx dex)) it, ssAbility = maybe (ssAbility s) (ix (dxAbilityIx dex)) ab, ssTeraType = if monTerastallized m then ssTeraType s else maybe (ssTeraType s) Just ty }
       redrawn = (\sets -> mapSets (\o _ -> sets !! o) own) <$> traverse other' (zip [0 ..] (teamSets own))

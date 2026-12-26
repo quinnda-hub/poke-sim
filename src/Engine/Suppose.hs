@@ -30,7 +30,7 @@ module Engine.Suppose
   , setTurnsLeft
   ) where
 
-import Control.Monad (forM_, void, when)
+import Control.Monad (forM_, unless, void, when)
 import Data.Bits (complement, setBit, shiftL, testBit, (.&.), (.|.))
 import Data.Maybe (isJust)
 import qualified Data.Vector as V
@@ -100,7 +100,7 @@ supposeTeam dx p t b0
                 , sMons = SV.map (\m -> if monActive m || not (SV.any msDisabled (monMoves m)) then m else enable m) (sMons s) }
     -- (half the wisher's maximum HP, with the wisher above it: 'Engine.Dispatch', wish.condition.onStart)
     wish new c@(CondEntry i st)
-      | fmap cnId (dxFieldConds dx V.!? i) == Just "wish", (o, hp) <- esA st `quotRem` 1024, o < SV.length new, hp == half (sMons s0) o = CondEntry i st {esA = 1024 * o + half new o}
+      | fmap cnId (dxFieldConds dx V.!? i) == Just "wish", (o, hp) <- esA st `divMod` 1024, o >= 0, o < SV.length new, hp == half (sMons s0) o = CondEntry i st {esA = 1024 * o + half new o}
       | otherwise = c
     half ms o = max 1 (monMaxHp (ms SV.! o) `quot` 2)
     -- (what is measured in HP, in the measure of the supposed maximum)
@@ -108,8 +108,10 @@ supposeTeam dx p t b0
       | monMaxHp m == monMaxHp m0 = m
       | otherwise =
           let hp n = if n <= 0 then n else max 1 (n * monMaxHp m `quot` max 1 (monMaxHp m0))
+              -- (one that no hit has touched has a quarter of the maximum, rounded down)
+              substitute n = if n == monMaxHp m0 `quot` 4 then monMaxHp m `quot` 4 else hp n
           in modTurn (\tn -> tn {mtAttackedBy = SV.map (\at -> at {atDamage = hp (atDamage at)}) (mtAttackedBy tn), mtHurtThisTurn = hp (mtHurtThisTurn tn)})
-               (volatile CSubstitute (\st -> st {esA = hp (esA st)}) m)
+               (volatile CSubstitute (\st -> st {esA = substitute (esA st)}) m)
     -- (the slots that Mimic has filled, which 'replaceSets' empties with a new list of moves: 'Engine.State.baseMoveSlotsOf')
     mimicked m
       | mtMimicMask (monTurn m) /= 0 = m
@@ -135,9 +137,17 @@ supposeTeam dx p t b0
       modify' (modifyMon a unseen)
       new <- gets (`monOf` a)
       whole <- get
-      when ((monItem new /= monItem m0 || ignoringItem dx b0 m0) && monItem new == dxItMetronome dx && not (ignoringItem dx whole new)) $ do
-        added <- addVolatile dx a CMetronome
-        when added $ modify' $ modifyMon a (volatile CMetronome (\st -> st {esB = if monLastMove m0 == dxMvStruggle dx then -2 else monLastMove m0}))
+      -- (an item that is ignored as its holder comes in is not started: 'Engine.Dispatch.singleEvent', battle.ts 614, exempts Start, and this is a SwitchIn. The move that the volatile keeps is the one that
+      -- was made, not a Sleep Talk that called it: NMetronomeTryMove)
+      let was = ignoringItem dx b0 m0
+          is = ignoringItem dx whole new
+          moved = monLastMoveUsed m0
+      when (monItem new == dxItMetronome dx) $ case () of
+        _ | is -> unless was (modify' (modifyMon a (without dx [CMetronome])))
+          | monItem new /= monItem m0 || was -> do
+              added <- addVolatile dx a CMetronome
+              when added $ modify' $ modifyMon a (volatile CMetronome (\st -> st {esB = if moved == dxMvStruggle dx then -2 else moved}))
+          | otherwise -> pure ()
       when (sHasActive (sideOf (other p) b0)) $ do
         when (monLastMoveUsed m0 >= 0) $ modify' (modifyMon a (\m -> m {monLastMoveUsedType = again (monLastMoveUsedType m0) usedType whole}))
         modify' (modifyMon them (volatile CPartiallyTrapped (\st -> if esA st == actorCode a then st {esB = esB st - esB st .&. 15 + again (esB st .&. 15) band whole} else st)))
