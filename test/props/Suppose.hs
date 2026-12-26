@@ -230,16 +230,17 @@ played dex = property $ do
   teams <- forAllWith (const "the Pokemon") (kitTeams [("pressure", "leftovers", pure ["splash", "earthquake"])] [] dex)
   p <- forAll (Gen.element [P1, P2])
   -- (not both Imprison: one would disable the other)
-  (firstP, firstQ) <- forAll (Gen.element [("imprison", "splash"), ("splash", "imprison"), ("splash", "splash")])
+  (firstP, firstQ) <- forAll (Gen.element [("imprison", "splash"), ("splash", "imprison"), ("splash", "splash"), ("wish", "splash"), ("infestation", "splash"), ("tackle", "splash")])
   let kit first = do
-        ms <- take 3 <$> Gen.shuffle ["tackle", "surf", "protect", "earthquake", "gigatonhammer", "thunderbolt"]
+        ms <- take 3 . filter (/= first) <$> Gen.shuffle ["tackle", "surf", "protect", "earthquake", "gigatonhammer", "thunderbolt"]
         -- (none that leaves something behind in the turns played, as Pressure does in the PP)
-        ab <- Gen.element ["magnetpull", "shadowtag", "arenatrap", "innerfocus"]
-        it <- Gen.element ["leftovers", "shedshell", "airballoon", "choiceband", "choicespecs"]
-        pure (ab, it, first : ms) :: Gen (T.Text, T.Text, [T.Text])
+        ab <- Gen.element ["magnetpull", "shadowtag", "arenatrap", "innerfocus", "unnerve", "gluttony", "slowstart", "pixilate"]
+        it <- Gen.element ["leftovers", "shedshell", "airballoon", "choiceband", "choicespecs", "metronome", "bindingband"]
+        hp <- Gen.element [0, 252]
+        pure (ab, it, hp, first : ms) :: Gen (T.Text, T.Text, Int, [T.Text])
       kits first t = Gen.list (Range.singleton (length (teamSets t))) (kit first)
       -- (of a type that Magnet Pull and Arena Trap ask about, as the species is)
-      dress ks t = mapSets (\o s -> let (ab, it, ms) = ks !! o in s {ssAbility = dxAbilityIx dex M.! ab, ssItem = dxItemIx dex M.! it, ssMoves = map (dxMoveIx dex M.!) ms}) t
+      dress ks t = mapSets (\o s -> let (ab, it, hp, ms) = ks !! o in s {ssAbility = dxAbilityIx dex M.! ab, ssItem = dxItemIx dex M.! it, ssEvs = ssEvs s U.// [(0, hp)], ssMoves = map (dxMoveIx dex M.!) ms}) t
       (mineT, theirsT) = if p == P1 then teams else (snd teams, fst teams)
   ksA <- forAll (kits firstP mineT)
   ksB <- forAll (kits firstP mineT)
@@ -257,10 +258,17 @@ played dex = property $ do
   -- (a speed tie is drawn, and which draw it is differs)
   when (monSpeed (activeMon P1 bA) == monSpeed (activeMon P2 bA)) discard
   b <- rejected dex bB
-  request bA === Awaiting MoveRequest True True
+  -- (a side's HP falls by what its item and ability do, and one may have fainted)
+  when (any ((/= Awaiting MoveRequest True True) . request) [bA, b]) discard
+  -- (nor may it be immune in one of them)
+  when (mtTimesAttacked (monTurn (activeMon q bA)) /= mtTimesAttacked (monTurn (activeMon q b)) || any ((> 0) . sTotalFainted . sideOf q) [bA, b]) discard
   let tA = dress ksA mineT
       x = suppose dex p tA b
-      plain' = plain dex p . unasked P1 . unasked P2
+      -- (the damage that was done was seen, and is that of the battle; so are the uses that the item Metronome has counted)
+      plain' = plain dex p . plain dex q . unasked P1 . unasked P2 . hurt q . modifyMon (activeActor p x) (\m -> m {monVolatiles = SV.map (\(Volatile i st) -> Volatile i (if i == fromEnum CMetronome then st {esA = 0} else st)) (monVolatiles m)})
+      -- (and which side's move came last, which a halved Speed decides, and with it what was drawn for the length of a binding move)
+      hurt s y = (\z -> z {bLastMove = -1, bLastSuccessfulMoveThisTurn = -1}) $ modifyMon (activeActor s y) (\m -> m {monHp = 1, monTurn = (monTurn m) {mtAttackedBy = SV.empty, mtHurtThisTurn = -1}, monVolatiles = SV.map (\(Volatile i st) -> Volatile i (if i == fromEnum CPartiallyTrapped then st {esDuration = 0} else st)) (monVolatiles m)}) y
+      volatileOf c m = [st | Volatile i st <- SV.toList (monVolatiles m), i == fromEnum c]
       (themA, themB) = (activeMon q bA, activeMon q b)
   stateDiff (plain' x) (plain' bA) === []
   legalChoices x P1 === legalChoices bA P1
@@ -270,8 +278,11 @@ played dex = property $ do
   annotate "a team of another size is refused"
   assert (and [isNothing (supposeTeam dex p t' x) | Right t' <- [parseTeam dex (Array (V.fromList sets)) | let own = [ownSetJson dex x p o | o <- [0 .. length ksA - 1]], sets <- [drop 1 own, own ++ take 1 own]]])
   cover 5 "the other side is trapped in one of the battles only" (monTrapped themA /= monTrapped themB)
-  cover 3 "a move of the other side's is disabled in one of the battles only" (monHiddenDisabled themA /= monHiddenDisabled themB)
+  cover 2 "a move of the other side's is disabled in one of the battles only" (monHiddenDisabled themA /= monHiddenDisabled themB)
   cover 5 "a lock in one of the battles only" ((fromEnum CChoiceLock `elem` vols (activeMon p bA)) /= (fromEnum CChoiceLock `elem` vols (activeMon p b)))
+  cover 2 "a Wish of a Pokemon with another maximum HP" (firstP == "wish" && monMaxHp (activeMon p bA) /= monMaxHp (activeMon p b))
+  cover 0.5 "a Binding Band in one of the battles only" (map esB (volatileOf CPartiallyTrapped themA) /= map esB (volatileOf CPartiallyTrapped themB))
+  cover 0.5 "a type of the last move that an ability gave" (monLastMoveUsedType (activeMon p bA) /= monLastMoveUsedType (activeMon p b))
   cover 3 "after a rejected choice" (any (\s -> hasReq reqUpdateBits (activeMon s b)) [P1, P2])
 
 turnsSet :: Dex -> Property

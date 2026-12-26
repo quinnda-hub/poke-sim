@@ -1060,6 +1060,8 @@ startedAbility dx atSwitch totalFainted m = case abilityId dx (monAbility m) of
       -- which goes up as the next turn begins, has not)
       "slowstart" -> set (max 0 (min 5 ((if atSwitch then 5 else 6) - monActiveTurns m)))
       "gluttony" -> set 1
+      -- (`unnerved`: the foe's berries are kept from it only while this is set)
+      ab | ab `elem` ["unnerve", "asoneglastrier", "asonespectrier"] -> set 1
       _ -> m
   where
     set v = m {monAbilityState = (monAbilityState m) {esA = v}}
