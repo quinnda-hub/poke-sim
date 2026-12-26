@@ -53,7 +53,7 @@ import Engine.Queue (actionSpeedOf, orderOf)
 import Engine.Rule
 import Engine.State
 import Engine.Team (SetSpec (..), Team, spreadStats, teamSets)
-import Engine.Turn (prepareMoveInUse)
+import Engine.Turn (moveTypeInUse)
 import Engine.World (startedAbility)
 
 -- | The battle with a side's sets replaced (set @i@ is that of the side's Pokemon @i@, as in 'Engine.DamageQuery.damageBatch') and with what follows from a set worked out again for the side's active Pokemon.
@@ -136,7 +136,7 @@ supposeTeam dx p t b0
     -- (a value that the battle holds and that the real sets still give becomes that of the supposed ones; another has been made otherwise, and stays)
     again held f b = if held == f b0 then f b else held
     band b = if hasItemNamed dx b (dxItBindingband dx) (monOf b a) then 6 else 8
-    usedType b = mvType (fst (reading b (prepareMoveInUse dx a them (moveData dx (monLastMoveUsed m0)))))
+    usedType b = reading b (moveTypeInUse dx a them (moveData dx (monLastMoveUsed m0)))
     -- (a stat that is not the one that the real set gives has been changed)
     changed new =
       let given = (if holds CPowerTrick m0 then \s -> s {stAtk = stDef s, stDef = stAtk s} else id) (snd (spreadStats (bFormat b0) dx (setSpreadOf b0 a) (speciesData dx (monSpecies m0))))
@@ -292,13 +292,19 @@ candidates dx p b
     them = activeActor (other p) b
     moves = monMoves (activeMon p b)
     usable = [i | (i, ms) <- zip [0 ..] (SV.toList moves), msPP ms > 0, any (\x -> not (msDisabled (monMoves (monOf x a) SV.! i))) asked]
-    -- (the moves that could be chosen: a Stuff Cheeks with the berry that the Pokemon has eaten since. Whether an item that may have been taken by the hit was there is not known, nor, in a battle built from a
-    -- description, whether it was used this turn)
-    asked | monItem m /= noItem = [b]
-          | mtUsedItemThisTurn (monTurn m) = [holding (mtLastItem (monTurn m))]
-          | any (\h -> atHp h < 0 || mvId (moveData dx (atMove h)) `elem` ["knockoff", "thief", "covet", "bugbite", "pluck", "incinerate"]) hits = [b, holding (sSetItems (sideOf p b) U.! activeOrig (sideOf p b))]
-          | otherwise = [b]
-    holding it = run (disableMoves dx a) (modifyMon a (\x -> refreshMonHeard dx x {monItem = it}) b)
+    -- (the moves that could be chosen: not disabled by what the hit has brought, a Throat Chop's silence, whose two turns have not begun to run; with the berry that a Stuff Cheeks needs and the Pokemon has
+    -- eaten since, and without the Belch that this one allows, if it was the first. Whether an item that may have been taken by the hit was there is not known, nor, in a battle built from a description,
+    -- whether it was used this turn)
+    asked | monItem m /= noItem = [if null brought then b else as id]
+          | mtUsedItemThisTurn (monTurn m) = as (holding False (mtLastItem (monTurn m))) : [as (holding True (mtLastItem (monTurn m))) | another]
+          | any (\h -> atHp h < 0 || mvId (moveData dx (atMove h)) `elem` ["knockoff", "thief", "covet", "bugbite", "pluck", "incinerate"]) hits = [as id, as (holding False (itemOf p))]
+          | otherwise = [if null brought then b else as id]
+    holding ate it x = (if isBerryItem dx it then modTurn (\t -> t {mtAteBerry = ate}) else id) x {monItem = it}
+    -- (it may have eaten one before)
+    another = mtLastItem (monTurn m) /= itemOf p || abilityId dx (monAbility m) `elem` ["harvest", "cudchew"] || SV.any ((== "recycle") . mvId . moveData dx . msMove) moves
+    itemOf q = let s = sideOf q b in sSetItems s U.! activeOrig s
+    as f = run (disableMoves dx a) (modifyMon a (refreshMonHeard dx . f . without dx brought) b)
+    brought = [c | c <- [CThroatChop, CHealBlock], not (null hits), or [esDuration st == 2 | Volatile i st <- SV.toList (monVolatiles m), i == fromEnum c]]
     narrow keep xs = case filter keep xs of { [] -> xs; ys -> ys }
     move i = moveData dx (msMove (moves SV.! i))
     -- (Chilly Reception says nothing until it is used, and Counter and Mirror Coat never do)

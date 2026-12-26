@@ -264,11 +264,13 @@ orderTeams :: Dex -> Gen (Team, Team)
 orderTeams = kitTeams
   ([ (ab, it, (\m ms -> m : "stickyweb" : take 2 ms) <$> Gen.element pivots <*> Gen.shuffle others)
   | ab <- ["prankster", "galewings", "triage", "neutralizinggas", "gluttony", "gooey"], it <- ["ejectpack", "ejectpack", "leftovers", "sitrusberry"] ]
-  -- (a move that needs the berry which a hit may have made its user eat)
-  <> [ (ab, "sitrusberry", (\m o -> [m, "stickyweb", "stuffcheeks", o]) <$> Gen.element pivots <*> Gen.element others) | ab <- ["prankster", "gluttony", "gooey"] ]) []
+  -- (moves that need the berry which a hit may have made its user eat, or that it has been eaten)
+  <> [ (ab, "sitrusberry", (\m o -> [m, o] <> ["stuffcheeks" | o /= "stuffcheeks"] <> ["belch" | o /= "belch"]) <$> Gen.element pivots <*> Gen.element others) | ab <- ["prankster", "gluttony", "gooey", "gooey"] ]
+  -- (a move that the hit silences, whose contact makes its user leave)
+  <> [ ("gooey", "ejectpack", (\o -> ["throatchop", "hypervoice", o]) <$> Gen.element (filter (/= "hypervoice") others)) | _ <- [1 .. 3 :: Int] ]) []
   where
-    pivots = ["uturn", "flipturn", "partingshot", "scaleshot", "closecombat", "chillyreception", "teleport"]
-    others = ["quickattack", "bravebird", "aerialace", "drainingkiss", "swordsdance", "focuspunch", "beakblast", "counter", "earthquake", "suckerpunch", "dragontail", "extremespeed", "knockoff"]
+    pivots = ["uturn", "flipturn", "partingshot", "scaleshot", "closecombat", "chillyreception", "teleport", "throatchop"]
+    others = ["hypervoice", "belch", "quickattack", "bravebird", "aerialace", "drainingkiss", "swordsdance", "focuspunch", "beakblast", "counter", "earthquake", "suckerpunch", "dragontail", "extremespeed", "knockoff"]
 
 -- (a move request with Sticky Web on a side)
 webbed :: Dex -> Battle -> Bool
@@ -276,7 +278,7 @@ webbed dex b = bRequest b == ReqMove && or [(cnId <$> dxFieldConds dex V.!? cnd)
 
 -- | A turn from a move request: at each switch request behind which a side's move waits, the moves that it may be against those that the priorities before the turn allow.
 ordering :: Dex -> Property
-ordering dex = withDiscards 100000 $ property $ do
+ordering dex = withDiscards 1000000 $ property $ do
   webs <- forAll Gen.bool
   b0 <- if webs then genPointUntil dex (orderTeams dex) (webbed dex) else genPointWith dex (orderTeams dex) AtMove
   when (bRequest b0 /= ReqMove || request b0 /= Awaiting MoveRequest True True) discard
@@ -315,6 +317,7 @@ ordering dex = withDiscards 100000 $ property $ do
   cover 2 "a switch, and not a move, came first" (isNothing foe)
   cover 5 "a move is ruled out by its priority" (or oks)
   cover 0.5 "a berry that a Stuff Cheeks needs, eaten since the turn's start" (or [monItem (activeMon p b) == noItem && monItem (activeMon p b0) /= noItem && SV.any ((== "stuffcheeks") . mvId . moveData dex . msMove) (monMoves (activeMon p b)) | b <- points])
+  cover 0.1 "a move that a Throat Chop has silenced since" (or [any ((== fromEnum CThroatChop) . (\(Volatile i _) -> i)) (SV.toList (monVolatiles (activeMon p b))) && SV.any ((== "hypervoice") . mvId . moveData dex . msMove) (monMoves (activeMon p b)) | called == "throatchop", b <- points])
   cover 0.5 "a Neutralizing Gas" (any (\s -> abilityId dex (monAbility (activeMon s b0)) == "neutralizinggas") [P1, P2])
   where
     check sure p a foe called prio bare eligible (n, b) = case setsNow dex b p of
@@ -331,7 +334,7 @@ ordering dex = withDiscards 100000 $ property $ do
             quiet i = foe == Nothing || mvId (mv i) `notElem` ["focuspunch", "beakblast"]
             expected = narrow fits (narrow quiet usable)
             hit = or [atThisTurn at && atNumeric at | at <- SV.toList (monAttackedBy (activeMon p b))]
-            stuffs = any ((== "stuffcheeks") . mvId . mv) [0 .. length slots - 1]
+            stuffs = any ((`elem` ["stuffcheeks", "belch"]) . mvId . mv) [0 .. length slots - 1]
             exact = sure && (n == 0 || hit || foe == Nothing) && not (bare && stuffs)
         annotateShow (n, called, foe, [(mvId (mv i), prio (mv i)) | i <- usable], abilityId dex (monAbility (activeMon p b)), monHp (monOf b a), hit)
         annotate "a set with another spread is the same here"

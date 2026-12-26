@@ -61,7 +61,7 @@ import Engine.Log (MonadLog (..))
 import qualified Engine.Monad as EM
 import Engine.State
 import Engine.Team (SetSpec (..), Team, buildSide, mapSets, parseTeam, spreadStats, teamSets)
-import Engine.Turn (prepareMoveInUse)
+import Engine.Turn (moveTypeInUse)
 
 -- ---------------------------------------------------------------------------
 -- The monad of the build: no draws
@@ -868,8 +868,8 @@ buildBattle dx view = do
       queue = SV.fromList (map standIn pendingMove ++ [residual | pending])
       -- (the type that the last move ended with, as it would be used now: Pixilate, Weather Ball)
       usedType b p
-        | dead p || dead (other p) || moved < 0 || mvId (moveData dx moved) == "struggle" = b
-        | Right ((mv, _), _) <- runBuild (EM.runEng (prepareMoveInUse dx a (activeActor (other p) b) (moveData dx moved)) b) = modifyMon a (\m -> m {monLastMoveUsedType = mvType mv}) b
+        | dead p || moved < 0 || mvId (moveData dx moved) == "struggle" = b
+        | Right (ty, _) <- runBuild (EM.runEng (moveTypeInUse dx a (activeActor (other p) b) (moveData dx moved)) b) = modifyMon a (\m -> m {monLastMoveUsedType = ty}) b
         | otherwise = b
         where
           a = activeActor p b

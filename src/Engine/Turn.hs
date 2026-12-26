@@ -27,6 +27,7 @@ module Engine.Turn
   , hitDamage
   , noDamageHit
   , prepareMoveInUse
+  , moveTypeInUse
   , terastallize
     -- the switch of the damage query's hypothetical states (the pieces of 'runAction''s cases for the start and for a queued switch)
   , SwitchHow (..)
@@ -1220,6 +1221,16 @@ prepareMoveInUse dx user target mv0 = do
   -- (slice 10z: `lastMoveUsed` is this same ActiveMove, whose type the events above have changed: Conversion 2 reads it)
   modify' (modifyMon user (\m -> m {monLastMoveUsedType = mvType mv}))
   pure (mv, modifyRelay)
+
+-- | The type that a move has if it is used now, by the events that decide it alone ('prepareMoveInUse' also runs those that draw a power or weigh the stats): the move's own (Weather Ball, Tera Blast) and its
+-- user's (Pixilate).
+moveTypeInUse :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m Int
+moveTypeInUse dx user target mv0 = do
+  mvT <- singleMoveEvent dx EvModifyType user (Just target) mv0
+  r <- runEvent dx EvModifyType user (Just target) (Just mvT) (RMoveEdits [])
+  pure $ mvType $ case r of
+    RMoveEdits es@(_ : _) -> applyMoveEdits es mvT
+    _ -> mvT
 
 -- | The effect that called a move, as the @|move|@ line's @[from]@ cites it (@sourceEffect.fullname@, battle-actions.ts 521-523): the @lockedmove@
 -- condition, the Dancer or Magic Bounce ability, or the move that called it (Sleep Talk, Round).
