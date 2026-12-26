@@ -260,9 +260,6 @@ data Attacker = Attacker
   , atPhysical :: !Bool
   -- ^ Whether the move was physical as it was used (Tera Blast and Shell Side Arm can be either). Showdown's entry has none: "Engine.Suppose" reads it for the hit that a Counter remembers. A battle built from a
   -- description has the category of the move's own data.
-  , atHp :: !Int
-  -- ^ The HP that the Pokemon had before the move, all of its hits ('atDamage' is the last one's alone). Showdown's entry has none: "Engine.Suppose" reads it for the HP with which the turn's moves were
-  -- ordered. -1 in a battle built from a description, which does not say.
   }
   deriving (Eq, Show)
 

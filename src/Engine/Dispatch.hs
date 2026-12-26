@@ -43,7 +43,6 @@ module Engine.Dispatch
   , basePowerCallback
   , damageCallback
   , movePriorityEvent
-  , isBerryItem
   , singleEvent
   , fieldEvent
   , eachEvent
