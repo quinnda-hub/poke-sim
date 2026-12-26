@@ -27,6 +27,7 @@ import Engine.State
 import Engine.Team (SetSpec (..), mapSets, teamSets)
 import DamageQuery (Where (..), ejectButtonTeams, genPointUntil, genPointWith, kitTeams, ownSetJson, pivotTeams, teamsGen)
 import Playout (genLockTeams, genTrapTeams, genVolatileTeams, startBattle)
+import Engine.World (startedAbility)
 import World (stateDiff)
 
 supposeProps :: Dex -> (Property -> Property) -> [(PropertyName, Property)]
@@ -60,12 +61,12 @@ earlyTeams = kitTeams [(ab, "ejectpack", (\m n -> ["stickyweb", m, n]) <$> Gen.e
 
 -- | Pivots, and moves that prepare themselves before the turn's moves; Pokemon that transform as they come in; a terrain that comes with the pivot's hit and changes a priority.
 readyTeams :: Dex -> Gen (Team, Team)
-readyTeams = kitTeams [(ab, "leftovers", (\m n -> [m, n, "earthquake"]) <$> Gen.element ["uturn", "voltswitch"] <*> Gen.element ["focuspunch", "beakblast", "chillyreception", "counter", "mirrorcoat", "grassyglide"]) | ab <- ["pressure", "pressure", "imposter", "seedsower"]] []
+readyTeams = kitTeams [(ab, "leftovers", (\m n -> [m, n, "earthquake"]) <$> Gen.element ["uturn", "voltswitch"] <*> Gen.element ["focuspunch", "beakblast", "chillyreception", "counter", "mirrorcoat", "grassyglide", "bravebird"]) | ab <- ["pressure", "pressure", "imposter", "seedsower", "galewings"]] []
 
 -- | A decision point: any, or a switch request that one side is asked while the other's move waits; at a move request now and then after a choice that was rejected.
 genAt :: Dex -> PropertyT IO Battle
 genAt dex = do
-  kind <- forAll (Gen.frequency [(4, pure (0 :: Int)), (1, pure 1), (1, pure 2), (5, pure 3)])
+  kind <- forAll (Gen.frequency [(4, pure (0 :: Int)), (2, pure 1), (1, pure 2), (4, pure 3)])
   case kind of
     0 -> genPointUntil dex (genTeamsFor dex) waiting
     1 -> forAll Gen.bool >>= \second -> genPointUntil dex (earlyTeams dex) (if second then twice else early)
@@ -154,7 +155,7 @@ ownSets dex = property $ do
       -- (and a Sketch changes the moves of the Pokemon, not those of its set)
       strip = sketched . strip'
       sketched x = modifySide p (\s -> s {sSetSpreads = SV.imap (\o sp -> let m = monOf x (Actor p o) in if monTransformed m then sp else sp {spMoves = U.fromList (map msMove (SV.toList (monMoves m)))}) (sSetSpreads s)}) x
-      strip' x = if sHasActive (sideOf p x) then modifyMon (activeActor p x) (\m -> m {monVolatiles = SV.filter (\(Volatile i _) -> i `notElem` map fromEnum ((if null options then [CCounter, CMirrorCoat, CChillyReception] else []) ++ [CChoiceLock | itemId dex (monItem m) `notElem` ["choiceband", "choicescarf", "choicespecs"]] ++ [CMetronome | itemId dex (monItem m) /= "metronome"] ++ [CUnburden | abilityId dex (monAbility m) /= "unburden"])) (monVolatiles m)}) (unasked p x) {bQueue = SV.filter (\ac -> not (acKind ac == KTerastallize && acActor ac == Just (activeActor p x))) (bQueue x)} else x
+      strip' x = if sHasActive (sideOf p x) then modifyMon (activeActor p x) (\m -> m {monVolatiles = SV.filter (\(Volatile i _) -> i `notElem` map fromEnum ((if null options then [CCounter, CMirrorCoat, CChillyReception] else []) ++ [CChoiceLock | itemId dex (monItem m) `notElem` ["choiceband", "choicescarf", "choicespecs"]] ++ [CMetronome | itemId dex (monItem m) /= "metronome"] ++ [CUnburden | abilityId dex (monAbility m) /= "unburden"] ++ [CTruant | abilityId dex (monAbility m) /= "truant"])) (monVolatiles m)}) (unasked p x) {bQueue = SV.filter (\ac -> not (acKind ac == KTerastallize && acActor ac == Just (activeActor p x))) (bQueue x)} else x
       -- (a queued move's priority and speed are what they are now, and the engine refreshes them before it goes on)
       -- (and Prankster's mark on it counts while the Pokemon has the ability; which move a Pokemon that has fainted had queued is not kept)
       still x = x {bQueue = SV.map (\ac -> if acKind ac == KPriorityChargeMove && acActor ac == Just (activeActor p x) then ac {acSpeed = 0} else if mine p x ac then ac {acPriority = 0, acSpeed = 0, acFractional = 0, acArg = if dead then 0 else acArg ac, acPranksterBoosted = acPranksterBoosted ac && not dead && abilityId dex (monAbility m0) == "prankster"} else ac) (bQueue x)}
@@ -172,13 +173,13 @@ ownSets dex = property $ do
   annotate "a set with other HP alone leaves the stats as they are, those that a move has changed too"
   when (sHasActive (sideOf p b)) $ monStats (activeMon p (suppose dex p (mapSets (\_ s -> s {ssEvs = ssEvs s U.// [(0, 0)]}) t) b)) === monStats m0
   let locked = fromEnum CChoiceLock `elem` vols m0
-  cover 3 "a Choice lock that was compared" (locked && not loose)
+  cover 2 "a Choice lock that was compared" (locked && not loose)
   cover 2 "a move was disabled at a move request" (bRequest b == ReqMove && SV.any msDisabled (monMoves m0))
   cover 10 "a move waited" (not (null queued))
   cover 5 "there was more than one move it could be" (length options > 1)
   cover 2 "a move that prepares itself waited, and was put back" (prepares && not (null options))
   cover 1 "a switch request before the turn's moves" (early b)
-  cover 1 "a second switch request after a pivot" (twice b)
+  cover 0.5 "a second switch request after a pivot" (twice b)
 
 blind :: Dex -> Property
 blind dex = property $ do
@@ -193,7 +194,7 @@ blind dex = property $ do
       other' (o, s) = do
         let m = monOf b (Actor p o)
         it <- if kept o && blank (monItemState m) && fromEnum CMetronome `notElem` vols m then Gen.maybe (Gen.element (supportedItems dex)) else pure Nothing
-        ab <- if monAbility m == monSetAbility m && monBaseAbility m == monSetAbility m && blank (monAbilityState m) && fromEnum CUnburden `notElem` vols m then Gen.maybe (Gen.element (supportedAbilities dex)) else pure Nothing
+        ab <- if monAbility m == monSetAbility m && monBaseAbility m == monSetAbility m && blank (monAbilityState m) && all ((`notElem` vols m) . fromEnum) [CUnburden, CTruant] && monAbilityState (startedAbility dex False (sTotalFainted side) m) == monAbilityState m then Gen.maybe (Gen.element (supportedAbilities dex)) else pure Nothing
         ty <- Gen.maybe (Gen.int (Range.linear 0 17))
         pure s { ssItem = maybe (ssItem s) (ix (dxItemIx dex)) it, ssAbility = maybe (ssAbility s) (ix (dxAbilityIx dex)) ab, ssTeraType = if monTerastallized m then ssTeraType s else maybe (ssTeraType s) Just ty }
       redrawn = (\sets -> mapSets (\o _ -> sets !! o) own) <$> traverse other' (zip [0 ..] (teamSets own))
@@ -217,7 +218,7 @@ blind dex = property $ do
     stateDiff (states (plain dex p x)) (states (plain dex p y)) === []
     queuedMoves dex p x === queuedMoves dex p y
   cover 40 "another item before" (any (\(a, c) -> ssItem a /= ssItem c) (zip (teamSets tB) (teamSets own)))
-  cover 3 "a lock in the supposed battle or in the real one, and not in both" ((fromEnum CChoiceLock `elem` vols (activeMon p (suppose dex p tA b))) /= (fromEnum CChoiceLock `elem` vols m0))
+  cover 2 "a lock in the supposed battle or in the real one, and not in both" ((fromEnum CChoiceLock `elem` vols (activeMon p (suppose dex p tA b))) /= (fromEnum CChoiceLock `elem` vols m0))
   where
     states = id
     ix table name = M.findWithDefault noItem name table

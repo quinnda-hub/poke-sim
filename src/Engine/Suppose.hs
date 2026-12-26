@@ -15,6 +15,12 @@
 --
 -- What stays as it is: the exact HP, the lengths that were drawn (sleep, confusion, a binding move, Outrage), an Illusion, a transformed Pokemon with all of its state but the move it has chosen, a stat of the
 -- active Pokemon that a move has changed (Speed Swap, Guard Split), and a switch that the side has chosen and not made yet (the other side's switch came first, and an Eject Pack asks it for another).
+--
+-- What a battle does not say is taken from what it says now. An ability or an item that the side did not have has seen nothing of the turns before: it is as one that has just come in (Truant, Cud Chew, the item
+-- Metronome), or as a battle built from a description takes it to be ("Engine.World": Slow Start by the turns in play, Supreme Overlord by the fainted). Whether an item counted when a move was used is what it
+-- does now. The category of a hit by a move that takes it from the stats (Shell Side Arm, Tera Blast) is by the stats of now.
+--
+-- That the sets agree with what the players have seen is for the caller to see to. No event of a switch-in is run: a supposed Drought brings no sun, and Unburden is not made where the item has gone already.
 module Engine.Suppose
   ( supposeTeam
   , queuedMoves
@@ -45,6 +51,7 @@ import Engine.Rule
 import Engine.State
 import Engine.Team (SetSpec (..), Team, spreadStats, teamSets)
 import Engine.Turn ()
+import Engine.World (startedAbility)
 
 -- | The battle with a side's sets replaced (set @i@ is that of the side's Pokemon @i@, as in 'Engine.DamageQuery.damageBatch') and with what follows from a set worked out again for the side's active Pokemon.
 -- 'Nothing' for a team of another size than the side.
@@ -55,14 +62,14 @@ import Engine.Turn ()
 --   * the disabled moves and, at a move request, whether it is trapped, by the events that the end of a turn runs, and its speed;
 --   * at a move request the same two of the other side's active Pokemon, which the supposed ability (Magnet Pull) and moves (Imprison) can decide. What a rejected choice has told that side of them stays in its
 --     request as far as it is still so; what one has told the supposed side goes, for the other player does not know of it;
---   * the volatiles that no line of the log shows: Unburden's goes where the ability is another, the item Metronome's where the item is (neither is made where the battle has none), and Counter's, Mirror
+--   * the state that a new ability starts with;
+--   * the volatiles that no line of the log shows: Unburden's and Truant's go where the ability is another, the item Metronome's where the item is, and Counter's, Mirror
 --     Coat's and Chilly Reception's, which are there from the turn's start once the move is chosen, go;
 --   * its move that is still queued: a move that is known (it is locked into it, or a Focus Punch or Beak Blast has said so) stays, any other becomes the first of 'queuedMoves', until 'queueMove' says
 --     which. A Terastallization that was chosen with the move and has not come yet goes.
 --
 -- The Pokemon of the side that are not on the field have no move disabled, and neither has an active one that has fainted; the move that such a one had queued never comes, and which it was is not kept.
--- Not seen in the battle, and so a limit: whether the item counted when the move was used (a Magic Room or a Klutz that has gone since), whether a Choice item was swapped for another of its kind, and
--- whether an ability other than Unburden would have been Unburden when the item went. No random draw is made that could matter: the events ask for one only to order handlers whose order changes nothing.
+-- Whether a Choice item was swapped for another of its kind is not seen in the battle either. No random draw is made that could matter: the events ask for one only to order handlers whose order changes nothing.
 supposeTeam :: Dex -> Player -> Team -> Battle -> Maybe Battle
 supposeTeam dx p t b0
   | not (damageBatchFits b0 (if p == P1 then Just t else Nothing) (if p == P2 then Just t else Nothing)) = Nothing
@@ -95,6 +102,8 @@ supposeTeam dx p t b0
 
     settle :: EM.Eng Sample ()
     settle = do
+      -- (at a request in the middle of a turn the residual phase, which counts Slow Start, is still queued)
+      modify' (\b -> modifyMon a (\m -> if monAbility m == monAbility m0 then m else startedAbility dx (bRequest b == ReqSwitch && not (SV.any ((== KResidual) . acKind) (bQueue b))) (sTotalFainted (sideOf p b)) m) b)
       modify' (modifyMon a unseen)
       let used = monLastMove m0
           known = SV.any ((== used) . msMove) (monMoves m0)
@@ -124,7 +133,7 @@ supposeTeam dx p t b0
       in if kept == 0 then 0 else kept .|. (r .&. reqUpdated)
     choiceItem m = monItem m /= noItem && monItem m `elem` [dxItChoiceband dx, dxItChoicescarf dx, dxItChoicespecs dx]
     -- without the volatiles that no line of the log shows, as far as the set does not say that they are there
-    unseen m = without dx ([CCounter, CMirrorCoat, CChillyReception] ++ [CUnburden | abilityId dx (monAbility m) /= "unburden"] ++ [CMetronome | monItem m /= dxItMetronome dx]) m
+    unseen m = without dx ([CCounter, CMirrorCoat, CChillyReception] ++ [c | (c, ab) <- [(CUnburden, "unburden"), (CTruant, "truant")], abilityId dx (monAbility m) /= ab] ++ [CMetronome | monItem m /= dxItMetronome dx]) m
 
     -- 'Engine.Turn.endTurn', battle.ts 1702-1715: every slot enabled, the DisableMove event, then the moves that disable themselves (a change there is a change here)
     disable x = do
@@ -205,10 +214,12 @@ candidates dx p b
     slower i = theirs < 0 || any (\x -> priority x a them (move i) <= first x (moveData dx theirs)) ordered
     first x mv | left = mvPriority mv + fromEnum (mvStatus mv && SV.any ((== "prankster") . abilityId dx . monAbility) (sMons (sideOf (other p) x)))
                | otherwise = priority x them a mv
-    -- (the moves were ordered before the other side's was made, and Grassy Glide may have its priority only since: a terrain at its full length may have come with that move, by a Seed Sower that it hit, and
-    -- the Pokemon may have come to the ground by it)
-    ordered = b : [b {bField = (bField b) {fTerrain = noCond, fTerrainState = noEffectState}} | esDuration (fTerrainState (bField b)) `elem` [5, 8] || grounded]
-    grounded = SV.any atThisTurn (monAttackedBy m) && (holds CSmackDown m || monItem m == noItem && itemId dx (sSetItems (sideOf p b) U.! activeOrig (sideOf p b)) == "airballoon")
+    -- (the moves were ordered before the other side's was made. Its hit has taken HP, which Gale Wings asks about; and Grassy Glide may have its priority only since: a terrain at its full length may have come with
+    -- that move, by a Seed Sower that it hit, and the Pokemon may have come to the ground by it)
+    ordered = before : [before {bField = (bField b) {fTerrain = noCond, fTerrainState = noEffectState}} | esDuration (fTerrainState (bField b)) `elem` [5, 8] || grounded]
+    before = if mtUsedItemThisTurn (monTurn m) then b else modifyMon a (\x -> x {monHp = min (monMaxHp x) (monHp x + sum [atDamage at | at <- hits])}) b
+    hits = [at | at <- SV.toList (monAttackedBy m), atThisTurn at]
+    grounded = not (null hits) && (holds CSmackDown m || monItem m == noItem && itemId dx (sSetItems (sideOf p b) U.! activeOrig (sideOf p b)) == "airballoon")
     m = activeMon p b
 
 -- | Whether a move has a charge that comes before every move of the turn (Focus Punch, Beak Blast, Chilly Reception).
@@ -222,9 +233,10 @@ isChilly mv = mvId mv == "chillyreception"
 underway :: Player -> Battle -> Bool
 underway p b = bLastSuccessfulMoveThisTurn b >= 0 || monLastMove (activeMon (other p) b) >= 0
 
--- | The slot of the move that a side's active Pokemon has chosen and not made yet (-1 for Struggle; below that a move that is in no slot, or the turn after a Hyper Beam), if there is one.
+-- | The slot of the move that a side's active Pokemon has chosen and not made yet (-1 for Struggle; below that a move that is in no slot, or the turn after a Hyper Beam), if there is one: none of a Pokemon that
+-- has fainted, whose move never comes.
 queuedMove :: Player -> Battle -> Maybe Int
-queuedMove p b = acArg <$> SV.find (chosenBy (activeActor p b)) (bQueue b)
+queuedMove p b = if sHasActive (sideOf p b) && gone (activeMon p b) then Nothing else acArg <$> SV.find (chosenBy (activeActor p b)) (bQueue b)
 
 -- | The battle with the move that a side's active Pokemon has chosen and not made yet replaced by the move in a slot (one of 'queuedMoves'), with the priority and the speed it has now, and with what the move
 -- has prepared by now, or prepares later in the turn, in place of what the other one has: Counter and Mirror Coat remember the hit that the Pokemon has taken this turn, and a charge is queued until the turn

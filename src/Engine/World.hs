@@ -30,6 +30,7 @@ module Engine.World
   , StateKind (..)
   , namedSlotKeys
   , startedItem
+  , startedAbility
   ) where
 
 import Control.Monad (forM, forM_, when, zipWithM)
@@ -1046,7 +1047,12 @@ slotState dx view p ws mons e@(WEffect i (Slots _ a b named)) = case fieldCondNa
 abilityDefault :: Dex -> Bool -> Int -> Int -> Int -> (Mon, WMon) -> Mon
 abilityDefault dx atSwitch active totalFainted i (m, wm)
   | i /= active || monFainted m || isJust (slA (wmAbilityState wm)) = m
-  | otherwise = case abilityId dx (monAbility m) of
+  | otherwise = startedAbility dx atSwitch totalFainted m
+
+-- | The Pokemon in play with the state that its ability's Start leaves ('abilityDefault'), for a battle built from a description and for a Pokemon that is supposed to have a new ability ("Engine.Suppose"). It
+-- runs no Start event.
+startedAbility :: Dex -> Bool -> Int -> Mon -> Mon
+startedAbility dx atSwitch totalFainted m = case abilityId dx (monAbility m) of
       "supremeoverlord" | totalFainted /= 0 -> set (min totalFainted 5)
       "protean" | changed -> set 1
       "libero" | changed -> set 1
