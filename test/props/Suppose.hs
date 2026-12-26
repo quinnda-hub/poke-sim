@@ -56,7 +56,7 @@ choiceTeams dex = kitTeams
 
 -- | Teams whose Pokemon come in on Sticky Web with an Eject Pack, so that one side is asked to switch again before the other's move and its charge; and moves that prepare themselves.
 earlyTeams :: Dex -> Gen (Team, Team)
-earlyTeams = kitTeams [(ab, "ejectpack", (\m n -> ["stickyweb", m, n]) <$> Gen.element ["focuspunch", "beakblast", "chillyreception", "counter", "mirrorcoat"] <*> Gen.element ["earthquake", "terablast"]) | ab <- ["pressure", "prankster"]] []
+earlyTeams = kitTeams [(ab, "ejectpack", (\m n -> ["stickyweb", m, n]) <$> Gen.element ["focuspunch", "beakblast", "chillyreception", "counter", "mirrorcoat"] <*> Gen.element ["earthquake", "terablast", "uturn", "quickattack"]) | ab <- ["pressure", "prankster"]] []
 
 -- | Pivots, and moves that prepare themselves before the turn's moves; Pokemon that transform as they come in; a terrain that comes with the pivot's hit and changes a priority.
 readyTeams :: Dex -> Gen (Team, Team)
@@ -68,12 +68,14 @@ genAt dex = do
   kind <- forAll (Gen.frequency [(4, pure (0 :: Int)), (1, pure 1), (1, pure 2), (5, pure 3)])
   case kind of
     0 -> genPointUntil dex (genTeamsFor dex) waiting
-    1 -> genPointUntil dex (earlyTeams dex) early
+    1 -> forAll Gen.bool >>= \second -> genPointUntil dex (earlyTeams dex) (if second then twice else early)
     2 -> genPointUntil dex (readyTeams dex) waiting
     _ -> forAll (Gen.element [AtMove, AtMove, AtSwitch, AtAny]) >>= genPointWith dex (genTeamsFor dex) >>= rejected dex
 
-waiting, early :: Battle -> Bool
+waiting, early, twice :: Battle -> Bool
 waiting b = bRequest b == ReqSwitch && any (\p -> hasQueued p b) [P1, P2]
+-- (the Pokemon that a pivot brought in is asked to leave again)
+twice b = waiting b && bLastSuccessfulMoveThisTurn b >= 0 && any (\p -> not (hasQueued p b) && monLastMove (activeMon p b) < 0) [P1, P2]
 early b = waiting b && bLastSuccessfulMoveThisTurn b < 0 && all (\p -> monLastMove (activeMon p b) < 0 || hasQueued p b) [P1, P2]
 
 -- | The battle after a choice that a request offers and that is not legal (a switch out of a hidden trap, a move that Imprison disables, @testfight@), if there is one and half the time.
@@ -175,7 +177,8 @@ ownSets dex = property $ do
   cover 10 "a move waited" (not (null queued))
   cover 5 "there was more than one move it could be" (length options > 1)
   cover 2 "a move that prepares itself waited, and was put back" (prepares && not (null options))
-  cover 2 "a switch request before the turn's moves" (waiting b && early b)
+  cover 1 "a switch request before the turn's moves" (early b)
+  cover 1 "a second switch request after a pivot" (twice b)
 
 blind :: Dex -> Property
 blind dex = property $ do

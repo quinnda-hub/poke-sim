@@ -43,7 +43,6 @@ import Engine.Monad (get, gets, modify')
 import Engine.Queue (actionSpeedOf, orderOf)
 import Engine.Rule
 import Engine.State
-import Engine.Stats (boostedStat)
 import Engine.Team (SetSpec (..), Team, spreadStats, teamSets)
 import Engine.Turn ()
 
@@ -199,11 +198,18 @@ candidates dx p b
     move i = moveData dx (msMove (moves SV.! i))
     -- (Chilly Reception says nothing until it is used, and Counter and Mirror Coat never do)
     silent i = not (underway p b) || not (charges (move i)) || isChilly (move i)
-    priority x from to mv = fst (fst (runSample (mkSMGen 0) (EM.runEng (movePriorityEvent dx from (Just to) mv) x)))
-    theirs = monLastMove (activeMon (other p) b)
-    slower i = theirs < 0 || any (\x -> priority x a them (move i) <= priority x them a (moveData dx theirs)) ordered
-    -- (the moves were ordered before the other side's was made: a terrain at its full length may have come with it, by a Seed Sower that it hit, and Grassy Glide has its priority only since)
-    ordered = b : [b {bField = (bField b) {fTerrain = noCond, fTerrainState = noEffectState}} | esDuration (fTerrainState (bField b)) `elem` [5, 8]]
+    priority x from to mv = reading x (movePriorityEvent dx from (Just to) mv)
+    -- (the move of the turn, where the Pokemon that made it has left and the one that came in has made none: a pivot that brought in an Eject Pack on Sticky Web)
+    left = monLastMove (activeMon (other p) b) < 0
+    theirs = if left then bLastSuccessfulMoveThisTurn b else monLastMove (activeMon (other p) b)
+    slower i = theirs < 0 || any (\x -> priority x a them (move i) <= first x (moveData dx theirs)) ordered
+    first x mv | left = mvPriority mv + fromEnum (mvStatus mv && SV.any ((== "prankster") . abilityId dx . monAbility) (sMons (sideOf (other p) x)))
+               | otherwise = priority x them a mv
+    -- (the moves were ordered before the other side's was made, and Grassy Glide may have its priority only since: a terrain at its full length may have come with that move, by a Seed Sower that it hit, and
+    -- the Pokemon may have come to the ground by it)
+    ordered = b : [b {bField = (bField b) {fTerrain = noCond, fTerrainState = noEffectState}} | esDuration (fTerrainState (bField b)) `elem` [5, 8] || grounded]
+    grounded = SV.any atThisTurn (monAttackedBy m) && (holds CSmackDown m || monItem m == noItem && itemId dx (sSetItems (sideOf p b) U.! activeOrig (sideOf p b)) == "airballoon")
+    m = activeMon p b
 
 -- | Whether a move has a charge that comes before every move of the turn (Focus Punch, Beak Blast, Chilly Reception).
 charges :: MoveData -> Bool
@@ -247,13 +253,11 @@ queueMove dx p slot b0
     remember c m = case [at | at <- SV.toList (monAttackedBy m), atThisTurn at, atNumeric at, atSlot at /= p, let mv = moveData dx (atMove at), not (mvStatus mv), physical at mv == (c == CCounter)] of
       [] -> m
       ats -> m {monVolatiles = SV.map (\v@(Volatile i st) -> if i == fromEnum c then Volatile i st {esA = 2 * atDamage (last ats), esB = playerIx (atSlot (last ats))} else v) (monVolatiles m)}
-    -- (the category is the move's own but for a Tera Blast, which asks for a switch only by the drop of both its stats that a Stellar one gives its user: 'Engine.Dispatch', terablast.onModifyMove)
-    physical at mv
-      | mvId mv == "terablast" =
-          let u = monOf b0 (atSource at)
-              undone n = if isStellar dx u then n + 1 else n
-          in monTerastallized u && boostedStat (stAtk (monStats u)) (undone (bsAtk (monBoosts u))) > boostedStat (stSpa (monStats u)) (undone (bsSpa (monBoosts u)))
-      | otherwise = mvPhysical mv
+    -- the category that the hit had: some moves take it from the stats of the two Pokemon (Tera Blast, Shell Side Arm), as they were before a Stellar Tera Blast lowered its user's
+    physical at mv =
+      let user = atSource at
+          undone u = if mvId mv == "terablast" && isStellar dx u then u {monBoosts = (monBoosts u) {bsAtk = bsAtk (monBoosts u) + 1, bsSpa = bsSpa (monBoosts u) + 1}} else u
+      in mvPhysical (reading (modifyMon user undone b0) (singleMoveEvent dx EvModifyType user (Just a) mv >>= singleMoveEvent dx EvModifyMove user (Just a)))
 
 -- | An effect that lasts for some turns: the weather, the terrain, or a condition of a side (by its id in the snapshot, "Engine.Snapshot").
 data Lasting = LastingWeather | LastingTerrain | LastingSide !Player !Int
@@ -268,6 +272,10 @@ setTurnsLeft xs b0 = foldl (\b (e, n) -> set (max 1 n) e b) b0 xs
       LastingWeather -> b {bField = (bField b) {fWeatherState = lasts n (fWeatherState (bField b))}}
       LastingTerrain -> b {bField = (bField b) {fTerrainState = lasts n (fTerrainState (bField b))}}
       LastingSide p i -> modifySide p (\s -> s {sConds = SV.map (\x@(CondEntry j st) -> if j == i then CondEntry j (lasts n st) else x) (sConds s)}) b
+
+-- | What an engine action finds in a battle, with the draws of a fixed generator.
+reading :: Battle -> EM.Eng Sample r -> r
+reading b act = fst (fst (runSample (mkSMGen 0) (EM.runEng act b)))
 
 -- | Run an engine action. Its draws, if any, are those of a fixed generator. (The events mark the field's states as seen, 'esHasTarget', and change nothing else there.)
 run :: EM.Eng Sample () -> Battle -> Battle
