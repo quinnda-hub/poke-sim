@@ -10,6 +10,14 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 ## Unreleased
 
+### A battle as one player can suppose it
+
+`supposeTeam` (`Engine`, no change to the C ABI) gives a battle with the sets of one side replaced, which can be played on. The damage batch's replaced sets keep everything else of the battle, and so some of
+what only the real sets explain; here that is worked out again from the supposed ones for the side's active Pokemon: the lock of a Choice item (into the move it used last since it came in), the disabled moves, the trapping,
+the speed, and the volatiles that no line of the log shows. At a switch request in the middle of a turn, `queuedMoves` lists the moves that the other side may have chosen and not made yet, `queuedMove` says which one waits
+and `queueMove` puts another in its place; `setTurnsLeft` sets how long a weather, a terrain or a screen lasts, which the item of the Pokemon that set it decided. Properties: with the sets that a side really has the battle
+stays as it is, and what comes out does not depend on the items, abilities, Tera types and queued move that the side really has.
+
 ### The battle snapshot
 
 A new public module `Engine.Snapshot` and C ABI 7: a flat, versioned, read-only image of a battle as 1,552 int32 words (`snapshot`, `writeSnapshot`: the header, then each side's fields and six Pokemon blocks, with the engine's own ids), and the static dex tables that its ids index (`dexTables`: counts, species, moves with flag bits, the type chart, items, abilities; `dexName`: the `toID` name of an entry). The C functions are `ps_snapshot_words`, `ps_battle_snapshot`, `ps_dex_table` and `ps_dex_name`; the layout is `include/pokesim_snapshot.h`, described in `docs/ffi.md` (*The snapshot*), and Python has `Battle.snapshot()`, `Dex.table(kind)` and `Dex.name(kind, id)`. Nothing in the engine changes: a snapshot reads the battle and draws nothing. `bench/Snapshot.hs` times the writer. Properties check every word at the decision points of random playouts and of battles built from a view, against the requests the players are sent.

@@ -54,6 +54,7 @@ import qualified Engine.Monad as EM
 import Playout
 import DamageQuery (damageCovered, damageProps)
 import World (worldCovered, worldProps)
+import Suppose (supposeCovered, supposeProps)
 import Seeded (seededProps)
 import Snapshot (snapshotProps)
 import FFI (ffiCovered, ffiProps)
@@ -179,7 +180,9 @@ main = do
             -- the damage query
             ++ damageCovered dex
             -- the battle built from a view
-            ++ worldCovered dex ]
+            ++ worldCovered dex
+            -- the battle a player supposes
+            ++ supposeCovered dex ]
   putStrLn ("props: tier " ++ tier ++ ", " ++ show n ++ " tests per property (at least that many, and until the coverage statements are verified, for the playouts with coverage thresholds)")
   let
    groups =
@@ -454,6 +457,7 @@ main = do
     , Group "ffi (the C ABI over handles: masks, steps, rejections, forks and the log)" $ sel (ffiProps dex n stat)
     , Group "damage query (the damage of a move at a decision point, for every roll)" $ sel (damageProps dex n stat)
     , Group "world (a battle built from the description of one side's view)" $ sel (worldProps dex n stat)
+    , Group "supposed battle (a side's sets replaced, and what follows from them)" $ sel (supposeProps dex stat)
     , Group "seeded world (a battle built from a view, played forward)" $ sel (seededProps dex n)
     , Group "snapshot (the flat numeric export of a battle and the static tables)" $ sel (snapshotProps dex n)
     ]
