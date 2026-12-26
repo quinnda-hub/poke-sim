@@ -46,6 +46,7 @@ import Engine.DamageQuery (beingReplaced, damageBatchFits, replaceSets)
 import Engine.Dex
 import Engine.Dispatch
 import Engine.Event
+import Engine.Heard (refreshMonHeard)
 import qualified Engine.Monad as EM
 import Engine.Monad (get, gets, modify')
 import Engine.Queue (actionSpeedOf, orderOf)
@@ -61,7 +62,7 @@ import Engine.World (startedAbility)
 --   * a Choice lock: a Pokemon whose supposed item is a Choice item, and counts now (no Magic Room, no Klutz), is locked into the move it used last since it came in, and any other is not locked. Where the battle has taken or
 --     changed the item, which both players saw, the lock stays as it is, and so does the lock of a Pokemon that used a move that is none of its own last (Struggle: which move it is locked into is not to
 --     be read from that) or that is locked into another (one that Dancer made it copy), as long as its item is a Choice item;
---   * the disabled moves and, at a move request, whether it is trapped, by the events that the end of a turn runs, and its speed;
+--   * the disabled moves and, at a move request, whether it is trapped, by the events that the end of a turn runs, and the speed of both sides' active Pokemon;
 --   * at a move request the same two of the other side's active Pokemon, which the supposed ability (Magnet Pull) and moves (Imprison) can decide. What a rejected choice has told that side of them stays in its
 --     request as far as it is still so; what one has told the supposed side goes, for the other player does not know of it. At a switch request the traps of both and the moves that the last request did not tell
 --     that side of go, as those of the Pokemon that are not on the field do: they are worked out again before the next move request;
@@ -181,8 +182,9 @@ supposeTeam dx p t b0
           trap them
           modify' (modifyMon them (\m -> request (stillSo m) m))
       -- (always, and not only where the set changed it: the speed that the battle holds may be from before a paralysis, and would tell the two apart)
-      speed <- getActionSpeed dx a
-      modify' (modifyMon a (\m -> m {monSpeed = speed}))
+      forM_ (a : [them | sHasActive (sideOf (other p) b0)]) $ \x -> do
+        speed <- getActionSpeed dx x
+        modify' (modifyMon x (\m -> m {monSpeed = speed}))
     -- the changes of a request that its Pokemon's state still bears out: trapped, a disabled slot, no "maybe locked" (the mark that there was a change goes with the last of them)
     stillSo m r =
       let slots = sum [reqSlotDisabled i | (i, ms) <- zip [0 ..] (SV.toList (monMoves m)), msDisabled ms]
@@ -218,7 +220,9 @@ supposeTeam dx p t b0
         | otherwise -> b
     known b ac
       | acArg ac >= 0 = slotOf (monOf b a) (msMove (monMoves m0 SV.! acArg ac))
-      | acArg ac /= -2 = acArg ac
+      -- (a move that was in no slot of the real set may be in one of the supposed)
+      | acArg ac < -2 = slotOf (monOf b a) (negate (acArg ac) - 3)
+      | acArg ac == -1 = -1
       -- (which it is, for a battle that was built from a description: what the Pokemon says that it prepares, or is locked into. The turn after a Hyper Beam is no move of the dex)
       | otherwise = case [ix | (c, name) <- [(CFocusPunch, "focuspunch"), (CBeakBlast, "beakblast")], holds c m0, Just ix <- [M.lookup name (dxMoveIx dx)]] ++ [ix | Just lk <- [reading b0 (getLockedMove dx a)], Just ix <- [M.lookup lk (dxMoveIx dx)]] of
           ix : _ -> slotOf (monOf b a) ix
@@ -279,19 +283,26 @@ candidates dx p b
     -- (Chilly Reception says nothing until it is used, and Counter and Mirror Coat never do)
     silent i = not (underway p b) || not (charges (move i)) || isChilly (move i)
     priority x from to mv = reading x (movePriorityEvent dx from (Just to) mv)
-    -- (the move of the turn, where the Pokemon that made it has left and the one that came in has made none: a pivot that brought in an Eject Pack on Sticky Web)
-    -- (a battle built from a description may name the move only as what makes the Pokemon leave)
-    made = case (monLastMove (activeMon (other p) b), monSwitchFlag (activeMon (other p) b)) of
-      (mv, SwitchMove ix) | mv < 0 -> ix
-      (mv, _) -> mv
+    -- (the move of the turn: the last one of the Pokemon that it makes leave, which a battle built from a description may name only as what does that, or, where that Pokemon has left and the one that came in
+    -- has made none, a pivot that brought in an Eject Pack on Sticky Web, the last one that worked)
+    active' = activeMon (other p) b
+    made = case monSwitchFlag active' of
+      _ | monLastMove active' >= 0 -> monLastMove active'
+      SwitchMove ix -> ix
+      SwitchRevive -> M.findWithDefault (-1) "revivalblessing" (dxMoveIx dx)
+      _ -> -1
     left = made < 0
     theirs = if left then bLastSuccessfulMoveThisTurn b else made
-    slower i = theirs < 0 || any (\x -> priority x a them (move i) <= first x (moveData dx theirs)) ordered
-    -- (what the battle keeps of a move that another one called is the called one, and it came with the priority of its caller)
-    first x mv | left = maximum (firstOf x mv : [n | u <- SV.toList (sMons (sideOf (other p) x)), SV.any (mrCallsMove . mvRule . moveData dx . msMove) (monMoves u), n <- [if abilityId dx (monAbility u) == "prankster" then 1 else 0]])
-               | otherwise = priority x them a mv
-    firstOf x mv = mvPriority mv + maximum (0 : [n | (ab, n, True) <- [("prankster", 1, mvStatus mv), ("galewings", 1, typeIsId (mvType mv) (dxTyFlying dx)), ("triage", 3, mrHeal (mvRule mv))]
-                                                       , SV.any ((== ab) . abilityId dx . monAbility) (sMons (sideOf (other p) x))])
+    slower i = theirs < 0 || or [priority y a them (move i) <= priority y them a mv | x <- ordered, (y, mvs) <- first x, mv <- mvs]
+    -- the battle as the moves were ordered, for a Pokemon that may have made the first one, and that move. One that has left had its own ability there (Prankster, or a Neutralizing Gas for both), and the
+    -- battle keeps of a move that another one called the called one, which came with the priority of its caller
+    first x | left = [(modifyMon them (\v -> refreshMonHeard dx v {monAbility = monAbility u}) x, moveData dx theirs : calls u) | u <- leavers]
+            | otherwise = [(x, [moveData dx theirs])]
+    calls u = [mv | ms <- SV.toList (monMoves u), let mv = moveData dx (msMove ms), mrCallsMove (mvRule mv)]
+    -- (the one that hit the Pokemon that waits, or else any that has such a move)
+    leavers = case [monOf b (atSource at) | at <- hits] of
+      [] -> [u | u <- SV.toList (sMons (sideOf (other p) b)), not (monActive u), not (gone u), SV.any ((== theirs) . msMove) (monMoves u) || not (null (calls u))]
+      us -> [last us]
     -- (the moves were ordered before the other side's was made. Its hit has taken HP, and it may have cost its user some, which Gale Wings asks about; and Grassy Glide may have its priority only since: a terrain at
     -- its full length may have come with that move, by a Seed Sower that it hit, or with the Pokemon that a pivot brought in, and the Pokemon may have come to the ground by it)
     ordered = [y | x <- before : [before {bField = (bField b) {fTerrain = noCond, fTerrainState = noEffectState}} | esDuration (fTerrainState (bField b)) `elem` [5, 8] && sown || grounded], y <- [x, modifyMon them (\u -> u {monHp = monMaxHp u}) x]]
@@ -319,7 +330,7 @@ underway p b = bLastSuccessfulMoveThisTurn b >= 0 || monLastMove m >= 0 || case 
 queuedMove :: Player -> Battle -> Maybe Int
 queuedMove p b = if sHasActive (sideOf p b) && beingReplaced (activeMon p b) then Nothing else acArg <$> SV.find (chosenBy (activeActor p b)) (bQueue b)
 
--- | The battle with the move that a side's active Pokemon has chosen and not made yet replaced by the move in a slot (one of 'queuedMoves'), with the priority and the speed it has now, and with what the move
+-- | The battle with the move that a side's active Pokemon has chosen and not made yet replaced by the move in a slot (one of 'queuedMoves'), with the priority (and Prankster's mark) and the speed it has now, and with what the move
 -- has prepared by now, or prepares later in the turn, in place of what the other one has: Counter and Mirror Coat remember the hit that the Pokemon has taken this turn, and a charge is queued until the turn
 -- comes to the moves. (A Focus Punch or Beak Blast that the log has ruled out is made without its charge: the hit that the Pokemon has taken does not stop it.) The battle as it is for a slot that is none of
 -- 'queuedMoves'.
