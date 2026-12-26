@@ -122,7 +122,7 @@ supposeTeam dx p t b0
               left n = if n <= 0 then n else if n == monHp m0 then monHp m else (n * monMaxHp m + monMaxHp m0 - 1) `quot` max 1 (monMaxHp m0)
               -- (one that no hit has touched has a quarter of the maximum, rounded down)
               substitute n = if n == monMaxHp m0 `quot` 4 then monMaxHp m `quot` 4 else hp n
-          in modTurn (\tn -> tn {mtAttackedBy = SV.map (\at -> at {atDamage = hp (atDamage at)}) (mtAttackedBy tn), mtHurtThisTurn = left (mtHurtThisTurn tn)})
+          in modTurn (\tn -> tn {mtAttackedBy = SV.map (\at -> at {atDamage = hp (atDamage at), atHp = left (atHp at)}) (mtAttackedBy tn), mtHurtThisTurn = left (mtHurtThisTurn tn)})
                (volatile CSubstitute (\st -> if esOrder st == 0 || esA st > monMaxHp m0 `quot` 4 then st else st {esA = substitute (esA st)}) m)
     -- (the slots that Mimic has filled, which 'replaceSets' empties with a new list of moves: 'Engine.State.baseMoveSlotsOf')
     mimicked m
@@ -292,24 +292,31 @@ candidates dx p b
       SwitchRevive -> M.findWithDefault (-1) "revivalblessing" (dxMoveIx dx)
       _ -> -1
     left = made < 0
-    theirs = if left then bLastSuccessfulMoveThisTurn b else made
+    -- (which a battle built from a description names only as what has hit)
+    theirs | not left = made
+           | bLastSuccessfulMoveThisTurn b >= 0 || null hits = bLastSuccessfulMoveThisTurn b
+           | otherwise = atMove (last hits)
     slower i = theirs < 0 || or [priority y a them (move i) <= priority y them a mv | x <- ordered, (y, mvs) <- first x, mv <- mvs]
     -- the battle as the moves were ordered, for a Pokemon that may have made the first one, and that move. One that has left had its own ability there (Prankster, or a Neutralizing Gas for both), and the
     -- battle keeps of a move that another one called the called one, which came with the priority of its caller
     first x | left = [(modifyMon them (\v -> refreshMonHeard dx v {monAbility = monAbility u}) x, moveData dx theirs : calls u) | u <- leavers]
             | otherwise = [(x, [moveData dx theirs])]
     calls u = [mv | ms <- SV.toList (monMoves u), let mv = moveData dx (msMove ms), mrCallsMove (mvRule mv)]
-    -- (the one that hit the Pokemon that waits, or else any that has such a move)
+    -- (the one that hit the Pokemon that waits, or else any that has such a move, the one that is there now too: it may have left and come back)
     leavers = case [monOf b (atSource at) | at <- hits] of
-      [] -> [u | u <- SV.toList (sMons (sideOf (other p) b)), not (monActive u), not (gone u), SV.any ((== theirs) . msMove) (monMoves u) || not (null (calls u))]
+      [] -> [u | u <- SV.toList (sMons (sideOf (other p) b)), not (gone u), SV.any ((== theirs) . msMove) (monMoves u) || not (null (calls u))]
       us -> [last us]
     -- (the moves were ordered before the other side's was made. Its hit has taken HP, and it may have cost its user some, which Gale Wings asks about; and Grassy Glide may have its priority only since: a terrain at
     -- its full length may have come with that move, by a Seed Sower that it hit, or with the Pokemon that a pivot brought in, and the Pokemon may have come to the ground by it)
-    ordered = [y | x <- before : [before {bField = (bField b) {fTerrain = noCond, fTerrainState = noEffectState}} | esDuration (fTerrainState (bField b)) `elem` [5, 8] && sown || grounded], y <- [x, modifyMon them (\u -> u {monHp = monMaxHp u}) x]]
-    -- (what it had after the damage, before a berry gave some back)
-    before = modifyMon a (\x -> x {monHp = min (monMaxHp x) ((if monHurtThisTurn x > 0 then monHurtThisTurn x else monHp x) + sum [atDamage at | at <- hits])}) b
+    ordered = [y | x0 <- before, x <- x0 : [x0 {bField = (bField b) {fTerrain = noCond, fTerrainState = noEffectState}} | esDuration (fTerrainState (bField b)) `elem` [5, 8] && sown || grounded], y <- [x, modifyMon them (\u -> u {monHp = monMaxHp u}) x]]
+    -- (in a battle built from a description, the HP after the damage and the damage, unless what the Pokemon has eaten since has given some back)
+    before = case hits of
+      [] -> [b]
+      at : _ | atHp at >= 0 -> [had (atHp at)]
+             | otherwise -> had (min (monMaxHp m) (monHp m + sum (map atDamage hits))) : [b | monItem m == noItem]
+    had n = modifyMon a (\x -> x {monHp = n}) b
     sown = not (null hits) && abilityId dx (monAbility m) == "seedsower" || left && SV.any ((== "grassysurge") . abilityId dx . monAbility) (sMons (sideOf (other p) b))
-    hits = [at | at <- SV.toList (monAttackedBy m), atThisTurn at]
+    hits = hitsNow m
     grounded = not (null hits) && (holds CSmackDown m || monItem m == noItem && itemId dx (sSetItems (sideOf p b) U.! activeOrig (sideOf p b)) == "airballoon")
     m = activeMon p b
 
@@ -322,8 +329,12 @@ isChilly mv = mvId mv == "chillyreception"
 
 -- | At a switch request in the middle of a turn, for the side whose move waits: whether the turn has come to the moves. It has not where the other side's switch asked for another one (an Eject Pack on Sticky Web).
 underway :: Player -> Battle -> Bool
-underway p b = bLastSuccessfulMoveThisTurn b >= 0 || monLastMove m >= 0 || case monSwitchFlag m of { SwitchMove _ -> True; SwitchRevive -> True; _ -> False }
+underway p b = bLastSuccessfulMoveThisTurn b >= 0 || not (null (hitsNow (activeMon p b))) || monLastMove m >= 0 || case monSwitchFlag m of { SwitchMove _ -> True; SwitchRevive -> True; _ -> False }
   where m = activeMon (other p) b
+
+-- | The hits that a Pokemon has taken this turn.
+hitsNow :: Mon -> [Attacker]
+hitsNow m = [at | at <- SV.toList (monAttackedBy m), atThisTurn at]
 
 -- | The slot of the move that a side's active Pokemon has chosen and not made yet (-1 for Struggle; below that a move that is in no slot, or the turn after a Hyper Beam), if there is one: none of a Pokemon that
 -- has fainted or is itself asked to leave, whose move never comes.

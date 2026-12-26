@@ -5,7 +5,9 @@ module Suppose (supposeProps, supposeCovered) where
 
 import Control.Monad (when)
 import Data.Aeson (Value (..))
+import qualified Data.Aeson as A
 import Data.Bits (complement, (.&.))
+import qualified Data.ByteString.Lazy as BL
 import Data.List (sortOn)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isNothing)
@@ -21,8 +23,8 @@ import System.Random.SplitMix (mkSMGen)
 
 import Engine
 import Engine.DamageQuery (beingReplaced)
-import Engine.Dex (Dex (..), abilityId, itemId, moveData, mvId, supportedAbilities, supportedItems)
-import Engine.Dispatch (getActionSpeed)
+import Engine.Dex (Condition (..), Dex (..), abilityId, itemId, moveData, mvId, supportedAbilities, supportedItems)
+import Engine.Dispatch (getActionSpeed, movePriorityEvent)
 import Engine.Event (CondId (..), condName)
 import Engine.Heard (refreshHeard)
 import qualified Engine.Monad as EM
@@ -31,7 +33,7 @@ import Engine.Team (SetSpec (..), mapSets, teamSets)
 import DamageQuery (Where (..), ejectButtonTeams, genPointUntil, genPointWith, kitTeams, ownSetJson, pivotTeams, teamsGen)
 import Playout (genLockTeams, genTrapTeams, genVolatileTeams, startBattle)
 import Engine.World (startedAbility)
-import World (stateDiff)
+import World (describe, excluded, stateDiff)
 
 supposeProps :: Dex -> (Property -> Property) -> [(PropertyName, Property)]
 supposeProps dex stat = [(fromString name, stat prop) | (name, prop) <- supposeCovered dex]
@@ -41,6 +43,7 @@ supposeCovered dex =
   [ ("a side supposed to have the sets it has is as it is, at every request: the Choice lock, the disabled moves, the trapping, the speeds, and the queued move, which is one of 'queuedMoves' unless it was known or prepares itself", ownSets dex)
   , ("a supposed side does not depend on what the side holds where the other player cannot know it: with other items, abilities and Tera types before, and with another move queued, it comes out the same", blind dex)
   , ("a battle supposed with some sets is the battle that was played with them: the lock, the disabled moves and the trapping of both sides, Imprison's too, and the requests offer every legal choice", played dex)
+  , ("the moves that may be waiting behind a switch request are those that could not have gone before the other side's, by the priorities at the turn's start (or any, where none could wait), and the same for the battle built from its description", ordering dex)
   , ("the turns an effect has left are those that were set, for the effects that were there and that end, and nothing else changes", turnsSet dex)
   ]
 
@@ -253,6 +256,83 @@ blind dex = property $ do
   where
     states = id
     ix table name = M.findWithDefault noItem name table
+
+-- | Pivots and moves that make their user leave, moves with priorities and moves whose priority an ability changes; holders of an Eject Pack that Sticky Web makes leave again.
+orderTeams :: Dex -> Gen (Team, Team)
+orderTeams = kitTeams
+  [ (ab, it, (\m ms -> m : "stickyweb" : take 2 ms) <$> Gen.element pivots <*> Gen.shuffle others)
+  | ab <- ["prankster", "galewings", "triage", "neutralizinggas", "pressure", "gooey"], it <- ["ejectpack", "ejectpack", "leftovers", "sitrusberry"] ] []
+  where
+    pivots = ["uturn", "flipturn", "partingshot", "scaleshot", "closecombat", "chillyreception", "teleport"]
+    others = ["quickattack", "bravebird", "aerialace", "drainingkiss", "swordsdance", "focuspunch", "beakblast", "counter", "earthquake", "suckerpunch", "dragontail", "extremespeed"]
+
+-- (a move request with Sticky Web on a side)
+webbed :: Dex -> Battle -> Bool
+webbed dex b = bRequest b == ReqMove && or [(cnId <$> dxFieldConds dex V.!? cnd) == Just "stickyweb" | p <- [P1, P2], CondEntry cnd _ <- SV.toList (sConds (sideOf p b))]
+
+-- | A turn from a move request: at each switch request behind which a side's move waits, the moves that it may be against those that the priorities before the turn allow.
+ordering :: Dex -> Property
+ordering dex = withDiscards 100000 $ property $ do
+  webs <- forAll Gen.bool
+  b0 <- if webs then genPointUntil dex (orderTeams dex) (webbed dex) else genPointWith dex (orderTeams dex) AtMove
+  when (bRequest b0 /= ReqMove || request b0 /= Awaiting MoveRequest True True) discard
+  p <- forAll (Gen.element [P1, P2])
+  let q = if p == P1 then P2 else P1
+      moves s = [c | c@(Move _) <- legalChoices b0 s]
+  when (null (moves p)) discard
+  cP <- forAll (Gen.element (moves p))
+  cQ <- forAll (Gen.element (moves q ++ moves q ++ [c | c@(Switch _) <- legalChoices b0 q]))
+  seed <- forAll (Gen.word64 Range.linearBounded)
+  let answer c d = if p == P1 then (c, d) else (d, c)
+      behind n b
+        | bRequest b /= ReqSwitch || not (hasQueued p b) || beingReplaced (activeMon p b) = []
+        | n == 0 = [b]
+        | otherwise = b : case legalChoices b q of
+            [] -> []
+            cs -> either (const []) (behind (n - 1 :: Int)) (run n (step dex b (answer Nothing (Just (cs !! (fromIntegral (seed `quot` 7) `mod` length cs))))))
+      run n = fst . runSample (mkSMGen (seed + fromIntegral n))
+      points = either (const []) (behind 2) (run (9 :: Int) (step dex b0 (answer (Just cP) (Just cQ))))
+      prio from to mv = fst (fst (runSample (mkSMGen 0) (EM.runEng (movePriorityEvent dex from (Just to) mv) b0)))
+      (a, them) = (activeActor p b0, activeActor q b0)
+      foe = case cQ of
+        Move j | Just ms <- monMoves (activeMon q b0) SV.!? (j - 1) -> Just (moveData dex (msMove ms))
+        _ -> Nothing
+      called = maybe "a switch" mvId foe
+  when (null points) discard
+  -- (nor the HP that a Pokemon of Gale Wings had before its own move cost it some)
+  let sure = not (abilityId dex (monAbility (activeMon q b0)) == "galewings" && called `elem` ["bravebird", "aerialace"])
+  oks <- mapM (check sure p a (fmap (\mv -> prio them a mv) foe) called (prio a them)) (zip [0 :: Int ..] points)
+  cover 5 "a second request" (length points > 1)
+  cover 2 "a switch, and not a move, came first" (isNothing foe)
+  cover 5 "a move is ruled out by its priority" (or oks)
+  cover 0.5 "a Neutralizing Gas" (any (\s -> abilityId dex (monAbility (activeMon s b0)) == "neutralizinggas") [P1, P2])
+  where
+    check sure p a foe called prio (n, b) = case setsNow dex b p of
+      Nothing -> pure False
+      Just t -> do
+        let own = suppose dex p t b
+            options = queuedMoves dex p own
+            slots = SV.toList (monMoves (activeMon p own))
+            usable = [i | (i, ms) <- zip [0 ..] slots, msPP ms > 0, not (msDisabled ms)]
+            mv i = moveData dex (msMove (slots !! i))
+            narrow keep xs = case filter keep xs of { [] -> xs; ys -> ys }
+            fits i = maybe True (prio (mv i) <=) foe
+            quiet i = foe == Nothing || mvId (mv i) `notElem` ["focuspunch", "beakblast"]
+            expected = narrow fits (narrow quiet usable)
+            hit = any atThisTurn (SV.toList (monAttackedBy (activeMon p b)))
+            exact = sure && (n == 0 || hit || foe == Nothing)
+        annotateShow (n, called, foe, [(mvId (mv i), prio (mv i)) | i <- usable], abilityId dex (monAbility (activeMon p b)), monHp (monOf b a), hit)
+        when (not (null options)) $ do
+          -- (which Pokemon made a move that did not hit, and has left, is not known: any that may have is taken for it)
+          if exact then options === expected else assert (all (`elem` options) expected)
+          when (called /= "scaleshot" && isNothing (excluded b)) $ do
+            view <- evalEither (parseView dex (BL.toStrict (A.encode (describe dex b))))
+            built <- evalEither (buildBattle dex view)
+            let again = queuedMoves dex p (suppose dex p t built)
+            annotate "the battle built from the description"
+            -- (nor what an eaten berry gave back, there)
+            if exact && monItem (activeMon p b) /= noItem then again === options else assert (all (`elem` again) options)
+        pure (length options < length usable && any (not . fits) usable)
 
 -- | The same Pokemon with two choices of sets for one side, and a few turns in which both sides use their first move (Splash or Imprison, which draw nothing and hurt nobody): the battle of the one, supposed with the
 -- other's sets, is the battle of the other.

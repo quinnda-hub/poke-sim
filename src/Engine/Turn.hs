@@ -1937,11 +1937,12 @@ hitLoop fmt dx user target mv = do
   -- two hits of its own multi-hit move (Effect Spore's draw on a contact hit). `isSleepUsable` is `move.sleepUsable || sourceEffect.sleepUsable`: a user that was asleep when
   -- the move began can only be using a sleep-usable move or Sleep Talk's call, so that test is `asleep0`.
   asleep0 <- gets (\b -> monStatus (monOf b user) == StatusSlp)
+  hpBefore <- gets (\b -> monHp (monOf b target))
   (total, lastSub, firstFailed, lastDealt, hitCount) <- hits asleep0 targetHits (1 :: Int) 0 False 0 mv
   -- slice 8c. `if (hit === 1) return damage.fill(false)` (battle-actions.ts 1037): a first hit whose damage event failed ends the move
   -- here, with no faint resolution, recoil or Update, and the move has failed (`moveResult` false)
   -- (slice 10e: the loop's @move.totalDamage@ goes back to the caller, whose AfterMoveSecondarySelf reads it)
-  if firstFailed then pure (False, total) else afterHits dx user target mv total lastSub lastDealt hitCount >> pure (True, total)
+  if firstFailed then pure (False, total) else afterHits dx user target mv hpBefore total lastSub lastDealt hitCount >> pure (True, total)
   where
     -- the loop `for (hit = 1; hit <= targetHits; hit++)`; returns move.totalDamage
     -- the copy of the move threads through the hits: a Stellar boost spent on one hit stays on it ('mvStellarBoosted')
@@ -2037,15 +2038,15 @@ multiAccuracy dx user target mv
 -- @tryMoveHit@, which has no @hitStepMoveHitLoop@ and no @gotAttacked@): the entry
 -- 'afterHits' makes with a damage of 0 and 'atNumeric' false. 'lastAttackedBy' reads the newest entry of either kind, and `endTurn` turns @knownType@ true when there is one.
 gotAttackedNoDamage :: Monad m => Actor -> Actor -> MoveData -> Eng m ()
-gotAttackedNoDamage user target mv = modify' $ modifyMon target $ modTurn $ \m -> m
+gotAttackedNoDamage user target mv = modify' $ modifyMon target $ \t -> let hpNow = monHp t in flip modTurn t $ \m -> m
   { mtAttackedBy = SV.snoc (mtAttackedBy m) Attacker
-      { atSource = user, atDamage = 0, atNumeric = False, atThisTurn = True, atMove = mvIx mv, atSlot = playerOfActor user, atPhysical = False } }
+      { atSource = user, atDamage = 0, atNumeric = False, atThisTurn = True, atMove = mvIx mv, atSlot = playerOfActor user, atPhysical = False, atHp = hpNow } }
 
 -- | The part of 'hitLoop' after the hits (battle-actions.ts @hitStepMoveHitLoop@ 1018-1060): faint resolution, recoil, the closing @Update@
--- and @AfterMoveSecondary@. @total@ is @move.totalDamage@, @lastSub@ whether the last hit went to a Substitute and @lastDealt@ the last hit's damage.
+-- and @AfterMoveSecondary@. @hpBefore@ is the target's HP before the first hit, @total@ is @move.totalDamage@, @lastSub@ whether the last hit went to a Substitute and @lastDealt@ the last hit's damage.
 {-# INLINABLE afterHits #-}
-afterHits :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Int -> Bool -> Int -> Int -> Eng m ()
-afterHits dx user target mv total lastSub lastDealt hitCount = do
+afterHits :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Int -> Int -> Bool -> Int -> Int -> Eng m ()
+afterHits dx user target mv hpBefore total lastSub lastDealt hitCount = do
   let rule = mvRule mv
   b <- get
   let userDown = monHp (monOf b user) <= 0
@@ -2084,6 +2085,7 @@ afterHits dx user target mv total lastSub lastDealt hitCount = do
         , atMove = mvIx mv
         , atSlot = playerOfActor user
         , atPhysical = mvPhysical mv
+        , atHp = hpBefore
         }
     }
   -- battle-actions.ts 1062: `if (move.ohko && !targets[0].hp) this.battle.add('-ohko')`

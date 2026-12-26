@@ -17,7 +17,7 @@ what only the real sets explain; here that is worked out again from the supposed
 the speed, and the volatiles that no line of the log shows; at a move request also what the supposed sets do to the other side (Magnet Pull, Imprison) and what its request says of it. A team of another size than the side gives
 `Nothing`. At a switch request in the middle of a turn, `queuedMoves` lists the moves that the other side may have chosen and not made yet, `queuedMove` says which one waits
 and `queueMove` puts another in its place, with what the move prepares (the hit that Counter remembers, the charge of Focus Punch); `setTurnsLeft` sets how long a weather, a terrain or a screen lasts, which the item of the Pokemon that set it decided. Properties: with the sets that a side really has the battle
-stays as it is; what comes out does not depend on the items, abilities, Tera types and queued move that the side really has; and a battle supposed with some sets is the battle that was played with them.
+stays as it is; the moves that may be waiting are those that the priorities at the turn's start allow; what comes out does not depend on the items, abilities, Tera types and queued move that the side really has; and a battle supposed with some sets is the battle that was played with them.
 
 ### The battle snapshot
 
