@@ -50,17 +50,17 @@ genTeamsFor dex = Gen.choice
 choiceTeams :: Dex -> Gen (Team, Team)
 choiceTeams dex = kitTeams
   [ (ab, it, Gen.subsequence pool >>= \ms -> take 4 <$> Gen.shuffle (if length ms < 2 then take 4 pool else ms))
-  | it <- ["choicescarf", "choiceband", "choicespecs", "assaultvest", "leftovers", "shedshell", "lightclay", "metronome", "whiteherb"], ab <- ["pressure", "magnetpull", "prankster", "unburden", "klutz"] ] [] dex
+  | it <- ["choicescarf", "choiceband", "choicespecs", "assaultvest", "leftovers", "shedshell", "lightclay", "metronome", "whiteherb"], ab <- ["pressure", "magnetpull", "prankster", "unburden", "klutz", "dancer"] ] [] dex
   where
-    pool = ["uturn", "voltswitch", "earthquake", "gigatonhammer", "taunt", "encore", "disable", "torment", "knockoff", "sleeptalk", "outrage", "focuspunch", "counter", "reflect", "suckerpunch", "stuffcheeks", "partingshot", "protect"]
+    pool = ["uturn", "voltswitch", "earthquake", "gigatonhammer", "taunt", "encore", "disable", "torment", "knockoff", "sleeptalk", "outrage", "focuspunch", "counter", "reflect", "suckerpunch", "stuffcheeks", "partingshot", "protect", "swordsdance"]
 
 -- | Teams whose Pokemon come in on Sticky Web with an Eject Pack, so that one side is asked to switch again before the other's move and its charge; and moves that prepare themselves.
 earlyTeams :: Dex -> Gen (Team, Team)
-earlyTeams = kitTeams [(ab, "ejectpack", (\m -> ["stickyweb", m, "earthquake"]) <$> Gen.element ["focuspunch", "beakblast", "chillyreception", "counter", "mirrorcoat"]) | ab <- ["pressure", "prankster"]] []
+earlyTeams = kitTeams [(ab, "ejectpack", (\m n -> ["stickyweb", m, n]) <$> Gen.element ["focuspunch", "beakblast", "chillyreception", "counter", "mirrorcoat"] <*> Gen.element ["earthquake", "terablast"]) | ab <- ["pressure", "prankster"]] []
 
--- | Pivots, and moves that prepare themselves before the turn's moves.
+-- | Pivots, and moves that prepare themselves before the turn's moves; Pokemon that transform as they come in; a terrain that comes with the pivot's hit and changes a priority.
 readyTeams :: Dex -> Gen (Team, Team)
-readyTeams = kitTeams [("pressure", "leftovers", (\m n -> [m, n, "earthquake"]) <$> Gen.element ["uturn", "voltswitch"] <*> Gen.element ["focuspunch", "beakblast", "chillyreception", "counter", "mirrorcoat"])] []
+readyTeams = kitTeams [(ab, "leftovers", (\m n -> [m, n, "earthquake"]) <$> Gen.element ["uturn", "voltswitch"] <*> Gen.element ["focuspunch", "beakblast", "chillyreception", "counter", "mirrorcoat", "grassyglide"]) | ab <- ["pressure", "pressure", "imposter", "seedsower"]] []
 
 -- | A decision point: any, or a switch request that one side is asked while the other's move waits; at a move request now and then after a choice that was rejected.
 genAt :: Dex -> PropertyT IO Battle
@@ -162,9 +162,13 @@ ownSets dex = property $ do
   annotateShow ([(mvId (moveData dex (msMove ms)), msPP ms) | ms <- SV.toList (monMoves m0)], monLastMove m0, [(i, esA st) | Volatile i st <- SV.toList (monVolatiles m0), i == fromEnum CChoiceLock])
   let them = activeMon (if p == P1 then P2 else P1) b
   annotateShow ("the other side" :: String, itemId dex (monItem them), abilityId dex (monAbility them), if monLastMove them < 0 then "" else mvId (moveData dex (monLastMove them)), monSwitchFlag them, monActiveTurns them, map (condName . toEnum) (vols them), bTurn b)
-  if ignored then label "excluded: a Struggle in the middle of a turn" else stateDiff (same (strip b)) (same b2) === []
+  -- (a move that could not be chosen now is not put back)
+  let kept = null options || all (`elem` options) queued
+  if ignored || not kept then label "excluded: a Struggle in the middle of a turn, or a waiting move that could not be chosen now" else stateDiff (same (strip b)) (same b2) === []
   annotate "the queued move is one of those it may be"
   assert (null options || loose || flags b /= flags b1 || all (`elem` options) queued)
+  annotate "a set with other HP alone leaves the stats as they are, those that a move has changed too"
+  when (sHasActive (sideOf p b)) $ monStats (activeMon p (suppose dex p (mapSets (\_ s -> s {ssEvs = ssEvs s U.// [(0, 0)]}) t) b)) === monStats m0
   let locked = fromEnum CChoiceLock `elem` vols m0
   cover 3 "a Choice lock that was compared" (locked && not loose)
   cover 2 "a move was disabled at a move request" (bRequest b == ReqMove && SV.any msDisabled (monMoves m0))
@@ -198,10 +202,12 @@ blind dex = property $ do
         [] -> real
         slots -> queueMove dex p (last slots) real
       m0 = activeMon p b
-      -- (a transformed Pokemon stays as it is, and so does the lock of one that used Struggle last)
-      excluded = not (sHasActive side) || monTransformed m0 || (monLastMove m0 >= 0 && not (SV.any ((== monLastMove m0) . msMove) (monMoves m0)))
+      -- (a transformed Pokemon stays as it is but for the move it has chosen; so does the lock of one that used Struggle last, or that Dancer made copy the move)
+      waits x = (queuedMoves dex p x, queuedMove p x, [(acKind ac, acActor ac, acArg ac) | ac <- SV.toList (bQueue x)])
+      copied = or [esA st /= monLastMove m0 | Volatile i st <- SV.toList (monVolatiles m0), i == fromEnum CChoiceLock]
+      excluded = not (sHasActive side) || copied || (monLastMove m0 >= 0 && not (SV.any ((== monLastMove m0) . msMove) (monMoves m0)))
   annotateShow (names tA, names tB, o0)
-  if excluded then label "excluded: no active Pokemon, a transformed one, or one that used a move that is not its own" else do
+  if monTransformed m0 then waits (suppose dex p tA b) === waits (suppose dex p tA other2) else if excluded then label "excluded: no active Pokemon, or one that used a move that is not its own" else do
     -- (what a rejected choice told the other player goes where the sets in between do not bear it out)
     let x = unasked (other p) (suppose dex p tA b)
         y = unasked (other p) (suppose dex p tA other2)
