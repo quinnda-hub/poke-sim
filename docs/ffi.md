@@ -540,7 +540,7 @@ unchanged: its handle is read-only, and so are its forks. The two calls differ i
 
 **Derived** (in the build, so the read-only battle has them too; what stepping reads of the history of a Pokemon that the description does not give, taken from what it does give):
 
-* `lastMoveUsed` from `last_move`, and its type as that move's dex type (Struggle's is `???`, its `onModifyType`): Conversion 2 reads both (`sim/battle-actions.ts` 455, `data/moves.ts` 2827-2831).
+* `lastMoveUsed` from `last_move`, and its type as the move would have it if it were used now (Pixilate and Weather Ball change it; Struggle's is `???`, its `onModifyType`): Conversion 2 reads both (`sim/battle-actions.ts` 455, `data/moves.ts` 2827-2831).
 * `activeMoveActions` of the active Pokemon (Fake Out and First Impression read whether it is 0; `sim/battle-actions.ts` 274, `data/moves.ts` 5103, 5489): 1 if it has run a move since it came in, else
   0. It has when `last_move` is set, when `active_turns` is 2 or more (`active_turns` counts the turn ends since it came in, a lead having been through the end of turn 0, and a Pokemon has no move in
   the turn it comes in, so one with 2 had a whole turn to move; a prevented move counts as run), or, at a request in the middle of a turn, when `this_turn_result` is given (its move of this turn has run).

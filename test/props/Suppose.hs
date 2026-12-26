@@ -153,7 +153,7 @@ ownSets dex = property $ do
   t <- maybe (label "excluded: the sets are not a team" >> discard) pure (setsNow dex b p)
   let b1 = suppose dex p t b
       m0 = activeMon p b
-      dead = sHasActive (sideOf p b) && beingReplaced m0
+      dead = sHasActive (sideOf p b) && (beingReplaced m0 || case request b of { Finished _ -> True; _ -> False })
       loose = unsure dex b
       -- (a lock into Struggle goes at the turn's end, here at once)
       ignored = (bRequest b /= ReqMove && monLastMove m0 >= 0 && not (SV.any ((== monLastMove m0) . msMove) (monMoves m0))) 
@@ -262,11 +262,13 @@ blind dex = property $ do
 -- | Pivots and moves that make their user leave, moves with priorities and moves whose priority an ability changes; holders of an Eject Pack that Sticky Web makes leave again.
 orderTeams :: Dex -> Gen (Team, Team)
 orderTeams = kitTeams
-  [ (ab, it, (\m ms -> m : "stickyweb" : take 2 ms) <$> Gen.element pivots <*> Gen.shuffle others)
-  | ab <- ["prankster", "galewings", "triage", "neutralizinggas", "gluttony", "gooey"], it <- ["ejectpack", "ejectpack", "leftovers", "sitrusberry"] ] []
+  ([ (ab, it, (\m ms -> m : "stickyweb" : take 2 ms) <$> Gen.element pivots <*> Gen.shuffle others)
+  | ab <- ["prankster", "galewings", "triage", "neutralizinggas", "gluttony", "gooey"], it <- ["ejectpack", "ejectpack", "leftovers", "sitrusberry"] ]
+  -- (a move that needs the berry which a hit may have made its user eat)
+  <> [ (ab, "sitrusberry", (\m o -> [m, "stickyweb", "stuffcheeks", o]) <$> Gen.element pivots <*> Gen.element others) | ab <- ["prankster", "gluttony", "gooey"] ]) []
   where
     pivots = ["uturn", "flipturn", "partingshot", "scaleshot", "closecombat", "chillyreception", "teleport"]
-    others = ["quickattack", "bravebird", "aerialace", "drainingkiss", "swordsdance", "focuspunch", "beakblast", "counter", "earthquake", "suckerpunch", "dragontail", "extremespeed"]
+    others = ["quickattack", "bravebird", "aerialace", "drainingkiss", "swordsdance", "focuspunch", "beakblast", "counter", "earthquake", "suckerpunch", "dragontail", "extremespeed", "knockoff"]
 
 -- (a move request with Sticky Web on a side)
 webbed :: Dex -> Battle -> Bool
@@ -279,6 +281,7 @@ ordering dex = withDiscards 100000 $ property $ do
   b0 <- if webs then genPointUntil dex (orderTeams dex) (webbed dex) else genPointWith dex (orderTeams dex) AtMove
   when (bRequest b0 /= ReqMove || request b0 /= Awaiting MoveRequest True True) discard
   p <- forAll (Gen.element [P1, P2])
+  when (mustStruggle b0 p) discard
   let q = if p == P1 then P2 else P1
       moves s = [c | c@(Move _) <- legalChoices b0 s]
   when (null (moves p)) discard
@@ -300,29 +303,36 @@ ordering dex = withDiscards 100000 $ property $ do
         Move j | Just ms <- monMoves (activeMon q b0) SV.!? (j - 1) -> Just (moveData dex (msMove ms))
         _ -> Nothing
       called = maybe "a switch" mvId foe
+  annotate "none waits once the battle is over"
+  case run (9 :: Int) (step dex b0 (answer (Just cP) (Just cQ))) of
+    Right b | Finished _ <- request b -> [(queuedMoves dex s b, queuedMove s b) | s <- [P1, P2]] === [([], Nothing), ([], Nothing)]
+    _ -> pure ()
   when (null points) discard
   -- (nor the HP that a Pokemon of Gale Wings had before its own move cost it some)
   let sure = not (abilityId dex (monAbility (activeMon q b0)) == "galewings" && called `elem` ["bravebird", "aerialace"])
-  oks <- mapM (check sure p a (fmap (\mv -> prio them a mv) foe) called (prio a them)) (zip [0 :: Int ..] points)
+  oks <- mapM (check sure p a (fmap (\mv -> prio them a mv) foe) called (prio a them) (monItem (activeMon p b0) == noItem) [i - 1 | Move i <- moves p]) (zip [0 :: Int ..] points)
   cover 5 "a second request" (length points > 1)
   cover 2 "a switch, and not a move, came first" (isNothing foe)
   cover 5 "a move is ruled out by its priority" (or oks)
+  cover 0.5 "a berry that a Stuff Cheeks needs, eaten since the turn's start" (or [monItem (activeMon p b) == noItem && monItem (activeMon p b0) /= noItem && SV.any ((== "stuffcheeks") . mvId . moveData dex . msMove) (monMoves (activeMon p b)) | b <- points])
   cover 0.5 "a Neutralizing Gas" (any (\s -> abilityId dex (monAbility (activeMon s b0)) == "neutralizinggas") [P1, P2])
   where
-    check sure p a foe called prio (n, b) = case setsNow dex b p of
+    check sure p a foe called prio bare eligible (n, b) = case setsNow dex b p of
       Nothing -> pure False
       Just t -> do
         let own = suppose dex p t b
             options = queuedMoves dex p own
             slots = SV.toList (monMoves (activeMon p own))
-            usable = [i | (i, ms) <- zip [0 ..] slots, msPP ms > 0, not (msDisabled ms)]
+            -- (what it could choose at the turn's start)
+            usable = eligible
             mv i = moveData dex (msMove (slots !! i))
             narrow keep xs = case filter keep xs of { [] -> xs; ys -> ys }
             fits i = maybe True (prio (mv i) <=) foe
             quiet i = foe == Nothing || mvId (mv i) `notElem` ["focuspunch", "beakblast"]
             expected = narrow fits (narrow quiet usable)
-            hit = any atThisTurn (SV.toList (monAttackedBy (activeMon p b)))
-            exact = sure && (n == 0 || hit || foe == Nothing)
+            hit = or [atThisTurn at && atNumeric at | at <- SV.toList (monAttackedBy (activeMon p b))]
+            stuffs = any ((== "stuffcheeks") . mvId . mv) [0 .. length slots - 1]
+            exact = sure && (n == 0 || hit || foe == Nothing) && not (bare && stuffs)
         annotateShow (n, called, foe, [(mvId (mv i), prio (mv i)) | i <- usable], abilityId dex (monAbility (activeMon p b)), monHp (monOf b a), hit)
         annotate "a set with another spread is the same here"
         queuedMoves dex p (suppose dex p (mapSets (\_ s -> s {ssEvs = ssEvs s U.// [(0, if ssEvs s U.! 0 > 100 then 0 else 252)]}) t) b) === options

@@ -61,6 +61,7 @@ import Engine.Log (MonadLog (..))
 import qualified Engine.Monad as EM
 import Engine.State
 import Engine.Team (SetSpec (..), Team, buildSide, mapSets, parseTeam, spreadStats, teamSets)
+import Engine.Turn (prepareMoveInUse)
 
 -- ---------------------------------------------------------------------------
 -- The monad of the build: no draws
@@ -865,7 +866,15 @@ buildBattle dx view = do
         , acArg = standInSlot, acPranksterBoosted = False, acFractional = 0, acSource = -1 }
       residual = Action {acKind = KResidual, acOrder = orderResidual, acPriority = 0, acSpeed = 1 * speedScale, acActor = Nothing, acArg = 0, acPranksterBoosted = False, acFractional = 0, acSource = -1}
       queue = SV.fromList (map standIn pendingMove ++ [residual | pending])
-  Right (b2 {bSpeedOrder = speedOrder b2, bQueue = queue})
+      -- (the type that the last move ended with, as it would be used now: Pixilate, Weather Ball)
+      usedType b p
+        | dead p || dead (other p) || moved < 0 || mvId (moveData dx moved) == "struggle" = b
+        | Right ((mv, _), _) <- runBuild (EM.runEng (prepareMoveInUse dx a (activeActor (other p) b) (moveData dx moved)) b) = modifyMon a (\m -> m {monLastMoveUsedType = mvType mv}) b
+        | otherwise = b
+        where
+          a = activeActor p b
+          moved = monLastMoveUsed (monOf b a)
+  Right ((foldl usedType b2 [P1, P2]) {bSpeedOrder = speedOrder b2, bQueue = queue})
   where
     switchFlagOfW f = case f of
       WFlagForced -> SwitchForced

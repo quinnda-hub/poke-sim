@@ -40,7 +40,7 @@ import qualified Data.Vector.Unboxed as U
 import System.Random.SplitMix (mkSMGen)
 
 import Engine.Chance (Sample, runSample)
-import Engine.Choice (hardLocked, mustStruggle)
+import Engine.Choice (Request (..), RequestKind (..), hardLocked, request)
 import Engine.Damage (hasItemNamed, ignoringItem)
 import Engine.DamageQuery (beingReplaced, damageBatchFits, replaceSets)
 import Engine.Dex
@@ -142,7 +142,6 @@ supposeTeam dx p t b0
       let given = (if holds CPowerTrick m0 then \s -> s {stAtk = stDef s, stDef = stAtk s} else id) (snd (spreadStats (bFormat b0) dx (setSpreadOf b0 a) (speciesData dx (monSpecies m0))))
           stat f = f (if f (monStats m0) /= f given then monStats m0 else new)
       in Stats {stAtk = stat stAtk, stDef = stat stDef, stSpa = stat stSpa, stSpd = stat stSpd, stSpe = stat stSpe}
-    enable m = m {monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)}
 
     settle :: EM.Eng Sample ()
     settle = do
@@ -196,13 +195,7 @@ supposeTeam dx p t b0
     -- without the volatiles that no line of the log shows, as far as the set does not say that they are there
     unseen m = without dx ([CCounter, CMirrorCoat, CChillyReception] ++ [c | (c, ab) <- [(CUnburden, "unburden"), (CTruant, "truant")], abilityId dx (monAbility m) /= ab] ++ [CMetronome | monItem m /= dxItMetronome dx]) m
 
-    -- 'Engine.Turn.endTurn', battle.ts 1702-1715: every slot enabled, the DisableMove event, then the moves that disable themselves (a change there is a change here)
-    disable x = do
-      modify' $ modifyMon x (modTurn (\tn -> tn {mtHidden = mtHidden tn .&. complement (255 .|. (reqMaybeDisabled `shiftL` 8))}) . enable)
-      void (runEvent dx EvDisableMove x Nothing Nothing RNone)
-      modify' $ modifyMon x $ \m ->
-        let cantUse ms = mrCantUseTwice (mvRule (moveData dx (msMove ms))) && monLastMove m == msMove ms || moveOwnDisable dx m (moveData dx (msMove ms))
-        in if SV.any cantUse (monMoves m) then disableSlots cantUse m else m
+    disable = disableMoves dx
     -- the same, battle.ts 1742-1748 and the lock of @getMoveRequestData@
     trap x = do
       modify' $ modifyMon x (\m -> modTurn (\tn -> tn {mtHidden = mtHidden tn .&. complement ((reqMaybeTrapped .|. reqTrapHidden) `shiftL` 8)}) m {monTrapped = False})
@@ -211,12 +204,12 @@ supposeTeam dx p t b0
       locked <- getLockedMove dx x
       when (isJust locked) (modify' (modifyMon x (setTrapState True (.&. complement (reqMaybeDisabled .|. reqMaybeTrapped .|. reqTrapHidden)))))
 
-    -- (the move of a Pokemon that is leaving never comes)
+    -- (the move of a Pokemon that is leaving never comes, nor one of a battle that is over)
     forget b = b {bQueue = SV.map (\ac -> if chosenBy a ac then ac {acArg = 0, acPriority = 0, acPranksterBoosted = False, acFractional = 0, acSource = -1} else ac) (bQueue b)}
     requeue b = case SV.find (chosenBy a) (bQueue b0) of
       Nothing -> b
       Just ac
-        | beingReplaced m0 -> forget b
+        | not (awaits p b0) -> forget b
         | knownMove m0 ac -> setSlot b (known b ac)
         | slot : _ <- candidates dx p b -> queueMove dx p slot b
         | otherwise -> b
@@ -240,6 +233,19 @@ gone m = monFainted m || monHp m <= 0
 -- | Whether an action is the move that a Pokemon has chosen.
 chosenBy :: Actor -> Action -> Bool
 chosenBy a ac = acKind ac == KMove && acActor ac == Just a
+
+-- | The disabled moves of a Pokemon as the end of a turn works them out ('Engine.Turn.endTurn', battle.ts 1702-1715): every slot enabled, the DisableMove event, then the moves that disable themselves (a change
+-- there is a change here).
+disableMoves :: Dex -> Actor -> EM.Eng Sample ()
+disableMoves dx x = do
+  modify' $ modifyMon x (modTurn (\tn -> tn {mtHidden = mtHidden tn .&. complement (255 .|. (reqMaybeDisabled `shiftL` 8))}) . enable)
+  void (runEvent dx EvDisableMove x Nothing Nothing RNone)
+  modify' $ modifyMon x $ \m ->
+    let cantUse ms = mrCantUseTwice (mvRule (moveData dx (msMove ms))) && monLastMove m == msMove ms || moveOwnDisable dx m (moveData dx (msMove ms))
+    in if SV.any cantUse (monMoves m) then disableSlots cantUse m else m
+
+enable :: Mon -> Mon
+enable m = m {monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)}
 
 -- | Whether an action prepares the move that a Pokemon has chosen (Focus Punch's and Chilly Reception's charge, Counter's before the turn).
 readies :: Actor -> Action -> Bool
@@ -268,18 +274,31 @@ knownMove m ac = acArg ac < -2 || acArg ac == -2 && holds CMustRecharge m || har
 -- @[]@ where no such move waits, where it is known which ('supposeTeam'), and for a Pokemon that has fainted or is itself asked to leave (its Eject Button), whose move never comes.
 queuedMoves :: Dex -> Player -> Battle -> [Int]
 queuedMoves dx p b = case SV.find (chosenBy (activeActor p b)) (bQueue b) of
-  Just ac | sHasActive (sideOf p b) && not (beingReplaced (activeMon p b)) && not (knownMove (activeMon p b) ac) -> candidates dx p b
+  Just ac | awaits p b && not (knownMove (activeMon p b) ac) -> candidates dx p b
   _ -> []
+
+-- | Whether a side's active Pokemon may still make a move of this turn: the battle asks for a switch, and not that it leaves itself.
+awaits :: Player -> Battle -> Bool
+awaits p b = case request b of
+  Awaiting SwitchRequest _ _ -> sHasActive (sideOf p b) && not (beingReplaced (activeMon p b))
+  _ -> False
 
 candidates :: Dex -> Player -> Battle -> [Int]
 candidates dx p b
-  | mustStruggle b p = [-1]
+  | null usable = [-1]
   | otherwise = foldr narrow usable [slower, silent]
   where
     a = activeActor p b
     them = activeActor (other p) b
     moves = monMoves (activeMon p b)
-    usable = [i | (i, ms) <- zip [0 ..] (SV.toList moves), msPP ms > 0, not (msDisabled ms)]
+    usable = [i | (i, ms) <- zip [0 ..] (SV.toList moves), msPP ms > 0, any (\x -> not (msDisabled (monMoves (monOf x a) SV.! i))) asked]
+    -- (the moves that could be chosen: a Stuff Cheeks with the berry that the Pokemon has eaten since. Whether an item that may have been taken by the hit was there is not known, nor, in a battle built from a
+    -- description, whether it was used this turn)
+    asked | monItem m /= noItem = [b]
+          | mtUsedItemThisTurn (monTurn m) = [holding (mtLastItem (monTurn m))]
+          | any (\h -> atHp h < 0 || mvId (moveData dx (atMove h)) `elem` ["knockoff", "thief", "covet", "bugbite", "pluck", "incinerate"]) hits = [b, holding (sSetItems (sideOf p b) U.! activeOrig (sideOf p b))]
+          | otherwise = [b]
+    holding it = run (disableMoves dx a) (modifyMon a (\x -> refreshMonHeard dx x {monItem = it}) b)
     narrow keep xs = case filter keep xs of { [] -> xs; ys -> ys }
     move i = moveData dx (msMove (moves SV.! i))
     -- (Chilly Reception says nothing until it is used, and Counter and Mirror Coat never do)
@@ -296,8 +315,8 @@ candidates dx p b
     left = made < 0
     -- (which a battle built from a description names only as what has hit)
     theirs | not left = made
-           | bLastSuccessfulMoveThisTurn b >= 0 || null hits = bLastSuccessfulMoveThisTurn b
-           | otherwise = atMove (last hits)
+           | bLastSuccessfulMoveThisTurn b >= 0 || null (takenNow m) = bLastSuccessfulMoveThisTurn b
+           | otherwise = atMove (last (takenNow m))
     slower i = theirs < 0 || or [priority y a them (move i) <= priority y them a mv | x <- ordered, (y, mvs) <- first x, mv <- mvs]
     -- the battle as the moves were ordered, for a Pokemon that may have made the first one, and that move. One that has left had its own ability there (Prankster, or a Neutralizing Gas for both), and the
     -- battle keeps of a move that another one called the called one, which came with the priority of its caller
@@ -333,17 +352,18 @@ isChilly mv = mvId mv == "chillyreception"
 
 -- | At a switch request in the middle of a turn, for the side whose move waits: whether the turn has come to the moves. It has not where the other side's switch asked for another one (an Eject Pack on Sticky Web).
 underway :: Player -> Battle -> Bool
-underway p b = bLastSuccessfulMoveThisTurn b >= 0 || not (null (hitsNow (activeMon p b))) || monLastMove m >= 0 || case monSwitchFlag m of { SwitchMove _ -> True; SwitchRevive -> True; _ -> False }
+underway p b = bLastSuccessfulMoveThisTurn b >= 0 || not (null (takenNow (activeMon p b))) || monLastMove m >= 0 || case monSwitchFlag m of { SwitchMove _ -> True; SwitchRevive -> True; _ -> False }
   where m = activeMon (other p) b
 
--- | The hits that a Pokemon has taken this turn.
-hitsNow :: Mon -> [Attacker]
-hitsNow m = [at | at <- SV.toList (monAttackedBy m), atThisTurn at]
+-- | The moves that a Pokemon has taken this turn, and those of them that hurt it: only those are always recorded (a status move is for a Pokemon that has some moves, 'Engine.Turn.gotAttackedNoDamage').
+takenNow, hitsNow :: Mon -> [Attacker]
+takenNow m = [at | at <- SV.toList (monAttackedBy m), atThisTurn at]
+hitsNow = filter atNumeric . takenNow
 
 -- | The slot of the move that a side's active Pokemon has chosen and not made yet (-1 for Struggle; below that a move that is in no slot, or the turn after a Hyper Beam), if there is one: none of a Pokemon that
 -- has fainted or is itself asked to leave, whose move never comes.
 queuedMove :: Player -> Battle -> Maybe Int
-queuedMove p b = if sHasActive (sideOf p b) && beingReplaced (activeMon p b) then Nothing else acArg <$> SV.find (chosenBy (activeActor p b)) (bQueue b)
+queuedMove p b = if not (awaits p b) then Nothing else acArg <$> SV.find (chosenBy (activeActor p b)) (bQueue b)
 
 -- | The battle with the move that a side's active Pokemon has chosen and not made yet replaced by the move in a slot (one of 'queuedMoves'), with the priority (and Prankster's mark) and the speed it has now, and with what the move
 -- has prepared by now, or prepares later in the turn, in place of what the other one has: Counter and Mirror Coat remember the hit that the Pokemon has taken this turn, and a charge is queued until the turn
