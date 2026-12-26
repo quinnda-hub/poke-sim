@@ -18,7 +18,7 @@
 --
 -- What a battle does not say is taken from what it says now. An ability or an item that the side did not have has seen nothing of the turns before: it is as one that has just come in (Truant, Cud Chew, the item
 -- Metronome but for the last move), or as a battle built from a description takes it to be ("Engine.World": Slow Start by the turns in play, Supreme Overlord by the fainted). Whether an item counted when a move was used is what it
--- does now.
+-- does now: a Metronome that a Magic Room has kept from counting the last move counts it once the room is gone, also where the Pokemon really holds one, for that its count is missing would tell that it does.
 --
 -- That the sets agree with what the players have seen is for the caller to see to. No event of a switch-in is run: a supposed Drought brings no sun, and Unburden is not made where the item has gone already.
 module Engine.Suppose
@@ -56,7 +56,7 @@ import Engine.Rule
 import Engine.State
 import Engine.Team (SetSpec (..), Team, spreadStats, teamSets)
 import Engine.Turn (choiceActions, moveTypeInUse, terastallize)
-import Engine.World (startedAbility)
+import Engine.World (startedAbility, underGas)
 
 -- | The battle with a side's sets replaced (set @i@ is that of the side's Pokemon @i@, as in 'Engine.DamageQuery.damageBatch') and with what follows from a set worked out again for the side's active Pokemon.
 -- 'Nothing' for a team of another size than the side.
@@ -148,7 +148,7 @@ supposeTeam dx p t b0
     settle :: EM.Eng Sample ()
     settle = do
       -- (at a request in the middle of a turn the residual phase, which counts Slow Start, is still queued)
-      modify' (\b -> modifyMon a (\m -> if monAbility m == monAbility m0 then m else startedAbility dx (bRequest b == ReqSwitch && not (SV.any ((== KResidual) . acKind) (bQueue b))) (sTotalFainted (sideOf p b)) m) b)
+      modify' (\b -> modifyMon a (\m -> if monAbility m == monAbility m0 then m else startedAbility dx (bRequest b == ReqSwitch && not (SV.any ((== KResidual) . acKind) (bQueue b))) (sTotalFainted (sideOf p b)) (underGas dx b a) m) b)
       modify' (modifyMon a unseen)
       new <- gets (`monOf` a)
       whole <- get

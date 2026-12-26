@@ -31,6 +31,7 @@ module Engine.World
   , namedSlotKeys
   , startedItem
   , startedAbility
+  , underGas
   ) where
 
 import Control.Monad (forM, forM_, when, zipWithM)
@@ -52,6 +53,7 @@ import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
 import Engine.Chance (MonadChance (..))
+import Engine.Damage (ignoringAbility)
 import Engine.Dex
 import Engine.Dispatch (bestStatIx, canSwitch, getActionSpeed)
 import Engine.Event (CondId (..), condName, speedScale)
@@ -825,7 +827,16 @@ buildBattle dx view = do
         , bP1 = s1
         , bP2 = s2
         }
-      b1 = refreshHeard dx (assignOrders b0)
+      -- (the abilities that a gas has kept from starting, unless the description gives their state: what they do once it has gone, their Start says)
+      hush b p
+        | underGas dx b a, abilityId dx (monAbility m) `elem` ["unnerve", "asoneglastrier", "asonespectrier", "trace"], [Nothing] <- [slA (wmAbilityState wm) | wm <- take 1 (drop (wsActive ws) (wsMons ws))] =
+            modifyMon a (\x -> x {monAbilityState = (monAbilityState x) {esA = esA noEffectState}}) b
+        | otherwise = b
+        where
+          a = activeActor p b
+          m = monOf b a
+          ws = if p == P1 then w1 else w2
+      b1 = refreshHeard dx (assignOrders (foldl hush b0 [P1, P2]))
   let dead p = let a = activeMon p b1 in monFainted a || monHp a <= 0
       wside p = if p == P1 then w1 else w2
       flagOf = wsFlag . wside
@@ -1052,16 +1063,22 @@ slotState dx view p ws mons e@(WEffect i (Slots _ a b named)) = case fieldCondNa
 
 -- | An ability's state for the Pokemon in play when the description gave none of it (the active Pokemon has had its ability start): what the ability's own start leaves in the state.
 -- Supreme Overlord counts the fainted allies (at most 5), as it did when the Pokemon came in; Protean and Libero are used up when the Pokemon's types are no longer its species' (the type
--- change they make: Soak and the like would give the same evidence); Slow Start has the counter it has left after the turns in play (5 less the turns at a replacement request, 6 less at a move request, from 0 to 5); Gluttony has its flag.
+-- change they make: Soak and the like would give the same evidence); Slow Start has the counter it has left after the turns in play (5 less the turns at a replacement request, 6 less at a move request, from 0 to 5); Gluttony has its flag, and so do Unnerve and As One; Trace looks for an ability.
 abilityDefault :: Dex -> Bool -> Int -> Int -> Int -> (Mon, WMon) -> Mon
 abilityDefault dx atSwitch active totalFainted i (m, wm)
   | i /= active || monFainted m || isJust (slA (wmAbilityState wm)) = m
-  | otherwise = startedAbility dx atSwitch totalFainted m
+  | otherwise = startedAbility dx atSwitch totalFainted False m
+
+-- | Whether a Pokemon came in under a Neutralizing Gas that is still there, so that its ability has not started: the gas's holder has been in play for as long at least.
+underGas :: Dex -> Battle -> Actor -> Bool
+underGas dx b a@(Actor p _) =
+  sHasActive (sideOf (other p) b) && monAbility foe == dxAbNeutralizinggas dx && not (ignoringAbility dx b (activeActor (other p) b)) && ignoringAbility dx b a && monActiveTurns (monOf b a) <= monActiveTurns foe
+  where foe = activeMon (other p) b
 
 -- | The Pokemon in play with the state that its ability's Start leaves ('abilityDefault'), for a battle built from a description and for a Pokemon that is supposed to have a new ability ("Engine.Suppose"). It
--- runs no Start event.
-startedAbility :: Dex -> Bool -> Int -> Mon -> Mon
-startedAbility dx atSwitch totalFainted m = case abilityId dx (monAbility m) of
+-- runs no Start event. (`hushed`: it came in under a Neutralizing Gas, 'underGas', and the Start is still to come.)
+startedAbility :: Dex -> Bool -> Int -> Bool -> Mon -> Mon
+startedAbility dx atSwitch totalFainted hushed m = case abilityId dx (monAbility m) of
       "supremeoverlord" | totalFainted /= 0 -> set (min totalFainted 5)
       "protean" | changed -> set 1
       "libero" | changed -> set 1
@@ -1070,7 +1087,9 @@ startedAbility dx atSwitch totalFainted m = case abilityId dx (monAbility m) of
       "slowstart" -> set (max 0 (min 5 ((if atSwitch then 5 else 6) - monActiveTurns m)))
       "gluttony" -> set 1
       -- (`unnerved`: the foe's berries are kept from it only while this is set)
-      ab | ab `elem` ["unnerve", "asoneglastrier", "asonespectrier"] -> set 1
+      ab | ab `elem` ["unnerve", "asoneglastrier", "asonespectrier"], not hushed -> set 1
+      -- (`seek`: a Pokemon that still has Trace has found no ability that it can copy, and looks at the next that comes in)
+      "trace" | not hushed && monItem m /= dxItAbilityshield dx -> set 1
       _ -> m
   where
     set v = m {monAbilityState = (monAbilityState m) {esA = v}}
