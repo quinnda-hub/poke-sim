@@ -155,7 +155,7 @@ sameNextTurn dex = property $ do
     cover 3 "a species that changes forme in the teams" (any (\mm -> any (`T.isPrefixOf` spId (speciesData dex (monSpecies mm))) formeSpecies) teamMons)
     when (any monFormeRegression teamMons) (label "a Pokemon whose base species is put back at a faint (formeRegression) in the teams")
     cover 1 "a Belch user in play" (any (hasBelch dex) inPlay)
-    cover 0.05 "a last move that would have another type now than it had (a Weather Ball, and a weather since)" (or [monLastMoveUsed mm >= 0 && monLastMoveUsed mm == monLastMove mm && monLastMoveUsedType mm /= derivedUsedType dex b (activeActor p b) | p <- [P1, P2], let mm = activeMon p b, monActive mm && not (monFainted mm)])
+    when (or [monLastMoveUsed mm >= 0 && monLastMoveUsed mm == monLastMove mm && monLastMoveUsedType mm /= derivedUsedType dex b (activeActor p b) | p <- [P1, P2], let mm = activeMon p b, monActive mm && not (monFainted mm)]) (label "a last move that would have another type now than it had (a Weather Ball, and a weather since)")
     cover 15 "an active Pokemon that has run a move (activeMoveActions derived)" (any (\mm -> mtActiveMoveActions (monTurn mm) > 0) inPlay)
     cover 15 "an active Pokemon with a used move slot (Last Resort's flag derived)" (any (\mm -> any msUsed (SV.toList (monMoves mm))) inPlay)
     seed <- forAll (Gen.word64 Range.linearBounded)

@@ -24,7 +24,7 @@ import System.Random.SplitMix (mkSMGen)
 import Engine
 import Engine.Choice (hardLocked)
 import Engine.DamageQuery (beingReplaced)
-import Engine.Dex (Condition (..), Dex (..), abilityId, itemId, moveData, mvId, spId, speciesData, supportedAbilities, supportedItems)
+import Engine.Dex (Condition (..), Dex (..), abilityId, itemId, moveData, mvId, mvStatus, spId, speciesData, supportedAbilities, supportedItems)
 import Engine.Dispatch (getActionSpeed, movePriorityEvent)
 import Engine.Event (CondId (..), condName)
 import Engine.Heard (refreshHeard)
@@ -33,7 +33,7 @@ import Engine.State
 import Engine.Team (SetSpec (..), mapSets, teamSets)
 import DamageQuery (Where (..), ejectButtonTeams, genPointUntil, genPointWith, kitTeams, ownSetJson, pivotTeams, teamsGen)
 import Playout (genLockTeams, genTenITeams, genTrapTeams, genVolatileTeams, startBattle)
-import Engine.World (startedAbility, underGas)
+import Engine.World (startedAbility)
 import World (describe, excluded, stateDiff)
 
 supposeProps :: Dex -> (Property -> Property) -> [(PropertyName, Property)]
@@ -207,7 +207,7 @@ blind dex = property $ do
       other' (o, s) = do
         let m = monOf b (Actor p o)
         it <- if kept o && blank (monItemState m) && fromEnum CMetronome `notElem` vols m then Gen.maybe (Gen.element (supportedItems dex)) else pure Nothing
-        ab <- if monAbility m == monSetAbility m && monBaseAbility m == monSetAbility m && blank (monAbilityState m) && all ((`notElem` vols m) . fromEnum) [CUnburden, CTruant, CMetronome] && monAbilityState (startedAbility dex False (sTotalFainted side) (underGas dex b (Actor p o)) m) == monAbilityState m then Gen.maybe (Gen.element (supportedAbilities dex)) else pure Nothing
+        ab <- if monAbility m == monSetAbility m && monBaseAbility m == monSetAbility m && blank (monAbilityState m) && all ((`notElem` vols m) . fromEnum) [CUnburden, CTruant, CMetronome] && monAbilityState (startedAbility dex False (sTotalFainted side) b (Actor p o) m) == monAbilityState m then Gen.maybe (Gen.element (supportedAbilities dex)) else pure Nothing
         ty <- Gen.maybe (Gen.int (Range.linear 0 17))
         ev <- Gen.maybe ((,) <$> Gen.int (Range.linear 1 5) <*> Gen.element [0, 252])
         pure s { ssEvs = maybe (ssEvs s) (\e -> ssEvs s U.// [e]) ev, ssItem = maybe (ssItem s) (ix (dxItemIx dex)) it, ssAbility = maybe (ssAbility s) (ix (dxAbilityIx dex)) ab, ssTeraType = if monTerastallized m then ssTeraType s else maybe (ssTeraType s) Just ty }
@@ -242,6 +242,8 @@ orderTeams :: Dex -> Gen (Team, Team)
 orderTeams = kitTeams
   ([ (ab, it, (\m ms -> m : "stickyweb" : take 2 ms) <$> Gen.element pivots <*> Gen.shuffle others)
   | ab <- ["prankster", "galewings", "triage", "neutralizinggas", "gluttony", "gooey"], it <- ["ejectpack", "ejectpack", "leftovers", "sitrusberry"] ]
+  -- (fractions of a priority)
+  <> [ (ab, it, (\ms -> "uturn" : "tackle" : take 2 ms) <$> Gen.shuffle ["swordsdance", "counter", "quickattack", "partingshot"]) | (ab, it) <- [("pressure", "laggingtail"), ("stall", ""), ("myceliummight", ""), ("pressure", "quickclaw"), ("gluttony", "custapberry")] ]
   -- (what the hit changes of what could be chosen: a berry that a Stuff Cheeks needs, or that allows a Belch once it is eaten; a move that a Throat Chop silences, whose contact makes its user leave; an item that a
   -- Pickpocket takes from the user; and an Imprison that leaves)
   <> concat (replicate 3 (
@@ -302,9 +304,14 @@ ordering dex = withDiscards 1000000 $ property $ do
       -- (the moves that wait when they are played instead of the one that was chosen, with a Terastallization or without as that one, for both players see it)
       other' = [slot | c <- moves p, turned c == turned cP, n <- [9 .. 12], Right b <- [turn n c], not (null (behind 0 b)), not (begun && idOf p c `elem` ["focuspunch", "beakblast"]), slot <- slotsOf p b]
       -- (the priorities at the turn's start; an Ogerpon and a Terapagos change their ability as they Terastallize, which may end a gas or a terrain, and one that comes to the ground by its new type may use a Grassy Glide first)
-      prio x y mv = fst (fst (runSample (mkSMGen 0) (EM.runEng (movePriorityEvent dex x (Just y) mv) b0)))
+      prio x y mv = 10 * fst (fst (runSample (mkSMGen 0) (EM.runEng (movePriorityEvent dex x (Just y) mv) b0))) - (if tails x || abilityOf x == "myceliummight" && mvStatus mv then 1 else 0)
+      abilityOf x = abilityId dex (monAbility (monOf b0 x))
+      itemOf x = itemId dex (monItem (monOf b0 x))
+      tails x = itemOf x `elem` ["laggingtail", "fullincense"] || abilityOf x == "stall"
+      -- (a fraction that is drawn or that a low HP gives, and one that a gas may keep away)
+      drawn x = itemOf x `elem` ["quickclaw", "custapberry"] || abilityOf x == "quickdraw" || (tails x || abilityOf x == "myceliummight") && (abilityOf x == "klutz" || any (\y -> abilityOf y == "neutralizinggas") [a, them])
       foe = if not begun then Nothing else M.lookup (idOf q cQ) (dxMoveIx dex)
-      sure = not (any (\s -> hardLocked (activeMon s b0) || mustStruggle b0 s || (turned (if s == p then cP else cQ) && (any (`T.isPrefixOf` spId (speciesData dex (monSpecies (activeMon s b0)))) ["ogerpon", "terapagos"] || SV.any ((== "grassyglide") . mvId . moveData dex . msMove) (monMoves (activeMon s b0))))) [p, q])
+      sure = not (any drawn [a, them]) && not (any (\s -> hardLocked (activeMon s b0) || mustStruggle b0 s || (turned (if s == p then cP else cQ) && (any (`T.isPrefixOf` spId (speciesData dex (monSpecies (activeMon s b0)))) ["ogerpon", "terapagos"] || SV.any ((== "grassyglide") . mvId . moveData dex . msMove) (monMoves (activeMon s b0))))) [p, q])
       turned c = case c of { MoveTera _ -> True; _ -> False }
       slots0 = [j - 1 | Move j <- moves p]
       mv i = moveData dex (msMove (monMoves m0 SV.! i))
@@ -356,6 +363,7 @@ ordering dex = withDiscards 1000000 $ property $ do
   cover 0.5 "a move that the log has told of" told
   cover 0.5 "a locked move" (hardLocked m0)
   cover 0.5 "what could be chosen has changed since the turn's start" changed
+  cover 0.5 "a fraction of a priority" (sure && any (\x -> tails x || abilityOf x == "myceliummight") [a, them])
   cover 0.5 "a Neutralizing Gas" (any (\s -> abilityId dex (monAbility (activeMon s b0)) == "neutralizinggas") [P1, P2])
 
 -- | The moves that a side has queued, as 'queuedMoves' numbers them.

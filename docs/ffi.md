@@ -498,7 +498,7 @@ A key that is left out takes the value the engine's own start of that state woul
   has fainted since); Protean's and Libero's `used` is true when the Pokemon's `types` are no longer its species' (the type change they make), else false; Slow Start's `counter` is 6 minus
   `active_turns` at a move request and 5 minus it at a replacement request (the end of turn has run and `active_turns` has not gone up yet), from 0 to 5; Gluttony's flag is set (a best guess like
   the others: the ability's start sets it, and the only reader is Custap Berry's threshold); Unnerve's and As One's flag is set (the foe's berries are kept from it only then), and Trace is still looking for an ability (a Pokemon that has Trace has found
-  none that it can copy; not with an Ability Shield), neither for a Pokemon that came in under a Neutralizing Gas that is still there. Other abilities' states are empty.
+  none that it can copy; not with an Ability Shield nor opposite a Pokemon with No Ability, which one described without its ability has), neither for a Pokemon that came in under a Neutralizing Gas that is still there. Other abilities' states are empty.
 * An item's state, for the active Pokemon when none is given: Booster Energy's `started` is true (Showdown runs the item's start at every switch-in and whenever the item is given, and it sets the flag, `data/items.ts` 641-653; an ignored item (Magic Room, Klutz) starts too,
   `sim/battle.ts` 614 and 881). Give `started: false` for a holder whose item was taken and put back by a Trick or Switcheroo that then failed (taking an item clears its state, and the plain assignment that
   puts it back does not start it): it does not use the item, whatever the weather or terrain, until it comes in again.

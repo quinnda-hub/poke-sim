@@ -12,6 +12,7 @@ module Engine.Queue
   , sortQueue
   , insertChoice
   , actionSpeedOf
+  , moveInSlot
   , resolveAction
   , cancelAction
   ) where

@@ -33,13 +33,14 @@ module Engine.Suppose
 import Control.Monad (forM_, unless, void, when)
 import Data.Bits (complement, setBit, shiftL, testBit, (.&.), (.|.))
 import qualified Data.Map.Strict as M
+import Data.Foldable (toList)
 import Data.Function (on)
 import Data.List (nubBy)
 import Data.Maybe (isJust, listToMaybe)
 import qualified Data.Vector as V
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
-import System.Random.SplitMix (mkSMGen)
+import System.Random.SplitMix (mkSMGen, unseedSMGen)
 
 import Engine.Chance (Sample, runSample)
 import Engine.Choice (Choice (..), Request (..), RequestKind (..), legalChoices, request)
@@ -51,12 +52,12 @@ import Engine.Event
 import Engine.Heard (refreshMonHeard)
 import qualified Engine.Monad as EM
 import Engine.Monad (get, gets, modify')
-import Engine.Queue (actionSpeedOf, orderOf)
+import Engine.Queue (actionSpeedOf, moveInSlot, orderOf)
 import Engine.Rule
 import Engine.State
 import Engine.Team (SetSpec (..), Team, spreadStats, teamSets)
 import Engine.Turn (choiceActions, moveTypeInUse, terastallize)
-import Engine.World (startedAbility, underGas)
+import Engine.World (startedAbility)
 
 -- | The battle with a side's sets replaced (set @i@ is that of the side's Pokemon @i@, as in 'Engine.DamageQuery.damageBatch') and with what follows from a set worked out again for the side's active Pokemon.
 -- 'Nothing' for a team of another size than the side.
@@ -148,7 +149,7 @@ supposeTeam dx p t b0
     settle :: EM.Eng Sample ()
     settle = do
       -- (at a request in the middle of a turn the residual phase, which counts Slow Start, is still queued)
-      modify' (\b -> modifyMon a (\m -> if monAbility m == monAbility m0 then m else startedAbility dx (bRequest b == ReqSwitch && not (SV.any ((== KResidual) . acKind) (bQueue b))) (sTotalFainted (sideOf p b)) (underGas dx b a) m) b)
+      modify' (\b -> modifyMon a (\m -> if monAbility m == monAbility m0 then m else startedAbility dx (bRequest b == ReqSwitch && not (SV.any ((== KResidual) . acKind) (bQueue b))) (sTotalFainted (sideOf p b)) b a m) b)
       modify' (modifyMon a unseen)
       new <- gets (`monOf` a)
       whole <- get
@@ -251,7 +252,8 @@ holds c m = SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
 --
 -- What a side could choose is not to be read from the middle of the turn, where a hit has taken HP or an item and a Pokemon has left. So the function asks for the battle at the move request that the turn began
 -- with, supposed with the same sets ('supposeTeam'), and for the choice that the other side made there; the last argument is the battle now, supposed too. The moves are those that were legal, without those that
--- would have come before the other side's move (by the priorities alone, as they are after the Terastallizations of the turn) and without those that the log would have told of before it (Focus Punch, Beak
+-- would have come before the other side's move (by the priorities alone, as they are after the Terastallizations of the turn, with the fraction of a Lagging Tail or a Custap Berry and with one that is drawn, a
+-- Quick Claw's, as it may have been) and without those that the log would have told of before it (Focus Punch, Beak
 -- Blast), unless nothing else is left. Where the log has told of one, it is that one.
 --
 -- @[]@ where no such move waits, for a Pokemon that has fainted or is itself asked to leave (its Eject Button), whose move never comes, and where the first battle is not at a move request with the same Pokemon.
@@ -267,11 +269,13 @@ queuedMoves dx p start theirs b
     could = nubBy ((==) `on` acArg) (concatMap (moveActions dx p start) (legalChoices start p))
     theirMove = moveActions dx (other p) start theirs
     narrow keep xs = case filter keep xs of { [] -> xs; ys -> ys }
-    behind ac = all (\x -> priority ac <= priority x) theirMove
+    behind ac = all (\x -> priority ac + minimum (fractions ac) <= priority x + maximum (fractions x)) theirMove
     -- (Chilly Reception says nothing until it is used, and Counter and Mirror Coat never do; and before the first move of the turn none has said anything)
     silent ac = null theirMove || acArg ac < 0 || not (charges mv) || isChilly mv
       where mv = moveData dx (msMove (monMoves (monOf start a) SV.! acArg ac))
     priority ac = acPriority (reading ordered (actionSpeedOf dx ac))
+    -- ('Engine.Queue.resolveAction': as the choices are made, before a Terastallization)
+    fractions ac = [case r of { RInt n -> n; _ -> 0 } | a' <- toList (acActor ac), r <- outcomes start (runEvent dx EvFractionalPriority a' Nothing (moveInSlot dx (monOf start a') (acArg ac)) (RInt 0))]
     -- (a Terastallization comes before every move, and may end the terrain that Grassy Glide asks about)
     ordered = foldl (\x q -> if turned q then after (terastallize dx (activeActor q start)) x else x) start [P1, P2]
     turned q = let x = activeActor q start in monTerastallized (monOf b x) && not (monTerastallized (monOf start x))
@@ -349,6 +353,15 @@ setTurnsLeft xs b0 = foldl (\b (e, n) -> set (max 1 n) e b) b0 xs
 -- | What an engine action finds in a battle, with the draws of a fixed generator.
 reading :: Battle -> EM.Eng Sample r -> r
 reading b act = fst (fst (runSample (mkSMGen 0) (EM.runEng act b)))
+
+-- | What an engine action finds, as its draws may fall.
+outcomes :: Battle -> EM.Eng Sample r -> [r]
+outcomes b act
+  | unseedSMGen (snd (at 0)) == unseedSMGen (mkSMGen 0) = [one 0]
+  | otherwise = map one [0 .. 63]
+  where
+    at seed = runSample (mkSMGen seed) (EM.runEng act b)
+    one = fst . fst . at
 
 -- | Run an engine action. Its draws, if any, are those of a fixed generator.
 after :: EM.Eng Sample () -> Battle -> Battle
