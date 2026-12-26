@@ -32,6 +32,7 @@ module Engine.Suppose
 
 import Control.Monad (forM_, unless, void, when)
 import Data.Bits (complement, setBit, shiftL, testBit, (.&.), (.|.))
+import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
 import qualified Data.Vector as V
 import qualified Data.Vector.Strict as SV
@@ -41,7 +42,7 @@ import System.Random.SplitMix (mkSMGen)
 import Engine.Chance (Sample, runSample)
 import Engine.Choice (hardLocked, mustStruggle)
 import Engine.Damage (hasItemNamed, ignoringItem)
-import Engine.DamageQuery (damageBatchFits, replaceSets)
+import Engine.DamageQuery (beingReplaced, damageBatchFits, replaceSets)
 import Engine.Dex
 import Engine.Dispatch
 import Engine.Event
@@ -79,7 +80,7 @@ supposeTeam :: Dex -> Player -> Team -> Battle -> Maybe Battle
 supposeTeam dx p t b0
   | not (damageBatchFits b0 (if p == P1 then Just t else Nothing) (if p == P2 then Just t else Nothing)) = Nothing
   | not (sHasActive s0) = Just b1
-  | gone m0 = Just (modifyMon a (enable . unseen) b2 {bQueue = SV.map (\ac -> if chosenBy a ac then ac {acArg = 0, acPriority = 0, acPranksterBoosted = False, acFractional = 0, acSource = -1} else ac) (bQueue b2)})
+  | gone m0 = Just (forget (modifyMon a (enable . unseen) b2))
   | monTransformed m0 = Just (requeue (modifyMon a (without dx [CCounter, CMirrorCoat, CChillyReception]) b2))
   | otherwise = Just (requeue (run settle (modifyMon a (\m -> mimicked (measured m {monStats = changed (monStats m)})) b2)))
   where
@@ -116,9 +117,11 @@ supposeTeam dx p t b0
       | monMaxHp m == monMaxHp m0 = m
       | otherwise =
           let hp n = if n <= 0 then n else max 1 (n * monMaxHp m `quot` max 1 (monMaxHp m0))
+              -- (rounded up, as 'replaceSets' does for the HP: with the damage they add up to a full HP where they did)
+              left n = if n <= 0 then n else if n == monHp m0 then monHp m else (n * monMaxHp m + monMaxHp m0 - 1) `quot` max 1 (monMaxHp m0)
               -- (one that no hit has touched has a quarter of the maximum, rounded down)
               substitute n = if n == monMaxHp m0 `quot` 4 then monMaxHp m `quot` 4 else hp n
-          in modTurn (\tn -> tn {mtAttackedBy = SV.map (\at -> at {atDamage = hp (atDamage at)}) (mtAttackedBy tn), mtHurtThisTurn = hp (mtHurtThisTurn tn)})
+          in modTurn (\tn -> tn {mtAttackedBy = SV.map (\at -> at {atDamage = hp (atDamage at)}) (mtAttackedBy tn), mtHurtThisTurn = left (mtHurtThisTurn tn)})
                (volatile CSubstitute (\st -> if esOrder st == 0 || esA st > monMaxHp m0 `quot` 4 then st else st {esA = substitute (esA st)}) m)
     -- (the slots that Mimic has filled, which 'replaceSets' empties with a new list of moves: 'Engine.State.baseMoveSlotsOf')
     mimicked m
@@ -147,15 +150,13 @@ supposeTeam dx p t b0
       whole <- get
       -- (an item that is ignored as its holder comes in is not started: 'Engine.Dispatch.singleEvent', battle.ts 614, exempts Start, and this is a SwitchIn. The move that the volatile keeps is the one that
       -- was made, not a Sleep Talk that called it: NMetronomeTryMove)
-      let was = ignoringItem dx b0 m0
-          is = ignoringItem dx whole new
-          moved = monLastMoveUsed m0
-      when (monItem new == dxItMetronome dx) $ case () of
-        _ | is -> unless was (modify' (modifyMon a (without dx [CMetronome])))
-          | monItem new /= monItem m0 || was -> do
-              added <- addVolatile dx a CMetronome
-              when added $ modify' $ modifyMon a (volatile CMetronome (\st -> st {esB = if moved == dxMvStruggle dx then -2 else moved}))
-          | otherwise -> pure ()
+      let moved = monLastMoveUsed m0
+      when (monItem new == dxItMetronome dx) $
+        if ignoringItem dx whole new
+          then modify' (modifyMon a (without dx [CMetronome]))
+          else unless (holds CMetronome new) $ do
+            added <- addVolatile dx a CMetronome
+            when added $ modify' $ modifyMon a (volatile CMetronome (\st -> st {esB = if moved == dxMvStruggle dx then -2 else moved}))
       -- (first in the list, where the switch-in puts it, for one that was there and for a new one)
       modify' (modifyMon a (\m -> m {monVolatiles = let (xs, ys) = SV.partition (\(Volatile i _) -> i == fromEnum CMetronome) (monVolatiles m) in xs <> ys}))
       when (sHasActive (sideOf (other p) b0)) $ do
@@ -206,12 +207,22 @@ supposeTeam dx p t b0
       locked <- getLockedMove dx x
       when (isJust locked) (modify' (modifyMon x (setTrapState True (.&. complement (reqMaybeDisabled .|. reqMaybeTrapped .|. reqTrapHidden)))))
 
+    -- (the move of a Pokemon that is leaving never comes)
+    forget b = b {bQueue = SV.map (\ac -> if chosenBy a ac then ac {acArg = 0, acPriority = 0, acPranksterBoosted = False, acFractional = 0, acSource = -1} else ac) (bQueue b)}
     requeue b = case SV.find (chosenBy a) (bQueue b0) of
       Nothing -> b
       Just ac
-        | knownMove m0 ac -> setSlot b (if acArg ac < 0 then acArg ac else slotOf (monOf b a) (msMove (monMoves m0 SV.! acArg ac)))
+        | beingReplaced m0 -> forget b
+        | knownMove m0 ac -> setSlot b (known b ac)
         | slot : _ <- candidates dx p b -> queueMove dx p slot b
         | otherwise -> b
+    known b ac
+      | acArg ac >= 0 = slotOf (monOf b a) (msMove (monMoves m0 SV.! acArg ac))
+      | acArg ac /= -2 = acArg ac
+      -- (which it is, for a battle that was built from a description: what the Pokemon says that it prepares, or is locked into. The turn after a Hyper Beam is no move of the dex)
+      | otherwise = case [ix | (c, name) <- [(CFocusPunch, "focuspunch"), (CBeakBlast, "beakblast")], holds c m0, Just ix <- [M.lookup name (dxMoveIx dx)]] ++ [ix | Just lk <- [reading b0 (getLockedMove dx a)], Just ix <- [M.lookup lk (dxMoveIx dx)]] of
+          ix : _ -> slotOf (monOf b a) ix
+          [] -> -2
     -- (a move that the supposed set does not have is named by its id, as a move that is in no slot: 'Engine.Turn.choiceActions')
     slotOf m mv = maybe (negate (3 + mv)) id (SV.findIndex ((== mv) . msMove) (monMoves m))
     setSlot b slot = b {bQueue = SV.map (\ac -> if chosenBy a ac then ac {acArg = slot} else ac) (bQueue b)}
@@ -248,10 +259,10 @@ knownMove m ac = acArg ac < -2 || acArg ac == -2 && holds CMustRecharge m || har
 -- | The moves that a side's active Pokemon may have chosen when it has not made its move of the turn yet, at a switch request that the other side is asked in the middle of the turn (a pivot's): the
 -- 0-based slots, or @[-1]@ for a Pokemon that must Struggle. They are its usable moves, without those that would have come before the move the other side has just made (by priority alone), and without those
 -- that the log would have told of before that move (Focus Punch, Beak Blast), unless nothing else is left.
--- @[]@ where no such move waits, where it is known which ('supposeTeam'), and for a Pokemon that has fainted.
+-- @[]@ where no such move waits, where it is known which ('supposeTeam'), and for a Pokemon that has fainted or is itself asked to leave (its Eject Button), whose move never comes.
 queuedMoves :: Dex -> Player -> Battle -> [Int]
 queuedMoves dx p b = case SV.find (chosenBy (activeActor p b)) (bQueue b) of
-  Just ac | sHasActive (sideOf p b) && not (gone (activeMon p b)) && not (knownMove (activeMon p b) ac) -> candidates dx p b
+  Just ac | sHasActive (sideOf p b) && not (beingReplaced (activeMon p b)) && not (knownMove (activeMon p b) ac) -> candidates dx p b
   _ -> []
 
 candidates :: Dex -> Player -> Battle -> [Int]
@@ -269,8 +280,12 @@ candidates dx p b
     silent i = not (underway p b) || not (charges (move i)) || isChilly (move i)
     priority x from to mv = reading x (movePriorityEvent dx from (Just to) mv)
     -- (the move of the turn, where the Pokemon that made it has left and the one that came in has made none: a pivot that brought in an Eject Pack on Sticky Web)
-    left = monLastMove (activeMon (other p) b) < 0
-    theirs = if left then bLastSuccessfulMoveThisTurn b else monLastMove (activeMon (other p) b)
+    -- (a battle built from a description may name the move only as what makes the Pokemon leave)
+    made = case (monLastMove (activeMon (other p) b), monSwitchFlag (activeMon (other p) b)) of
+      (mv, SwitchMove ix) | mv < 0 -> ix
+      (mv, _) -> mv
+    left = made < 0
+    theirs = if left then bLastSuccessfulMoveThisTurn b else made
     slower i = theirs < 0 || any (\x -> priority x a them (move i) <= first x (moveData dx theirs)) ordered
     -- (what the battle keeps of a move that another one called is the called one, and it came with the priority of its caller)
     first x mv | left = maximum (firstOf x mv : [n | u <- SV.toList (sMons (sideOf (other p) x)), SV.any (mrCallsMove . mvRule . moveData dx . msMove) (monMoves u), n <- [if abilityId dx (monAbility u) == "prankster" then 1 else 0]])
@@ -280,9 +295,8 @@ candidates dx p b
     -- (the moves were ordered before the other side's was made. Its hit has taken HP, and it may have cost its user some, which Gale Wings asks about; and Grassy Glide may have its priority only since: a terrain at
     -- its full length may have come with that move, by a Seed Sower that it hit, or with the Pokemon that a pivot brought in, and the Pokemon may have come to the ground by it)
     ordered = [y | x <- before : [before {bField = (bField b) {fTerrain = noCond, fTerrainState = noEffectState}} | esDuration (fTerrainState (bField b)) `elem` [5, 8] && sown || grounded], y <- [x, modifyMon them (\u -> u {monHp = monMaxHp u}) x]]
-    before = if mtUsedItemThisTurn (monTurn m) && itemId dx (mtLastItem (monTurn m)) `elem` heals then b else modifyMon a (\x -> x {monHp = min (monMaxHp x) (monHp x + sum [atDamage at | at <- hits])}) b
-    -- (what these have given back is not told apart from the damage)
-    heals = ["sitrusberry", "oranberry", "figyberry", "wikiberry", "magoberry", "aguavberry", "iapapaberry", "enigmaberry", "berryjuice"]
+    -- (what it had after the damage, before a berry gave some back)
+    before = modifyMon a (\x -> x {monHp = min (monMaxHp x) ((if monHurtThisTurn x > 0 then monHurtThisTurn x else monHp x) + sum [atDamage at | at <- hits])}) b
     sown = not (null hits) && abilityId dx (monAbility m) == "seedsower" || left && SV.any ((== "grassysurge") . abilityId dx . monAbility) (sMons (sideOf (other p) b))
     hits = [at | at <- SV.toList (monAttackedBy m), atThisTurn at]
     grounded = not (null hits) && (holds CSmackDown m || monItem m == noItem && itemId dx (sSetItems (sideOf p b) U.! activeOrig (sideOf p b)) == "airballoon")
@@ -297,12 +311,13 @@ isChilly mv = mvId mv == "chillyreception"
 
 -- | At a switch request in the middle of a turn, for the side whose move waits: whether the turn has come to the moves. It has not where the other side's switch asked for another one (an Eject Pack on Sticky Web).
 underway :: Player -> Battle -> Bool
-underway p b = bLastSuccessfulMoveThisTurn b >= 0 || monLastMove (activeMon (other p) b) >= 0
+underway p b = bLastSuccessfulMoveThisTurn b >= 0 || monLastMove m >= 0 || case monSwitchFlag m of { SwitchMove _ -> True; SwitchRevive -> True; _ -> False }
+  where m = activeMon (other p) b
 
 -- | The slot of the move that a side's active Pokemon has chosen and not made yet (-1 for Struggle; below that a move that is in no slot, or the turn after a Hyper Beam), if there is one: none of a Pokemon that
--- has fainted, whose move never comes.
+-- has fainted or is itself asked to leave, whose move never comes.
 queuedMove :: Player -> Battle -> Maybe Int
-queuedMove p b = if sHasActive (sideOf p b) && gone (activeMon p b) then Nothing else acArg <$> SV.find (chosenBy (activeActor p b)) (bQueue b)
+queuedMove p b = if sHasActive (sideOf p b) && beingReplaced (activeMon p b) then Nothing else acArg <$> SV.find (chosenBy (activeActor p b)) (bQueue b)
 
 -- | The battle with the move that a side's active Pokemon has chosen and not made yet replaced by the move in a slot (one of 'queuedMoves'), with the priority and the speed it has now, and with what the move
 -- has prepared by now, or prepares later in the turn, in place of what the other one has: Counter and Mirror Coat remember the hit that the Pokemon has taken this turn, and a charge is queued until the turn

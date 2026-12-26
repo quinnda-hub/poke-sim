@@ -20,6 +20,7 @@ import qualified Hedgehog.Range as Range
 import System.Random.SplitMix (mkSMGen)
 
 import Engine
+import Engine.DamageQuery (beingReplaced)
 import Engine.Dex (Dex (..), abilityId, itemId, moveData, mvId, supportedAbilities, supportedItems)
 import Engine.Event (CondId (..), condName)
 import Engine.Heard (refreshHeard)
@@ -143,7 +144,7 @@ ownSets dex = property $ do
   t <- maybe (label "excluded: the sets are not a team" >> discard) pure (setsNow dex b p)
   let b1 = suppose dex p t b
       m0 = activeMon p b
-      dead = sHasActive (sideOf p b) && (monFainted m0 || monHp m0 <= 0)
+      dead = sHasActive (sideOf p b) && beingReplaced m0
       loose = unsure dex b
       -- (a lock into Struggle goes at the turn's end, here at once)
       ignored = (bRequest b /= ReqMove && monLastMove m0 >= 0 && not (SV.any ((== monLastMove m0) . msMove) (monMoves m0))) 
@@ -163,8 +164,9 @@ ownSets dex = property $ do
       strip' x = if sHasActive (sideOf p x) then modifyMon (activeActor p x) (\m -> m {monVolatiles = SV.filter (\(Volatile i _) -> i `notElem` map fromEnum ((if null options then [CCounter, CMirrorCoat, CChillyReception] else []) ++ [CChoiceLock | itemId dex (monItem m) `notElem` ["choiceband", "choicescarf", "choicespecs"]] ++ [CMetronome | itemId dex (monItem m) /= "metronome"] ++ [CUnburden | abilityId dex (monAbility m) /= "unburden"] ++ [CTruant | abilityId dex (monAbility m) /= "truant"])) (monVolatiles m)}) (unasked p x) {bQueue = SV.filter (\ac -> not (acKind ac == KTerastallize && acActor ac == Just (activeActor p x))) (bQueue x)} else x
       -- (a queued move's priority and speed are what they are now, and the engine refreshes them before it goes on)
       -- (and Prankster's mark on it counts while the Pokemon has the ability; which move a Pokemon that has fainted had queued is not kept)
-      still x = x {bQueue = SV.map (\ac -> if acKind ac == KPriorityChargeMove && acActor ac == Just (activeActor p x) then ac {acSpeed = 0} else if mine p x ac then ac {acPriority = 0, acSpeed = 0, acFractional = 0, acArg = if dead then 0 else acArg ac, acPranksterBoosted = acPranksterBoosted ac && not dead && abilityId dex (monAbility m0) == "prankster"} else ac) (bQueue x)}
-      unlocked x = if not (loose && sHasActive (sideOf p x)) then x else modifyMon (activeActor p x) (\m -> m {monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CChoiceLock) (monVolatiles m), monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)}) x
+      -- (nor is what it prepares, of one that leaves)
+      still x = x {bQueue = SV.filter (\ac -> not (dead && acKind ac `elem` [KPriorityChargeMove, KBeforeTurnMove] && acActor ac == Just (activeActor p x))) $ SV.map (\ac -> if acKind ac == KPriorityChargeMove && acActor ac == Just (activeActor p x) then ac {acSpeed = 0} else if mine p x ac then ac {acPriority = 0, acSpeed = 0, acFractional = 0, acArg = if dead then 0 else acArg ac, acPranksterBoosted = acPranksterBoosted ac && not dead && abilityId dex (monAbility m0) == "prankster"} else ac) (bQueue x)}
+      unlocked x = if not (loose && sHasActive (sideOf p x)) then x else modifyMon (activeActor p x) (\m -> m {monVolatiles = SV.filter (\(Volatile i _) -> i `notElem` map fromEnum [CChoiceLock, CMetronome]) (monVolatiles m), monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)}) x
       same x = plain dex p (plain dex (if p == P1 then P2 else P1) (still (unlocked x)))
   annotateShow (map (condName . toEnum) (vols m0), itemId dex (monItem m0), abilityId dex (monAbility m0), queued, options)
   annotateShow ([(mvId (moveData dex (msMove ms)), msPP ms) | ms <- SV.toList (monMoves m0)], monLastMove m0, [(i, esA st) | Volatile i st <- SV.toList (monVolatiles m0), i == fromEnum CChoiceLock])
@@ -179,7 +181,7 @@ ownSets dex = property $ do
   when (bRequest b /= ReqMove) $
     assert (and [monHiddenDisabled m == 0 && not (monTrapped m) && (monActive m || not (SV.any msDisabled (monMoves m))) | m <- SV.toList (sMons (sideOf (if p == P1 then P2 else P1) b1))])
   annotate "a move that waits and that the battle does not know, as in one built from a description, is one of the same"
-  when (not (null options)) $ stateDiff (plain dex p (suppose dex p t b {bQueue = SV.map (\ac -> if mine p b ac then ac {acArg = -2} else ac) (bQueue b)})) (plain dex p b1) === []
+  when (not (null queued) && kept) $ stateDiff (plain dex p (suppose dex p t b {bQueue = SV.map (\ac -> if mine p b ac then ac {acArg = -2} else ac) (bQueue b)})) (plain dex p b1) === []
   annotate "a set with other HP alone leaves the stats as they are, those that a move has changed too"
   when (sHasActive (sideOf p b)) $ monStats (activeMon p (suppose dex p (mapSets (\_ s -> s {ssEvs = ssEvs s U.// [(0, 0)]}) t) b)) === monStats m0
   let locked = fromEnum CChoiceLock `elem` vols m0
