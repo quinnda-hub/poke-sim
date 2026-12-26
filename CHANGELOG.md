@@ -14,9 +14,10 @@ each slice are in [docs/handlers.md](docs/handlers.md).
 
 `supposeTeam` (`Engine`, no change to the C ABI) gives a battle with the sets of one side replaced, which can be played on. The damage batch's replaced sets keep everything else of the battle, and so some of
 what only the real sets explain; here that is worked out again from the supposed ones for the side's active Pokemon: the lock of a Choice item (into the move it used last since it came in), the disabled moves, the trapping,
-the speed, and the volatiles that no line of the log shows. At a switch request in the middle of a turn, `queuedMoves` lists the moves that the other side may have chosen and not made yet, `queuedMove` says which one waits
-and `queueMove` puts another in its place; `setTurnsLeft` sets how long a weather, a terrain or a screen lasts, which the item of the Pokemon that set it decided. Properties: with the sets that a side really has the battle
-stays as it is, and what comes out does not depend on the items, abilities, Tera types and queued move that the side really has.
+the speed, and the volatiles that no line of the log shows; at a move request also what the supposed sets do to the other side (Magnet Pull, Imprison) and what its request says of it. A team of another size than the side gives
+`Nothing`. At a switch request in the middle of a turn, `queuedMoves` lists the moves that the other side may have chosen and not made yet, `queuedMove` says which one waits
+and `queueMove` puts another in its place, with what the move prepares (the hit that Counter remembers, the charge of Focus Punch); `setTurnsLeft` sets how long a weather, a terrain or a screen lasts, which the item of the Pokemon that set it decided. Properties: with the sets that a side really has the battle
+stays as it is; what comes out does not depend on the items, abilities, Tera types and queued move that the side really has; and a battle supposed with some sets is the battle that was played with them.
 
 ### The battle snapshot
 
