@@ -14,7 +14,7 @@
 --   * the turns that a weather, a terrain or a screen has left, which the item of the Pokemon that set it decided ('setTurnsLeft'; the battle does not say which Pokemon that was, so the caller does).
 --
 -- What stays as it is: the exact HP, the lengths that were drawn (sleep, confusion, a binding move, Outrage), an Illusion, a transformed Pokemon with all of its state but the move it has chosen, a stat of the
--- active Pokemon that a move has changed (Speed Swap, Guard Split), a Substitute that was passed on (its effect has no order; nor has one of a battle built from a description), and a switch that the side has chosen and not made yet (the other side's switch came first, and an Eject Pack asks it for another).
+-- active Pokemon that a move has changed (Speed Swap, Guard Split), a Substitute that was passed on (a battle built from a description does not say so: there it is taken for the Pokemon's own unless it has more than a quarter of its HP), and a switch that the side has chosen and not made yet (the other side's switch came first, and an Eject Pack asks it for another).
 --
 -- What a battle does not say is taken from what it says now. An ability or an item that the side did not have has seen nothing of the turns before: it is as one that has just come in (Truant, Cud Chew, the item
 -- Metronome but for the last move), or as a battle built from a description takes it to be ("Engine.World": Slow Start by the turns in play, Supreme Overlord by the fainted). Whether an item counted when a move was used is what it
@@ -62,7 +62,8 @@ import Engine.World (startedAbility)
 --     be read from that) or that is locked into another (one that Dancer made it copy), as long as its item is a Choice item;
 --   * the disabled moves and, at a move request, whether it is trapped, by the events that the end of a turn runs, and its speed;
 --   * at a move request the same two of the other side's active Pokemon, which the supposed ability (Magnet Pull) and moves (Imprison) can decide. What a rejected choice has told that side of them stays in its
---     request as far as it is still so; what one has told the supposed side goes, for the other player does not know of it;
+--     request as far as it is still so; what one has told the supposed side goes, for the other player does not know of it. At a switch request the traps of both and the moves that the last request did not tell
+--     that side of go, as those of the Pokemon that are not on the field do: they are worked out again before the next move request;
 --   * the state that a new ability starts with, and the item Metronome's volatile for a new Metronome;
 --   * what was measured by its maximum HP: the HP of a Substitute that it has made, the damage it has taken this turn, and, for every Pokemon of the side, the HP that a Wish of its will give;
 --   * the damage of its binding move, which a Binding Band raises, the type of the move it used last, which a Pixilate changes, and the slot that Mimic has filled, which stays filled (in the place of the set's
@@ -86,8 +87,9 @@ supposeTeam dx p t b0
     a = activeActor p b0
     m0 = monOf b0 a
     them = activeActor (other p) b0
-    asSet o = monItem (monOf b0 (Actor p o)) == sSetItems s0 U.! o
-    b1 = (if sHasActive s0 then modifyMon a (request (const 0)) else id)
+    asSet o = let m = monOf b0 (Actor p o) in monItem m == sSetItems s0 U.! o && not (monTransformed m)
+    b1 = (if sHasActive s0 then modifyMon a (if bRequest b0 == ReqMove then request (const 0) else free) else id)
+      . (if bRequest b0 /= ReqMove && sHasActive (sideOf (other p) b0) then modifyMon them (free . shown) else id) $
       (modifySide (other p) benched $ modifySide p (benched . bench) (if p == P1 then replaceSets dx (Just t) Nothing b0 else replaceSets dx Nothing (Just t) b0))
     b2 = b1 {bQueue = SV.filter (\ac -> not (readies a ac || acKind ac == KTerastallize && acActor ac == Just a)) (bQueue b1)}
     -- (what rejected choices have changed in a request, 'reqUpdateBits')
@@ -98,8 +100,12 @@ supposeTeam dx p t b0
                 , sSetSpreads = SV.imap (\o sp -> case drop o (teamSets t) of { x : _ | not (monTransformed (monOf b0 (Actor p o))) -> sp {spMoves = U.fromList (ssMoves x)}; _ -> sp }) (sSetSpreads s)
                 , sSlotConds = SV.map (wish (sMons s)) (sSlotConds s)
                 }
-    -- (a Pokemon that has left the field keeps the flags of the moves that were disabled there, the other side's those of an Imprison)
-    benched s = s {sMons = SV.map (\m -> if monActive m || not (SV.any msDisabled (monMoves m)) then m else enable m) (sMons s)}
+    -- (a Pokemon that has left the field keeps the flags of the moves that were disabled there and of the trap that held it, the other side's those of an Imprison and of a Magnet Pull)
+    benched s = s {sMons = SV.map (\m -> if monActive m then m else free (if SV.any msDisabled (monMoves m) then enable m else m)) (sMons s)}
+    -- (no trap, and nothing of what the last request hid, all worked out again before the next move request)
+    free m = if monTrapped m || r /= mtHidden (monTurn m) then modTurn (\tn -> tn {mtHidden = r}) m {monTrapped = False} else m
+      where r = mtHidden (monTurn m) .&. (reqTypeUnknown `shiftL` 8)
+    shown m = if monHiddenDisabled m == 0 then m else m {monMoves = SV.imap (\i ms -> if testBit (monHiddenDisabled m) i then ms {msDisabled = False} else ms) (monMoves m)}
     -- (half the wisher's maximum HP, with the wisher above it: 'Engine.Dispatch', wish.condition.onStart)
     wish new c@(CondEntry i st)
       | fmap cnId (dxFieldConds dx V.!? i) == Just "wish", (o, hp) <- esA st `divMod` 1024, o >= 0, o < SV.length new, hp == half (sMons s0) o = CondEntry i st {esA = 1024 * o + half new o}
@@ -113,7 +119,7 @@ supposeTeam dx p t b0
               -- (one that no hit has touched has a quarter of the maximum, rounded down)
               substitute n = if n == monMaxHp m0 `quot` 4 then monMaxHp m `quot` 4 else hp n
           in modTurn (\tn -> tn {mtAttackedBy = SV.map (\at -> at {atDamage = hp (atDamage at)}) (mtAttackedBy tn), mtHurtThisTurn = hp (mtHurtThisTurn tn)})
-               (volatile CSubstitute (\st -> if esOrder st == 0 then st else st {esA = substitute (esA st)}) m)
+               (volatile CSubstitute (\st -> if esOrder st == 0 || esA st > monMaxHp m0 `quot` 4 then st else st {esA = substitute (esA st)}) m)
     -- (the slots that Mimic has filled, which 'replaceSets' empties with a new list of moves: 'Engine.State.baseMoveSlotsOf')
     mimicked m
       | mtMimicMask (monTurn m) /= 0 = m
@@ -270,7 +276,9 @@ candidates dx p b
     -- (the moves were ordered before the other side's was made. Its hit has taken HP, and it may have cost its user some, which Gale Wings asks about; and Grassy Glide may have its priority only since: a terrain at
     -- its full length may have come with that move, by a Seed Sower that it hit, or with the Pokemon that a pivot brought in, and the Pokemon may have come to the ground by it)
     ordered = [y | x <- before : [before {bField = (bField b) {fTerrain = noCond, fTerrainState = noEffectState}} | esDuration (fTerrainState (bField b)) `elem` [5, 8] && sown || grounded], y <- [x, modifyMon them (\u -> u {monHp = monMaxHp u}) x]]
-    before = if mtUsedItemThisTurn (monTurn m) then b else modifyMon a (\x -> x {monHp = min (monMaxHp x) (monHp x + sum [atDamage at | at <- hits])}) b
+    before = if mtUsedItemThisTurn (monTurn m) && itemId dx (mtLastItem (monTurn m)) `elem` heals then b else modifyMon a (\x -> x {monHp = min (monMaxHp x) (monHp x + sum [atDamage at | at <- hits])}) b
+    -- (what these have given back is not told apart from the damage)
+    heals = ["sitrusberry", "oranberry", "figyberry", "wikiberry", "magoberry", "aguavberry", "iapapaberry", "enigmaberry", "berryjuice"]
     sown = not (null hits) && abilityId dx (monAbility m) == "seedsower" || left && SV.any ((== "grassysurge") . abilityId dx . monAbility) (sMons (sideOf (other p) b))
     hits = [at | at <- SV.toList (monAttackedBy m), atThisTurn at]
     grounded = not (null hits) && (holds CSmackDown m || monItem m == noItem && itemId dx (sSetItems (sideOf p b) U.! activeOrig (sideOf p b)) == "airballoon")

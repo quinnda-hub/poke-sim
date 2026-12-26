@@ -53,7 +53,7 @@ choiceTeams dex = kitTeams
   [ (ab, it, Gen.subsequence pool >>= \ms -> take 4 <$> Gen.shuffle (if length ms < 2 then take 4 pool else ms))
   | it <- ["choicescarf", "choiceband", "choicespecs", "assaultvest", "leftovers", "shedshell", "lightclay", "metronome", "whiteherb"], ab <- ["pressure", "magnetpull", "prankster", "unburden", "klutz", "dancer"] ] [] dex
   where
-    pool = ["uturn", "voltswitch", "earthquake", "gigatonhammer", "taunt", "encore", "disable", "torment", "knockoff", "sleeptalk", "outrage", "focuspunch", "counter", "reflect", "suckerpunch", "stuffcheeks", "partingshot", "protect", "swordsdance"]
+    pool = ["uturn", "voltswitch", "earthquake", "gigatonhammer", "taunt", "encore", "disable", "torment", "knockoff", "sleeptalk", "outrage", "focuspunch", "counter", "reflect", "suckerpunch", "stuffcheeks", "partingshot", "protect", "swordsdance", "imprison"]
 
 -- | Teams whose Pokemon come in on Sticky Web with an Eject Pack, so that one side is asked to switch again before the other's move and its charge; and moves that prepare themselves.
 earlyTeams :: Dex -> Gen (Team, Team)
@@ -68,14 +68,17 @@ readyTeams = kitTeams ([(ab, "leftovers", (\m n -> [m, n, "earthquake"]) <$> Gen
 -- | A decision point: any, or a switch request that one side is asked while the other's move waits; at a move request now and then after a choice that was rejected.
 genAt :: Dex -> PropertyT IO Battle
 genAt dex = do
-  kind <- forAll (Gen.frequency [(4, pure (0 :: Int)), (2, pure 1), (1, pure 2), (4, pure 3)])
+  kind <- forAll (Gen.frequency [(8, pure (0 :: Int)), (4, pure 1), (2, pure 2), (8, pure 3), (1, pure 4)])
   case kind of
     0 -> genPointUntil dex (genTeamsFor dex) waiting
     1 -> forAll Gen.bool >>= \second -> genPointUntil dex (earlyTeams dex) (if second then twice else early)
     2 -> genPointUntil dex (readyTeams dex) waiting
+    4 -> genPointUntil dex (kitTeams [("pressure", "leftovers", Gen.element [["imprison", "earthquake", "surf"], ["uturn", "earthquake", "surf"], ["uturn", "surf"]])] [] dex) untold
     _ -> forAll (Gen.element [AtMove, AtMove, AtSwitch, AtAny]) >>= genPointWith dex (genTeamsFor dex) >>= rejected dex
 
-waiting, early, twice :: Battle -> Bool
+waiting, early, twice, untold :: Battle -> Bool
+-- (a switch request at which a side has a move that is disabled and does not know it)
+untold b = bRequest b == ReqSwitch && any (\p -> sHasActive (sideOf p b) && monHiddenDisabled (activeMon p b) /= 0) [P1, P2]
 waiting b = bRequest b == ReqSwitch && any (\p -> hasQueued p b) [P1, P2]
 -- (the Pokemon that a pivot brought in is asked to leave again)
 twice b = waiting b && bLastSuccessfulMoveThisTurn b >= 0 && any (\p -> not (hasQueued p b) && monLastMove (activeMon p b) < 0) [P1, P2]
@@ -114,11 +117,11 @@ setsNow dex b p = either (const Nothing) (Just . mapSets now) (parseTeam dex (Ar
   where now o s = let m = monOf b (Actor p o) in s {ssItem = monItem m, ssAbility = monSetAbility m, ssMoves = map msMove (SV.toList (monMoves m)), ssTeraType = Just (monTeraType m)}
 
 -- | What the comparisons leave out: the order of the volatiles and of the effects, the flags of the Pokemon on the bench, the stored event masks (compared as recomputed), and, at a switch request, the
--- disabled moves (they are worked out again before the next move request); and the cached speeds, which the engine refreshes before it goes on.
+-- disabled moves and the traps (they are worked out again before the next move request); and the cached speeds, which the engine refreshes before it goes on.
 plain :: Dex -> Player -> Battle -> Battle
 plain dex p b = refreshHeard dex (modifySide p (\s -> s {sMons = SV.map mon (sMons s)}) b {bEffectOrder = 0})
   where
-    mon m = let m1 = if monActive m && bRequest b == ReqMove then m else m {monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m), monTurn = (monTurn m) {mtHidden = mtHidden (monTurn m) .&. complement 511}}
+    mon m = let m1 = if monActive m && bRequest b == ReqMove then m else m {monTrapped = False, monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m), monTurn = (monTurn m) {mtHidden = mtHidden (monTurn m) .&. (reqTypeUnknown * 256)}}
             in m1 {monSpeed = 0, monVolatiles = SV.fromList (sortOn (\(Volatile i _) -> i) (SV.toList (monVolatiles m)))}
 
 -- | Whether the battle has something by which an item may have been swapped, or not have counted, when a move was used: what the lock is then is not worked out.
@@ -172,6 +175,9 @@ ownSets dex = property $ do
   if ignored || not kept then label "excluded: a Struggle in the middle of a turn, or a waiting move that could not be chosen now" else stateDiff (same (strip b)) (same b2) === []
   annotate "the queued move is one of those it may be"
   assert (null options || loose || flags b /= flags b1 || all (`elem` options) queued)
+  annotate "nothing that the other side has not been told is left at a switch request, nor on the bench"
+  when (bRequest b /= ReqMove) $
+    assert (and [monHiddenDisabled m == 0 && not (monTrapped m) && (monActive m || not (SV.any msDisabled (monMoves m))) | m <- SV.toList (sMons (sideOf (if p == P1 then P2 else P1) b1))])
   annotate "a set with other HP alone leaves the stats as they are, those that a move has changed too"
   when (sHasActive (sideOf p b)) $ monStats (activeMon p (suppose dex p (mapSets (\_ s -> s {ssEvs = ssEvs s U.// [(0, 0)]}) t) b)) === monStats m0
   let locked = fromEnum CChoiceLock `elem` vols m0
@@ -182,6 +188,7 @@ ownSets dex = property $ do
   cover 2 "a move that prepares itself waited, and was put back" (prepares && not (null options))
   cover 1 "a switch request before the turn's moves" (early b)
   cover 0.5 "a second switch request after a pivot" (twice b)
+  cover 0.5 "a move that the other side did not know to be disabled, at a switch request" (bRequest b /= ReqMove && monHiddenDisabled them /= 0)
 
 blind :: Dex -> Property
 blind dex = property $ do
