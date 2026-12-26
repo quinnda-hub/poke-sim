@@ -31,7 +31,7 @@ import qualified Engine.Monad as EM
 import Engine.State
 import Engine.Team (SetSpec (..), mapSets, teamSets)
 import DamageQuery (Where (..), ejectButtonTeams, genPointUntil, genPointWith, kitTeams, ownSetJson, pivotTeams, teamsGen)
-import Playout (genLockTeams, genTrapTeams, genVolatileTeams, startBattle)
+import Playout (genLockTeams, genTenITeams, genTrapTeams, genVolatileTeams, startBattle)
 import Engine.World (startedAbility)
 import World (describe, excluded, stateDiff)
 
@@ -52,7 +52,7 @@ supposeCovered dex =
 -- made it, and the battle does not say so afterwards.)
 genTeamsFor :: Dex -> Gen (Team, Team)
 genTeamsFor dex = Gen.choice
-  [ choiceTeams dex, choiceTeams dex, choiceTeams dex, teamsGen dex, pivotTeams dex, ejectButtonTeams dex, genLockTeams dex, genTrapTeams dex, genVolatileTeams dex ]
+  [ choiceTeams dex, choiceTeams dex, choiceTeams dex, teamsGen dex, pivotTeams dex, ejectButtonTeams dex, genLockTeams dex, genTrapTeams dex, genVolatileTeams dex, genTenITeams dex ]
 
 choiceTeams :: Dex -> Gen (Team, Team)
 choiceTeams dex = kitTeams
@@ -223,13 +223,15 @@ blind dex = property $ do
       o0 = activeOrig side
       kept o = monItem (monOf b (Actor p o)) == sSetItems side U.! o
       blank st = esA st == -1 && esB st == -1
-      -- other items where the item is still the set's, other abilities where the ability is, both where they have done nothing that they remember, and other Tera types before the Terastallization
+      -- other items where the item is still the set's, other abilities where the ability is, both where they have done nothing that they remember, other Tera types before the Terastallization, and other
+      -- EVs but the HP's (a share of the HP is rounded)
       other' (o, s) = do
         let m = monOf b (Actor p o)
         it <- if kept o && blank (monItemState m) && fromEnum CMetronome `notElem` vols m then Gen.maybe (Gen.element (supportedItems dex)) else pure Nothing
         ab <- if monAbility m == monSetAbility m && monBaseAbility m == monSetAbility m && blank (monAbilityState m) && all ((`notElem` vols m) . fromEnum) [CUnburden, CTruant, CMetronome] && monAbilityState (startedAbility dex False (sTotalFainted side) m) == monAbilityState m then Gen.maybe (Gen.element (supportedAbilities dex)) else pure Nothing
         ty <- Gen.maybe (Gen.int (Range.linear 0 17))
-        pure s { ssItem = maybe (ssItem s) (ix (dxItemIx dex)) it, ssAbility = maybe (ssAbility s) (ix (dxAbilityIx dex)) ab, ssTeraType = if monTerastallized m then ssTeraType s else maybe (ssTeraType s) Just ty }
+        ev <- Gen.maybe ((,) <$> Gen.int (Range.linear 1 5) <*> Gen.element [0, 252])
+        pure s { ssEvs = maybe (ssEvs s) (\e -> ssEvs s U.// [e]) ev, ssItem = maybe (ssItem s) (ix (dxItemIx dex)) it, ssAbility = maybe (ssAbility s) (ix (dxAbilityIx dex)) ab, ssTeraType = if monTerastallized m then ssTeraType s else maybe (ssTeraType s) Just ty }
       redrawn = (\sets -> mapSets (\o _ -> sets !! o) own) <$> traverse other' (zip [0 ..] (teamSets own))
   tA <- forAllWith (const "the supposed sets") redrawn
   tB <- forAllWith (const "the real sets") redrawn
@@ -261,7 +263,7 @@ blind dex = property $ do
 orderTeams :: Dex -> Gen (Team, Team)
 orderTeams = kitTeams
   [ (ab, it, (\m ms -> m : "stickyweb" : take 2 ms) <$> Gen.element pivots <*> Gen.shuffle others)
-  | ab <- ["prankster", "galewings", "triage", "neutralizinggas", "pressure", "gooey"], it <- ["ejectpack", "ejectpack", "leftovers", "sitrusberry"] ] []
+  | ab <- ["prankster", "galewings", "triage", "neutralizinggas", "gluttony", "gooey"], it <- ["ejectpack", "ejectpack", "leftovers", "sitrusberry"] ] []
   where
     pivots = ["uturn", "flipturn", "partingshot", "scaleshot", "closecombat", "chillyreception", "teleport"]
     others = ["quickattack", "bravebird", "aerialace", "drainingkiss", "swordsdance", "focuspunch", "beakblast", "counter", "earthquake", "suckerpunch", "dragontail", "extremespeed"]
@@ -322,6 +324,8 @@ ordering dex = withDiscards 100000 $ property $ do
             hit = any atThisTurn (SV.toList (monAttackedBy (activeMon p b)))
             exact = sure && (n == 0 || hit || foe == Nothing)
         annotateShow (n, called, foe, [(mvId (mv i), prio (mv i)) | i <- usable], abilityId dex (monAbility (activeMon p b)), monHp (monOf b a), hit)
+        annotate "a set with another spread is the same here"
+        queuedMoves dex p (suppose dex p (mapSets (\_ s -> s {ssEvs = ssEvs s U.// [(0, if ssEvs s U.! 0 > 100 then 0 else 252)]}) t) b) === options
         when (not (null options)) $ do
           -- (which Pokemon made a move that did not hit, and has left, is not known: any that may have is taken for it)
           if exact then options === expected else assert (all (`elem` options) expected)

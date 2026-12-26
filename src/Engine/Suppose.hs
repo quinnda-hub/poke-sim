@@ -118,8 +118,10 @@ supposeTeam dx p t b0
       | monMaxHp m == monMaxHp m0 = m
       | otherwise =
           let hp n = if n <= 0 then n else max 1 (n * monMaxHp m `quot` max 1 (monMaxHp m0))
-              -- (rounded up, as 'replaceSets' does for the HP: with the damage they add up to a full HP where they did)
-              left n = if n <= 0 then n else if n == monHp m0 then monHp m else (n * monMaxHp m + monMaxHp m0 - 1) `quot` max 1 (monMaxHp m0)
+              -- (as 'replaceSets' does for the HP: rounded up, and below full where it was)
+              left n | n <= 0 = n
+                     | n >= monMaxHp m0 = monMaxHp m
+                     | otherwise = max 1 (min (monMaxHp m - 1) ((n * monMaxHp m + monMaxHp m0 - 1) `quot` max 1 (monMaxHp m0)))
               -- (one that no hit has touched has a quarter of the maximum, rounded down)
               substitute n = if n == monMaxHp m0 `quot` 4 then monMaxHp m `quot` 4 else hp n
           in modTurn (\tn -> tn {mtAttackedBy = SV.map (\at -> at {atDamage = hp (atDamage at), atHp = left (atHp at)}) (mtAttackedBy tn), mtHurtThisTurn = left (mtHurtThisTurn tn)})
@@ -299,7 +301,7 @@ candidates dx p b
     slower i = theirs < 0 || or [priority y a them (move i) <= priority y them a mv | x <- ordered, (y, mvs) <- first x, mv <- mvs]
     -- the battle as the moves were ordered, for a Pokemon that may have made the first one, and that move. One that has left had its own ability there (Prankster, or a Neutralizing Gas for both), and the
     -- battle keeps of a move that another one called the called one, which came with the priority of its caller
-    first x | left = [(modifyMon them (\v -> refreshMonHeard dx v {monAbility = monAbility u}) x, moveData dx theirs : calls u) | u <- leavers]
+    first x | left = [(modifyMon them (\v -> refreshMonHeard dx (startedAbility dx False (sTotalFainted (sideOf (other p) x)) v {monAbility = monAbility u, monAbilityState = noEffectState})) x, moveData dx theirs : calls u) | u <- leavers]
             | otherwise = [(x, [moveData dx theirs])]
     calls u = [mv | ms <- SV.toList (monMoves u), let mv = moveData dx (msMove ms), mrCallsMove (mvRule mv)]
     -- (the one that hit the Pokemon that waits, or else any that has such a move, the one that is there now too: it may have left and come back)
@@ -317,7 +319,9 @@ candidates dx p b
     had n = modifyMon a (\x -> x {monHp = n}) b
     sown = not (null hits) && abilityId dx (monAbility m) == "seedsower" || left && SV.any ((== "grassysurge") . abilityId dx . monAbility) (sMons (sideOf (other p) b))
     hits = hitsNow m
-    grounded = not (null hits) && (holds CSmackDown m || monItem m == noItem && itemId dx (sSetItems (sideOf p b) U.! activeOrig (sideOf p b)) == "airballoon")
+    -- (a balloon bursts behind a Substitute too, which leaves no record of the hit)
+    grounded = not (null hits) && holds CSmackDown m
+      || (not (null hits) || theirs >= 0 && not (mvStatus (moveData dx theirs))) && monItem m == noItem && itemId dx (sSetItems (sideOf p b) U.! activeOrig (sideOf p b)) == "airballoon"
     m = activeMon p b
 
 -- | Whether a move has a charge that comes before every move of the turn (Focus Punch, Beak Blast, Chilly Reception).
