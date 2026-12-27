@@ -456,7 +456,7 @@ log: that the Pokemon used a move that switches, that an Eject Button was used, 
 * **`move_pending`** (a side): this side's move of the turn is still to run: its Pokemon has not moved yet (and is not itself flagged: a flagged Pokemon's own move is cancelled by its
   switch, and a fainted one's by its faint, so they are left out). The engine puts a *stand-in* `KMove` action for the side's active Pokemon in `bQueue`, never run: the battle is read-only and
   `step` refuses it. It has the fields the engine's own move actions have (order 200, priority 0, the Pokemon's speed, the Pokemon as `acActor`, no source) and names no move: its slot is
-  -2, the recharge lock's, which is the slot of no move of the dex. A describer does not know which move the side chose (the foe's is hidden, and a client's own is not in the log yet), and it
+  -9999, `unknownMove`, which is the slot of no move of the dex and not a recharge's either, and `Engine.step` refuses to play on with it (`MissingChoice`). A describer does not know which move the side chose (the foe's is hidden, and a client's own is not in the log yet), and it
   must not matter: no damage query reads the identity, the priority or the speed of a queued move (the query never runs `onTry`, where Sucker Punch, Thunderclap, Upper Hand and Round look
   at the queue), and the only readers of the queue that a query reaches read whether a move of a Pokemon is queued (Payback, Analytic, Zoom Lens, Cud Chew's empty-queue test, and the
   gen-8+ re-sort of the queue, which is deterministic), which the stand-in answers exactly as the real move does.

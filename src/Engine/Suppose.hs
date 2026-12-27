@@ -72,7 +72,7 @@ import Engine.World (startedAbility)
 --     that side of go, as those of the Pokemon that are not on the field do: they are worked out again before the next move request;
 --   * the state that a new ability starts with, and the item Metronome's volatile for a new Metronome;
 --   * what was measured by its maximum HP: the HP of a Substitute that it has made, the damage it has taken this turn, and, for every Pokemon of the side, the HP that a Wish of its will give;
---   * the damage of its binding move, which a Binding Band raises, the type of the move it used last, which a Pixilate changes, and the slot that Mimic has filled, which stays filled (in the place of the set's
+--   * the damage of its binding move, which a Binding Band raises (by whether the item counts now; where the battle has taken or changed the item it stays), the type of the move it used last, which a Pixilate changes, and the slot that Mimic has filled, which stays filled (in the place of the set's
 --     Mimic, or of the copied move where the set names that);
 --   * the volatiles that no line of the log shows: Unburden's and Truant's go where the ability is another, the item Metronome's where the item is, and Counter's, Mirror
 --     Coat's and Chilly Reception's, which are there from the turn's start once the move is chosen, go, and so does a flinch of either side that has not told yet (a pivot with a King's Rock), which the set
@@ -158,6 +158,9 @@ supposeTeam dx p t b0
       when (abilityId dx (monAbility new) == "truant") $ do
         modify' (modifyMon a (without dx [CTruant]))
         when (not (ignoringAbility dx whole a) && loafs new) $ void (addVolatile dx a CTruant)
+      -- (a Trace opposite looks for an ability unless it faces No Ability, which a battle built from a description may have named for one that it was not told)
+      when (monAbility new /= monAbility m0 && dxAbNoability dx `elem` [monAbility new, monAbility m0] && sHasActive (sideOf (other p) b0) && not (gone (monOf b0 them)) && abilityId dx (monAbility (monOf b0 them)) == "trace") $
+        modify' (\b -> modifyMon them (startedAbility dx False 0 b them) b)
       -- (an item that is ignored as its holder comes in is not started: 'Engine.Dispatch.singleEvent', battle.ts 614, exempts Start, and this is a SwitchIn. The move that the volatile keeps is the one that
       -- was made, not a Sleep Talk that called it: NMetronomeTryMove)
       let moved = monLastMoveUsed m0
@@ -171,7 +174,7 @@ supposeTeam dx p t b0
       modify' (modifyMon a (\m -> m {monVolatiles = let (xs, ys) = SV.partition (\(Volatile i _) -> i == fromEnum CMetronome) (monVolatiles m) in xs <> ys}))
       when (sHasActive (sideOf (other p) b0)) $ do
         when (monLastMoveUsed m0 >= 0) $ modify' (modifyMon a (\m -> m {monLastMoveUsedType = again (monLastMoveUsedType m0) usedType whole}))
-        modify' (modifyMon them (volatile CPartiallyTrapped (\st -> if esA st == actorCode a then st {esB = esB st - esB st .&. 15 + again (esB st .&. 15) band whole} else st)))
+        modify' (modifyMon them (volatile CPartiallyTrapped (\st -> if esA st == actorCode a then st {esB = esB st - esB st .&. 15 + (if asSet (activeOrig s0) then band whole else esB st .&. 15)} else st)))
       let used = monLastMove m0
           known = SV.any ((== used) . msMove) (monMoves m0)
           copied = or [esA st /= used | Volatile i st <- SV.toList (monVolatiles m0), i == fromEnum CChoiceLock]
@@ -195,12 +198,16 @@ supposeTeam dx p t b0
         speed <- getActionSpeed dx x
         modify' (modifyMon x (\m -> m {monSpeed = speed}))
     -- Whether a Pokemon with Truant loses its next move ('Engine.Dispatch', truant.onBeforeMove: every move that it begins, and that no sleep or ice has stopped before, costs it the next). One that has begun two
-    -- moves with the ability has loafed in one of them, which the log says, and so has one that got the ability in the battle told of it: these are as they are. For any other the moves say it.
+    -- moves with the ability has loafed in one of them, which the log says, and so has one that got the ability in the battle told of it: these are as they are (a battle built from a description counts one move
+    -- at most, so the turns in play say it too). For any other the moves say it.
     loafs m
-      | monAbility m0 == monAbility m && (monAbility m0 /= monSetAbility m0 || begunMoves >= 2) = holds CTruant m0
-      | begunMoves <= 1 = begunMoves == 1 && (monLastMoveUsed m0 >= 0 || monStatus m0 `notElem` [StatusSlp, StatusFrz])
+      | monAbility m0 == monAbility m && (monAbility m0 /= monSetAbility m0 || several) = holds CTruant m0
+      | begunMoves == 0 = False
+      | not several = monLastMoveUsed m0 >= 0 || monStatus m0 `notElem` [StatusSlp, StatusFrz]
       | otherwise = (if monMoveThisTurnResult m0 == MoveUndefined then monMoveLastTurnResult m0 else monMoveThisTurnResult m0) == MoveTrue
     begunMoves = monActiveMoveActions m0
+    -- (the turns in play count the one that has just ended, and at a switch request not the one that goes on)
+    several = begunMoves >= 2 || monActiveTurns m0 >= (if bRequest b0 == ReqMove then 3 else 2)
     -- the changes of a request that its Pokemon's state still bears out: trapped, a disabled slot, no "maybe locked" (the mark that there was a change goes with the last of them)
     stillSo m r =
       let slots = sum [reqSlotDisabled i | (i, ms) <- zip [0 ..] (SV.toList (monMoves m)), msDisabled ms]
@@ -268,16 +275,17 @@ holds c m = SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
 -- Quick Claw's, as it may have been) and without those that the log would have told of before it (Focus Punch, Beak
 -- Blast), unless nothing else is left. Where the log has told of one, it is that one.
 --
--- @[]@ where no such move waits, for a Pokemon that has fainted or is itself asked to leave (its Eject Button), whose move never comes, and where the first battle is not at a move request with the same Pokemon.
+-- @[]@ where no such move waits, for a Pokemon that has fainted or is itself asked to leave (its Eject Button), whose move never comes, where the first battle is not at a move request with the same Pokemon, and for a choice of the other side that names no move of its.
 queuedMoves :: Dex -> Player -> Battle -> Choice -> Battle -> [Int]
 queuedMoves dx p start theirs b
-  | not (awaits p b) || not (SV.any (chosenBy a) (bQueue b)) || not (sHasActive (sideOf p start)) || activeActor p start /= a = []
+  | not (awaits p b) || not (SV.any (chosenBy a) (bQueue b)) || not (sHasActive (sideOf p start)) || activeActor p start /= a || not named = []
   | null could = []
   | Just mv <- announced dx m = [maybe (negate (3 + mv)) id (SV.findIndex ((== mv) . msMove) (monMoves m))]
   | otherwise = map acArg (foldr narrow could [behind, silent])
   where
     a = activeActor p b
     m = monOf b a
+    named = maybe True (\j -> j >= 1 && sHasActive (sideOf (other p) start) && j <= SV.length (monMoves (activeMon (other p) start))) (case theirs of { Move j -> Just j; MoveTera j -> Just j; _ -> Nothing })
     could = nubBy ((==) `on` acArg) (concatMap (moveActions dx p start) (legalChoices start p))
     theirMove = moveActions dx (other p) start theirs
     narrow keep xs = case filter keep xs of { [] -> xs; ys -> ys }

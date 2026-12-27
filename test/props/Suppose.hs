@@ -76,11 +76,13 @@ readyTeams = kitTeams ([(ab, "leftovers", (\m n -> [m, n, "earthquake"]) <$> Gen
 -- | A decision point: any, or a switch request that one side is asked while the other's move waits; at a move request now and then after a choice that was rejected.
 genAt :: Dex -> PropertyT IO Battle
 genAt dex = do
-  kind <- forAll (Gen.frequency [(8, pure (0 :: Int)), (4, pure 1), (2, pure 2), (8, pure 3), (1, pure 4)])
+  kind <- forAll (Gen.frequency [(8, pure (0 :: Int)), (4, pure 1), (2, pure 2), (8, pure 3), (1, pure 4), (1, pure 5)])
   case kind of
     0 -> genPointUntil dex (genTeamsFor dex) waiting
     1 -> forAll Gen.bool >>= \second -> genPointUntil dex (earlyTeams dex) (if second then twice else early)
     2 -> genPointUntil dex (readyTeams dex) waiting
+    -- (two that trace nothing, for each has Trace)
+    5 -> forAll (Gen.element [AtMove, AtSwitch]) >>= genPointWith dex (kitTeams [("trace", "leftovers", Gen.shuffle ["uturn", "earthquake", "surf"])] [] dex)
     4 -> genPointUntil dex (kitTeams [("pressure", "leftovers", Gen.element [["imprison", "earthquake", "surf"], ["uturn", "earthquake", "surf"], ["uturn", "surf"]])] [] dex) untold
     _ -> forAll (Gen.element [AtMove, AtMove, AtSwitch, AtAny]) >>= genPointWith dex (genTeamsFor dex) >>= rejected dex
 
@@ -150,7 +152,10 @@ vols m = [i | Volatile i _ <- SV.toList (monVolatiles m)]
 
 ownSets :: Dex -> Property
 ownSets dex = property $ do
-  b <- genAt dex
+  b' <- genAt dex
+  -- (the battle built from its description too)
+  fromView <- forAll (Gen.frequency [(4, pure False), (1, pure True)])
+  b <- if fromView && bTurn b' >= 1 && isNothing (excluded b') && (case request b' of { Finished _ -> False; _ -> True }) then evalEither (parseView dex (BL.toStrict (A.encode (describe dex b')))) >>= evalEither . buildBattle dex else pure b'
   p <- forAll (Gen.element ([q | q <- [P1, P2], bRequest b == ReqSwitch, hasQueued q b] ++ [P1, P2]))
   t <- maybe (label "excluded: the sets are not a team" >> discard) pure (setsNow dex b p)
   let b1 = suppose dex p t b
@@ -171,7 +176,11 @@ ownSets dex = property $ do
       -- (which move is queued, and what prepares it, is for 'queueMove' to say)
       still x = x {bQueue = SV.map (\ac -> if mine p x ac then ac {acPriority = 0, acSpeed = 0, acFractional = 0, acArg = unknownMove, acOrder = 200, acPranksterBoosted = False, acSource = -1} else ac) (SV.filter (\ac -> not (acKind ac `elem` [KPriorityChargeMove, KBeforeTurnMove] && acActor ac == Just (activeActor p x))) (bQueue x))}
       unlocked x = if not (loose && sHasActive (sideOf p x)) then x else modifyMon (activeActor p x) (\m -> m {monVolatiles = SV.filter (\(Volatile i _) -> i `notElem` map fromEnum [CChoiceLock, CMetronome]) (monVolatiles m), monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)}) x
-      same x = plain dex p (plain dex (if p == P1 then P2 else P1) (still (unlocked x)))
+      -- (whether a Binding Band counted when the move was used)
+      unbound x = let q = if p == P1 then P2 else P1 in if not (loose && sHasActive (sideOf q x)) then x else modifyMon (activeActor q x) (\m -> m {monVolatiles = SV.map (\(Volatile i st) -> Volatile i (if i == fromEnum CPartiallyTrapped then st {esB = esB st .&. complement 15} else st)) (monVolatiles m)}) x
+      -- (a description does not say what a request hid)
+      told x = if fromView then foldl (\y s -> if sHasActive (sideOf s y) then modifyMon (activeActor s y) (\m -> m {monTurn = (monTurn m) {mtHidden = 0}}) y else y) x [P1, P2] else x
+      same x = told (plain dex p (plain dex (if p == P1 then P2 else P1) (still (unbound (unlocked x)))))
   annotateShow (map (condName . toEnum) (vols m0), itemId dex (monItem m0), abilityId dex (monAbility m0), queued)
   annotateShow ([(mvId (moveData dex (msMove ms)), msPP ms) | ms <- SV.toList (monMoves m0)], monLastMove m0, [(i, esA st) | Volatile i st <- SV.toList (monVolatiles m0), i == fromEnum CChoiceLock])
   let them = activeMon (if p == P1 then P2 else P1) b
@@ -180,6 +189,13 @@ ownSets dex = property $ do
   annotate "the queued move is not known"
   [(acArg ac, acPriority ac, acSpeed ac) | ac <- SV.toList (bQueue b1), mine p b1 ac] === [(unknownMove, 0, 0) | _ <- queued]
   queuedMove p b1 === (if null queued || dead then Nothing else Just unknownMove)
+  annotate "a Trace opposite looks for an ability as soon as one is supposed where none was described"
+  let tracing = not dead && sHasActive (sideOf p b) && sHasActive (sideOf (if p == P1 then P2 else P1) b) && not (monTransformed m0) && abilityId dex (monAbility them) == "trace" && not (monFainted them || monHp them <= 0) && monAbility m0 == monSetAbility m0 && monBaseAbility m0 == monSetAbility m0
+      q' = if p == P1 then P2 else P1
+      bare = modifyMon (activeActor q' b) (\m -> m {monAbilityState = (monAbilityState m) {esA = 0}}) (modifyMon (activeActor p b) (\m -> m {monAbility = dxAbNoability dex, monSetAbility = dxAbNoability dex, monBaseAbility = dxAbNoability dex}) b)
+  when tracing $ monAbilityState (activeMon q' (suppose dex p t bare)) === monAbilityState them
+  classify "a Trace opposite" tracing
+  classify "a battle built from a description" (fromView && bTurn b >= 1)
   annotate "nothing that the other side has not been told is left at a switch request, nor on the bench"
   when (bRequest b /= ReqMove) $
     assert (and [monHiddenDisabled m == 0 && not (monTrapped m) && (monActive m || not (SV.any msDisabled (monMoves m))) | m <- SV.toList (sMons (sideOf (if p == P1 then P2 else P1) b1))])
@@ -211,7 +227,7 @@ blind dex = property $ do
       other' (o, s) = do
         let m = monOf b (Actor p o)
         it <- if kept o && blank (monItemState m) && fromEnum CMetronome `notElem` vols m then Gen.maybe (Gen.element (supportedItems dex)) else pure Nothing
-        ab <- if monAbility m == monSetAbility m && monBaseAbility m == monSetAbility m && blank (monAbilityState m) && all ((`notElem` vols m) . fromEnum) ([CUnburden, CMetronome] <> [CTruant | monActiveMoveActions m > 1]) && monAbilityState (startedAbility dex False (sTotalFainted side) b (Actor p o) m) == monAbilityState m then Gen.maybe (Gen.frequency [(9, Gen.element (supportedAbilities dex)), (1, pure "truant")]) else pure Nothing
+        ab <- if monAbility m == monSetAbility m && monBaseAbility m == monSetAbility m && blank (monAbilityState m) && all ((`notElem` vols m) . fromEnum) ([CUnburden, CMetronome] <> [CTruant | monActiveMoveActions m > 1 || monActiveTurns m >= (if bRequest b == ReqMove then 3 else 2)]) && monAbilityState (startedAbility dex False (sTotalFainted side) b (Actor p o) m) == monAbilityState m then Gen.maybe (Gen.frequency [(9, Gen.element (supportedAbilities dex)), (1, pure "truant")]) else pure Nothing
         ty <- Gen.maybe (Gen.int (Range.linear 0 17))
         ev <- Gen.maybe ((,) <$> Gen.int (Range.linear 1 5) <*> Gen.element [0, 252])
         pure s { ssEvs = maybe (ssEvs s) (\e -> ssEvs s U.// [e]) ev, ssItem = maybe (ssItem s) (ix (dxItemIx dex)) it, ssAbility = maybe (ssAbility s) (ix (dxAbilityIx dex)) ab, ssTeraType = if monTerastallized m then ssTeraType s else maybe (ssTeraType s) Just ty }
@@ -346,6 +362,8 @@ ordering dex = withDiscards 1000000 $ property $ do
     forM_ real $ \slot -> prepared p (queueMove dex p start cQ slot x) === prepared p b
     annotate "one that is none of them changes nothing"
     stateDiff (queueMove dex p start cQ 99 x) x === []
+    annotate "nor does a choice of the other side that names no move"
+    forM_ [Move (-10000), Move 0, MoveTera 9] $ \c -> (queuedMoves dex p start c x, stateDiff (queueMove dex p start c (head (options <> [0])) x) x) === ([], [])
     annotate "a move that the log has told of, or that was the only one, is known"
     when (told || forced) $ options === real
     annotate "any that waits when it is played instead is one of them"
