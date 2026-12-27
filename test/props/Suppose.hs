@@ -375,7 +375,7 @@ ordering dex = withDiscards 1000000 $ property $ do
       narrow keep xs = case filter keep xs of { [] -> xs; ys -> ys }
       fits i = maybe True (\f -> prio a them (mv i) <= prio them a (moveData dex f)) foe
       quiet i = not begun || mvId (mv i) `notElem` ["focuspunch", "beakblast"]
-      expected = narrow fits (narrow quiet slots0)
+      expected = narrow quiet (narrow fits slots0)
   annotateShow (idOf p cP, idOf q cQ, abilityId dex (monAbility m0), abilityId dex (monAbility (activeMon q b0)), itemId dex (monItem m0), itemId dex (monItem (activeMon q b0)))
   forM_ points $ \b -> do
     t <- maybe (label "excluded: the sets are not a team" >> discard) pure (setsNow dex b p)
@@ -400,6 +400,17 @@ ordering dex = withDiscards 1000000 $ property $ do
     when (options == real) $ forM_ real $ \slot -> do
       let silentB = modifyMon a (\m -> m {monVolatiles = SV.filter (\(Volatile i _) -> i `notElem` map fromEnum [CFocusPunch, CBeakBlast]) (monVolatiles m)}) b
       when (slot `elem` queuedMoves dex p start cQ silentB) $ prepared p (queueMove dex p start cQ slot silentB) === prepared p b
+    annotate "a charge that a description leaves out is ruled out only where another move could have waited"
+    let untold = modifyMon a (\m -> m {monVolatiles = SV.filter (\(Volatile i _) -> i `notElem` map fromEnum [CFocusPunch, CBeakBlast]) (monVolatiles m)}) x
+    when (sure && not forced) $ queuedMoves dex p start cQ untold === expected
+    annotate "a charge that the log has told of, and that the set does not have or has no PP for, is none of its moves"
+    when (told && not forced) $ do
+      let charging mv' = mvId (moveData dex mv') `elem` ["focuspunch", "beakblast"]
+          otherSet = mapSets (\_ s -> s {ssMoves = [if charging mv' then dxMoveIx dex M.! "splash" else mv' | mv' <- ssMoves s]})
+          spent = modifyMon a (\m -> m {monMoves = SV.map (\ms -> if charging (msMove ms) then ms {msPP = 0} else ms) (monMoves m)}) start
+      -- (one that has transformed has the moves that it copied, whatever its set)
+      unless (monTransformed m0) $ queuedMoves dex p (suppose dex p (otherSet t0) b0) cQ (suppose dex p (otherSet t) b) === []
+      when (length slots0 > 1) $ queuedMoves dex p spent cQ x === []
     annotate "one that is none of them changes nothing"
     stateDiff (queueMove dex p start cQ 99 x) x === []
     annotate "what an Imprison of its own forbids the other side changes nothing of what it may have queued"

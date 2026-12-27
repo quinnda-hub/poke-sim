@@ -297,15 +297,18 @@ holds c m = SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
 -- with, supposed with the same sets ('supposeTeam'), and for the choice that the other side made there; the last argument is the battle now, supposed too. The moves are those that were legal, without those that
 -- would have come before the other side's move (by the priorities alone, as they are after the Terastallizations of the turn, with the fraction of a Lagging Tail or a Custap Berry and with one that is drawn, a
 -- Quick Claw's, as it may have been) and without those that the log would have told of before it (Focus Punch, Beak
--- Blast), unless nothing else is left. Where the log has told of one, it is that one.
+-- Blast), unless nothing else is left. Where the log has told of one, it is that one, or none if the supposed set could not have chosen it.
 --
--- @[]@ where no such move waits, for a Pokemon that has fainted or is itself asked to leave (its Eject Button), whose move never comes, where the first battle is not at a move request with the same Pokemon (or not one of the same turn, teams and moves), and for a choice that the other side did not have there.
+-- __Precondition__: the two battles are of the same game, the one at the move request that this turn began with and the other at a switch request in the middle of the turn, both supposed with the same sets for
+-- this side, and the choice is the one that the other side made there. Nothing checks this in full, and for battles of two games, or a choice that was not made, the answer means nothing. (Battles that differ in the
+-- turn, the species or the moves of the Pokemon that waits, and a choice that was not to be had, are recognized and give @[]@.)
+--
+-- @[]@ too where no such move waits, and for a Pokemon that has fainted or is itself asked to leave (its Eject Button), whose move never comes.
 queuedMoves :: Dex -> Player -> Battle -> Choice -> Battle -> [Int]
 queuedMoves dx p start theirs b
   | bTurn start /= bTurn b || or [roster x start /= roster x b | x <- [P1, P2]] || not (awaits p b) || not (SV.any (chosenBy a) (bQueue b)) || not (sHasActive (sideOf p start)) || activeActor p start /= a || slotsOf (monOf start a) /= slotsOf m || not (sHasActive (sideOf (other p) start)) || isNothing played = []
-  | null could = []
-  | Just mv <- announced dx m = [maybe (negate (3 + mv)) id (SV.findIndex ((== mv) . msMove) (monMoves m))]
-  | otherwise = map acArg (foldr narrow could [behind, silent])
+  | Just mv <- announced dx m = [acArg ac | ac <- could, fmap mvIx (moveInSlot dx (monOf start a) (acArg ac)) == Just mv]
+  | otherwise = map acArg (narrow silent (narrow behind could))
   where
     a = activeActor p b
     m = monOf b a
