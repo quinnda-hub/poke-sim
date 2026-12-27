@@ -225,6 +225,13 @@ ownSets dex = property $ do
     [monSpeed (activeMon s b1) | s <- [P1, P2], sHasActive (sideOf s b1)] === [sp | s <- [P1, P2], sHasActive (sideOf s b1), let (sp, _) = fst (runSample (mkSMGen 0) (EM.runEng (getActionSpeed dex (activeActor s b1)) b1))]
   annotate "a set with other HP alone leaves the stats as they are, those that a move has changed too"
   when (sHasActive (sideOf p b)) $ monStats (activeMon p (suppose dex p (mapSets (\_ s -> s {ssEvs = ssEvs s U.// [(0, 0)]}) t) b)) === monStats m0
+  annotate "a Power Trick that a change of forme has undone is not done again"
+  let bulky = mapSets (\_ s -> s {ssEvs = ssEvs s U.// [(1, 4), (2, 252)]}) t
+      tricked = modifyMon (activeActor p b) (\m -> m {monVolatiles = SV.snoc (monVolatiles m) (Volatile (fromEnum CPowerTrick) noEffectState)}) b
+      statsOf t' w = monStats (activeMon p (suppose dex p t' w))
+      plainStats = sHasActive (sideOf p b) && not dead && not (monTransformed m0) && fromEnum CPowerTrick `notElem` vols m0 && statsOf bulky b /= monStats m0 && stAtk (monStats m0) /= stDef (monStats m0) && stDef (statsOf bulky b) /= stDef (monStats m0) && stAtk (statsOf bulky b) /= stAtk (monStats m0)
+  when plainStats $ statsOf bulky tricked === statsOf bulky b
+  classify "a Power Trick undone" plainStats
   let locked = fromEnum CChoiceLock `elem` vols m0
   -- (at a rate about 1 in 100, which 400 cases may miss: told, and not asked for)
   classify "a Truant that loafs next" (sHasActive (sideOf p b) && fromEnum CTruant `elem` vols m0)
@@ -402,6 +409,10 @@ ordering dex = withDiscards 1000000 $ property $ do
         imprisons = fromEnum CImprison `elem` vols m0
     when imprisons $ queuedMoves dex p (suppose dex p (copying t0) b0) cQ (suppose dex p (copying t) b) === queuedMoves dex p (suppose dex p (copying t0) (freed b0)) cQ (suppose dex p (copying t) (freed b))
     classify "an Imprison" imprisons
+    annotate "nor does a choice of a move that is disabled with nothing of this side to blame"
+    let slotQ = case cQ of { Move j -> j - 1; MoveTera j -> j - 1; _ -> -1 }
+        barred = modifyMon them (\m -> m {monMoves = SV.imap (\i ms -> if i == slotQ then ms {msDisabled = True} else ms) (monMoves m)}) start
+    when (not imprisons && slotQ >= 0 && cQ `notElem` legalChoices barred q) $ queuedMoves dex p barred cQ x === []
     annotate "nor does a battle of another turn or of other teams, or of other moves"
     let turnedRound = modifyMon a (\m -> m {monMoves = SV.reverse (monMoves m)}) start
     when (map msMove (SV.toList (monMoves (monOf turnedRound a))) /= map msMove (SV.toList (monMoves (monOf start a)))) $ queuedMoves dex p turnedRound cQ x === []

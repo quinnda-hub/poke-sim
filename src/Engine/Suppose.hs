@@ -144,8 +144,13 @@ supposeTeam dx p t b0
     band b = if hasItemNamed dx b (dxItBindingband dx) (monOf b a) then 6 else 8
     usedType b = reading b (moveTypeInUse dx a them (moveData dx (monLastMoveUsed m0)))
     -- (a stat that is not the one that the real set gives has been changed)
-    changed new =
-      let given = (if holds CPowerTrick m0 then \s -> s {stAtk = stDef s, stDef = stAtk s} else id) (snd (spreadStats (bFormat b0) dx (setSpreadOf b0 a) (speciesData dx (monSpecies m0))))
+    changed new0 =
+      let plain = snd (spreadStats (bFormat b0) dx (setSpreadOf b0 a) (speciesData dx (monSpecies m0)))
+          exchanged st = st {stAtk = stDef st, stDef = stAtk st}
+          -- (a change of forme gives both stats again and leaves the volatile of a Power Trick, by which 'replaceSets' exchanges them: 'Engine.Dispatch.setSpeciesMon')
+          undone = holds CPowerTrick m0 && stAtk plain /= stDef plain && (stAtk (monStats m0), stDef (monStats m0)) == (stAtk plain, stDef plain)
+          given = if holds CPowerTrick m0 && not undone then exchanged plain else plain
+          new = if undone then snd (spreadStats (bFormat b0) dx (setSpreadOf b1 a) (speciesData dx (monSpecies m0))) else new0
           stat f = f (if f (monStats m0) /= f given then monStats m0 else new)
       in Stats {stAtk = stat stAtk, stDef = stat stDef, stSpa = stat stSpa, stSpd = stat stSpd, stSpe = stat stSpe}
 
@@ -333,8 +338,15 @@ playedBy dx q start now c
   where
     mine = activeActor q start
     struggled = dxMvStruggle dx `elem` [bLastSuccessfulMoveThisTurn now, monLastMove (monOf now mine)]
-    allowed = run (disableMoves dx mine >> trapped dx mine) (refreshHeard dx (modifyMon (activeActor (other q) start) free start))
-    free m = let x = without dx [CImprison] m in if abilityId dx (monAbility x) `elem` ["shadowtag", "arenatrap", "magnetpull"] then x {monAbility = dxAbNoability dx} else x
+    foe = monOf start (activeActor (other q) start)
+    imprisons = holds CImprison foe
+    traps = abilityId dx (monAbility foe) `elem` ["shadowtag", "arenatrap", "magnetpull"]
+    -- (as if the one had no Imprison and no such ability: what they forbid, and nothing else, is free)
+    allowed
+      | not (sHasActive (sideOf (other q) start) && (imprisons || traps)) = start
+      | otherwise = modifyMon mine (\m -> m {monMoves = SV.zipWith (\ms ms' -> if imprisons && SV.any ((== msMove ms) . msMove) (monMoves foe) then ms {msDisabled = msDisabled ms && msDisabled ms'} else ms) (monMoves m) (monMoves m'), monTrapped = monTrapped m && (monTrapped m' || not traps)}) start
+    m' = monOf (run (disableMoves dx mine >> trapped dx mine) (refreshHeard dx (modifyMon (activeActor (other q) start) free start))) mine
+    free m = let x = without dx [CImprison] m in if traps then x {monAbility = dxAbNoability dx} else x
 
 -- | The move that a side's choice at a move request queues, if it is one.
 moveActions :: Dex -> Player -> Battle -> Choice -> [Action]

@@ -506,7 +506,7 @@ refusals dex = property $ do
         refused "an unknown species" (tweak (editSide side (editMon 0 (setKey "species" (String "notapokemon")))))
         refused "an unknown item" (tweak (editSide side (editMon 0 (setKey "item" (String "notanitem")))))
         refused "an unknown volatile" (tweak (editSide side (editActive b side (setKey "volatiles" (Array (V.fromList [object ["id" .= ("notavolatile" :: T.Text)]]))))))
-        forM_ [("partiallytrapped", "a", 7), ("partiallytrapped", "a", 15), ("attract", "a", 16), ("yawn", "a", -1), ("syrupbomb", "a", 7), ("lockon", "a", 7), ("trapped", "b", 7), ("leechseed", "a", 2), ("choicelock", "a", 99999), ("lockedmove", "b", 99999), ("twoturnmove", "a", -1)] $ \(name, key, v) ->
+        forM_ [("partiallytrapped", "a", 7), ("partiallytrapped", "a", 15), ("attract", "a", 16), ("yawn", "a", -1), ("syrupbomb", "a", 7), ("lockon", "a", 7), ("trapped", "b", 7), ("leechseed", "a", 2), ("counter", "b", 2), ("mirrorcoat", "b", 5), ("choicelock", "a", 99999), ("lockedmove", "b", 99999), ("twoturnmove", "a", -1)] $ \(name, key, v) ->
           refused ("a " <> T.unpack name <> " that points at nothing") (tweak (editSide side (editActive b side (setKey "volatiles" (Array (V.fromList [object ["id" .= (name :: T.Text), fromString key .= (v :: Int)]]))))))
         refused "a transformed Pokemon" (tweak (editSide side (editActive b side (setKey "volatiles" (Array (V.fromList [object ["id" .= ("transform" :: T.Text)]]))))))
         refused "a Pokemon under Illusion" (tweak (editSide side (editActive b side (setKey "illusion" (Number 1)))))

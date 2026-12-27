@@ -1169,6 +1169,7 @@ buildMon fmt dx view p spread set active wm m0 = do
         needs what ok = unless ok (failP ("the volatile " <> quoted (condName c) <> " points at no " <> what))
     when (c `elem` [CPartiallyTrapped, CAttract, CYawn, CSyrupBomb, CLockOn]) $ needs "Pokemon of the foe's team" (foes (esA st))
     when (c `elem` [CTrapped, CTrapper]) $ needs "Pokemon of the foe's team" (esB st == -1 || foes (esB st))
+    when (c `elem` [CCounter, CMirrorCoat]) $ needs "side of the foe" (esB st `elem` [-1, playerIx (other p)])
     when (c == CLeechSeed) $ needs "side" (esA st `elem` [0, 1])
     when (c `elem` [CEncore, CDisable, CChoiceLock, CTwoTurnMove]) $ needs "move" (isMove (esA st))
     when (c == CLockedMove) $ needs "move" (isMove (esB st))
