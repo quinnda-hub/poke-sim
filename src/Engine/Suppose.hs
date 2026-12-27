@@ -152,7 +152,7 @@ supposeTeam dx p t b0
     settle :: EM.Eng Sample ()
     settle = do
       -- (at a request in the middle of a turn the residual phase, which counts Slow Start, is still queued)
-      modify' (\b -> modifyMon a (\m -> if monAbility m == monAbility m0 && not (abilityId dx (monAbility m) == "trace" && shielded b m /= shielded b0 m0) then m else startedAbility dx (bRequest b == ReqSwitch && not (SV.any ((== KResidual) . acKind) (bQueue b))) (sTotalFainted (sideOf p b)) b a m) b)
+      modify' (\b -> modifyMon a (\m -> if monAbility m == monAbility m0 then reshielded b m else startedAbility dx (bRequest b == ReqSwitch && not (SV.any ((== KResidual) . acKind) (bQueue b))) (sTotalFainted (sideOf p b)) b a m) b)
       modify' (modifyMon a unseen)
       new <- gets (`monOf` a)
       whole <- get
@@ -212,7 +212,10 @@ supposeTeam dx p t b0
     begunMoves = monActiveMoveActions m0
     -- (the turns in play count the one that it came in, or the battle's start; a turn that goes on is not counted, and it may have made its move there)
     several = begunMoves >= 2 || monActiveTurns m0 - (if bRequest b0 == ReqMove || SV.any (chosenBy a) (bQueue b0) then 1 else 0) >= 2
-    -- (an Ability Shield keeps a Trace from looking for an ability)
+    -- (an Ability Shield keeps a Trace from looking for an ability, and lets an Unnerve start under a Neutralizing Gas)
+    reshielded b m
+      | abilityId dx (monAbility m) `elem` ["trace", "unnerve", "asoneglastrier", "asonespectrier"], shielded b m /= shielded b0 m0 = startedAbility dx False 0 b a m {monAbilityState = (monAbilityState m) {esA = -1}}
+      | otherwise = m
     shielded b = hasItemNamed dx b (dxItAbilityshield dx)
     -- the changes of a request that its Pokemon's state still bears out: trapped, a disabled slot, no "maybe locked" (the mark that there was a change goes with the last of them)
     stillSo m r =
@@ -284,10 +287,10 @@ holds c m = SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
 -- Quick Claw's, as it may have been) and without those that the log would have told of before it (Focus Punch, Beak
 -- Blast), unless nothing else is left. Where the log has told of one, it is that one.
 --
--- @[]@ where no such move waits, for a Pokemon that has fainted or is itself asked to leave (its Eject Button), whose move never comes, where the first battle is not at a move request with the same Pokemon, and for a choice that the other side did not have there.
+-- @[]@ where no such move waits, for a Pokemon that has fainted or is itself asked to leave (its Eject Button), whose move never comes, where the first battle is not at a move request with the same Pokemon (or not one of the same teams), and for a choice that the other side did not have there.
 queuedMoves :: Dex -> Player -> Battle -> Choice -> Battle -> [Int]
 queuedMoves dx p start theirs b
-  | not (awaits p b) || not (SV.any (chosenBy a) (bQueue b)) || not (sHasActive (sideOf p start)) || activeActor p start /= a || not (sHasActive (sideOf (other p) start)) || not named = []
+  | or [SV.length (sMons (sideOf x start)) /= SV.length (sMons (sideOf x b)) | x <- [P1, P2]] || not (awaits p b) || not (SV.any (chosenBy a) (bQueue b)) || not (sHasActive (sideOf p start)) || activeActor p start /= a || not (sHasActive (sideOf (other p) start)) || not named = []
   | null could = []
   | Just mv <- announced dx m = [maybe (negate (3 + mv)) id (SV.findIndex ((== mv) . msMove) (monMoves m))]
   | otherwise = map acArg (foldr narrow could [behind, silent])
@@ -352,13 +355,15 @@ queueMove dx p start theirs slot b0
       -- ('Engine.Dispatch', @round.onTry@: a Round makes one that waits come next, at twice its power)
       let (called, rest) = SV.partition (chosenBy a) queue
       modify' (\b -> b {bQueue = if inRound then SV.map (\ac -> ac {acOrder = 3, acSource = dxMvRound dx}) called <> rest else queue})
+      -- (a battle built from a description does not say which move succeeded last this turn, but for the hit: Fusion Flare and Fusion Bolt ask)
+      modify' (\b -> if bLastSuccessfulMoveThisTurn b >= 0 then b else maybe b (\at -> b {bLastSuccessfulMoveThisTurn = atMove at}) (listToMaybe (reverse (struck (monOf b0 a)))))
       forM_ (if slot < 0 then Nothing else monMoves (monOf b1 a) SV.!? slot) (ready . moveData dx . msMove)) b1
   where
     a = activeActor p b0
     b1 = modifyMon a (without dx [CCounter, CMirrorCoat, CChillyReception]) b0 {bQueue = SV.filter (not . readies a) (bQueue b0)}
     theirMove = moveActions dx (other p) start theirs
     begun = not (null theirMove)
-    inRound = isRound (moveInSlot dx (monOf b0 a) slot) && (or [isRound (moveInSlot dx (monOf start (activeActor (other p) start)) (acArg ac)) | ac <- theirMove] || bLastSuccessfulMoveThisTurn b0 == dxMvRound dx || or [atThisTurn at && atSlot at /= p && atMove at == dxMvRound dx | at <- SV.toList (monAttackedBy (monOf b0 a))])
+    inRound = isRound (moveInSlot dx (monOf b0 a) slot) && (or [isRound (moveInSlot dx (monOf start (activeActor (other p) start)) (acArg ac)) | ac <- theirMove] || bLastSuccessfulMoveThisTurn b0 == dxMvRound dx || any ((== dxMvRound dx) . atMove) (struck (monOf b0 a)))
     isRound = maybe False ((== dxMvRound dx) . mvIx)
     ready mv
       | charges mv && begun = do
@@ -373,7 +378,8 @@ queueMove dx p start theirs slot b0
           moveBeforeTurn dx a mv
           modify' (modifyMon a (remember (if mvId mv == "mirrorcoat" then CMirrorCoat else CCounter)))
       | otherwise = pure ()
-    hits m = [at | at <- SV.toList (monAttackedBy m), atThisTurn at, atNumeric at, atSlot at /= p]
+    struck m = [at | at <- SV.toList (monAttackedBy m), atThisTurn at, atSlot at /= p]
+    hits = filter atNumeric . struck
     -- ('Engine.Dispatch', @counter.condition.onDamagingHit@: the last hit of its category, twice its damage)
     remember c m = case [at | at <- hits m, let mv = moveData dx (atMove at), not (mvStatus mv), atPhysical at == (c == CCounter)] of
       -- (no hit that the battle tells of but in the volatile itself: a description that has no @attacked_by@)

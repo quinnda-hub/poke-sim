@@ -197,7 +197,7 @@ ownSets dex = property $ do
   classify "a Trace opposite" tracing
   annotate "an Ability Shield that was there or not does not matter for a Trace"
   let shield = mapSets (\_ s -> s {ssItem = dxItAbilityshield dex}) t
-  when (sHasActive (sideOf p b) && not dead && abilityId dex (monAbility m0) == "trace") $ monAbilityState (activeMon p (suppose dex p t (suppose dex p shield b))) === monAbilityState (activeMon p b1)
+  when (sHasActive (sideOf p b) && not dead && abilityId dex (monAbility m0) `elem` ["trace", "unnerve"]) $ monAbilityState (activeMon p (suppose dex p t (suppose dex p shield b))) === monAbilityState (activeMon p b1)
   annotate "a lock into a move that the battle does not name among the Pokemon's own"
   let nameless = modifyMon (activeActor p b) (\m -> m {monMoves = SV.filter ((/= monLastMove m) . msMove) (monMoves m), monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CChoiceLock) (monVolatiles m)}) b
       ownLock = sHasActive (sideOf p b) && not dead && not loose && not ignored && not (monTransformed m0) && monItem m0 == sSetItems (sideOf p b) U.! activeOrig (sideOf p b) && [esA st | Volatile i st <- SV.toList (monVolatiles m0), i == fromEnum CChoiceLock] == [monLastMove m0] && SV.any ((== monLastMove m0) . msMove) (monMoves m0) && SV.length (monMoves m0) > 1
@@ -381,6 +381,8 @@ ordering dex = withDiscards 1000000 $ property $ do
       when (slot `elem` queuedMoves dex p start cQ silentB) $ prepared p (queueMove dex p start cQ slot silentB) === prepared p b
     annotate "one that is none of them changes nothing"
     stateDiff (queueMove dex p start cQ 99 x) x === []
+    annotate "nor does a battle of other teams"
+    queuedMoves dex p (modifySide q (\s -> s {sMons = sMons s <> SV.take 1 (sMons s)}) start) cQ x === []
     annotate "nor does a choice of the other side that names no move"
     let impossible = [Move (-10000), Move 0, MoveTera 9, Switch 0, Switch 99, Team [1 .. SV.length (sMons (sideOf q b0))]] <> [TestFight | not (hardLocked (activeMon q b0)), not (mustStruggle b0 q)]
             -- (a move that is disabled with nothing of this side to blame)
@@ -411,7 +413,10 @@ ordering dex = withDiscards 1000000 $ property $ do
           queuedMoves dex p start' cQ x' === options
           -- (the category of a hit is worked out from the stats as they are now, which the hit may have changed)
           unless (any (\at -> mvId (moveData dex (atMove at)) `elem` ["photongeyser", "terablast", "terastarstorm", "shellsidearm"] && any (\y -> monBoosts (activeMon y b) /= monBoosts (activeMon y b0)) [p, q]) (SV.toList (monAttackedBy (activeMon p b)))) $
-            forM_ real $ \slot -> prepared p (queueMove dex p start' cQ slot x') === prepared p b
+            forM_ real $ \slot -> do
+              let y' = queueMove dex p start' cQ slot x'
+              prepared p y' === prepared p b
+              unless (null [() | at <- SV.toList (monAttackedBy (activeMon p b)), atThisTurn at]) $ bLastSuccessfulMoveThisTurn y' === bLastSuccessfulMoveThisTurn b
         _ -> failure
   let changed = or [map msDisabled (SV.toList (monMoves (activeMon p (suppose dex p t b)))) /= map msDisabled (SV.toList (monMoves m0)) | b <- points, Just t <- [setsNow dex b p]]
   cover 5 "a second request" (length points > 1)
