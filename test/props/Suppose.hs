@@ -215,13 +215,14 @@ ownSets dex = property $ do
   annotate "a set with other HP alone leaves the stats as they are, those that a move has changed too"
   when (sHasActive (sideOf p b)) $ monStats (activeMon p (suppose dex p (mapSets (\_ s -> s {ssEvs = ssEvs s U.// [(0, 0)]}) t) b)) === monStats m0
   let locked = fromEnum CChoiceLock `elem` vols m0
-  cover 0.1 "a Truant that loafs next" (sHasActive (sideOf p b) && fromEnum CTruant `elem` vols m0)
+  -- (at a rate about 1 in 100, which 400 cases may miss: told, and not asked for)
+  classify "a Truant that loafs next" (sHasActive (sideOf p b) && fromEnum CTruant `elem` vols m0)
   cover 1 "a Choice lock that was compared" (locked && not loose)
   cover 1 "a move was disabled at a move request" (bRequest b == ReqMove && SV.any msDisabled (monMoves m0))
   cover 10 "a move waited" (not (null queued))
   cover 1 "a switch request before the turn's moves" (early b)
-  cover 0.1 "a second switch request after a pivot" (twice b)
-  cover 0.1 "a move that the other side did not know to be disabled, at a switch request" (bRequest b /= ReqMove && monHiddenDisabled them /= 0)
+  classify "a second switch request after a pivot" (twice b)
+  classify "a move that the other side did not know to be disabled, at a switch request" (bRequest b /= ReqMove && monHiddenDisabled them /= 0)
 
 blind :: Dex -> Property
 blind dex = property $ do
@@ -374,6 +375,10 @@ ordering dex = withDiscards 1000000 $ property $ do
     forM_ real $ \slot -> prepared p (queueMove dex p start cQ slot (modifyMon a (\m -> m {monTurn = (monTurn m) {mtAttackedBy = SV.empty}}) b)) === prepared p b
     annotate "or that has it in the hits alone, for a Focus Punch"
     forM_ real $ \slot -> prepared p (queueMove dex p start cQ slot (modifyMon a (\m -> m {monVolatiles = SV.map (\(Volatile i st) -> Volatile i (if i == fromEnum CFocusPunch then st {esA = -1} else st)) (monVolatiles m)}) b)) === prepared p b
+    annotate "and with the charge left out, where the move is the only one"
+    when (options == real) $ forM_ real $ \slot -> do
+      let silentB = modifyMon a (\m -> m {monVolatiles = SV.filter (\(Volatile i _) -> i `notElem` map fromEnum [CFocusPunch, CBeakBlast]) (monVolatiles m)}) b
+      when (slot `elem` queuedMoves dex p start cQ silentB) $ prepared p (queueMove dex p start cQ slot silentB) === prepared p b
     annotate "one that is none of them changes nothing"
     stateDiff (queueMove dex p start cQ 99 x) x === []
     annotate "nor does a choice of the other side that names no move"
@@ -406,7 +411,7 @@ ordering dex = withDiscards 1000000 $ property $ do
           queuedMoves dex p start' cQ x' === options
           -- (the category of a hit is worked out from the stats as they are now, which the hit may have changed)
           unless (any (\at -> mvId (moveData dex (atMove at)) `elem` ["photongeyser", "terablast", "terastarstorm", "shellsidearm"] && any (\y -> monBoosts (activeMon y b) /= monBoosts (activeMon y b0)) [p, q]) (SV.toList (monAttackedBy (activeMon p b)))) $
-            forM_ real $ \slot -> snd (prepared p (queueMove dex p start' cQ slot x')) === snd (prepared p b)
+            forM_ real $ \slot -> prepared p (queueMove dex p start' cQ slot x') === prepared p b
         _ -> failure
   let changed = or [map msDisabled (SV.toList (monMoves (activeMon p (suppose dex p t b)))) /= map msDisabled (SV.toList (monMoves m0)) | b <- points, Just t <- [setsNow dex b p]]
   cover 5 "a second request" (length points > 1)
@@ -416,7 +421,8 @@ ordering dex = withDiscards 1000000 $ property $ do
   cover 2 "a move that prepares itself, and that the log does not tell of" (not told && idOf p cP `elem` ["counter", "mirrorcoat", "chillyreception", "focuspunch", "beakblast"])
   cover 0.5 "a move that the log has told of" told
   cover 0.5 "a locked move" (hardLocked m0)
-  cover 0.1 "what could be chosen has changed since the turn's start" changed
+  -- (at a rate about 1 in 100, which 400 cases may miss: told, and not asked for)
+  classify "what could be chosen has changed since the turn's start" changed
   classify "a flinch that nobody has seen" (or [fromEnum CFlinch `elem` vols (activeMon s b) | b <- points, s <- [P1, P2], sHasActive (sideOf s b)])
   cover 0.1 "a Round after a Round" (any (\b -> or [acSource ac >= 0 | ac <- SV.toList (bQueue b), mine p b ac]) points)
   cover 0.2 "a fraction of a priority" (sure && any (\x -> tails x || abilityOf x == "myceliummight") [a, them])

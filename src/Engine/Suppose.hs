@@ -37,7 +37,7 @@ import qualified Data.Map.Strict as M
 import Data.Foldable (toList)
 import Data.Function (on)
 import Data.List (nubBy)
-import Data.Maybe (isJust, listToMaybe)
+import Data.Maybe (isJust, isNothing, listToMaybe)
 import qualified Data.Vector as V
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
@@ -298,7 +298,7 @@ queuedMoves dx p start theirs b
     named = theirs `elem` legalChoices start (other p) || theirs `elem` legalChoices allowed (other p) || theirs == TestFight && (hardLocked (monOf start them) || mustStruggle start (other p))
     them = activeActor (other p) start
     -- (without its Imprison and an ability that traps)
-    allowed = run (disableMoves dx them >> trapped dx them) (refreshHeard dx (modifyMon a (\x -> (without dx [CImprison] x) {monAbility = dxAbNoability dx}) start))
+    allowed = run (disableMoves dx them >> trapped dx them) (refreshHeard dx (modifyMon a (\x -> let y = without dx [CImprison] x in if abilityId dx (monAbility y) `elem` ["shadowtag", "arenatrap", "magnetpull"] then y {monAbility = dxAbNoability dx} else y) start))
     could = nubBy ((==) `on` acArg) (concatMap (moveActions dx p start) (legalChoices start p))
     theirMove = moveActions dx (other p) start theirs
     narrow keep xs = case filter keep xs of { [] -> xs; ys -> ys }
@@ -358,11 +358,12 @@ queueMove dx p start theirs slot b0
     b1 = modifyMon a (without dx [CCounter, CMirrorCoat, CChillyReception]) b0 {bQueue = SV.filter (not . readies a) (bQueue b0)}
     theirMove = moveActions dx (other p) start theirs
     begun = not (null theirMove)
-    inRound = isRound (moveInSlot dx (monOf b0 a) slot) && (or [isRound (moveInSlot dx (monOf start (activeActor (other p) start)) (acArg ac)) | ac <- theirMove] || bLastSuccessfulMoveThisTurn b0 == dxMvRound dx)
+    inRound = isRound (moveInSlot dx (monOf b0 a) slot) && (or [isRound (moveInSlot dx (monOf start (activeActor (other p) start)) (acArg ac)) | ac <- theirMove] || bLastSuccessfulMoveThisTurn b0 == dxMvRound dx || or [atThisTurn at && atSlot at /= p && atMove at == dxMvRound dx | at <- SV.toList (monAttackedBy (monOf b0 a))])
     isRound = maybe False ((== dxMvRound dx) . mvIx)
     ready mv
       | charges mv && begun = do
-          when (isChilly mv) (movePriorityCharge dx a mv)
+          -- (nobody has seen a Chilly Reception's, and a description may leave out the others')
+          when (isChilly mv || isNothing (announced dx (monOf b0 a))) (movePriorityCharge dx a mv)
           -- ('Engine.Dispatch', @focuspunch.condition.onHit@: a hit by a move that is not Status)
           when (mvId mv == "focuspunch" && any (not . mvStatus . moveData dx . atMove) (hits (monOf b0 a))) $ modify' (modifyMon a (volatile CFocusPunch (\st -> st {esA = 1})))
       | charges mv = do

@@ -884,13 +884,12 @@ buildBattle dx view = do
           moved = monLastMoveUsed (monOf b a)
       -- (whether a hit of this turn was physical, for the moves whose user's stats decide it, as it would be now: Counter and Mirror Coat ask)
       hitAs b p
-        | dead p || dead (other p) = b
+        | dead p = b
         | otherwise = modifyMon a (\m -> m {monTurn = (monTurn m) {mtAttackedBy = SV.map asUsed (monAttackedBy m)}}) b
         where
           a = activeActor p b
-          foe = activeActor (other p) b
           asUsed at
-            | atThisTurn at, atSource at == foe, mvId mv `elem` ["photongeyser", "shellsidearm", "terablast", "terastarstorm"], weighed, Right (used, _) <- runBuild (EM.runEng (singleMoveEvent dx EvModifyType foe (Just a) mv >>= singleMoveEvent dx EvModifyMove foe (Just a)) b) = at {atPhysical = mvPhysical used}
+            | atThisTurn at, foe@(Actor q _) <- atSource at, q /= p, mvId mv `elem` ["photongeyser", "shellsidearm", "terablast", "terastarstorm"], weighed, Right (used, _) <- runBuild (EM.runEng (singleMoveEvent dx EvModifyType foe (Just a) mv >>= singleMoveEvent dx EvModifyMove foe (Just a)) b) = at {atPhysical = mvPhysical used}
             | otherwise = at
             where
               mv = moveData dx (atMove at)
