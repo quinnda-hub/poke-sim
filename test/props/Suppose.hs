@@ -202,8 +202,9 @@ ownSets dex = property $ do
   let nameless = modifyMon (activeActor p b) (\m -> m {monMoves = SV.filter ((/= monLastMove m) . msMove) (monMoves m), monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CChoiceLock) (monVolatiles m)}) b
       ownLock = sHasActive (sideOf p b) && not dead && not loose && not ignored && not (monTransformed m0) && monItem m0 == sSetItems (sideOf p b) U.! activeOrig (sideOf p b) && [esA st | Volatile i st <- SV.toList (monVolatiles m0), i == fromEnum CChoiceLock] == [monLastMove m0] && SV.any ((== monLastMove m0) . msMove) (monMoves m0) && SV.length (monMoves m0) > 1
       lockOf x = [(i, esA st) | Volatile i st <- SV.toList (monVolatiles (activeMon p x)), i == fromEnum CChoiceLock]
+      usedOf x = [msUsed ms | ms <- SV.toList (monMoves (activeMon p x)), msMove ms == monLastMove m0]
   classify "a lock into a move that is not named" ownLock
-  when ownLock $ lockOf (suppose dex p t nameless) === lockOf b1
+  when ownLock $ (lockOf (suppose dex p t nameless), usedOf (suppose dex p t nameless)) === (lockOf b1, usedOf b)
   classify "a battle built from a description" (fromView && bTurn b >= 1)
   annotate "nothing that the other side has not been told is left at a switch request, nor on the bench"
   when (bRequest b /= ReqMove) $
@@ -369,10 +370,13 @@ ordering dex = withDiscards 1000000 $ property $ do
     annotate "the move that was chosen is one of them, and put back gives the battle again"
     assert (all (`elem` options) real)
     forM_ real $ \slot -> prepared p (queueMove dex p start cQ slot x) === prepared p b
+    annotate "and so does a battle that has the hit in the volatile alone"
+    forM_ real $ \slot -> prepared p (queueMove dex p start cQ slot (modifyMon a (\m -> m {monTurn = (monTurn m) {mtAttackedBy = SV.empty}}) b)) === prepared p b
     annotate "one that is none of them changes nothing"
     stateDiff (queueMove dex p start cQ 99 x) x === []
     annotate "nor does a choice of the other side that names no move"
-    forM_ [Move (-10000), Move 0, MoveTera 9] $ \c -> (queuedMoves dex p start c x, stateDiff (queueMove dex p start c (head (options <> [0])) x) x) === ([], [])
+    let impossible = [Move (-10000), Move 0, MoveTera 9, Switch 0, Switch 99, Team [1 .. SV.length (sMons (sideOf q b0))]] <> [TestFight | not (hardLocked (activeMon q b0)), not (mustStruggle b0 q)]
+    forM_ impossible $ \c -> (queuedMoves dex p start c x, stateDiff (queueMove dex p start c (head (options <> [0])) x) x) === ([], [])
     annotate "a move that the log has told of, or that was the only one, is known"
     when (told || forced) $ options === real
     annotate "any that waits when it is played instead is one of them"

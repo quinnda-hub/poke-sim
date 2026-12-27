@@ -44,7 +44,7 @@ import qualified Data.Vector.Unboxed as U
 import System.Random.SplitMix (mkSMGen, unseedSMGen)
 
 import Engine.Chance (Sample, runSample)
-import Engine.Choice (Choice (..), Request (..), RequestKind (..), legalChoices, request)
+import Engine.Choice (Choice (..), Request (..), RequestKind (..), hardLocked, legalChoices, mustStruggle, request)
 import Engine.Damage (hasItemNamed, ignoringAbility, ignoringItem)
 import Engine.DamageQuery (beingReplaced, damageBatchFits, replaceSets)
 import Engine.Dex
@@ -76,7 +76,8 @@ import Engine.World (startedAbility)
 --     Mimic, or of the copied move where the set names that);
 --   * the volatiles that no line of the log shows: Unburden's and Truant's go where the ability is another, the item Metronome's where the item is, and Counter's, Mirror
 --     Coat's and Chilly Reception's, which are there from the turn's start once the move is chosen, go, and so does a flinch of either side that has not told yet (a pivot with a King's Rock), which the set
---     may keep away or not have caused. Truant's is there for a supposed Truant whose Pokemon has just made a move: it loafs next;
+--     may keep away or not have caused. Truant's is there for a supposed Truant whose Pokemon has just made a move: it loafs next.
+--     (The hit that Counter remembers is worked out again from the hits that the Pokemon has taken, so a description of a battle has to name them, @attacked_by@, for a side that is supposed);
 --   * its move that is still queued, which is not known any more (as in a battle built from a description), until 'queueMove' says which it is; 'Engine.Turn.step' refuses to play on before that. A Terastallization that was chosen with the move and has not come
 --     yet goes.
 --
@@ -178,7 +179,10 @@ supposeTeam dx p t b0
       let used = monLastMove m0
           -- (a battle built from a description may not name the move among the Pokemon's own, and the set does)
           known = SV.any ((== used) . msMove) (monMoves new)
+          given = SV.any ((== used) . msMove) (monMoves m0)
           copied = or [esA st /= used | Volatile i st <- SV.toList (monVolatiles m0), i == fromEnum CChoiceLock]
+      -- (used, then: Last Resort asks)
+      when (used >= 0 && known && not given) $ modify' (modifyMon a (\m -> m {monMoves = SV.map (\ms -> if msMove ms == used then ms {msUsed = True} else ms) (monMoves m)}))
       when (asSet (activeOrig s0) && (used < 0 || known) && not copied) $ do
         modify' (modifyMon a (removeVolatile dx (fromEnum CChoiceLock)))
         b <- get
@@ -198,11 +202,10 @@ supposeTeam dx p t b0
       forM_ (a : [them | sHasActive (sideOf (other p) b0)]) $ \x -> do
         speed <- getActionSpeed dx x
         modify' (modifyMon x (\m -> m {monSpeed = speed}))
-    -- Whether a Pokemon with Truant loses its next move ('Engine.Dispatch', truant.onBeforeMove: every move that it begins, and that no sleep or ice has stopped before, costs it the next). One that has begun two
-    -- moves with the ability has loafed in one of them, which the log says, and so has one that got the ability in the battle told of it: these are as they are (a battle built from a description counts one move
-    -- at most, so the turns in play say it too). For any other the moves say it.
+    -- Whether a Pokemon with Truant loses its next move ('Engine.Dispatch', truant.onBeforeMove: every move that it begins, and that no sleep or ice has stopped before, costs it the next). One that had the
+    -- ability is as it is; for any other the moves say it, and a first one that failed is taken to have been begun unless it still sleeps or is still frozen.
     loafs m
-      | monAbility m0 == monAbility m && (monAbility m0 /= monSetAbility m0 || several) = holds CTruant m0
+      | monAbility m0 == monAbility m = holds CTruant m0
       | begunMoves == 0 = False
       | not several = monLastMoveUsed m0 >= 0 || monStatus m0 `notElem` [StatusSlp, StatusFrz]
       | otherwise = (if monMoveThisTurnResult m0 == MoveUndefined then monMoveLastTurnResult m0 else monMoveThisTurnResult m0) == MoveTrue
@@ -278,17 +281,20 @@ holds c m = SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
 -- Quick Claw's, as it may have been) and without those that the log would have told of before it (Focus Punch, Beak
 -- Blast), unless nothing else is left. Where the log has told of one, it is that one.
 --
--- @[]@ where no such move waits, for a Pokemon that has fainted or is itself asked to leave (its Eject Button), whose move never comes, where the first battle is not at a move request with the same Pokemon, and for a choice of the other side that names no move of its.
+-- @[]@ where no such move waits, for a Pokemon that has fainted or is itself asked to leave (its Eject Button), whose move never comes, where the first battle is not at a move request with the same Pokemon, and for a choice that the other side did not have there.
 queuedMoves :: Dex -> Player -> Battle -> Choice -> Battle -> [Int]
 queuedMoves dx p start theirs b
-  | not (awaits p b) || not (SV.any (chosenBy a) (bQueue b)) || not (sHasActive (sideOf p start)) || activeActor p start /= a || not named = []
+  | not (awaits p b) || not (SV.any (chosenBy a) (bQueue b)) || not (sHasActive (sideOf p start)) || activeActor p start /= a || not (sHasActive (sideOf (other p) start)) || not named = []
   | null could = []
   | Just mv <- announced dx m = [maybe (negate (3 + mv)) id (SV.findIndex ((== mv) . msMove) (monMoves m))]
   | otherwise = map acArg (foldr narrow could [behind, silent])
   where
     a = activeActor p b
     m = monOf b a
-    named = maybe True (\j -> j >= 1 && sHasActive (sideOf (other p) start) && j <= SV.length (monMoves (activeMon (other p) start))) (case theirs of { Move j -> Just j; MoveTera j -> Just j; _ -> Nothing })
+    -- (what the supposed sets would have forbidden that side is not asked: that they agree with what was played is for the caller to see to)
+    named = theirs `elem` legalChoices start (other p) || theirs `elem` legalChoices allowed (other p) || theirs == TestFight && (hardLocked (monOf start them) || mustStruggle start (other p))
+    them = activeActor (other p) start
+    allowed = modifyMon them (\x -> enable x {monTrapped = False}) start
     could = nubBy ((==) `on` acArg) (concatMap (moveActions dx p start) (legalChoices start p))
     theirMove = moveActions dx (other p) start theirs
     narrow keep xs = case filter keep xs of { [] -> xs; ys -> ys }
@@ -361,7 +367,8 @@ queueMove dx p start theirs slot b0
       | otherwise = pure ()
     -- ('Engine.Dispatch', @counter.condition.onDamagingHit@: the last hit of its category, twice its damage)
     remember c m = case [at | at <- SV.toList (monAttackedBy m), atThisTurn at, atNumeric at, atSlot at /= p, let mv = moveData dx (atMove at), not (mvStatus mv), atPhysical at == (c == CCounter)] of
-      [] -> m
+      -- (no hit that the battle tells of but in the volatile itself: a description that has no @attacked_by@)
+      [] -> foldl (\x st -> volatile c (\new -> new {esA = esA st, esB = esB st}) x) m [st | Volatile i st <- SV.toList (monVolatiles (monOf b0 a)), i == fromEnum c]
       ats -> volatile c (\st -> st {esA = 2 * atDamage (last ats), esB = playerIx (atSlot (last ats))}) m
 
 -- | An effect that lasts for some turns: the weather, the terrain, a condition of a side (by its id in the snapshot, "Engine.Snapshot"), or the binding move that holds a side's active Pokemon.
