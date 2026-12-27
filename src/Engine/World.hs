@@ -888,8 +888,12 @@ buildBattle dx view = do
         | otherwise = modifyMon a (\m -> m {monTurn = (monTurn m) {mtAttackedBy = SV.map asUsed (monAttackedBy m)}}) b
         where
           a = activeActor p b
+          varies mv = mvId (moveData dx mv) `elem` ["photongeyser", "shellsidearm", "terablast", "terastarstorm"]
+          -- (a Counter or a Mirror Coat that remembers a hit says which it was)
+          remembers c = or [i == fromEnum c && esB st >= 0 | Volatile i st <- SV.toList (monVolatiles (monOf b a))]
           asUsed at
-            | atThisTurn at, foe@(Actor q _) <- atSource at, q /= p, mvId mv `elem` ["photongeyser", "shellsidearm", "terablast", "terastarstorm"], weighed, Right (used, _) <- runBuild (EM.runEng (singleMoveEvent dx EvModifyType foe (Just a) mv >>= singleMoveEvent dx EvModifyMove foe (Just a)) b) = at {atPhysical = mvPhysical used}
+            | atThisTurn at, varies (atMove at), remembers CCounter /= remembers CMirrorCoat = at {atPhysical = remembers CCounter}
+            | atThisTurn at, foe@(Actor q _) <- atSource at, q /= p, varies (atMove at), weighed, Right (used, _) <- runBuild (EM.runEng (singleMoveEvent dx EvModifyType foe (Just a) mv >>= singleMoveEvent dx EvModifyMove foe (Just a)) b) = at {atPhysical = mvPhysical used}
             | otherwise = at
             where
               mv = moveData dx (atMove at)

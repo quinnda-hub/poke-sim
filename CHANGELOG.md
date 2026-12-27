@@ -25,7 +25,7 @@ A new public module `Engine.Snapshot` and C ABI 7: a flat, versioned, read-only 
 
 ### Fixes
 
-- A description of a battle (`buildBattle`, `ps_battle_from_view`) whose volatile points at a Pokemon, a side or a move that is not there (a `partiallytrapped` of a Pokemon outside the foe's team) is refused with the reason. It was built before, and playing it on crashed.
+A description of a battle (`buildBattle`, `ps_battle_from_view`) whose volatile points at a Pokemon, a side or a move that is not there (a `partiallytrapped` of a Pokemon outside the foe's team) is refused with the reason. It was built before, and playing it on crashed.
 
 The damage batch's replaced sets (`as_p1`, `as_p2`) no longer bring a Pokemon that has lost HP to full HP. The HP kept as the same fraction of the new maximum was rounded up, so a Pokemon one HP below full whose replacement set has a lower maximum answered at full HP, and Multiscale, Shadow Shield, Tera Shell, Sturdy, Focus Sash and the other checks of a full HP applied to a state the battle does not have. A Pokemon below full now stays below the new maximum (at least 1 while alive); one at full stays at full. The property that compares replaced spreads with Pokemon built fresh states the new rounding. No C ABI change.
 

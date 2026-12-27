@@ -308,11 +308,12 @@ webbed dex b = bRequest b == ReqMove && or [(cnId <$> dxFieldConds dex V.!? cnd)
 -- | A turn from a move request: at each switch request behind which a side's move waits, the moves that it may be.
 ordering :: Dex -> Property
 ordering dex = withDiscards 1000000 $ property $ do
-  b0 <- forAll (Gen.frequency [(4, pure (0 :: Int)), (4, pure 1), (3, pure 2), (2, pure 3), (3, pure 4), (3, pure 5), (1, pure 6), (2, pure 7)]) >>= \kind -> case kind of
+  b0 <- forAll (Gen.frequency [(4, pure (0 :: Int)), (4, pure 1), (3, pure 2), (2, pure 3), (3, pure 4), (3, pure 5), (1, pure 6), (2, pure 7), (1, pure 8)]) >>= \kind -> case kind of
     0 -> genPointWith dex (orderTeams dex) AtMove
     1 -> genPointUntil dex (orderTeams dex) (webbed dex)
     2 -> genPointUntil dex (earlyTeams dex) (webbed dex)
     3 -> genPointWith dex (readyTeams dex) AtMove
+    8 -> genPointUntil dex (kitTeams [("prankster", "leftovers", (\ms -> "imprison" : take 3 ms) <$> Gen.shuffle ["uturn", "partingshot", "quickattack", "tackle", "voltswitch"])] [] dex) (\b -> bRequest b == ReqMove && any (\s -> sHasActive (sideOf s b) && fromEnum CImprison `elem` vols (activeMon s b)) [P1, P2])
     4 -> genPointUntil dex (lockTeams dex) (\b -> bRequest b == ReqMove && any (\s -> sHasActive (sideOf s b) && hardLocked (activeMon s b)) [P1, P2])
     6 -> genPointUntil dex (roundTeams dex) (\b -> bRequest b == ReqMove && any (\s -> sHasActive (sideOf s b) && spId (speciesData dex (monSpecies (activeMon s b))) == "cramorantgulping") [P1, P2])
     7 -> genPointWith dex (kitTeams [("serenegrace", "kingsrock", pure ["uturn", "flipturn", "voltswitch"])] [] dex) AtMove
@@ -394,7 +395,16 @@ ordering dex = withDiscards 1000000 $ property $ do
       when (slot `elem` queuedMoves dex p start cQ silentB) $ prepared p (queueMove dex p start cQ slot silentB) === prepared p b
     annotate "one that is none of them changes nothing"
     stateDiff (queueMove dex p start cQ 99 x) x === []
-    annotate "nor does a battle of another turn or of other teams"
+    annotate "what an Imprison of its own forbids the other side changes nothing of what it may have queued"
+    let theirs = map msMove (SV.toList (monMoves (activeMon q b0)))
+        copying = mapSets (\o s -> if o == activeOrig (sideOf p b0) then s {ssMoves = theirs} else s)
+        freed w = modifyMon a (\m -> m {monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CImprison) (monVolatiles m)}) w
+        imprisons = fromEnum CImprison `elem` vols m0
+    when imprisons $ queuedMoves dex p (suppose dex p (copying t0) b0) cQ (suppose dex p (copying t) b) === queuedMoves dex p (suppose dex p (copying t0) (freed b0)) cQ (suppose dex p (copying t) (freed b))
+    classify "an Imprison" imprisons
+    annotate "nor does a battle of another turn or of other teams, or of other moves"
+    let turnedRound = modifyMon a (\m -> m {monMoves = SV.reverse (monMoves m)}) start
+    when (map msMove (SV.toList (monMoves (monOf turnedRound a))) /= map msMove (SV.toList (monMoves (monOf start a)))) $ queuedMoves dex p turnedRound cQ x === []
     queuedMoves dex p start {bTurn = bTurn start - 1} cQ x === []
     queuedMoves dex p (modifySide q (\s -> s {sMons = sMons s <> SV.take 1 (sMons s)}) start) cQ x === []
     queuedMoves dex p (modifySide q (\s -> s {sSetSpreads = SV.map (\sp -> sp {spSpecies = spSpecies sp + 1}) (sSetSpreads s)}) start) cQ x === []

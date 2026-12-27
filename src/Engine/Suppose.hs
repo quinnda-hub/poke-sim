@@ -294,10 +294,10 @@ holds c m = SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
 -- Quick Claw's, as it may have been) and without those that the log would have told of before it (Focus Punch, Beak
 -- Blast), unless nothing else is left. Where the log has told of one, it is that one.
 --
--- @[]@ where no such move waits, for a Pokemon that has fainted or is itself asked to leave (its Eject Button), whose move never comes, where the first battle is not at a move request with the same Pokemon (or not one of the same turn and teams), and for a choice that the other side did not have there.
+-- @[]@ where no such move waits, for a Pokemon that has fainted or is itself asked to leave (its Eject Button), whose move never comes, where the first battle is not at a move request with the same Pokemon (or not one of the same turn, teams and moves), and for a choice that the other side did not have there.
 queuedMoves :: Dex -> Player -> Battle -> Choice -> Battle -> [Int]
 queuedMoves dx p start theirs b
-  | bTurn start /= bTurn b || or [roster x start /= roster x b | x <- [P1, P2]] || not (awaits p b) || not (SV.any (chosenBy a) (bQueue b)) || not (sHasActive (sideOf p start)) || activeActor p start /= a || not (sHasActive (sideOf (other p) start)) || not named = []
+  | bTurn start /= bTurn b || or [roster x start /= roster x b | x <- [P1, P2]] || not (awaits p b) || not (SV.any (chosenBy a) (bQueue b)) || not (sHasActive (sideOf p start)) || activeActor p start /= a || slotsOf (monOf start a) /= slotsOf m || not (sHasActive (sideOf (other p) start)) || isNothing played = []
   | null could = []
   | Just mv <- announced dx m = [maybe (negate (3 + mv)) id (SV.findIndex ((== mv) . msMove) (monMoves m))]
   | otherwise = map acArg (foldr narrow could [behind, silent])
@@ -305,13 +305,10 @@ queuedMoves dx p start theirs b
     a = activeActor p b
     m = monOf b a
     roster x w = (SV.length (sMons (sideOf x w)), map spSpecies (SV.toList (sSetSpreads (sideOf x w))))
-    -- (what the supposed sets would have forbidden that side is not asked: that they agree with what was played is for the caller to see to)
-    named = theirs `elem` legalChoices start (other p) || theirs `elem` legalChoices allowed (other p) || theirs == TestFight && (hardLocked (monOf start them) || mustStruggle start (other p))
-    them = activeActor (other p) start
-    -- (without its Imprison and an ability that traps)
-    allowed = run (disableMoves dx them >> trapped dx them) (refreshHeard dx (modifyMon a (\x -> let y = without dx [CImprison] x in if abilityId dx (monAbility y) `elem` ["shadowtag", "arenatrap", "magnetpull"] then y {monAbility = dxAbNoability dx} else y) start))
+    slotsOf = map msMove . SV.toList . monMoves
+    played = playedBy dx (other p) start b theirs
     could = nubBy ((==) `on` acArg) (concatMap (moveActions dx p start) (legalChoices start p))
-    theirMove = moveActions dx (other p) start theirs
+    theirMove = concat played
     narrow keep xs = case filter keep xs of { [] -> xs; ys -> ys }
     behind ac = all (\x -> priority ac + minimum (fractions ac) <= priority x + maximum (fractions x)) theirMove
     -- (Chilly Reception says nothing until it is used, and Counter and Mirror Coat never do; and before the first move of the turn none has said anything)
@@ -323,6 +320,21 @@ queuedMoves dx p start theirs b
     -- (a Terastallization comes before every move, and may end the terrain that Grassy Glide asks about)
     ordered = foldl (\x q -> if turned q then after (terastallize dx (activeActor q start)) x else x) start [P1, P2]
     turned q = let x = activeActor q start in monTerastallized (monOf b x) && not (monTerastallized (monOf start x))
+
+-- | The move that a side's choice queued at the turn's start, if it was one; 'Nothing' for a choice that the side did not have. What the other side's supposed sets alone would have forbidden (by an Imprison, or an
+-- ability that traps) is taken for allowed, and played as if they had not: that the sets agree with what was played is for the caller to see to.
+-- (A side with no move left may give any move choice, and Struggles: whether it did is what the battle now says, the second one.)
+playedBy :: Dex -> Player -> Battle -> Battle -> Choice -> Maybe [Action]
+playedBy dx q start now c
+  | c `elem` legalChoices allowed q && not struggled = Just (moveActions dx q allowed c)
+  | c `elem` legalChoices start q || c == TestFight && (hardLocked (monOf start mine) || mustStruggle start q) = Just (moveActions dx q start c)
+  | c `elem` legalChoices allowed q = Just (moveActions dx q allowed c)
+  | otherwise = Nothing
+  where
+    mine = activeActor q start
+    struggled = dxMvStruggle dx `elem` [bLastSuccessfulMoveThisTurn now, monLastMove (monOf now mine)]
+    allowed = run (disableMoves dx mine >> trapped dx mine) (refreshHeard dx (modifyMon (activeActor (other q) start) free start))
+    free m = let x = without dx [CImprison] m in if abilityId dx (monAbility x) `elem` ["shadowtag", "arenatrap", "magnetpull"] then x {monAbility = dxAbNoability dx} else x
 
 -- | The move that a side's choice at a move request queues, if it is one.
 moveActions :: Dex -> Player -> Battle -> Choice -> [Action]
@@ -369,7 +381,7 @@ queueMove dx p start theirs slot b0
   where
     a = activeActor p b0
     b1 = modifyMon a (without dx [CCounter, CMirrorCoat, CChillyReception]) b0 {bQueue = SV.filter (not . readies a) (bQueue b0)}
-    theirMove = moveActions dx (other p) start theirs
+    theirMove = concat (playedBy dx (other p) start b0 theirs)
     begun = not (null theirMove)
     inRound = isRound (moveInSlot dx (monOf b0 a) slot) && (or [isRound (moveInSlot dx (monOf start (activeActor (other p) start)) (acArg ac)) | ac <- theirMove] || bLastSuccessfulMoveThisTurn b0 == dxMvRound dx || any ((== dxMvRound dx) . atMove) (struck (monOf b0 a)))
     isRound = maybe False ((== dxMvRound dx) . mvIx)
