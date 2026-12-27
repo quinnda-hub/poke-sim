@@ -151,7 +151,7 @@ supposeTeam dx p t b0
     settle :: EM.Eng Sample ()
     settle = do
       -- (at a request in the middle of a turn the residual phase, which counts Slow Start, is still queued)
-      modify' (\b -> modifyMon a (\m -> if monAbility m == monAbility m0 then m else startedAbility dx (bRequest b == ReqSwitch && not (SV.any ((== KResidual) . acKind) (bQueue b))) (sTotalFainted (sideOf p b)) b a m) b)
+      modify' (\b -> modifyMon a (\m -> if monAbility m == monAbility m0 && not (abilityId dx (monAbility m) == "trace" && shielded b m /= shielded b0 m0) then m else startedAbility dx (bRequest b == ReqSwitch && not (SV.any ((== KResidual) . acKind) (bQueue b))) (sTotalFainted (sideOf p b)) b a m) b)
       modify' (modifyMon a unseen)
       new <- gets (`monOf` a)
       whole <- get
@@ -176,7 +176,8 @@ supposeTeam dx p t b0
         when (monLastMoveUsed m0 >= 0) $ modify' (modifyMon a (\m -> m {monLastMoveUsedType = again (monLastMoveUsedType m0) usedType whole}))
         modify' (modifyMon them (volatile CPartiallyTrapped (\st -> if esA st == actorCode a then st {esB = esB st - esB st .&. 15 + (if asSet (activeOrig s0) then band whole else esB st .&. 15)} else st)))
       let used = monLastMove m0
-          known = SV.any ((== used) . msMove) (monMoves m0)
+          -- (a battle built from a description may not name the move among the Pokemon's own, and the set does)
+          known = SV.any ((== used) . msMove) (monMoves new)
           copied = or [esA st /= used | Volatile i st <- SV.toList (monVolatiles m0), i == fromEnum CChoiceLock]
       when (asSet (activeOrig s0) && (used < 0 || known) && not copied) $ do
         modify' (modifyMon a (removeVolatile dx (fromEnum CChoiceLock)))
@@ -206,8 +207,10 @@ supposeTeam dx p t b0
       | not several = monLastMoveUsed m0 >= 0 || monStatus m0 `notElem` [StatusSlp, StatusFrz]
       | otherwise = (if monMoveThisTurnResult m0 == MoveUndefined then monMoveLastTurnResult m0 else monMoveThisTurnResult m0) == MoveTrue
     begunMoves = monActiveMoveActions m0
-    -- (the turns in play count the one that has just ended, and at a switch request not the one that goes on)
-    several = begunMoves >= 2 || monActiveTurns m0 >= (if bRequest b0 == ReqMove then 3 else 2)
+    -- (the turns in play count the one that it came in, or the battle's start; a turn that goes on is not counted, and it may have made its move there)
+    several = begunMoves >= 2 || monActiveTurns m0 - (if bRequest b0 == ReqMove || SV.any (chosenBy a) (bQueue b0) then 1 else 0) >= 2
+    -- (an Ability Shield keeps a Trace from looking for an ability)
+    shielded b = hasItemNamed dx b (dxItAbilityshield dx)
     -- the changes of a request that its Pokemon's state still bears out: trapped, a disabled slot, no "maybe locked" (the mark that there was a change goes with the last of them)
     stillSo m r =
       let slots = sum [reqSlotDisabled i | (i, ms) <- zip [0 ..] (SV.toList (monMoves m)), msDisabled ms]
