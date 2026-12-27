@@ -294,10 +294,10 @@ holds c m = SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
 -- Quick Claw's, as it may have been) and without those that the log would have told of before it (Focus Punch, Beak
 -- Blast), unless nothing else is left. Where the log has told of one, it is that one.
 --
--- @[]@ where no such move waits, for a Pokemon that has fainted or is itself asked to leave (its Eject Button), whose move never comes, where the first battle is not at a move request with the same Pokemon (or not one of the same teams), and for a choice that the other side did not have there.
+-- @[]@ where no such move waits, for a Pokemon that has fainted or is itself asked to leave (its Eject Button), whose move never comes, where the first battle is not at a move request with the same Pokemon (or not one of the same turn and teams), and for a choice that the other side did not have there.
 queuedMoves :: Dex -> Player -> Battle -> Choice -> Battle -> [Int]
 queuedMoves dx p start theirs b
-  | or [roster x start /= roster x b | x <- [P1, P2]] || not (awaits p b) || not (SV.any (chosenBy a) (bQueue b)) || not (sHasActive (sideOf p start)) || activeActor p start /= a || not (sHasActive (sideOf (other p) start)) || not named = []
+  | bTurn start /= bTurn b || or [roster x start /= roster x b | x <- [P1, P2]] || not (awaits p b) || not (SV.any (chosenBy a) (bQueue b)) || not (sHasActive (sideOf p start)) || activeActor p start /= a || not (sHasActive (sideOf (other p) start)) || not named = []
   | null could = []
   | Just mv <- announced dx m = [maybe (negate (3 + mv)) id (SV.findIndex ((== mv) . msMove) (monMoves m))]
   | otherwise = map acArg (foldr narrow could [behind, silent])

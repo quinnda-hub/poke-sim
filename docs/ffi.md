@@ -374,7 +374,8 @@ The description is structured JSON that the client fills from what it has read; 
   (the volatiles `transform` and `illusion`, and a Pokemon's keys `transformed` and `illusion`, are refused by name: what the Pokemon is is then not what its entry says); boosts or volatiles on a Pokemon that is not in
   play, or stats, types or an added type on one (a Pokemon that left the field has its own back); `this_turn_result` at a move request; an `attacked_by` entry that is not valid (a source
   outside the foe's team; at a move request one that is not the foe's active Pokemon, or that is of this turn); a negative count (`total_fainted`, `active_turns`, `times_attacked`, `pp`);
-  a condition or volatile listed twice; `layers` (or any named key) on a condition that has none, or out of range (Spikes 1 to 3, Toxic Spikes 1 to 2, an Echoed Voice multiplier 1 to 5);
+  a condition or volatile listed twice; a volatile that points at a Pokemon that is not in the foe's team (`partiallytrapped`, `attract`, `yawn`, `syrupbomb`, `lockon`, `trapped`, `trapper`), at no side (`leechseed`) or at no
+  move (`encore`, `disable`, `choicelock`, `twoturnmove`, `lockedmove`, `metronome`); `layers` (or any named key) on a condition that has none, or out of range (Spikes 1 to 3, Toxic Spikes 1 to 2, an Echoed Voice multiplier 1 to 5);
   a contradiction: the status `fnt` with HP left, `fainted` with HP left (or false with HP 0), a status but `fnt` on a Pokemon with no HP, boosts or volatiles on a fainted Pokemon,
   `tera_used` false with a Terastallized Pokemon, two Terastallized Pokemon on a side, an `ability_state` key that is not one of the Pokemon's ability; a Tera type or a Stellar-boosted
   type that is `???`. A battle that is over cannot be described (its request is not a decision).

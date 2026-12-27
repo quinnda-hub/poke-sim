@@ -394,7 +394,8 @@ ordering dex = withDiscards 1000000 $ property $ do
       when (slot `elem` queuedMoves dex p start cQ silentB) $ prepared p (queueMove dex p start cQ slot silentB) === prepared p b
     annotate "one that is none of them changes nothing"
     stateDiff (queueMove dex p start cQ 99 x) x === []
-    annotate "nor does a battle of other teams"
+    annotate "nor does a battle of another turn or of other teams"
+    queuedMoves dex p start {bTurn = bTurn start - 1} cQ x === []
     queuedMoves dex p (modifySide q (\s -> s {sMons = sMons s <> SV.take 1 (sMons s)}) start) cQ x === []
     queuedMoves dex p (modifySide q (\s -> s {sSetSpreads = SV.map (\sp -> sp {spSpecies = spSpecies sp + 1}) (sSetSpreads s)}) start) cQ x === []
     annotate "nor does a choice of the other side that names no move"

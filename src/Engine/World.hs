@@ -33,7 +33,7 @@ module Engine.World
   , startedAbility
   ) where
 
-import Control.Monad (forM, forM_, when, zipWithM)
+import Control.Monad (forM, forM_, unless, when, zipWithM)
 import qualified Data.Aeson as A
 import Data.Aeson (Value (..))
 import qualified Data.Aeson.Key as K
@@ -1157,6 +1157,18 @@ buildMon fmt dx view p spread set active wm m0 = do
   forM_ (wmAttackedBy wm) $ \a -> do
     when (waSource a >= foeSize) (failP ("attacked_by: source " <> T.pack (show (waSource a)) <> " is not a member of the foe's team"))
     when (not (vSwitch view) && (waSource a /= foeActive || waThisTurn a)) (failP "attacked_by: at a move decision point an entry names the foe's active Pokemon and is not of this turn")
+  -- (what a volatile points at is there: the events look it up without asking)
+  forM_ (SV.toList volatiles) $ \(Volatile i st) -> do
+    let c = toEnum i :: CondId
+        foes x = x `div` 8 == playerIx (other p) && x `mod` 8 < foeSize
+        isMove x = x >= 0 && x < V.length (dxMoves dx)
+        needs what ok = unless ok (failP ("the volatile " <> quoted (condName c) <> " points at no " <> what))
+    when (c `elem` [CPartiallyTrapped, CAttract, CYawn, CSyrupBomb, CLockOn]) $ needs "Pokemon of the foe's team" (foes (esA st))
+    when (c `elem` [CTrapped, CTrapper]) $ needs "Pokemon of the foe's team" (esB st == -1 || foes (esB st))
+    when (c == CLeechSeed) $ needs "side" (esA st `elem` [0, 1])
+    when (c `elem` [CEncore, CDisable, CChoiceLock, CTwoTurnMove]) $ needs "move" (isMove (esA st))
+    when (c == CLockedMove) $ needs "move" (isMove (esB st))
+    when (c == CMetronome) $ needs "move" (esB st `elem` [-2, -1] || isMove (esB st))
   pure m0
     { monSpecies = sp
     , monBaseSpecies = baseSp
