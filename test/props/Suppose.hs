@@ -372,6 +372,8 @@ ordering dex = withDiscards 1000000 $ property $ do
     forM_ real $ \slot -> prepared p (queueMove dex p start cQ slot x) === prepared p b
     annotate "and so does a battle that has the hit in the volatile alone"
     forM_ real $ \slot -> prepared p (queueMove dex p start cQ slot (modifyMon a (\m -> m {monTurn = (monTurn m) {mtAttackedBy = SV.empty}}) b)) === prepared p b
+    annotate "or that has it in the hits alone, for a Focus Punch"
+    forM_ real $ \slot -> prepared p (queueMove dex p start cQ slot (modifyMon a (\m -> m {monVolatiles = SV.map (\(Volatile i st) -> Volatile i (if i == fromEnum CFocusPunch then st {esA = -1} else st)) (monVolatiles m)}) b)) === prepared p b
     annotate "one that is none of them changes nothing"
     stateDiff (queueMove dex p start cQ 99 x) x === []
     annotate "nor does a choice of the other side that names no move"

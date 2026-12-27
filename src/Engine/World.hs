@@ -890,9 +890,12 @@ buildBattle dx view = do
           a = activeActor p b
           foe = activeActor (other p) b
           asUsed at
-            | atThisTurn at, atSource at == foe, mvId mv `elem` ["photongeyser", "shellsidearm", "terablast", "terastarstorm"], Right (used, _) <- runBuild (EM.runEng (singleMoveEvent dx EvModifyMove foe (Just a) mv) b) = at {atPhysical = mvPhysical used}
+            | atThisTurn at, atSource at == foe, mvId mv `elem` ["photongeyser", "shellsidearm", "terablast", "terastarstorm"], weighed, Right (used, _) <- runBuild (EM.runEng (singleMoveEvent dx EvModifyType foe (Just a) mv >>= singleMoveEvent dx EvModifyMove foe (Just a)) b) = at {atPhysical = mvPhysical used}
             | otherwise = at
-            where mv = moveData dx (atMove at)
+            where
+              mv = moveData dx (atMove at)
+              -- (Shell Side Arm divides by both defenses, which a description may give as 0, and six stages leave a quarter)
+              weighed = mvId mv /= "shellsidearm" || let st = monStats (monOf b a) in stDef st >= 4 && stSpd st >= 4
   Right ((foldl hitAs (foldl usedType b2 [P1, P2]) [P1, P2]) {bSpeedOrder = speedOrder b2, bQueue = queue})
   where
     switchFlagOfW f = case f of

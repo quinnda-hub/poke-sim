@@ -361,7 +361,10 @@ queueMove dx p start theirs slot b0
     inRound = isRound (moveInSlot dx (monOf b0 a) slot) && (or [isRound (moveInSlot dx (monOf start (activeActor (other p) start)) (acArg ac)) | ac <- theirMove] || bLastSuccessfulMoveThisTurn b0 == dxMvRound dx)
     isRound = maybe False ((== dxMvRound dx) . mvIx)
     ready mv
-      | charges mv && begun = when (isChilly mv) (movePriorityCharge dx a mv)
+      | charges mv && begun = do
+          when (isChilly mv) (movePriorityCharge dx a mv)
+          -- ('Engine.Dispatch', @focuspunch.condition.onHit@: a hit by a move that is not Status)
+          when (mvId mv == "focuspunch" && any (not . mvStatus . moveData dx . atMove) (hits (monOf b0 a))) $ modify' (modifyMon a (volatile CFocusPunch (\st -> st {esA = 1})))
       | charges mv = do
           ac <- actionSpeedOf dx Action {acKind = KPriorityChargeMove, acOrder = orderOf KPriorityChargeMove, acPriority = 0, acSpeed = 0, acActor = Just a, acArg = slot, acPranksterBoosted = False, acFractional = 0, acSource = -1}
           modify' (\b -> let (before, rest) = SV.span ((<= acOrder ac) . acOrder) (bQueue b) in b {bQueue = before <> SV.cons ac rest})
@@ -369,8 +372,9 @@ queueMove dx p start theirs slot b0
           moveBeforeTurn dx a mv
           modify' (modifyMon a (remember (if mvId mv == "mirrorcoat" then CMirrorCoat else CCounter)))
       | otherwise = pure ()
+    hits m = [at | at <- SV.toList (monAttackedBy m), atThisTurn at, atNumeric at, atSlot at /= p]
     -- ('Engine.Dispatch', @counter.condition.onDamagingHit@: the last hit of its category, twice its damage)
-    remember c m = case [at | at <- SV.toList (monAttackedBy m), atThisTurn at, atNumeric at, atSlot at /= p, let mv = moveData dx (atMove at), not (mvStatus mv), atPhysical at == (c == CCounter)] of
+    remember c m = case [at | at <- hits m, let mv = moveData dx (atMove at), not (mvStatus mv), atPhysical at == (c == CCounter)] of
       -- (no hit that the battle tells of but in the volatile itself: a description that has no @attacked_by@)
       [] -> foldl (\x st -> volatile c (\new -> new {esA = esA st, esB = esB st}) x) m [st | Volatile i st <- SV.toList (monVolatiles (monOf b0 a)), i == fromEnum c]
       ats -> volatile c (\st -> st {esA = 2 * atDamage (last ats), esB = playerIx (atSlot (last ats))}) m
