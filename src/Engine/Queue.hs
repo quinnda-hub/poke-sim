@@ -12,6 +12,7 @@ module Engine.Queue
   , sortQueue
   , insertChoice
   , actionSpeedOf
+  , moveInSlot
   , resolveAction
   , cancelAction
   ) where
@@ -85,6 +86,7 @@ actionSpeedOf dx ac = do
 moveInSlot :: Dex -> Mon -> Int -> Maybe MoveData
 moveInSlot dx m slot
   | slot == -1 = Just (dxStruggle dx)
+  | slot == unknownMove = Nothing
   -- slice 10x: -(3 + index), a move that Instruct queues for a Pokemon with no slot of it ('Engine.Turn')
   | slot <= -3 = Just (moveData dx (negate (slot + 3)))
   | slot < 0 = Nothing

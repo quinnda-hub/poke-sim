@@ -21,12 +21,14 @@ module Engine.Turn
   , getDamage
     -- slice 9 base
   , endlessBattleClause
+  , choiceActions
     -- slice 10z
   , copyVolatileFrom
     -- the damage query ("Engine.DamageQuery")
   , hitDamage
   , noDamageHit
   , prepareMoveInUse
+  , moveTypeInUse
   , terastallize
     -- the switch of the damage query's hypothetical states (the pieces of 'runAction''s cases for the start and for a queued switch)
   , SwitchHow (..)
@@ -40,7 +42,7 @@ module Engine.Turn
 
 import Control.Monad (forM, forM_, unless, void, when)
 import Data.Bits (complement, setBit, shiftL, (.&.), (.|.))
-import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, maybeToList)
 import qualified Data.Vector.Strict as SV
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
@@ -130,14 +132,16 @@ newBattle dx fmt t1 t2 = do
 
 -- | Apply the choices of the sides that were asked and run to the next decision point.
 -- Bad input is reported without drawing or changing anything: a finished battle, a missing choice,
--- an illegal choice (not in 'legalChoices'; at team preview any permutation of 1..n) or a choice
--- from a side that is not being asked. A choice that the side's request offers but Showdown does not accept
+-- an illegal choice (not in 'legalChoices'; at team preview any permutation of 1..n), a choice
+-- from a side that is not being asked, or a queued move that is not known. A choice that the side's request offers but Showdown does not accept
 -- ('Engine.Request.rejection') is a 'ChoiceRejected' outcome: nothing is drawn or emitted, and the battle it carries has the side's
 -- request updated.
 step :: MonadEngine m => Dex -> Battle -> (Maybe Choice, Maybe Choice) -> m (Either StepError Battle)
 step dx b (c1, c2) = case request b of
   Finished _ -> pure (Left BattleFinished)
-  Awaiting kind a1 a2 ->
+  Awaiting kind a1 a2
+   | kind == SwitchRequest, Just p <- unnamed -> pure (Left (MissingChoice p))
+   | otherwise ->
     case (validate P1 a1 c1, validate P2 a2 c2) of
       (Left e, _) -> pure (Left e)
       (_, Left e) -> pure (Left e)
@@ -153,6 +157,9 @@ step dx b (c1, c2) = case request b of
           -- choice changes nothing.
           (Right x1, Right x2) -> decisionPoint >> (Right <$> execEng (commitChoices dx (x1 ++ x2)) (clearRequestUpdates b))
     where
+      -- (the side whose Pokemon still makes a move that nobody has named: 'unknownMove'; never one that the engine has queued)
+      unnamed = listToMaybe [p | ac <- SV.toList (bQueue b), acKind ac == KMove, acArg ac == unknownMove, Just a@(Actor p _) <- [acActor ac], let m = monOf b a, monActive m, not (monFainted m), monHp m > 0, stays (monSwitchFlag m)]
+      stays f = case f of { SwitchForced -> False; SwitchMove _ -> False; _ -> True }
       validate _ False Nothing = Right Nothing
       validate p False (Just c) = Left (UnexpectedChoice p c)
       validate p True Nothing = Left (MissingChoice p)
@@ -1221,6 +1228,16 @@ prepareMoveInUse dx user target mv0 = do
   modify' (modifyMon user (\m -> m {monLastMoveUsedType = mvType mv}))
   pure (mv, modifyRelay)
 
+-- | The type that a move has if it is used now, by the events that decide it alone ('prepareMoveInUse' also runs those that draw a power or weigh the stats): the move's own (Weather Ball, Tera Blast) and its
+-- user's (Pixilate).
+moveTypeInUse :: MonadEngine m => Dex -> Actor -> Actor -> MoveData -> Eng m Int
+moveTypeInUse dx user target mv0 = do
+  mvT <- singleMoveEvent dx EvModifyType user (Just target) mv0
+  r <- runEvent dx EvModifyType user (Just target) (Just mvT) (RMoveEdits [])
+  pure $ mvType $ case r of
+    RMoveEdits es@(_ : _) -> applyMoveEdits es mvT
+    _ -> mvT
+
 -- | The effect that called a move, as the @|move|@ line's @[from]@ cites it (@sourceEffect.fullname@, battle-actions.ts 521-523): the @lockedmove@
 -- condition, the Dancer or Magic Bounce ability, or the move that called it (Sleep Talk, Round).
 moveFrom :: Dex -> PPSource -> MoveData -> Maybe EffectName
@@ -2039,7 +2056,7 @@ multiAccuracy dx user target mv
 gotAttackedNoDamage :: Monad m => Actor -> Actor -> MoveData -> Eng m ()
 gotAttackedNoDamage user target mv = modify' $ modifyMon target $ modTurn $ \m -> m
   { mtAttackedBy = SV.snoc (mtAttackedBy m) Attacker
-      { atSource = user, atDamage = 0, atNumeric = False, atThisTurn = True, atMove = mvIx mv, atSlot = playerOfActor user } }
+      { atSource = user, atDamage = 0, atNumeric = False, atThisTurn = True, atMove = mvIx mv, atSlot = playerOfActor user, atPhysical = False } }
 
 -- | The part of 'hitLoop' after the hits (battle-actions.ts @hitStepMoveHitLoop@ 1018-1060): faint resolution, recoil, the closing @Update@
 -- and @AfterMoveSecondary@. @total@ is @move.totalDamage@, @lastSub@ whether the last hit went to a Substitute and @lastDealt@ the last hit's damage.
@@ -2083,6 +2100,7 @@ afterHits dx user target mv total lastSub lastDealt hitCount = do
         , atThisTurn = True
         , atMove = mvIx mv
         , atSlot = playerOfActor user
+        , atPhysical = mvPhysical mv
         }
     }
   -- battle-actions.ts 1062: `if (move.ohko && !targets[0].hp) this.battle.add('-ohko')`

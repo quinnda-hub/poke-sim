@@ -717,7 +717,8 @@ replaceMember dx p o s b
         , monStats = if respread then (if hasPowerTrick x then swapAtkDef stats else stats) else monStats x
         -- (a Pokemon that is not on the field has its cached speed as the engine makes it for one: the Speed stat)
         , monSpeed = if respread && not (monActive x) then stSpe stats else monSpeed x
-        , monBaseStoredStats = if respread then snd (spreadStats fmt dx new (speciesData dx (monBaseSpecies x))) else monBaseStoredStats x
+        -- (of the species that it is now, as @setSpecies@ writes them for a temporary forme too)
+        , monBaseStoredStats = if respread then stats else monBaseStoredStats x
         , monTeraType = tera
         , monMoves = if sameMoves then monMoves x else SV.fromList (map slotFor (ssMoves s))
         , monSetAbility = ab

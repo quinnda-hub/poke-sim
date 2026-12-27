@@ -24,8 +24,10 @@ import Data.Word (Word64)
 import System.Random.SplitMix (mkSMGen)
 
 import Engine
-import Engine.Dex (Dex (..), MoveData (..), SpeciesData (..), moveData, noType, speciesData, supportedMoves, supportedSpecies)
+import Engine.Dex (Dex (..), MoveData (..), SpeciesData (..), abilityId, moveData, noType, speciesData, supportedMoves, supportedSpecies)
+import qualified Engine.Monad as EM
 import Engine.State
+import Engine.Turn (moveTypeInUse)
 import Playout (advanceWhile, checkBattle, startBattle)
 import DamageQuery (Where (..), genPointWith, kitTeams, pivotTeams, slowPivotTeams)
 import World (atWhereIs, describe, excluded, genSnapshot, stateDiff)
@@ -153,6 +155,7 @@ sameNextTurn dex = property $ do
     cover 3 "a species that changes forme in the teams" (any (\mm -> any (`T.isPrefixOf` spId (speciesData dex (monSpecies mm))) formeSpecies) teamMons)
     when (any monFormeRegression teamMons) (label "a Pokemon whose base species is put back at a faint (formeRegression) in the teams")
     cover 1 "a Belch user in play" (any (hasBelch dex) inPlay)
+    when (or [monLastMoveUsed mm >= 0 && monLastMoveUsed mm == monLastMove mm && monLastMoveUsedType mm /= derivedUsedType dex b (activeActor p b) | p <- [P1, P2], let mm = activeMon p b, monActive mm && not (monFainted mm)]) (label "a last move that would have another type now than it had (a Weather Ball, and a weather since)")
     cover 15 "an active Pokemon that has run a move (activeMoveActions derived)" (any (\mm -> mtActiveMoveActions (monTurn mm) > 0) inPlay)
     cover 15 "an active Pokemon with a used move slot (Last Resort's flag derived)" (any (\mm -> any msUsed (SV.toList (monMoves mm))) inPlay)
     seed <- forAll (Gen.word64 Range.linearBounded)
@@ -262,9 +265,9 @@ noOrders str = case str of
 --   Pokemon, so they cannot reach a draw, a message or a later request. The next move request is compared as it is ('pinnedTrapHints').
 -- * monLastMoveUsed and its type of a Pokemon whose snapshot has the move other than its last move: `lastMoveUsed` is the move in use (battle-actions.ts 455), which for a move that calls another
 --   (Metronome, Sleep Talk, Copycat, Me First, ...), a reflected one (Magic Bounce) and a copied one (Dancer) is not the move that `last_move` names. Conversion 2 is the only reader of it.
--- * monLastMoveUsedType of a Pokemon whose snapshot has a type other than the dex type of its last move: it is the type of the ActiveMove after ModifyType (battle-actions.ts 455, 1220 of this
+-- * monLastMoveUsedType of a Pokemon whose snapshot has a type other than its last move would have now: it is the type of the ActiveMove after ModifyType (battle-actions.ts 455, 1220 of this
 --   engine's Turn.hs), which a move that changes its type (Tera Blast, Weather Ball, Ivy Cudgel, Raging Bull, Revelation Dance, Judgment, Terrain Pulse, Aura Wheel) or an ability does (the -ate
---   abilities, Normalize, Liquid Voice) and which the description cannot know. Conversion 2 is the only reader of it.
+--   abilities, Normalize, Liquid Voice). The build derives it from the state as it is, which may have changed since the move (the weather, the ability, a Terastallization). Conversion 2 is the only reader of it.
 -- * mtLastItem: pokemon.lastItem (Harvest, Recycle and Pickup read it) is the last item used up or eaten, which no key of the description gives.
 -- * msUsed (Last Resort reads it, data/moves.ts 10073-10090): set by a deduction of PP and reset at every switch-in while the PP stays spent, so the PP does not say it and no key does. The slot of
 --   the active Pokemon's last move is derived and compared; a slot of the snapshot that has it set and is not that one is not carried, and a Pokemon not in play has it reset at its switch-in. A
@@ -302,7 +305,7 @@ normalise dx snap b = (onMons mon b)
         sm = monOf snap (Actor p i)
         st = monTurn sm
         called = monLastMoveUsed sm /= monLastMove sm
-        typeChanged = monLastMoveUsedType sm /= derivedUsedType dx sm
+        typeChanged = monLastMoveUsedType sm /= derivedUsedType dx snap (Actor p i)
         -- (a slot of the snapshot's active Pokemon that has `used` set and is not the slot of its last move)
         notCarried mv = monActive sm && mv /= monLastMove sm && any (\ms -> msMove ms == mv && msUsed ms) (SV.toList (monMoves sm))
         turn t = t
@@ -337,23 +340,32 @@ ranks xs = [length (takeWhile (< x) sorted) | x <- xs] where sorted = sort (nub 
 hasBelch :: Dex -> Mon -> Bool
 hasBelch dx m = any (\ms -> mvId (moveData dx (msMove ms)) == "belch") (SV.toList (monMoves m))
 
--- | What the build derives for the type of `lastMoveUsed`: the dex type of the last move ('Struggle's is none).
-derivedUsedType :: Dex -> Mon -> Int
-derivedUsedType dx m
-  | monLastMove m >= 0 && mvId md /= "struggle" = mvType md
-  | otherwise = noType
-  where md = moveData dx (monLastMove m)
+-- | What the build derives for the type of `lastMoveUsed`: the type of the last move as the events that decide it give it now, for a Pokemon in play (Struggle's is none).
+derivedUsedType :: Dex -> Battle -> Actor -> Int
+derivedUsedType dx b a@(Actor p _)
+  | monLastMove m < 0 || mvId md == "struggle" = noType
+  | monActive m && not (monFainted m) = fst (fst (runSample (mkSMGen 0) (EM.runEng (moveTypeInUse dx a (activeActor (if p == P1 then P2 else P1) b) md) b)))
+  | otherwise = mvType md
+  where
+    m = monOf b a
+    md = moveData dx (monLastMove m)
 
 -- | A snapshot that holds state the description cannot carry and that changes what a played turn draws, so that the two battles are not expected to agree (set aside, by name, and counted):
--- Last Resort in play with a slot that is used and is not the last move's (it fails in one battle and hits in the other), Conversion 2 against a foe whose `lastMoveUsed` or its type is not what the build derives, a request in the middle of a turn at which a Belch is disabled for
+-- Last Resort in play with a slot that is used and is not the last move's (it fails in one battle and hits in the other), Conversion 2 against a foe whose `lastMoveUsed` or its type is not what the build derives, an apparent type that is not the Pokemon's own (an Arceus of a type whose plate it does not hold), a slot that Mimic has filled, a Transform into a Terastallized Pokemon (it takes the apparent type, which is the Tera type or, once the Pokemon has left and come back, its species'), a used item that Recycle, Harvest or Pickup may bring back, a request in the middle of a turn at which a Belch is disabled for
 -- the turn's start while the Pokemon has eaten a berry since, a Pokemon on the bench with Belch that has eaten one (the build reads no berry), and a Palafin in Hero forme on the bench with its line shown (it left already the Hero, and its flag stays; the build
 -- clears it, as for one that became the Hero at the switch-out, which no key tells apart).
 gapOf :: Dex -> Battle -> Maybe String
 gapOf dx b
   | any lastResortGap actives = Just "Last Resort with a used slot that the description cannot name"
   | bRequest b == ReqSwitch && any belchGap actives = Just "Belch disabled for the turn, a berry eaten since"
-  | or [ monActive m && isMove "conversion2" m && (monLastMoveUsed f /= monLastMove f || monLastMoveUsedType f /= derivedUsedType dx f) | (m, f) <- zip actives (reverse actives) ] =
+  | or [ monActive m && isMove "conversion2" m && (monLastMoveUsed f /= monLastMove f || monLastMoveUsedType f /= derivedUsedType dx b (activeActor q b)) | (m, q) <- zip actives [P2, P1], let f = activeMon q b ] =
       Just "Conversion 2 against a last move used that the description cannot name"
+  | any (\m -> not (monTerastallized m) && not (monFainted m) && monApparentType m >= 0) benched = Just "a type that the players have been told apart from the Pokemon's own (Multitype without its plate)"
+  | any (\m -> mtMimicMask (monTurn m) /= 0 && not (monFainted m)) benched = Just "a slot that Mimic has filled, whose own move the description cannot name"
+  | or [monTerastallized (activeMon q b) && any (\m -> not (monFainted m) && (isMove "transform" m || hasAb "imposter" m)) (SV.toList (sMons (sideOf p b))) | (p, q) <- [(P1, P2), (P2, P1)]] =
+      Just "a Transform to come into a Terastallized Pokemon, whose apparent type it takes"
+  | any (\m -> mtLastItem (monTurn m) /= noItem && not (monFainted m) && (isMove "recycle" m || hasAb "harvest" m)) benched || any (hasAb "pickup") actives && any (\m -> mtLastItem (monTurn m) /= noItem && mtUsedItemThisTurn (monTurn m)) actives =
+      Just "a used item that may come back and that the description cannot name"
   | any (\m -> not (monActive m) && not (monFainted m) && monHeroShown m) benched = Just "a Palafin in Hero forme on the bench that has shown its switch-in line"
   | any (\m -> not (monActive m) && mtAteBerry (monTurn m) && isMove "belch" m) benched = Just "a Pokemon on the bench with Belch that has eaten a berry"
   | otherwise = Nothing
@@ -361,6 +373,7 @@ gapOf dx b
     actives = [activeMon p b | p <- [P1, P2]]
     benched = concat [SV.toList (sMons (sideOf p b)) | p <- [P1, P2]]
     isMove name m = any (\ms -> mvId (moveData dx (msMove ms)) == name) (SV.toList (monMoves m))
+    hasAb name m = name `elem` [abilityId dx (monAbility m), abilityId dx (monSetAbility m)]
     lastResortGap m = monActive m && isMove "lastresort" m && any (\ms -> msUsed ms && msMove ms /= monLastMove m) (SV.toList (monMoves m))
     belchGap m = monActive m && mtAteBerry (monTurn m) && any (\ms -> mvId (moveData dx (msMove ms)) == "belch" && msDisabled ms) (SV.toList (monMoves m))
 
@@ -390,6 +403,10 @@ historyTeams = kitTeams
   , ("pressure", "", pure ["fakeout", "firstimpression", "tackle"])
   , ("pixilate", "", pure ["terablast", "bodyslam", "conversion2", "tackle"])
   , ("pressure", "", pure ["conversion2", "terablast", "weatherball", "sunnyday"])
+  , ("pressure", "", pure ["weatherball", "sunnyday"])
+  , ("pressure", "", pure ["weatherball", "raindance"])
+  , ("pressure", "", pure ["weatherball", "sandstorm"])
+  , ("pressure", "", pure ["weatherball", "sunnyday", "raindance"])
   ] []
 
 -- | Teams of the species whose forme changes for good or in the battle (the Tera formes, Morpeko, Zygarde's Power Construct, Disguise, Zero to Hero, Ice Face), each with its own first ability and

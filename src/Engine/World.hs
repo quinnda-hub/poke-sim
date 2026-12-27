@@ -30,9 +30,10 @@ module Engine.World
   , StateKind (..)
   , namedSlotKeys
   , startedItem
+  , startedAbility
   ) where
 
-import Control.Monad (forM, forM_, when, zipWithM)
+import Control.Monad (forM, forM_, unless, when, zipWithM)
 import qualified Data.Aeson as A
 import Data.Aeson (Value (..))
 import qualified Data.Aeson.Key as K
@@ -51,15 +52,17 @@ import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
 import Engine.Chance (MonadChance (..))
+import Engine.Damage (hasItemNamed, ignoringAbility)
 import Engine.Dex
-import Engine.Dispatch (bestStatIx, canSwitch, getActionSpeed)
-import Engine.Event (CondId (..), condName, speedScale)
+import Engine.Dispatch (bestStatIx, canSwitch, getActionSpeed, singleMoveEvent)
+import Engine.Event (CondId (..), condName, speedScale, EventId (..))
 import Engine.Format (Format, gen9ou)
 import Engine.Heard (refreshHeard)
 import Engine.Log (MonadLog (..))
 import qualified Engine.Monad as EM
 import Engine.State
 import Engine.Team (SetSpec (..), Team, buildSide, mapSets, parseTeam, spreadStats, teamSets)
+import Engine.Turn (moveTypeInUse)
 
 -- ---------------------------------------------------------------------------
 -- The monad of the build: no draws
@@ -823,7 +826,14 @@ buildBattle dx view = do
         , bP1 = s1
         , bP2 = s2
         }
-      b1 = refreshHeard dx (assignOrders b0)
+      -- (what an ability that has just started finds in the battle, unless the description gives its state)
+      noted b p
+        | not (monFainted (monOf b a)), [Nothing] <- [slA (wmAbilityState wm) | wm <- take 1 (drop (wsActive ws) (wsMons ws))] = modifyMon a (startedAgainst dx b a) b
+        | otherwise = b
+        where
+          a = activeActor p b
+          ws = if p == P1 then w1 else w2
+      b1 = refreshHeard dx (assignOrders (foldl noted b0 [P1, P2]))
   let dead p = let a = activeMon p b1 in monFainted a || monHp a <= 0
       wside p = if p == P1 then w1 else w2
       flagOf = wsFlag . wside
@@ -861,10 +871,35 @@ buildBattle dx view = do
       -- the rest of the turn's queue at a mid-turn switch request: the move of a side that has not moved yet, then the residual (the engine's order: moves are order 200, the residual 300)
       standIn p = let a = activeActor p b2 in Action
         { acKind = KMove, acOrder = orderMove, acPriority = 0, acSpeed = monSpeed (monOf b2 a) * speedScale, acActor = Just a
-        , acArg = standInSlot, acPranksterBoosted = False, acFractional = 0, acSource = -1 }
+        , acArg = unknownMove, acPranksterBoosted = False, acFractional = 0, acSource = -1 }
       residual = Action {acKind = KResidual, acOrder = orderResidual, acPriority = 0, acSpeed = 1 * speedScale, acActor = Nothing, acArg = 0, acPranksterBoosted = False, acFractional = 0, acSource = -1}
       queue = SV.fromList (map standIn pendingMove ++ [residual | pending])
-  Right (b2 {bSpeedOrder = speedOrder b2, bQueue = queue})
+      -- (the type that the last move ended with, as it would be used now: Pixilate, Weather Ball)
+      usedType b p
+        | dead p || moved < 0 || mvId (moveData dx moved) == "struggle" = b
+        | Right (ty, _) <- runBuild (EM.runEng (moveTypeInUse dx a (activeActor (other p) b) (moveData dx moved)) b) = modifyMon a (\m -> m {monLastMoveUsedType = ty}) b
+        | otherwise = b
+        where
+          a = activeActor p b
+          moved = monLastMoveUsed (monOf b a)
+      -- (whether a hit of this turn was physical, for the moves whose user's stats decide it, as it would be now: Counter and Mirror Coat ask)
+      hitAs b p
+        | dead p = b
+        | otherwise = modifyMon a (\m -> m {monTurn = (monTurn m) {mtAttackedBy = SV.map asUsed (monAttackedBy m)}}) b
+        where
+          a = activeActor p b
+          varies mv = mvId (moveData dx mv) `elem` ["photongeyser", "shellsidearm", "terablast", "terastarstorm"]
+          -- (a Counter or a Mirror Coat that remembers a hit says which it was)
+          remembers c = or [i == fromEnum c && esB st >= 0 | Volatile i st <- SV.toList (monVolatiles (monOf b a))]
+          asUsed at
+            | atThisTurn at, varies (atMove at), remembers CCounter /= remembers CMirrorCoat = at {atPhysical = remembers CCounter}
+            | atThisTurn at, foe@(Actor q _) <- atSource at, q /= p, varies (atMove at), weighed, Right (used, _) <- runBuild (EM.runEng (singleMoveEvent dx EvModifyType foe (Just a) mv >>= singleMoveEvent dx EvModifyMove foe (Just a)) b) = at {atPhysical = mvPhysical used}
+            | otherwise = at
+            where
+              mv = moveData dx (atMove at)
+              -- (Shell Side Arm divides by both defenses, which a description may give as anything: 0, one of which six stages leave nothing, or one too large to multiply)
+              weighed = mvId mv /= "shellsidearm" || let st = monStats (monOf b a) in all (\x -> x >= 4 && x < 1000000) [stDef st, stSpd st]
+  Right ((foldl hitAs (foldl usedType b2 [P1, P2]) [P1, P2]) {bSpeedOrder = speedOrder b2, bQueue = queue})
   where
     switchFlagOfW f = case f of
       WFlagForced -> SwitchForced
@@ -873,11 +908,10 @@ buildBattle dx view = do
     -- (the orders of 'Engine.Queue.orderOf')
     orderMove = 200
     orderResidual = 300
-    -- the slot of the stand-in move action: -2, the lock @recharge@'s ('Engine.Turn.choiceActions'), which names no move of the dex. A description does not know which move the side chose, and the stand-in
-    -- is never run. No damage query reads the identity, the priority or the speed of a queued move ('Engine.DamageQuery' never runs @onTry@, where Sucker Punch, Thunderclap, Upper Hand and
+    -- the slot of the stand-in move action is 'unknownMove': a description does not know which move the side chose, and the stand-in
+    -- is never run ('Engine.Turn.step' refuses to). No damage query reads the identity, the priority or the speed of a queued move ('Engine.DamageQuery' never runs @onTry@, where Sucker Punch, Thunderclap, Upper Hand and
     -- Round read the queue); the readers of the queue that a query does reach read only whether a move of the Pokemon is queued (Payback, Analytic, Zoom Lens, Cud Chew's empty-queue
     -- test, the re-sort of the queue), and the stand-in answers them as the real move does
-    standInSlot = -2
 
 -- | What a description of a mid-turn switch request must satisfy, from Showdown's own rules (battle.ts @runAction@, @checkFainted@, @makeRequest@; battle-actions.ts @runMoveEffects@; side.ts):
 -- the keys @switch_flag@, @move_pending@ and @residual_pending@ belong to a switch request; a flag is on a living active Pokemon (a fainted one is flagged by @checkFainted@, and only when the queue is
@@ -1042,11 +1076,38 @@ slotState dx view p ws mons e@(WEffect i (Slots _ a b named)) = case fieldCondNa
 
 -- | An ability's state for the Pokemon in play when the description gave none of it (the active Pokemon has had its ability start): what the ability's own start leaves in the state.
 -- Supreme Overlord counts the fainted allies (at most 5), as it did when the Pokemon came in; Protean and Libero are used up when the Pokemon's types are no longer its species' (the type
--- change they make: Soak and the like would give the same evidence); Slow Start has the counter it has left after the turns in play (5 less the turns at a replacement request, 6 less at a move request, from 0 to 5); Gluttony has its flag.
+-- change they make: Soak and the like would give the same evidence); Slow Start has the counter it has left after the turns in play (5 less the turns at a replacement request, 6 less at a move request, from 0 to 5); Gluttony has its flag, and so do Unnerve and As One; Trace looks for an ability.
 abilityDefault :: Dex -> Bool -> Int -> Int -> Int -> (Mon, WMon) -> Mon
 abilityDefault dx atSwitch active totalFainted i (m, wm)
   | i /= active || monFainted m || isJust (slA (wmAbilityState wm)) = m
-  | otherwise = case abilityId dx (monAbility m) of
+  | otherwise = startedAlone dx atSwitch totalFainted m
+
+-- | Whether a Pokemon came in under a Neutralizing Gas that is still there, so that its ability has not started: the gas's holder has been in play for as long at least.
+underGas :: Dex -> Battle -> Actor -> Bool
+underGas dx b a@(Actor p _) =
+  sHasActive (sideOf (other p) b) && monAbility foe == dxAbNeutralizinggas dx && not (ignoringAbility dx b (activeActor (other p) b)) && ignoringAbility dx b a && monActiveTurns (monOf b a) <= monActiveTurns foe
+  where foe = activeMon (other p) b
+
+-- | The Pokemon in play with the state that its ability's Start leaves ('abilityDefault'), for a battle that it is in: one supposed to have a new ability ("Engine.Suppose"). It runs no Start event.
+startedAbility :: Dex -> Bool -> Int -> Battle -> Actor -> Mon -> Mon
+startedAbility dx atSwitch totalFainted b a = startedAgainst dx b a . startedAlone dx atSwitch totalFainted
+
+-- | The part of it that reads the battle: Unnerve's flag (`unnerved`: the foe's berries are kept from it only while this is set) and Trace's (`seek`: a Pokemon that still has Trace has found no ability that
+-- it can copy, and looks at the next that comes in; not opposite No Ability nor with an Ability Shield, 'NTraceStart'). Neither for a Pokemon whose ability has not started.
+startedAgainst :: Dex -> Battle -> Actor -> Mon -> Mon
+startedAgainst dx b a@(Actor p _) m = case abilityId dx (monAbility m) of
+  _ | underGas dx b a -> m
+  ab | ab `elem` ["unnerve", "asoneglastrier", "asonespectrier"] -> set 1
+  "trace" -> set (if noAbility || hasItemNamed dx b (dxItAbilityshield dx) m then 0 else 1)
+  _ -> m
+  where
+    set v = m {monAbilityState = (monAbilityState m) {esA = v}}
+    foe = activeMon (other p) b
+    noAbility = sHasActive (sideOf (other p) b) && monHp foe > 0 && monAbility foe == dxAbNoability dx
+
+-- | The part of it that the Pokemon itself says.
+startedAlone :: Dex -> Bool -> Int -> Mon -> Mon
+startedAlone dx atSwitch totalFainted m = case abilityId dx (monAbility m) of
       "supremeoverlord" | totalFainted /= 0 -> set (min totalFainted 5)
       "protean" | changed -> set 1
       "libero" | changed -> set 1
@@ -1100,6 +1161,19 @@ buildMon fmt dx view p spread set active wm m0 = do
   forM_ (wmAttackedBy wm) $ \a -> do
     when (waSource a >= foeSize) (failP ("attacked_by: source " <> T.pack (show (waSource a)) <> " is not a member of the foe's team"))
     when (not (vSwitch view) && (waSource a /= foeActive || waThisTurn a)) (failP "attacked_by: at a move decision point an entry names the foe's active Pokemon and is not of this turn")
+  -- (what a volatile points at is there: the events look it up without asking)
+  forM_ (SV.toList volatiles) $ \(Volatile i st) -> do
+    let c = toEnum i :: CondId
+        foes x = x `div` 8 == playerIx (other p) && x `mod` 8 < foeSize
+        isMove x = x >= 0 && x < V.length (dxMoves dx)
+        needs what ok = unless ok (failP ("the volatile " <> quoted (condName c) <> " points at no " <> what))
+    when (c `elem` [CPartiallyTrapped, CAttract, CYawn, CSyrupBomb, CLockOn]) $ needs "Pokemon of the foe's team" (foes (esA st))
+    when (c `elem` [CTrapped, CTrapper]) $ needs "Pokemon of the foe's team" (esB st == -1 || foes (esB st))
+    when (c `elem` [CCounter, CMirrorCoat]) $ needs "side of the foe" (esB st `elem` [-1, playerIx (other p)])
+    when (c == CLeechSeed) $ needs "side" (esA st `elem` [0, 1])
+    when (c `elem` [CEncore, CDisable, CChoiceLock, CTwoTurnMove]) $ needs "move" (isMove (esA st))
+    when (c == CLockedMove) $ needs "move" (isMove (esB st))
+    when (c == CMetronome) $ needs "move" (esB st `elem` [-2, -1] || isMove (esB st))
   pure m0
     { monSpecies = sp
     , monBaseSpecies = baseSp
@@ -1139,7 +1213,7 @@ buildMon fmt dx view p spread set active wm m0 = do
     , monTypeBits = foldl setBit 0 (wmStellar wm)
     -- (`ateBerry` (Belch, data/moves.ts 1207-1210) from the slot's flag: Belch is disabled by `onDisableMove` at the start of each turn when no berry has been eaten, so a Belch that is not disabled
     -- means one was. A disabled Belch is read as no berry, which is wrong at a request in the middle of a turn after a berry eaten in that turn: the docs list it)
-    , monTurn = (monTurn m0) {mtActiveMoveActions = if active && moved then 1 else 0, mtNewlySwitched = not active || fainted {- (a fainted Pokemon in the first slot has had `clearVolatile` set it, battle.ts 2612, pokemon.ts 1573) -}, mtAteBerry = active && any (\ms -> mvId (moveData dx (msMove ms)) == "belch" && not (msDisabled ms)) (SV.toList moves), mtMoveLastTurnResult = wmLastTurnResult wm, mtMoveThisTurnResult = wmThisTurnResult wm, mtTimesAttacked = wmTimesAttacked wm, mtStatsLoweredThisTurn = wmStatsLowered wm, mtAttackedBy = SV.fromList [Attacker (Actor (other p) (waSource a)) (fromMaybe 0 (waDamage a)) (isJust (waDamage a)) (waThisTurn a) (waMove a) (other p) | a <- wmAttackedBy wm]}
+    , monTurn = (monTurn m0) {mtActiveMoveActions = if active && moved then 1 else 0, mtNewlySwitched = not active || fainted {- (a fainted Pokemon in the first slot has had `clearVolatile` set it, battle.ts 2612, pokemon.ts 1573) -}, mtAteBerry = active && any (\ms -> mvId (moveData dx (msMove ms)) == "belch" && not (msDisabled ms)) (SV.toList moves), mtMoveLastTurnResult = wmLastTurnResult wm, mtMoveThisTurnResult = wmThisTurnResult wm, mtTimesAttacked = wmTimesAttacked wm, mtStatsLoweredThisTurn = wmStatsLowered wm, mtAttackedBy = SV.fromList [Attacker (Actor (other p) (waSource a)) (fromMaybe 0 (waDamage a)) (isJust (waDamage a)) (waThisTurn a) (waMove a) (other p) (mvPhysical (moveData dx (waMove a))) | a <- wmAttackedBy wm]}
     }
   where
     setSp = ssSpecies set

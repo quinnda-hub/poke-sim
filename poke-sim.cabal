@@ -171,6 +171,7 @@ library internal
                       Engine.Rule,
                       Engine.State,
                       Engine.Stats,
+                      Engine.Suppose,
                       Engine.Team,
                       Engine.Turn,
                       Engine.View,
@@ -243,7 +244,7 @@ test-suite poke-sim-test
     type:             exitcode-stdio-1.0
     hs-source-dirs:   test/props
     main-is:          Main.hs
-    other-modules:    Playout, Request, View, FFI, DamageQuery, World, Seeded, Snapshot
+    other-modules:    Playout, Request, View, FFI, DamageQuery, World, Seeded, Snapshot, Suppose
     ghc-options:      -O1
     build-depends:
         base ^>=4.20.1.0,

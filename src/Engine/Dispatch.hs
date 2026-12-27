@@ -48,6 +48,7 @@ module Engine.Dispatch
   , eachEvent
   , getAllActive
   , getActionSpeed
+  , actorCode
   , updateSpeedAll
   , Owner (..)
   , addVolatile

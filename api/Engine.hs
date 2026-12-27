@@ -6,7 +6,9 @@
 -- then repeatedly ask 'request' / 'legalChoices' and apply choices with 'step'. A player who sees only what Showdown sends
 -- chooses from 'offeredChoices' ('requestView' dex battle player); 'step' answers an offered choice that Showdown does not accept
 -- with 'ChoiceRejected'. 'damageQuery' answers what a move would deal at a decision point, for every damage roll, without a draw and without
--- changing the battle; 'damageBatch' answers many such questions at once, for Pokemon on the field or not and optionally with a side's sets replaced.
+-- changing the battle; 'damageBatch' answers many such questions at once, for Pokemon on the field or not and optionally with a side's sets replaced;
+-- 'supposeTeam' and the functions beside it give a battle that can be played on as a player who does not know the other side's sets can suppose it: other sets, and what follows from the real ones
+-- worked out again from them.
 module Engine
   ( -- * Static data
     Dex
@@ -43,6 +45,13 @@ module Engine
   , BatchResult (..)
   , damageBatch
   , damageBatchFits
+    -- * A battle as one player can suppose it
+  , supposeTeam
+  , queuedMoves
+  , queuedMove
+  , queueMove
+  , Lasting (..)
+  , setTurnsLeft
     -- * A battle from a view
   , View
   , parseView
@@ -110,6 +119,7 @@ import Engine.Format (Format, gen9ou)
 import Engine.Request (ActiveView (..), MonView (..), ReqDisabled (..), ReqMove (..), ReqTarget (..), RequestView (..), SideView (..), offeredChoices, renderChoiceError, renderRequest, requestView)
 import Engine.Log (Clock, Logged, MonadEngine, MonadLog (..), runLogged)
 import Engine.State (Battle, Gender (..), Player (..), Stats (..))
+import Engine.Suppose (Lasting (..), queueMove, queuedMove, queuedMoves, setTurnsLeft, supposeTeam)
 import Engine.Team (Team, parseTeam)
 import Engine.Turn (newBattle, step)
 import Engine.World (View, buildBattle, parseView, steppableRefusal, viewTeams)
