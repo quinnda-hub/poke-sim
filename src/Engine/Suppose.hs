@@ -50,7 +50,7 @@ import Engine.DamageQuery (beingReplaced, damageBatchFits, replaceSets)
 import Engine.Dex
 import Engine.Dispatch
 import Engine.Event
-import Engine.Heard (refreshMonHeard)
+import Engine.Heard (refreshHeard)
 import qualified Engine.Monad as EM
 import Engine.Monad (get, gets, modify')
 import Engine.Queue (actionSpeedOf, moveInSlot, orderOf)
@@ -224,13 +224,7 @@ supposeTeam dx p t b0
     unseen m = without dx ([CCounter, CMirrorCoat, CChillyReception, CFlinch] ++ [c | (c, ab) <- [(CUnburden, "unburden"), (CTruant, "truant")], abilityId dx (monAbility m) /= ab] ++ [CMetronome | monItem m /= dxItMetronome dx]) m
 
     disable = disableMoves dx
-    -- the same, battle.ts 1742-1748 and the lock of @getMoveRequestData@
-    trap x = do
-      modify' $ modifyMon x (\m -> modTurn (\tn -> tn {mtHidden = mtHidden tn .&. complement ((reqMaybeTrapped .|. reqTrapHidden) `shiftL` 8)}) m {monTrapped = False})
-      void (runEvent dx EvTrapPokemon x Nothing Nothing RNone)
-      void (runEvent dx EvMaybeTrapPokemon x Nothing Nothing RNone)
-      locked <- getLockedMove dx x
-      when (isJust locked) (modify' (modifyMon x (setTrapState True (.&. complement (reqMaybeDisabled .|. reqMaybeTrapped .|. reqTrapHidden)))))
+    trap = trapped dx
 
     -- (which move it has chosen is for 'queueMove' to say)
     unknown b = b {bQueue = SV.map (\ac -> if chosenBy a ac then ac {acArg = unknownMove, acOrder = orderOf KMove, acPriority = 0, acSpeed = 0, acPranksterBoosted = False, acFractional = 0, acSource = -1} else ac) (bQueue b)}
@@ -252,6 +246,15 @@ disableMoves dx x = do
   modify' $ modifyMon x $ \m ->
     let cantUse ms = mrCantUseTwice (mvRule (moveData dx (msMove ms))) && monLastMove m == msMove ms || moveOwnDisable dx m (moveData dx (msMove ms))
     in if SV.any cantUse (monMoves m) then disableSlots cantUse m else m
+
+-- | Whether a Pokemon is trapped, the same way (battle.ts 1742-1748, and the lock of @getMoveRequestData@).
+trapped :: Dex -> Actor -> EM.Eng Sample ()
+trapped dx x = do
+  modify' $ modifyMon x (\m -> modTurn (\tn -> tn {mtHidden = mtHidden tn .&. complement ((reqMaybeTrapped .|. reqTrapHidden) `shiftL` 8)}) m {monTrapped = False})
+  void (runEvent dx EvTrapPokemon x Nothing Nothing RNone)
+  void (runEvent dx EvMaybeTrapPokemon x Nothing Nothing RNone)
+  locked <- getLockedMove dx x
+  when (isJust locked) (modify' (modifyMon x (setTrapState True (.&. complement (reqMaybeDisabled .|. reqMaybeTrapped .|. reqTrapHidden)))))
 
 enable :: Mon -> Mon
 enable m = m {monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)}
@@ -294,7 +297,8 @@ queuedMoves dx p start theirs b
     -- (what the supposed sets would have forbidden that side is not asked: that they agree with what was played is for the caller to see to)
     named = theirs `elem` legalChoices start (other p) || theirs `elem` legalChoices allowed (other p) || theirs == TestFight && (hardLocked (monOf start them) || mustStruggle start (other p))
     them = activeActor (other p) start
-    allowed = modifyMon them (\x -> enable x {monTrapped = False}) start
+    -- (without its Imprison and an ability that traps)
+    allowed = run (disableMoves dx them >> trapped dx them) (refreshHeard dx (modifyMon a (\x -> (without dx [CImprison] x) {monAbility = dxAbNoability dx}) start))
     could = nubBy ((==) `on` acArg) (concatMap (moveActions dx p start) (legalChoices start p))
     theirMove = moveActions dx (other p) start theirs
     narrow keep xs = case filter keep xs of { [] -> xs; ys -> ys }

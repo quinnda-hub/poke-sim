@@ -54,8 +54,8 @@ import qualified Data.Vector.Unboxed as U
 import Engine.Chance (MonadChance (..))
 import Engine.Damage (hasItemNamed, ignoringAbility)
 import Engine.Dex
-import Engine.Dispatch (bestStatIx, canSwitch, getActionSpeed)
-import Engine.Event (CondId (..), condName, speedScale)
+import Engine.Dispatch (bestStatIx, canSwitch, getActionSpeed, singleMoveEvent)
+import Engine.Event (CondId (..), condName, speedScale, EventId (..))
 import Engine.Format (Format, gen9ou)
 import Engine.Heard (refreshHeard)
 import Engine.Log (MonadLog (..))
@@ -882,7 +882,18 @@ buildBattle dx view = do
         where
           a = activeActor p b
           moved = monLastMoveUsed (monOf b a)
-  Right ((foldl usedType b2 [P1, P2]) {bSpeedOrder = speedOrder b2, bQueue = queue})
+      -- (whether a hit of this turn was physical, for the moves whose user's stats decide it, as it would be now: Counter and Mirror Coat ask)
+      hitAs b p
+        | dead p || dead (other p) = b
+        | otherwise = modifyMon a (\m -> m {monTurn = (monTurn m) {mtAttackedBy = SV.map asUsed (monAttackedBy m)}}) b
+        where
+          a = activeActor p b
+          foe = activeActor (other p) b
+          asUsed at
+            | atThisTurn at, atSource at == foe, mvId mv `elem` ["photongeyser", "shellsidearm", "terablast", "terastarstorm"], Right (used, _) <- runBuild (EM.runEng (singleMoveEvent dx EvModifyMove foe (Just a) mv) b) = at {atPhysical = mvPhysical used}
+            | otherwise = at
+            where mv = moveData dx (atMove at)
+  Right ((foldl hitAs (foldl usedType b2 [P1, P2]) [P1, P2]) {bSpeedOrder = speedOrder b2, bQueue = queue})
   where
     switchFlagOfW f = case f of
       WFlagForced -> SwitchForced

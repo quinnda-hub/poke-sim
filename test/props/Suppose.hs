@@ -376,6 +376,8 @@ ordering dex = withDiscards 1000000 $ property $ do
     stateDiff (queueMove dex p start cQ 99 x) x === []
     annotate "nor does a choice of the other side that names no move"
     let impossible = [Move (-10000), Move 0, MoveTera 9, Switch 0, Switch 99, Team [1 .. SV.length (sMons (sideOf q b0))]] <> [TestFight | not (hardLocked (activeMon q b0)), not (mustStruggle b0 q)]
+            -- (a move that is disabled with nothing of this side to blame)
+            <> [Move i | not (mustStruggle b0 q), not (hardLocked (activeMon q b0)), fromEnum CImprison `notElem` vols m0, (i, ms) <- zip [1 ..] (SV.toList (monMoves (activeMon q b0))), msDisabled ms]
     forM_ impossible $ \c -> (queuedMoves dex p start c x, stateDiff (queueMove dex p start c (head (options <> [0])) x) x) === ([], [])
     annotate "a move that the log has told of, or that was the only one, is known"
     when (told || forced) $ options === real
@@ -398,7 +400,11 @@ ordering dex = withDiscards 1000000 $ property $ do
         view <- evalEither (parseView dex (BL.toStrict (A.encode (describe dex w))))
         suppose dex p sets <$> evalEither (buildBattle dex view)
       case built of
-        [start', x'] -> queuedMoves dex p start' cQ x' === options
+        [start', x'] -> do
+          queuedMoves dex p start' cQ x' === options
+          -- (the category of a hit is worked out from the stats as they are now, which the hit may have changed)
+          unless (any (\at -> mvId (moveData dex (atMove at)) `elem` ["photongeyser", "terablast", "terastarstorm", "shellsidearm"] && any (\y -> monBoosts (activeMon y b) /= monBoosts (activeMon y b0)) [p, q]) (SV.toList (monAttackedBy (activeMon p b)))) $
+            forM_ real $ \slot -> snd (prepared p (queueMove dex p start' cQ slot x')) === snd (prepared p b)
         _ -> failure
   let changed = or [map msDisabled (SV.toList (monMoves (activeMon p (suppose dex p t b)))) /= map msDisabled (SV.toList (monMoves m0)) | b <- points, Just t <- [setsNow dex b p]]
   cover 5 "a second request" (length points > 1)
