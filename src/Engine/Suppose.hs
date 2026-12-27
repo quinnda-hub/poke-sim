@@ -17,7 +17,7 @@
 -- What stays as it is: the exact HP, the lengths that were drawn (sleep, confusion, a binding move, Outrage), an Illusion, a transformed Pokemon with all of its state but the move it has chosen, a stat of the
 -- active Pokemon that a move has changed (Speed Swap, Guard Split), a Substitute that was passed on (a battle built from a description does not say so: there it is taken for the Pokemon's own unless it has more than a quarter of its HP), and a switch that the side has chosen and not made yet (the other side's switch came first, and an Eject Pack asks it for another).
 --
--- What a battle does not say is taken from what it says now. An ability or an item that the side did not have has seen nothing of the turns before: it is as one that has just come in (Truant, Cud Chew, the item
+-- What a battle does not say is taken from what it says now. An ability or an item that the side did not have has seen nothing of the turns before: it is as one that has just come in (Cud Chew, the item
 -- Metronome but for the last move), or as a battle built from a description takes it to be ("Engine.World": Slow Start by the turns in play, Supreme Overlord by the fainted). Whether an item counted when a move was used is what it
 -- does now: a Metronome that a Magic Room has kept from counting the last move counts it once the room is gone, also where the Pokemon really holds one, for that its count is missing would tell that it does.
 --
@@ -45,7 +45,7 @@ import System.Random.SplitMix (mkSMGen, unseedSMGen)
 
 import Engine.Chance (Sample, runSample)
 import Engine.Choice (Choice (..), Request (..), RequestKind (..), legalChoices, request)
-import Engine.Damage (hasItemNamed, ignoringItem)
+import Engine.Damage (hasItemNamed, ignoringAbility, ignoringItem)
 import Engine.DamageQuery (beingReplaced, damageBatchFits, replaceSets)
 import Engine.Dex
 import Engine.Dispatch
@@ -75,8 +75,9 @@ import Engine.World (startedAbility)
 --   * the damage of its binding move, which a Binding Band raises, the type of the move it used last, which a Pixilate changes, and the slot that Mimic has filled, which stays filled (in the place of the set's
 --     Mimic, or of the copied move where the set names that);
 --   * the volatiles that no line of the log shows: Unburden's and Truant's go where the ability is another, the item Metronome's where the item is, and Counter's, Mirror
---     Coat's and Chilly Reception's, which are there from the turn's start once the move is chosen, go, and so does a flinch that has not told yet (a pivot with a King's Rock), which the set may keep away;
---   * its move that is still queued, which is not known any more (as in a battle built from a description), until 'queueMove' says which it is. A Terastallization that was chosen with the move and has not come
+--     Coat's and Chilly Reception's, which are there from the turn's start once the move is chosen, go, and so does a flinch of either side that has not told yet (a pivot with a King's Rock), which the set
+--     may keep away or not have caused. Truant's is there for a supposed Truant whose Pokemon has just made a move: it loafs next;
+--   * its move that is still queued, which is not known any more (as in a battle built from a description), until 'queueMove' says which it is; 'Engine.Turn.step' refuses to play on before that. A Terastallization that was chosen with the move and has not come
 --     yet goes.
 --
 -- The Pokemon of the side that are not on the field have no move disabled, and neither has an active one that has fainted.
@@ -95,7 +96,7 @@ supposeTeam dx p t b0
     them = activeActor (other p) b0
     asSet o = let m = monOf b0 (Actor p o) in monItem m == sSetItems s0 U.! o && not (monTransformed m)
     b1 = (if sHasActive s0 then modifyMon a (if bRequest b0 == ReqMove then request (const 0) else free) else id)
-      . (if bRequest b0 /= ReqMove && sHasActive (sideOf (other p) b0) then modifyMon them (free . shown) else id) $
+      . (if bRequest b0 /= ReqMove && sHasActive (sideOf (other p) b0) then modifyMon them (free . shown . without dx [CFlinch]) else id) $
       (modifySide (other p) benched $ modifySide p (benched . bench) (if p == P1 then replaceSets dx (Just t) Nothing b0 else replaceSets dx Nothing (Just t) b0))
     b2 = b1 {bQueue = SV.filter (\ac -> not (readies a ac || acKind ac == KTerastallize && acActor ac == Just a)) (bQueue b1)}
     -- (what rejected choices have changed in a request, 'reqUpdateBits')
@@ -154,6 +155,9 @@ supposeTeam dx p t b0
       modify' (modifyMon a unseen)
       new <- gets (`monOf` a)
       whole <- get
+      when (abilityId dx (monAbility new) == "truant") $ do
+        modify' (modifyMon a (without dx [CTruant]))
+        when (not (ignoringAbility dx whole a) && loafs new) $ void (addVolatile dx a CTruant)
       -- (an item that is ignored as its holder comes in is not started: 'Engine.Dispatch.singleEvent', battle.ts 614, exempts Start, and this is a SwitchIn. The move that the volatile keeps is the one that
       -- was made, not a Sleep Talk that called it: NMetronomeTryMove)
       let moved = monLastMoveUsed m0
@@ -190,6 +194,13 @@ supposeTeam dx p t b0
       forM_ (a : [them | sHasActive (sideOf (other p) b0)]) $ \x -> do
         speed <- getActionSpeed dx x
         modify' (modifyMon x (\m -> m {monSpeed = speed}))
+    -- Whether a Pokemon with Truant loses its next move ('Engine.Dispatch', truant.onBeforeMove: every move that it begins, and that no sleep or ice has stopped before, costs it the next). One that has begun two
+    -- moves with the ability has loafed in one of them, which the log says, and so has one that got the ability in the battle told of it: these are as they are. For any other the moves say it.
+    loafs m
+      | monAbility m0 == monAbility m && (monAbility m0 /= monSetAbility m0 || begunMoves >= 2) = holds CTruant m0
+      | begunMoves <= 1 = begunMoves == 1 && (monLastMoveUsed m0 >= 0 || monStatus m0 `notElem` [StatusSlp, StatusFrz])
+      | otherwise = (if monMoveThisTurnResult m0 == MoveUndefined then monMoveLastTurnResult m0 else monMoveThisTurnResult m0) == MoveTrue
+    begunMoves = monActiveMoveActions m0
     -- the changes of a request that its Pokemon's state still bears out: trapped, a disabled slot, no "maybe locked" (the mark that there was a change goes with the last of them)
     stillSo m r =
       let slots = sum [reqSlotDisabled i | (i, ms) <- zip [0 ..] (SV.toList (monMoves m)), msDisabled ms]
@@ -209,7 +220,7 @@ supposeTeam dx p t b0
       when (isJust locked) (modify' (modifyMon x (setTrapState True (.&. complement (reqMaybeDisabled .|. reqMaybeTrapped .|. reqTrapHidden)))))
 
     -- (which move it has chosen is for 'queueMove' to say)
-    unknown b = b {bQueue = SV.map (\ac -> if chosenBy a ac then ac {acArg = -2, acOrder = orderOf KMove, acPriority = 0, acSpeed = 0, acPranksterBoosted = False, acFractional = 0, acSource = -1} else ac) (bQueue b)}
+    unknown b = b {bQueue = SV.map (\ac -> if chosenBy a ac then ac {acArg = unknownMove, acOrder = orderOf KMove, acPriority = 0, acSpeed = 0, acPranksterBoosted = False, acFractional = 0, acSource = -1} else ac) (bQueue b)}
 
 -- | Whether a Pokemon has fainted.
 gone :: Mon -> Bool
@@ -304,7 +315,7 @@ charges mv = isJust (moveSpec mv POwn EvPriorityChargeCallback)
 isChilly :: MoveData -> Bool
 isChilly mv = mvId mv == "chillyreception"
 
--- | The move that a side's active Pokemon has chosen and not made yet, numbered as in 'queuedMoves' (@-2@ is also a move that is not known, as 'supposeTeam' and a battle built from a description have it), if
+-- | The move that a side's active Pokemon has chosen and not made yet, numbered as in 'queuedMoves' (@-9999@ is a move that is not known, as 'supposeTeam' and a battle built from a description have it), if
 -- there is one: none of a Pokemon that has fainted or is itself asked to leave, whose move never comes.
 queuedMove :: Player -> Battle -> Maybe Int
 queuedMove p b = if not (awaits p b) then Nothing else acArg <$> SV.find (chosenBy (activeActor p b)) (bQueue b)

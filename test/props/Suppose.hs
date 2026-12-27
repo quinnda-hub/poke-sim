@@ -23,6 +23,7 @@ import System.Random.SplitMix (mkSMGen)
 
 import Engine
 import Engine.Choice (hardLocked)
+import Engine.Damage (ignoringAbility)
 import Engine.DamageQuery (beingReplaced)
 import Engine.Dex (Condition (..), Dex (..), abilityId, itemId, moveData, mvId, mvStatus, spId, speciesData, supportedAbilities, supportedItems)
 import Engine.Dispatch (getActionSpeed, movePriorityEvent)
@@ -58,7 +59,7 @@ genTeamsFor dex = Gen.choice
 choiceTeams :: Dex -> Gen (Team, Team)
 choiceTeams dex = kitTeams
   [ (ab, it, Gen.subsequence pool >>= \ms -> take 4 <$> Gen.shuffle (if length ms < 2 then take 4 pool else ms))
-  | it <- ["choicescarf", "choiceband", "choicespecs", "assaultvest", "leftovers", "shedshell", "lightclay", "metronome", "whiteherb"], ab <- ["pressure", "magnetpull", "prankster", "unburden", "klutz", "dancer"] ] [] dex
+  | it <- ["choicescarf", "choiceband", "choicespecs", "assaultvest", "leftovers", "shedshell", "lightclay", "metronome", "whiteherb"], ab <- ["pressure", "magnetpull", "prankster", "unburden", "klutz", "dancer", "truant"] ] [] dex
   where
     pool = ["uturn", "voltswitch", "earthquake", "gigatonhammer", "taunt", "encore", "disable", "torment", "knockoff", "sleeptalk", "outrage", "focuspunch", "counter", "reflect", "suckerpunch", "stuffcheeks", "partingshot", "protect", "swordsdance", "imprison"]
 
@@ -162,11 +163,13 @@ ownSets dex = property $ do
       -- (what the function says it drops: the volatiles of a move that prepared itself and waits no more, those that an item or an ability has left behind, a Terastallization to come, what a rejected choice
       -- told the side; a lock goes with the item at the turn's end, here at once)
       -- (and a Sketch changes the moves of the Pokemon, not those of its set)
-      strip = sketched . strip'
+      strip = sketched . strip' . calm
+      -- (a flinch that no line has told, of the other side too; and what a Truant would do next, while no ability counts)
+      calm x = foldl (\y s -> if sHasActive (sideOf s y) then modifyMon (activeActor s y) (\m -> m {monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CFlinch && not (s == p && i == fromEnum CTruant && ignoringAbility dex y (activeActor s y))) (monVolatiles m)}) y else y) x [P1, P2]
       sketched x = modifySide p (\s -> s {sSetSpreads = SV.imap (\o sp -> let m = monOf x (Actor p o) in if monTransformed m then sp else sp {spMoves = U.fromList (map msMove (SV.toList (monMoves m)))}) (sSetSpreads s)}) x
       strip' x = if sHasActive (sideOf p x) then modifyMon (activeActor p x) (\m -> m {monVolatiles = SV.filter (\(Volatile i _) -> i `notElem` map fromEnum ([CCounter, CMirrorCoat, CChillyReception, CFlinch] ++ [CChoiceLock | itemId dex (monItem m) `notElem` ["choiceband", "choicescarf", "choicespecs"]] ++ [CMetronome | itemId dex (monItem m) /= "metronome"] ++ [CUnburden | abilityId dex (monAbility m) /= "unburden"] ++ [CTruant | abilityId dex (monAbility m) /= "truant"])) (monVolatiles m)}) (unasked p x) {bQueue = SV.filter (\ac -> not (acKind ac == KTerastallize && acActor ac == Just (activeActor p x))) (bQueue x)} else x
       -- (which move is queued, and what prepares it, is for 'queueMove' to say)
-      still x = x {bQueue = SV.map (\ac -> if mine p x ac then ac {acPriority = 0, acSpeed = 0, acFractional = 0, acArg = -2, acOrder = 200, acPranksterBoosted = False, acSource = -1} else ac) (SV.filter (\ac -> not (acKind ac `elem` [KPriorityChargeMove, KBeforeTurnMove] && acActor ac == Just (activeActor p x))) (bQueue x))}
+      still x = x {bQueue = SV.map (\ac -> if mine p x ac then ac {acPriority = 0, acSpeed = 0, acFractional = 0, acArg = unknownMove, acOrder = 200, acPranksterBoosted = False, acSource = -1} else ac) (SV.filter (\ac -> not (acKind ac `elem` [KPriorityChargeMove, KBeforeTurnMove] && acActor ac == Just (activeActor p x))) (bQueue x))}
       unlocked x = if not (loose && sHasActive (sideOf p x)) then x else modifyMon (activeActor p x) (\m -> m {monVolatiles = SV.filter (\(Volatile i _) -> i `notElem` map fromEnum [CChoiceLock, CMetronome]) (monVolatiles m), monMoves = SV.map (\ms -> ms {msDisabled = False}) (monMoves m)}) x
       same x = plain dex p (plain dex (if p == P1 then P2 else P1) (still (unlocked x)))
   annotateShow (map (condName . toEnum) (vols m0), itemId dex (monItem m0), abilityId dex (monAbility m0), queued)
@@ -175,8 +178,8 @@ ownSets dex = property $ do
   annotateShow ("the other side" :: String, itemId dex (monItem them), abilityId dex (monAbility them), if monLastMove them < 0 then "" else mvId (moveData dex (monLastMove them)), monSwitchFlag them, monActiveTurns them, map (condName . toEnum) (vols them), bTurn b)
   if ignored then label "excluded: a Struggle in the middle of a turn" else stateDiff (same (strip b)) (same b1) === []
   annotate "the queued move is not known"
-  [(acArg ac, acPriority ac, acSpeed ac) | ac <- SV.toList (bQueue b1), mine p b1 ac] === [(-2, 0, 0) | _ <- queued]
-  queuedMove p b1 === (if null queued || dead then Nothing else Just (-2))
+  [(acArg ac, acPriority ac, acSpeed ac) | ac <- SV.toList (bQueue b1), mine p b1 ac] === [(unknownMove, 0, 0) | _ <- queued]
+  queuedMove p b1 === (if null queued || dead then Nothing else Just unknownMove)
   annotate "nothing that the other side has not been told is left at a switch request, nor on the bench"
   when (bRequest b /= ReqMove) $
     assert (and [monHiddenDisabled m == 0 && not (monTrapped m) && (monActive m || not (SV.any msDisabled (monMoves m))) | m <- SV.toList (sMons (sideOf (if p == P1 then P2 else P1) b1))])
@@ -186,6 +189,7 @@ ownSets dex = property $ do
   annotate "a set with other HP alone leaves the stats as they are, those that a move has changed too"
   when (sHasActive (sideOf p b)) $ monStats (activeMon p (suppose dex p (mapSets (\_ s -> s {ssEvs = ssEvs s U.// [(0, 0)]}) t) b)) === monStats m0
   let locked = fromEnum CChoiceLock `elem` vols m0
+  cover 0.1 "a Truant that loafs next" (sHasActive (sideOf p b) && fromEnum CTruant `elem` vols m0)
   cover 2 "a Choice lock that was compared" (locked && not loose)
   cover 2 "a move was disabled at a move request" (bRequest b == ReqMove && SV.any msDisabled (monMoves m0))
   cover 10 "a move waited" (not (null queued))
@@ -207,7 +211,7 @@ blind dex = property $ do
       other' (o, s) = do
         let m = monOf b (Actor p o)
         it <- if kept o && blank (monItemState m) && fromEnum CMetronome `notElem` vols m then Gen.maybe (Gen.element (supportedItems dex)) else pure Nothing
-        ab <- if monAbility m == monSetAbility m && monBaseAbility m == monSetAbility m && blank (monAbilityState m) && all ((`notElem` vols m) . fromEnum) [CUnburden, CTruant, CMetronome] && monAbilityState (startedAbility dex False (sTotalFainted side) b (Actor p o) m) == monAbilityState m then Gen.maybe (Gen.element (supportedAbilities dex)) else pure Nothing
+        ab <- if monAbility m == monSetAbility m && monBaseAbility m == monSetAbility m && blank (monAbilityState m) && all ((`notElem` vols m) . fromEnum) ([CUnburden, CMetronome] <> [CTruant | monActiveMoveActions m > 1]) && monAbilityState (startedAbility dex False (sTotalFainted side) b (Actor p o) m) == monAbilityState m then Gen.maybe (Gen.frequency [(9, Gen.element (supportedAbilities dex)), (1, pure "truant")]) else pure Nothing
         ty <- Gen.maybe (Gen.int (Range.linear 0 17))
         ev <- Gen.maybe ((,) <$> Gen.int (Range.linear 1 5) <*> Gen.element [0, 252])
         pure s { ssEvs = maybe (ssEvs s) (\e -> ssEvs s U.// [e]) ev, ssItem = maybe (ssItem s) (ix (dxItemIx dex)) it, ssAbility = maybe (ssAbility s) (ix (dxAbilityIx dex)) ab, ssTeraType = if monTerastallized m then ssTeraType s else maybe (ssTeraType s) Just ty }
@@ -231,6 +235,7 @@ blind dex = property $ do
     stateDiff (states (plain dex p x)) (states (plain dex p y)) === []
     vols (activeMon p x) === vols (activeMon p y)
     waits x === waits y
+  cover 0.5 "a supposed Truant that loafs next" (sHasActive side && fromEnum CTruant `elem` vols (activeMon p (suppose dex p tA b)))
   cover 40 "another item before" (any (\(a, c) -> ssItem a /= ssItem c) (zip (teamSets tB) (teamSets own)))
   cover 2 "a lock in the supposed battle or in the real one, and not in both" ((fromEnum CChoiceLock `elem` vols (activeMon p (suppose dex p tA b))) /= (fromEnum CChoiceLock `elem` vols m0))
   where
@@ -242,6 +247,8 @@ orderTeams :: Dex -> Gen (Team, Team)
 orderTeams = kitTeams
   ([ (ab, it, (\m ms -> m : "stickyweb" : take 2 ms) <$> Gen.element pivots <*> Gen.shuffle others)
   | ab <- ["prankster", "galewings", "triage", "neutralizinggas", "gluttony", "gooey"], it <- ["ejectpack", "ejectpack", "leftovers", "sitrusberry"] ]
+  -- (a flinch behind a pivot)
+  <> [ (ab, "kingsrock", (\m -> ["uturn", "flipturn", m]) <$> Gen.element others) | ab <- ["serenegrace", "stench"] ]
   -- (fractions of a priority)
   <> [ (ab, it, (\ms -> "uturn" : "tackle" : take 2 ms) <$> Gen.shuffle ["swordsdance", "counter", "quickattack", "partingshot"]) | (ab, it) <- [("pressure", "laggingtail"), ("stall", ""), ("myceliummight", ""), ("pressure", "quickclaw"), ("gluttony", "custapberry")] ]
   -- (what the hit changes of what could be chosen: a berry that a Stuff Cheeks needs, or that allows a Belch once it is eaten; a move that a Throat Chop silences, whose contact makes its user leave; an item that a
@@ -261,13 +268,14 @@ webbed dex b = bRequest b == ReqMove && or [(cnId <$> dxFieldConds dex V.!? cnd)
 -- | A turn from a move request: at each switch request behind which a side's move waits, the moves that it may be.
 ordering :: Dex -> Property
 ordering dex = withDiscards 1000000 $ property $ do
-  b0 <- forAll (Gen.frequency [(4, pure (0 :: Int)), (4, pure 1), (3, pure 2), (2, pure 3), (3, pure 4), (3, pure 5), (1, pure 6)]) >>= \kind -> case kind of
+  b0 <- forAll (Gen.frequency [(4, pure (0 :: Int)), (4, pure 1), (3, pure 2), (2, pure 3), (3, pure 4), (3, pure 5), (1, pure 6), (2, pure 7)]) >>= \kind -> case kind of
     0 -> genPointWith dex (orderTeams dex) AtMove
     1 -> genPointUntil dex (orderTeams dex) (webbed dex)
     2 -> genPointUntil dex (earlyTeams dex) (webbed dex)
     3 -> genPointWith dex (readyTeams dex) AtMove
     4 -> genPointUntil dex (lockTeams dex) (\b -> bRequest b == ReqMove && any (\s -> sHasActive (sideOf s b) && hardLocked (activeMon s b)) [P1, P2])
     6 -> genPointUntil dex (roundTeams dex) (\b -> bRequest b == ReqMove && any (\s -> sHasActive (sideOf s b) && spId (speciesData dex (monSpecies (activeMon s b))) == "cramorantgulping") [P1, P2])
+    7 -> genPointWith dex (kitTeams [("serenegrace", "kingsrock", pure ["uturn", "flipturn", "voltswitch"])] [] dex) AtMove
     _ -> genPointWith dex (genTeamsFor dex) AtMove
   when (request b0 /= Awaiting MoveRequest True True) discard
   p <- forAll (Gen.element [P1, P2])
@@ -327,6 +335,12 @@ ordering dex = withDiscards 1000000 $ property $ do
         options = queuedMoves dex p start cQ x
         real = slotsOf p b
     annotateShow (options, real, other', expected)
+    annotate "it cannot be played on before the move is known, and can be then; and no flinch that nobody has seen is left"
+    let on w = [run 13 (step dex w (answer Nothing (Just c))) | c : _ <- [legalChoices w q]]
+        refused r = case r of { Left (MissingChoice s) -> s == p; _ -> False }
+    assert (all refused (on x))
+    assert (not (any refused (on (foldr (\slot _ -> queueMove dex p start cQ slot x) x real))))
+    [s | s <- [P1, P2], sHasActive (sideOf s x), fromEnum CFlinch `elem` vols (activeMon s x)] === []
     annotate "the move that was chosen is one of them, and put back gives the battle again"
     assert (all (`elem` options) real)
     forM_ real $ \slot -> prepared p (queueMove dex p start cQ slot x) === prepared p b
@@ -364,6 +378,7 @@ ordering dex = withDiscards 1000000 $ property $ do
   cover 0.5 "a move that the log has told of" told
   cover 0.5 "a locked move" (hardLocked m0)
   cover 0.5 "what could be chosen has changed since the turn's start" changed
+  classify "a flinch that nobody has seen" (or [fromEnum CFlinch `elem` vols (activeMon s b) | b <- points, s <- [P1, P2], sHasActive (sideOf s b)])
   cover 0.1 "a Round after a Round" (any (\b -> or [acSource ac >= 0 | ac <- SV.toList (bQueue b), mine p b ac]) points)
   cover 0.5 "a fraction of a priority" (sure && any (\x -> tails x || abilityOf x == "myceliummight") [a, them])
   cover 0.5 "a Neutralizing Gas" (any (\s -> abilityId dex (monAbility (activeMon s b0)) == "neutralizinggas") [P1, P2])

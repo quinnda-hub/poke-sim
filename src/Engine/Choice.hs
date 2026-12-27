@@ -59,7 +59,8 @@ data Winner = Winner !Player | Tie
 data StepError
   = -- | The battle is already over.
     BattleFinished
-  | -- | A side that must choose gave no choice.
+  | -- | A side that must choose gave no choice; or its move of the turn is still to come and not known (a battle from 'Engine.Suppose.supposeTeam' before 'Engine.Suppose.queueMove', or one built from a
+    -- description that says that a move is pending).
     MissingChoice !Player
   | -- | A side gave a choice that is not legal.
     IllegalChoice !Player Choice

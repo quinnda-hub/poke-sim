@@ -97,6 +97,7 @@ module Engine.State
   , Actor (..)
   , ActionKind (..)
   , Action (..)
+  , unknownMove
   , MoveInUse (..)
   , FaintEntry (..)
   , Battle (..)
@@ -824,6 +825,10 @@ data ActionKind
   -- ^ @revivalblessing@ (order 6, battle-queue.ts 179): the revive choice of a Revival Blessing request, the target (an orig) in 'acArg' (battle.ts 2822-2838).
   deriving (Eq, Show)
 
+-- | The slot of a queued move that nobody has named: what a description of a battle ("Engine.World") and a supposed side ("Engine.Suppose") say of one. 'Engine.Turn.step' plays no battle on with it.
+unknownMove :: Int
+unknownMove = -9999
+
 -- | A queued action with Showdown's sort key (order, priority, speed; subOrder and effectOrder are 0). Priority is
 -- scaled by 10 and speed by 2, so that fractional values stay exact integers.
 data Action = Action
@@ -836,7 +841,7 @@ data Action = Action
   , acActor :: !(Maybe Actor)
   -- ^ @action.pokemon@.
   , acArg :: !Int
-  -- ^ Move slot (-1 = Struggle) for 'KMove'; target orig for switches; team index for 'KTeam'.
+  -- ^ Move slot (-1 = Struggle; 'unknownMove') for 'KMove'; target orig for switches; team index for 'KTeam'.
   , acPranksterBoosted :: !Bool
   -- ^ @action.move.pranksterBoosted@ (slice 8e): Prankster's @onModifyPriority@ sets it on the action's move when the priority event runs
   -- ('Engine.Queue.actionSpeedOf'); nothing clears it, and the move in use is that same object ('Engine.Turn.runMovePrio').

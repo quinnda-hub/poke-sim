@@ -871,7 +871,7 @@ buildBattle dx view = do
       -- the rest of the turn's queue at a mid-turn switch request: the move of a side that has not moved yet, then the residual (the engine's order: moves are order 200, the residual 300)
       standIn p = let a = activeActor p b2 in Action
         { acKind = KMove, acOrder = orderMove, acPriority = 0, acSpeed = monSpeed (monOf b2 a) * speedScale, acActor = Just a
-        , acArg = standInSlot, acPranksterBoosted = False, acFractional = 0, acSource = -1 }
+        , acArg = unknownMove, acPranksterBoosted = False, acFractional = 0, acSource = -1 }
       residual = Action {acKind = KResidual, acOrder = orderResidual, acPriority = 0, acSpeed = 1 * speedScale, acActor = Nothing, acArg = 0, acPranksterBoosted = False, acFractional = 0, acSource = -1}
       queue = SV.fromList (map standIn pendingMove ++ [residual | pending])
       -- (the type that the last move ended with, as it would be used now: Pixilate, Weather Ball)
@@ -891,11 +891,10 @@ buildBattle dx view = do
     -- (the orders of 'Engine.Queue.orderOf')
     orderMove = 200
     orderResidual = 300
-    -- the slot of the stand-in move action: -2, the lock @recharge@'s ('Engine.Turn.choiceActions'), which names no move of the dex. A description does not know which move the side chose, and the stand-in
-    -- is never run. No damage query reads the identity, the priority or the speed of a queued move ('Engine.DamageQuery' never runs @onTry@, where Sucker Punch, Thunderclap, Upper Hand and
+    -- the slot of the stand-in move action is 'unknownMove': a description does not know which move the side chose, and the stand-in
+    -- is never run ('Engine.Turn.step' refuses to). No damage query reads the identity, the priority or the speed of a queued move ('Engine.DamageQuery' never runs @onTry@, where Sucker Punch, Thunderclap, Upper Hand and
     -- Round read the queue); the readers of the queue that a query does reach read only whether a move of the Pokemon is queued (Payback, Analytic, Zoom Lens, Cud Chew's empty-queue
     -- test, the re-sort of the queue), and the stand-in answers them as the real move does
-    standInSlot = -2
 
 -- | What a description of a mid-turn switch request must satisfy, from Showdown's own rules (battle.ts @runAction@, @checkFainted@, @makeRequest@; battle-actions.ts @runMoveEffects@; side.ts):
 -- the keys @switch_flag@, @move_pending@ and @residual_pending@ belong to a switch request; a flag is on a living active Pokemon (a fainted one is flagged by @checkFainted@, and only when the queue is

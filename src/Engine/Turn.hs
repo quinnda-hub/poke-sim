@@ -42,7 +42,7 @@ module Engine.Turn
 
 import Control.Monad (forM, forM_, unless, void, when)
 import Data.Bits (complement, setBit, shiftL, (.&.), (.|.))
-import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, maybeToList)
 import qualified Data.Vector.Strict as SV
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
@@ -132,14 +132,16 @@ newBattle dx fmt t1 t2 = do
 
 -- | Apply the choices of the sides that were asked and run to the next decision point.
 -- Bad input is reported without drawing or changing anything: a finished battle, a missing choice,
--- an illegal choice (not in 'legalChoices'; at team preview any permutation of 1..n) or a choice
--- from a side that is not being asked. A choice that the side's request offers but Showdown does not accept
+-- an illegal choice (not in 'legalChoices'; at team preview any permutation of 1..n), a choice
+-- from a side that is not being asked, or a queued move that is not known. A choice that the side's request offers but Showdown does not accept
 -- ('Engine.Request.rejection') is a 'ChoiceRejected' outcome: nothing is drawn or emitted, and the battle it carries has the side's
 -- request updated.
 step :: MonadEngine m => Dex -> Battle -> (Maybe Choice, Maybe Choice) -> m (Either StepError Battle)
 step dx b (c1, c2) = case request b of
   Finished _ -> pure (Left BattleFinished)
-  Awaiting kind a1 a2 ->
+  Awaiting kind a1 a2
+   | kind == SwitchRequest, Just p <- unnamed -> pure (Left (MissingChoice p))
+   | otherwise ->
     case (validate P1 a1 c1, validate P2 a2 c2) of
       (Left e, _) -> pure (Left e)
       (_, Left e) -> pure (Left e)
@@ -155,6 +157,9 @@ step dx b (c1, c2) = case request b of
           -- choice changes nothing.
           (Right x1, Right x2) -> decisionPoint >> (Right <$> execEng (commitChoices dx (x1 ++ x2)) (clearRequestUpdates b))
     where
+      -- (the side whose Pokemon still makes a move that nobody has named: 'unknownMove'; never one that the engine has queued)
+      unnamed = listToMaybe [p | ac <- SV.toList (bQueue b), acKind ac == KMove, acArg ac == unknownMove, Just a@(Actor p _) <- [acActor ac], let m = monOf b a, monActive m, not (monFainted m), monHp m > 0, stays (monSwitchFlag m)]
+      stays f = case f of { SwitchForced -> False; SwitchMove _ -> False; _ -> True }
       validate _ False Nothing = Right Nothing
       validate p False (Just c) = Left (UnexpectedChoice p c)
       validate p True Nothing = Left (MissingChoice p)
