@@ -893,8 +893,8 @@ buildBattle dx view = do
             | otherwise = at
             where
               mv = moveData dx (atMove at)
-              -- (Shell Side Arm divides by both defenses, which a description may give as 0, and six stages leave a quarter)
-              weighed = mvId mv /= "shellsidearm" || let st = monStats (monOf b a) in stDef st >= 4 && stSpd st >= 4
+              -- (Shell Side Arm divides by both defenses, which a description may give as anything: 0, one of which six stages leave nothing, or one too large to multiply)
+              weighed = mvId mv /= "shellsidearm" || let st = monStats (monOf b a) in all (\x -> x >= 4 && x < 1000000) [stDef st, stSpd st]
   Right ((foldl hitAs (foldl usedType b2 [P1, P2]) [P1, P2]) {bSpeedOrder = speedOrder b2, bQueue = queue})
   where
     switchFlagOfW f = case f of

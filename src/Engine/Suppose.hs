@@ -207,8 +207,15 @@ supposeTeam dx p t b0
     loafs m
       | monAbility m0 == monAbility m = holds CTruant m0
       | begunMoves == 0 = False
-      | not several = monLastMoveUsed m0 >= 0 || monStatus m0 `notElem` [StatusSlp, StatusFrz]
-      | otherwise = (if monMoveThisTurnResult m0 == MoveUndefined then monMoveLastTurnResult m0 else monMoveThisTurnResult m0) == MoveTrue
+      | not several = monLastMoveUsed m0 >= 0 || awake
+      -- (a move that failed was begun too, and so was the charge of a Solar Beam; the turn after a Hyper Beam is none, and takes the volatile away)
+      | otherwise = case if monMoveThisTurnResult m0 == MoveUndefined then monMoveLastTurnResult m0 else monMoveThisTurnResult m0 of
+          MoveUndefined -> False
+          MoveTrue -> True
+          MoveNull | monLastMove m0 >= 0, mvId (moveData dx (monLastMove m0)) `elem` recharging -> False
+          _ -> awake
+    awake = monStatus m0 `notElem` [StatusSlp, StatusFrz]
+    recharging = ["blastburn", "eternabeam", "frenzyplant", "gigaimpact", "hydrocannon", "hyperbeam", "meteorassault", "prismaticlaser", "roaroftime", "rockwrecker"]
     begunMoves = monActiveMoveActions m0
     -- (the turns in play count the one that it came in, or the battle's start; a turn that goes on is not counted, and it may have made its move there)
     several = begunMoves >= 2 || monActiveTurns m0 - (if bRequest b0 == ReqMove || SV.any (chosenBy a) (bQueue b0) then 1 else 0) >= 2
@@ -290,13 +297,14 @@ holds c m = SV.any (\(Volatile i _) -> i == fromEnum c) (monVolatiles m)
 -- @[]@ where no such move waits, for a Pokemon that has fainted or is itself asked to leave (its Eject Button), whose move never comes, where the first battle is not at a move request with the same Pokemon (or not one of the same teams), and for a choice that the other side did not have there.
 queuedMoves :: Dex -> Player -> Battle -> Choice -> Battle -> [Int]
 queuedMoves dx p start theirs b
-  | or [SV.length (sMons (sideOf x start)) /= SV.length (sMons (sideOf x b)) | x <- [P1, P2]] || not (awaits p b) || not (SV.any (chosenBy a) (bQueue b)) || not (sHasActive (sideOf p start)) || activeActor p start /= a || not (sHasActive (sideOf (other p) start)) || not named = []
+  | or [roster x start /= roster x b | x <- [P1, P2]] || not (awaits p b) || not (SV.any (chosenBy a) (bQueue b)) || not (sHasActive (sideOf p start)) || activeActor p start /= a || not (sHasActive (sideOf (other p) start)) || not named = []
   | null could = []
   | Just mv <- announced dx m = [maybe (negate (3 + mv)) id (SV.findIndex ((== mv) . msMove) (monMoves m))]
   | otherwise = map acArg (foldr narrow could [behind, silent])
   where
     a = activeActor p b
     m = monOf b a
+    roster x w = (SV.length (sMons (sideOf x w)), map spSpecies (SV.toList (sSetSpreads (sideOf x w))))
     -- (what the supposed sets would have forbidden that side is not asked: that they agree with what was played is for the caller to see to)
     named = theirs `elem` legalChoices start (other p) || theirs `elem` legalChoices allowed (other p) || theirs == TestFight && (hardLocked (monOf start them) || mustStruggle start (other p))
     them = activeActor (other p) start

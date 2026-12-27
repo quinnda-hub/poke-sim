@@ -82,7 +82,7 @@ genAt dex = do
     1 -> forAll Gen.bool >>= \second -> genPointUntil dex (earlyTeams dex) (if second then twice else early)
     2 -> genPointUntil dex (readyTeams dex) waiting
     -- (two that trace nothing, for each has Trace)
-    5 -> forAll (Gen.element [AtMove, AtSwitch]) >>= genPointWith dex (kitTeams [("trace", "leftovers", Gen.shuffle ["uturn", "earthquake", "surf"])] [] dex)
+    5 -> forAll (Gen.element [AtMove, AtSwitch]) >>= genPointWith dex (kitTeams [("trace", "leftovers", Gen.shuffle ["uturn", "solarbeam", "surf"])] [] dex)
     4 -> genPointUntil dex (kitTeams [("pressure", "leftovers", Gen.element [["imprison", "earthquake", "surf"], ["uturn", "earthquake", "surf"], ["uturn", "surf"]])] [] dex) untold
     _ -> forAll (Gen.element [AtMove, AtMove, AtSwitch, AtAny]) >>= genPointWith dex (genTeamsFor dex) >>= rejected dex
 
@@ -198,6 +198,17 @@ ownSets dex = property $ do
   annotate "an Ability Shield that was there or not does not matter for a Trace"
   let shield = mapSets (\_ s -> s {ssItem = dxItAbilityshield dex}) t
   when (sHasActive (sideOf p b) && not dead && abilityId dex (monAbility m0) `elem` ["trace", "unnerve"]) $ monAbilityState (activeMon p (suppose dex p t (suppose dex p shield b))) === monAbilityState (activeMon p b1)
+  annotate "when a Truant loafs is what its moves say"
+  let given ab = mapSets (\_ s -> s {ssAbility = M.findWithDefault 0 ab (dxAbilityIx dex)}) t
+      ownAbility = sHasActive (sideOf p b) && not dead && not (monTransformed m0) && monAbility m0 == monSetAbility m0 && monBaseAbility m0 == monSetAbility m0 && not (ignoringAbility dex b (activeActor p b))
+      loafs x = fromEnum CTruant `elem` vols (activeMon p x)
+      lastResult = if monMoveThisTurnResult m0 == MoveUndefined then monMoveLastTurnResult m0 else monMoveThisTurnResult m0
+      truant = ownAbility && abilityId dex (monAbility m0) == "truant" && not fromView && monLastMoveUsed m0 >= 0 && (monActiveMoveActions m0 == 1 || lastResult == MoveTrue)
+      charging = ownAbility && fromEnum CTwoTurnMove `elem` vols m0 && monActiveMoveActions m0 >= 1 && not (hasQueued p b)
+  when truant $ loafs (suppose dex p t (suppose dex p (given "pressure") b)) === loafs b
+  when (charging && abilityId dex (monAbility m0) /= "truant") $ assert (loafs (suppose dex p (given "truant") b))
+  classify "a Truant whose phase its moves say" truant
+  classify "a charge" charging
   annotate "a lock into a move that the battle does not name among the Pokemon's own"
   let nameless = modifyMon (activeActor p b) (\m -> m {monMoves = SV.filter ((/= monLastMove m) . msMove) (monMoves m), monVolatiles = SV.filter (\(Volatile i _) -> i /= fromEnum CChoiceLock) (monVolatiles m)}) b
       ownLock = sHasActive (sideOf p b) && not dead && not loose && not ignored && not (monTransformed m0) && monItem m0 == sSetItems (sideOf p b) U.! activeOrig (sideOf p b) && [esA st | Volatile i st <- SV.toList (monVolatiles m0), i == fromEnum CChoiceLock] == [monLastMove m0] && SV.any ((== monLastMove m0) . msMove) (monMoves m0) && SV.length (monMoves m0) > 1
@@ -238,7 +249,9 @@ blind dex = property $ do
       other' (o, s) = do
         let m = monOf b (Actor p o)
         it <- if kept o && blank (monItemState m) && fromEnum CMetronome `notElem` vols m then Gen.maybe (Gen.element (supportedItems dex)) else pure Nothing
-        ab <- if monAbility m == monSetAbility m && monBaseAbility m == monSetAbility m && blank (monAbilityState m) && all ((`notElem` vols m) . fromEnum) ([CUnburden, CMetronome] <> [CTruant | monActiveMoveActions m > 1 || monActiveTurns m > 1]) && monAbilityState (startedAbility dex False (sTotalFainted side) b (Actor p o) m) == monAbilityState m then Gen.maybe (Gen.frequency [(9, Gen.element (supportedAbilities dex)), (1, pure "truant")]) else pure Nothing
+        ab <- if monAbility m == monSetAbility m && monBaseAbility m == monSetAbility m && blank (monAbilityState m) && all ((`notElem` vols m) . fromEnum) [CUnburden, CMetronome] &&
+          -- (one that has loafed has told of its Truant)
+          not (abilityId dex (monAbility m) == "truant" && (monActiveMoveActions m > 1 || monActiveTurns m > 1)) && monAbilityState (startedAbility dex False (sTotalFainted side) b (Actor p o) m) == monAbilityState m then Gen.maybe (Gen.frequency [(9, Gen.element (supportedAbilities dex)), (1, pure "truant")]) else pure Nothing
         ty <- Gen.maybe (Gen.int (Range.linear 0 17))
         ev <- Gen.maybe ((,) <$> Gen.int (Range.linear 1 5) <*> Gen.element [0, 252])
         pure s { ssEvs = maybe (ssEvs s) (\e -> ssEvs s U.// [e]) ev, ssItem = maybe (ssItem s) (ix (dxItemIx dex)) it, ssAbility = maybe (ssAbility s) (ix (dxAbilityIx dex)) ab, ssTeraType = if monTerastallized m then ssTeraType s else maybe (ssTeraType s) Just ty }
@@ -383,6 +396,7 @@ ordering dex = withDiscards 1000000 $ property $ do
     stateDiff (queueMove dex p start cQ 99 x) x === []
     annotate "nor does a battle of other teams"
     queuedMoves dex p (modifySide q (\s -> s {sMons = sMons s <> SV.take 1 (sMons s)}) start) cQ x === []
+    queuedMoves dex p (modifySide q (\s -> s {sSetSpreads = SV.map (\sp -> sp {spSpecies = spSpecies sp + 1}) (sSetSpreads s)}) start) cQ x === []
     annotate "nor does a choice of the other side that names no move"
     let impossible = [Move (-10000), Move 0, MoveTera 9, Switch 0, Switch 99, Team [1 .. SV.length (sMons (sideOf q b0))]] <> [TestFight | not (hardLocked (activeMon q b0)), not (mustStruggle b0 q)]
             -- (a move that is disabled with nothing of this side to blame)
