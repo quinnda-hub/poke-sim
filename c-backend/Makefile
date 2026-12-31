@@ -3,7 +3,8 @@ ifeq ($(origin CC),default)
 CC = gcc
 endif
 OPT ?= -O3 -march=native
-CFLAGS = -std=c11 $(OPT) -g -Wall -Wextra -Werror -Iinclude -Isrc -Ibuild
+# COVERAGE=1 (with a B of its own): a test build that counts which native handlers run
+CFLAGS = -std=c11 $(OPT) $(if $(COVERAGE),-DPS_COVERAGE) $(EXTRA) -g -Wall -Wextra -Werror -Iinclude -Isrc -Ibuild
 B ?= build
 LIB = src/ps_dex.c src/ps_event.c src/ps_damage.c src/ps_state.c src/ps_queue.c src/ps_move.c src/ps_turn.c src/ps_canon.c
 NATIVE = $(sort $(wildcard src/ps_native_*.c))
@@ -23,8 +24,12 @@ $(B)/%.o: src/%.c $(HDR)
 $(B)/libpokesim_c.a: $(OBJ)
 	rm -f $@
 	ar rcs $@ $^
-$(B)/ps_replay: test/ps_replay.c $(B)/libpokesim_c.a
+$(B)/ps_replay: test/ps_replay.c test/psco.h $(B)/libpokesim_c.a
 	$(CC) $(CFLAGS) -o $@ $< $(B)/libpokesim_c.a
+
+$(B)/bench_playouts: bench/bench_playouts.c test/psco.h $(B)/libpokesim_c.a
+	$(CC) $(CFLAGS) -o $@ $< $(B)/libpokesim_c.a
+bench: $(B)/bench_playouts
 
 ORACLE = $$(cabal list-bin exe:c-oracle)
 dex:
@@ -33,4 +38,9 @@ dex:
 
 clean:
 	rm -f $(B)/*.o $(B)/*.a $(B)/ps_natives.c $(B)/ps_replay
-.PHONY: all dex clean
+.PHONY: all bench dex clean check-alloc
+
+# Only the loader may allocate: no other object of the library names an allocator.
+check-alloc: $(B)/libpokesim_c.a
+	@bad=$$(for o in $(filter-out %/ps_dex.o,$(OBJ)); do nm -u $$o | grep -wE 'malloc|calloc|realloc|free|aligned_alloc|posix_memalign|strdup|mmap' | sed "s|^|$$o: |"; done); \
+	if [ -n "$$bad" ]; then echo "$$bad"; exit 1; else echo "no object but ps_dex.o names an allocator"; fi

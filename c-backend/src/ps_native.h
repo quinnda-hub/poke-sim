@@ -72,4 +72,31 @@ static inline bool protect_blocks(ps_env *E, const ps_ctx *c, bool *contact) {
   *contact = check_contact(E, c->mv, c->source);
   return true;
 }
+
+/* 'mirrorBoostsOf' and 'mirrorPack': the boosts that Mirror Herb and Opportunist gather in the state of the item or the ability. b holds their number and,
+   above it, three bits of stat an entry. The reference packs six bits a stat into a 64-bit a; here a holds the first five stats, and the fields that such a
+   state leaves unused hold accuracy (id) and evasion (has_target). ps_canon.c puts them together again. */
+static inline ps_boosts stored_boosts(const ps_effect_state *st) {
+  ps_boosts t = {.n = 0};
+  if (st->b < 0) return t;
+  for (int k = 0; k < (st->b & 7); k++) {
+    int stat = (st->b >> (3 + 3 * k)) & 7;
+    t.at[t.n].stat = (int8_t)stat;
+    t.at[t.n++].by = (int8_t)(stat == S_ACC ? st->id : stat == S_EVA ? st->has_target : (st->a >> (6 * stat)) & 63);
+  }
+  return t;
+}
+static inline void store_boosts(ps_effect_state *st, const int8_t *stat, const int *by, int n) {
+  st->a = st->b = n ? 0 : -1;
+  st->id = st->has_target = 0;
+  if (n) st->b = n;
+  for (int k = 0; k < n; k++) {
+    int v = min_i(63, by[k]);
+    st->b |= stat[k] << (3 + 3 * k);
+    if (stat[k] == S_ACC) st->id = (uint8_t)v;
+    else if (stat[k] == S_EVA) st->has_target = (uint8_t)v;
+    else st->a |= v << (6 * stat[k]);
+  }
+}
+
 #endif

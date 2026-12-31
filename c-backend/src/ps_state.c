@@ -421,18 +421,6 @@ bool maybe_trap_guard(ps_env *E, int ability, int victim) { /* 'maybeTrapGuard' 
   if (ability == AB_magnetpull) return unknown || has_type(E, victim, TY_Steel);
   return false;
 }
-bool species_maybe_trap(ps_env *E, int victim) { /* 'speciesMaybeTrap' */
-  int p = !PLAYER(victim);
-  const ps_side *s = side_of(E, p);
-  if (!s->has_active) return false;
-  const ps_mon *f = active_mon(E, p);
-  if (f->fainted) return false;
-  const ps_species *sp = &E->dx->species[f->illusion >= 0 && f->illusion < s->n_mons ? s->mons[f->illusion].species : f->species];
-  if (!sp->n_traps || ignoring_ability(E, victim)) return false;
-  for (int i = 0; i < sp->n_traps; i++)
-    if (sp->traps[i] != AB_arenatrap && sp->traps[i] != AB_shadowtag && maybe_trap_guard(E, sp->traps[i], victim)) return true;
-  return false;
-}
 bool check_contact(ps_env *E, const ps_mv *mv, int attacker) { return mv->contact && !has_item(E, attacker, IT_protectivepads); } /* 'checkMoveMakesContact' */
 
 /* ---- Weather, terrain, the field */

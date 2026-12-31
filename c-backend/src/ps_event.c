@@ -223,6 +223,9 @@ ps_relay run_body(ps_env *E, const ps_handler *h, ps_ctx *c, ps_relay r) { /* 'r
     case BODY_CONST: return (ps_relay){h->a, h->b, NULL};
     case BODY_NATIVE:
       if (ps_unlikely(!h->fn)) PS_UNPORTED(E, h->a);
+#ifdef PS_COVERAGE
+      { extern long ps_covered[]; ps_covered[h->a]++; } /* the test build counts: test/ps_replay.c */
+#endif
       return h->fn(E, c, r);
     default: PS_BUG(E);
   }

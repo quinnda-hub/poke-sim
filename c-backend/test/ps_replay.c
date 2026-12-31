@@ -3,24 +3,17 @@
  *
  *   ps_replay DEX [-v] [-k N] [--part I/N] [--only NAME] [FILE...]      "-" or no file: standard input
  *
+ * Built with COVERAGE=1, `--covered FILE` appends each native handler that ran and how often (add up several runs with tools/coverage.py).
+ *
  * Exit status 0: every battle agrees. A battle that needs a handler not ported yet is counted apart and fails the run too. */
 #define _POSIX_C_SOURCE 200809L
-#include <stdio.h>
-#include <stdlib.h>
-
-#include "ps_internal.h"
+#include "psco.h"
 
 const char *ps_dex_name(const ps_dex *dx, const char *which, int i);
 
-static FILE *in;
-static _Noreturn void die(const char *why) { fprintf(stderr, "ps_replay: %s\n", why); exit(2); }
-static int byte(void) { int c = getc_unlocked(in); if (c == EOF) die("the stream ends early"); return c; }
-static int64_t varint(void) {
-  uint64_t w = 0;
-  for (int s = 0;; s += 7) { int c = byte(); w |= (uint64_t)(c & 127) << s; if (c < 128) break; }
-  return (int64_t)(w >> 1) ^ -(int64_t)(w & 1);
-}
-static uint64_t word(int n) { uint64_t w = 0; for (int i = 0; i < n; i++) w |= (uint64_t)byte() << (8 * i); return w; }
+#ifdef PS_COVERAGE
+long ps_covered[N_COUNT];
+#endif
 
 enum { MAX_DRAWS = 4096 };
 static ps_draw draws[MAX_DRAWS];
@@ -36,20 +29,6 @@ static bool same_generator(ps_rng *gen) {
   for (uint32_t i = 0; i < n_draws; i++) if (ps_rng_roll(gen, draws[i].lo, draws[i].hi) != draws[i].value) return false;
   return true;
 }
-static void read_team(ps_team *t) {
-  t->n = (int)varint();
-  if (t->n > PS_TEAM) die("a team of more than six");
-  for (int i = 0; i < t->n; i++) {
-    ps_set *s = &t->sets[i];
-    s->species = (int16_t)varint(); s->ability = (int16_t)varint(); s->item = (int16_t)varint(); s->level = (uint8_t)varint(); s->nature = (uint8_t)varint();
-    s->gender = (int8_t)varint(); s->tera_type = (int8_t)varint(); s->shiny = (uint8_t)varint();
-    for (int k = 0; k < 6; k++) s->evs[k] = (uint8_t)varint();
-    for (int k = 0; k < 6; k++) s->ivs[k] = (uint8_t)varint();
-    s->n_moves = (uint8_t)varint();
-    for (int k = 0; k < s->n_moves; k++) s->moves[k] = (int16_t)varint();
-  }
-}
-
 static int64_t want[PS_SECTIONS][PS_SECTION_WORDS];
 static int n_want[PS_SECTIONS];
 static void read_state(void) {
@@ -120,16 +99,18 @@ static void print_choice(const ps_dex *dx, const ps_battle *b, int p, ps_choice 
 }
 
 int main(int argc, char **argv) {
+  psco_program = "ps_replay";
   if (argc < 2) die("usage: ps_replay DEX [-v] [-k N] [--part I/N] [--only NAME] [FILE...]");
   char error[256];
   ps_dex *dx = ps_dex_load(argv[1], error, sizeof error);
   if (!dx) die(error);
-  const char *files[64], *only = NULL;
+  const char *files[64], *only = NULL, *covered = NULL;
   int n_files = 0, verbose = 0, show = 5, part = 0, parts = 1;
   for (int i = 2; i < argc; i++) {
     if (!strcmp(argv[i], "-v")) verbose = 1;
     else if (!strcmp(argv[i], "-k") && i + 1 < argc) show = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--only") && i + 1 < argc) only = argv[++i];
+    else if (!strcmp(argv[i], "--covered") && i + 1 < argc) covered = argv[++i];
     else if (!strcmp(argv[i], "--part") && i + 1 < argc) { if (sscanf(argv[++i], "%d/%d", &part, &parts) != 2) die("--part I/N"); }
     else if (n_files < 64) files[n_files++] = argv[i];
   }
@@ -138,11 +119,7 @@ int main(int argc, char **argv) {
   long battles = 0, agree = 0, differ = 0, gaps = 0, points = 0, total_draws = 0, index = 0;
   static ps_battle b, before;
   for (int f = 0; f < n_files; f++) {
-    in = strcmp(files[f], "-") ? fopen(files[f], "rb") : stdin;
-    if (!in) die(files[f]);
-    if (word(4) != 0x4f435350u || word(4) != 1) die("not a PSCO stream of version 1");
-    if (word(8) != ps_dex_hash(dx)) die("the stream was made with another dex");
-    if (word(4) != PS_SECTIONS) die("the stream has another number of sections");
+    open_stream(files[f], dx);
     for (int c; (c = getc_unlocked(in)) != EOF;) {
       if (c != 1) die("a battle was expected");
       char name[256];
@@ -250,6 +227,16 @@ int main(int argc, char **argv) {
       unported[best] = 0;
     }
     printf("\n");
+  }
+  if (covered) {
+#ifdef PS_COVERAGE
+    FILE *out = fopen(covered, "a");
+    if (!out) die(covered);
+    for (int i = 0; i < N_COUNT; i++) if (ps_covered[i]) fprintf(out, "%s %ld\n", ps_dex_name(dx, "n_natives", i), ps_covered[i]);
+    fclose(out);
+#else
+    die("--covered needs a build with COVERAGE=1");
+#endif
   }
   ps_dex_free(dx);
   return differ || gaps ? 1 : 0;

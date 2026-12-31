@@ -409,7 +409,6 @@ void battle_start_species(ps_env *E, int a);
 bool check_contact(ps_env *E, const ps_mv *mv, int attacker); /* 'checkMoveMakesContact' */
 bool try_trap(ps_env *E, bool hidden, int a);
 bool maybe_trap_guard(ps_env *E, int ability, int victim);
-bool species_maybe_trap(ps_env *E, int victim);
 int set_ability_r(ps_env *E, int a, int ability, int source, ps_key eff, bool forme_change, bool transform);
 int skill_swap_r(ps_env *E, int source, int target);
 bool set_weather(ps_env *E, int fc, int source, bool is_ability);
