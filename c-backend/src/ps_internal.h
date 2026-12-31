@@ -199,15 +199,21 @@ struct ps_dex {
 };
 
 /* ---- A call's environment. */
+typedef struct { /* how a damage query answers the draws: no draw at all, or, for the hit, the critical hit's and the damage roll's */
+  bool hit, crit, will_crit, rolled;
+  int crit_den, roll; /* the range of the critical hit's draw once it is made; the value of the damage roll */
+} ps_ask;
 struct ps_env {
   ps_battle *b;
   const ps_dex *dx;
   ps_rng *rng;
   jmp_buf *out;
+  ps_ask *ask; /* a damage query's; then rng has a tape, so that every draw comes to ps_tape_roll */
 };
 
 PS_COLD __attribute__((noreturn)) void ps_fail(ps_env *E, int code, int detail);
 void ps_error_set(int code, int detail);
+int ps_error_code(void); /* of the last failure on this thread */
 #define PS_BUG(E) ps_fail((E), PS_ERR_INTERNAL, __LINE__)
 #define PS_LIMIT(E, ok) do { if (ps_unlikely(!(ok))) ps_fail((E), PS_ERR_LIMIT, __LINE__); } while (0)
 #define PS_UNPORTED(E, native) ps_fail((E), PS_ERR_UNPORTED, (native))
@@ -492,6 +498,22 @@ static inline int apparent_code(int a, int b) { return (a + 2) + 32 * (b + 2); }
 void set_req_flag(ps_mon *m, uint32_t bits, bool on);
 int get_all_active(ps_env *E, bool fainted, int out[2]);
 void future_hit(ps_env *E, int source, int target, const ps_mv *mv); /* Engine.Turn */
+/* what the damage query runs of the turn (Engine.Turn, Engine.Choice, Engine.Team) */
+void terastallize(ps_env *E, int a);
+bool prepare_move_in_use(ps_env *E, int user, int target, ps_mv *mv);
+int hit_damage(ps_env *E, int user, int target, ps_mv *mv);
+enum { HIT_NONE, HIT_FIXED, HIT_ROLLED };
+int hit_rolls(ps_env *E, int user, int target, ps_mv *mv, const uint8_t *rolls, int n, int32_t *out);
+void run_action(ps_env *E, const ps_action *ac);
+void commit_actions(ps_env *E, ps_action *ac, int n);
+void end_turn(ps_env *E);
+bool hard_locked(const ps_battle *b, int p);
+bool set_ok(const ps_dex *dx, const ps_set *t);
+ps_spread spread_of(const ps_set *t);
+/* the states a damage batch builds, for the differential check too (ps_query.c) */
+int ps_replace_sets(const ps_battle *b, const ps_dex *dx, const ps_team *const teams[2], ps_battle *out, uint8_t unsupported[2]);
+int ps_with_pair(const ps_battle *b, const ps_dex *dx, const int in[2], bool next_turn, ps_battle *out);
+static inline uint8_t full_pp(const ps_mv *mv) { return (uint8_t)(mv->no_pp_boosts || mv->ix == MV_trumpcard ? mv->pp : mv->pp * 8 / 5); }
 
 /* ---- Queue: Engine.Queue. */
 void resolve_action(ps_env *E, ps_action *ac);

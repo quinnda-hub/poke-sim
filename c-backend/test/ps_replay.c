@@ -1,5 +1,6 @@
 /* The differential check: plays the battles of a PSCO stream (c-backend/oracle, commands traces and fuzz) on the C engine and compares, at every decision
- * point, the canonical state, the request and the legal choices with the Haskell engine's, and every draw's range and place on the way.
+ * point, the canonical state, the request and the legal choices with the Haskell engine's, and every draw's range and place on the way. Where the stream has the
+ * answers of the damage query (--asks of the oracle), it asks the same and compares those (asks.h).
  *
  *   ps_replay DEX [-v] [-k N] [--part I/N] [--only NAME] [FILE...]      "-" or no file: standard input
  *
@@ -10,6 +11,7 @@
 #include "psco.h"
 
 const char *ps_dex_name(const ps_dex *dx, const char *which, int i);
+#include "asks.h"
 
 #ifdef PS_COVERAGE
 long ps_covered[N_COUNT];
@@ -161,6 +163,8 @@ int main(int argc, char **argv) {
       ps_choice c1 = 0, c2 = 0;
       for (;; decision++) {
         int kind = byte();
+        bool asked = kind == 4;
+        if (asked) { read_asks(); kind = byte(); }
         read_state();
         int req = (int)varint(), a1 = (int)varint(), a2 = (int)varint();
         ps_choice legal[2][PS_MAX_CHOICES];
@@ -184,6 +188,7 @@ int main(int argc, char **argv) {
             int n = ps_legal_choices(&b, p, mine_);
             if (n != n_legal[p] || memcmp(mine_, legal[p], sizeof mine_[0] * (size_t)n)) { bad = true; what = p ? "other legal choices for player 2" : "other legal choices for player 1"; }
           }
+          if (!bad && asked && !same_answers(dx, &b, differ < show)) { bad = true; what = "another answer of the damage query"; }
           if (bad) {
             alive = false;
             if (code == PS_ERR_UNPORTED) { gaps++; unported[ps_error_detail()]++; }
@@ -232,6 +237,7 @@ int main(int argc, char **argv) {
     if (in != stdin) fclose(in);
   }
   printf("%ld battles: %ld agree, %ld differ, %ld stop at a handler that is not ported; %ld decision points and %ld draws compared\n", battles, agree, differ, gaps, points, total_draws);
+  if (asked_total.points) print_asked();
   if (gaps) {
     printf("not ported:");
     for (int left = 40; left--;) {

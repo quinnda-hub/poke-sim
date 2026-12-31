@@ -7,7 +7,7 @@ OPT ?= -O3 -march=native -flto $(if $(findstring clang,$(CC)),,-ffat-lto-objects
 # COVERAGE=1 (with a B of its own): a test build that counts which native handlers run
 CFLAGS = -std=c11 $(OPT) $(if $(COVERAGE),-DPS_COVERAGE) $(EXTRA) -g -Wall -Wextra -Werror -Iinclude -Isrc -Ibuild
 B ?= build
-LIB = src/ps_dex.c src/ps_event.c src/ps_damage.c src/ps_state.c src/ps_queue.c src/ps_move.c src/ps_turn.c src/ps_canon.c
+LIB = src/ps_dex.c src/ps_event.c src/ps_damage.c src/ps_state.c src/ps_queue.c src/ps_move.c src/ps_turn.c src/ps_query.c src/ps_canon.c
 NATIVE = $(sort $(wildcard src/ps_native_*.c))
 OBJ = $(patsubst src/%.c,$(B)/%.o,$(LIB) $(NATIVE)) $(B)/ps_natives.o
 HDR = include/pokesim_c.h $(wildcard src/*.h) build/ps_ids.h
@@ -25,7 +25,7 @@ $(B)/%.o: src/%.c $(HDR)
 $(B)/libpokesim_c.a: $(OBJ)
 	rm -f $@
 	ar rcs $@ $^
-$(B)/ps_replay: test/ps_replay.c test/psco.h $(B)/libpokesim_c.a
+$(B)/ps_replay: test/ps_replay.c test/psco.h test/asks.h $(B)/libpokesim_c.a
 	$(CC) $(CFLAGS) -o $@ $< $(B)/libpokesim_c.a
 
 $(B)/bench_playouts: bench/bench_playouts.c test/psco.h $(B)/libpokesim_c.a
@@ -41,12 +41,17 @@ dex:
 
 clean:
 	rm -f $(B)/*.o $(B)/*.a $(B)/ps_natives.c $(B)/ps_replay $(B)/ps_api $(B)/bench_playouts
-.PHONY: all bench dex clean check-alloc check-api
+.PHONY: all bench dex clean check-alloc check-api check-scenarios
 
 # The public calls: refusals, error codes, clones, an exhausted tape. The teams come from the first battles of a small fuzz run.
 check-api: $(B)/ps_api
 	@cd .. && $(ORACLE) fuzz mixed 1 64 2>/dev/null > c-backend/$(B)/teams.psco
 	$(B)/ps_api build/ps_dex.bin $(B)/teams.psco
+
+# The damage query in named situations, one mechanic each (oracle/Scenarios.hs): the oracle refuses one that does not show its mechanic.
+check-scenarios: $(B)/ps_replay
+	@cd .. && $(ORACLE) scenarios > c-backend/$(B)/scenarios.psco
+	$(B)/ps_replay build/ps_dex.bin $(B)/scenarios.psco
 
 # Only the loader may allocate: no other object of the library names an allocator. readelf, because nm
 # asks the LTO plugin, which leaves out calloc and the other built-ins. The loader must show one, or the check sees nothing.

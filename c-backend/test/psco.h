@@ -56,6 +56,7 @@ static inline int read_pairs(const ps_dex *dx, const char *file, ps_team pairs[]
     skip_ints(3 * varint());
     for (;;) {
       int kind = byte();
+      if (kind == 4) { skip_ints(varint()); continue; }
       for (int s = 0; s < PS_SECTIONS; s++) if (byte()) skip_ints(varint());
       skip_ints(3);
       if (kind == 3) break;

@@ -1,7 +1,10 @@
-/* What the differential check does not reach: the refusals of the public calls, clones, and the draws of ps_rng_replay running out.
+/* What the differential check does not reach: the refusals of the public calls, clones, the draws of ps_rng_replay running out, and damage queries from several
+ * threads at once.
  *
  *   ps_api DEX TEAMS        TEAMS: a PSCO stream (c-oracle traces or fuzz), of which the first battles' teams are used */
 #define _POSIX_C_SOURCE 200809L
+#include <pthread.h>
+
 #include "psco.h"
 
 #ifdef PS_COVERAGE
@@ -44,6 +47,7 @@ static void refusals(const ps_dex *dx, const ps_team t[2]) {
   BAD(bad.sets[0].moves[0] = -1);
   BAD(bad.sets[0].level = 0);
   BAD(bad.sets[0].nature = 200);
+  BAD(bad.sets[0].ivs[3] = 32);
   BAD(bad.sets[0].tera_type = TY_COUNT);
   BAD(bad.sets[bad.n - 1].species = 32000);
   CHECK(ps_error_detail() == 10 + bad.n - 1);
@@ -94,6 +98,81 @@ static long playout(const ps_dex *dx, const ps_team t[2], ps_rng *r, bool every)
   return n;
 }
 
+static int random_step(const ps_dex *dx, ps_battle *b, ps_rng *r) {
+  int a1, a2;
+  ps_request(b, &a1, &a2);
+  ps_choice c1 = pick(b, 0, a1, r), c2 = pick(b, 1, a2, r); /* in this order with every compiler */
+  return ps_step(b, dx, c1, c2, r);
+}
+/* Every question about a battle: the 16 queries, the ranges, and a batch of all pairs with both sides' sets replaced by their own. */
+enum { CELLS = 2 * PS_TEAM * PS_MOVES * PS_TEAM };
+typedef struct { ps_damage_out query[16]; int range[16][3]; ps_damage_cell_out cells[CELLS]; } answers;
+static void ask_all(const ps_dex *dx, const ps_battle *b, const ps_team t[2], answers *a) {
+  ps_damage_cell cells[CELLS];
+  int n = 0;
+  memset(a, 0, sizeof *a);
+  for (int i = 0; i < 16; i++) {
+    ps_damage_query(b, dx, i >> 3, i >> 1 & 3, i & 1, &a->query[i]);
+    a->range[i][0] = ps_damage_range(b, dx, i >> 3, i >> 1 & 3, i & 1, &a->range[i][1], &a->range[i][2]);
+  }
+  for (int i = 0; i < CELLS; i++) cells[n++] = (ps_damage_cell){.player = (int8_t)(i / (CELLS / 2)), .attacker = (int8_t)(i / 24 % 6), .move_slot = (int8_t)(i / 6 % 4), .defender = (int8_t)(i % 6)};
+  ps_damage_batch(b, dx, t ? &t[0] : NULL, t ? &t[1] : NULL, cells, n, a->cells);
+}
+typedef struct { const ps_dex *dx; const ps_battle *b; const ps_team *t; const answers *want; int wrong; } asker;
+static void *ask_again(void *arg) {
+  asker *x = arg;
+  answers got;
+  for (int i = 0; i < 40; i++) {
+    ask_all(x->dx, x->b, x->t, &got);
+    x->wrong += memcmp(&got, x->want, sizeof got) != 0;
+  }
+  return NULL;
+}
+static void damage(const ps_dex *dx, const ps_team t[2], ps_rng *r) {
+  ps_battle b, was;
+  ps_damage_out o;
+  ps_damage_cell cell = {.player = 0};
+  ps_damage_cell_out row;
+  int a1, a2, high, low;
+  CHECK(ps_battle_init(&b, dx, &t[0], &t[1], r) == PS_OK);
+  CHECK(ps_damage_query(&b, dx, 0, 0, 0, &o) == PS_DAMAGE_INVALID && o.status == PS_DAMAGE_INVALID && o.reason == PS_INVALID_REQUEST); /* team preview */
+  static answers plain, own;
+  ask_all(dx, &b, NULL, &plain);
+  ask_all(dx, &b, t, &own);
+  CHECK(!memcmp(&plain, &own, sizeof own)); /* a side's own sets in place of themselves */
+  CHECK(random_step(dx, &b, r) == PS_OK);
+  if (ps_request(&b, &a1, &a2) != PS_REQ_MOVE || !a1 || !a2) return;
+  was = b;
+  static const int bad[][2] = {{-1, 0}, {2, 0}, {0, -1}, {1, 4}, {0, 1000}, {INT32_MIN, INT32_MAX}};
+  for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+    CHECK(ps_damage_query(&b, dx, bad[i][0], bad[i][1], 0, &o) == PS_DAMAGE_INVALID && o.reason == PS_INVALID_SLOT && !o.rolls[0]);
+    CHECK(ps_damage_range(&b, dx, bad[i][0], bad[i][1], 1, &high, &low) == PS_DAMAGE_INVALID && !high && !low);
+    cell = (ps_damage_cell){.player = (int8_t)bad[i][0], .move_slot = (int8_t)bad[i][1]};
+    if (i < 4) CHECK(ps_damage_batch(&b, dx, NULL, NULL, &cell, 1, &row) == PS_OK && row.status == PS_DAMAGE_INVALID && !row.high && !row.low);
+  }
+  CHECK(ps_damage_batch(&b, dx, NULL, NULL, NULL, 0, NULL) == PS_OK);
+  ps_team other = t[1];
+  cell = (ps_damage_cell){.player = 0};
+  other.n = t[1].n - 1;
+  CHECK(ps_damage_batch(&b, dx, NULL, &other, &cell, 1, &row) == PS_ERR_TEAM && ps_error_detail() == 16 && row.status == PS_DAMAGE_INVALID);
+  other = t[1];
+  other.sets[t[1].n - 1].level = 0;
+  CHECK(ps_damage_batch(&b, dx, &t[0], &other, &cell, 1, &row) == PS_ERR_TEAM && ps_error_detail() == 10 + t[1].n - 1 && row.status == PS_DAMAGE_INVALID);
+  /* four threads, one battle, one dex */
+  ask_all(dx, &b, t, &own);
+  pthread_t thread[4];
+  asker each[4];
+  for (int i = 0; i < 4; i++) {
+    each[i] = (asker){dx, &b, t, &own, 0};
+    if (pthread_create(&thread[i], NULL, ask_again, &each[i])) die("no thread");
+  }
+  for (int i = 0; i < 4; i++) { pthread_join(thread[i], NULL); CHECK(!each[i].wrong); }
+  CHECK(!memcmp(&b, &was, sizeof b)); /* nothing asked changes the battle */
+  while (ps_request(&b, &a1, &a2) >= PS_REQ_TEAM) if (random_step(dx, &b, r) != PS_OK) break;
+  CHECK(ps_damage_query(&b, dx, 0, 0, 0, &o) == PS_DAMAGE_INVALID && o.reason == PS_INVALID_REQUEST); /* the end */
+  CHECK(ps_damage_batch(&b, dx, NULL, NULL, &cell, 1, &row) == PS_OK && row.status == PS_DAMAGE_INVALID);
+}
+
 int main(int argc, char **argv) {
   psco_program = "ps_api";
   if (argc != 3) die("usage: ps_api DEX TEAMS");
@@ -108,6 +187,7 @@ int main(int argc, char **argv) {
   for (int i = 0; i < n; i++) refusals(dx, t[i]);
   ps_rng r;
   ps_rng_seed(&r, 99);
+  for (int i = 0; i < n; i++) damage(dx, t[i], &r);
   long steps = 0;
   for (int i = 0; i < 20 * n; i++) steps += playout(dx, t[i % n], &r, i < 2 * n);
   ps_battle b;

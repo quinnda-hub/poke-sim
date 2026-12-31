@@ -453,8 +453,10 @@ executable c-oracle
     import:           warnings
     default-language: Haskell2010
     main-is:          Main.hs
-    other-modules:    Canon,
-                      Export
+    other-modules:    Ask,
+                      Canon,
+                      Export,
+                      Scenarios
     hs-source-dirs:   c-backend/oracle
     ghc-options:      -O1 -fno-specialise -fno-cross-module-specialise -rtsopts "-with-rtsopts=-A64m"
     build-depends:

@@ -40,7 +40,8 @@ enum {
   PS_ERR_UNPORTED = 6,   /* a handler that is not ported yet; ps_error_detail is its N_ id */
   PS_ERR_LIMIT = 7,      /* a capacity above is too small; ps_error_detail is the line that found it */
   PS_ERR_INTERNAL = 8,   /* a state the engine cannot be in; ps_error_detail is the line that found it */
-  PS_ERR_TEAM = 9        /* a team that the engine cannot play; ps_error_detail is 10 * player + the set's position, or 10 * player + 6 for the team's size */
+  PS_ERR_TEAM = 9,       /* a team that the engine cannot play; ps_error_detail is 10 * player + the set's position, or 10 * player + 6 for the team's size */
+  PS_ERR_DRAW = 10       /* inside a damage query only, which answers it with PS_DAMAGE_UNEXPECTED_DRAW */
 };
 
 /* ---- Chance. The generator is SplitMix64 as in System.Random.SplitMix; a tape replays recorded draws and checks the range of each. */
@@ -118,6 +119,7 @@ typedef struct {
   int16_t species;
   uint8_t points[6]; /* the IV plus a quarter of the EVs, by stat, HP first */
   uint8_t nature, has_recycle;
+  uint16_t rest[3];  /* the IVs and the EVs modulo 4: with points, the set's own numbers, which the damage batch compares */
 } ps_spread;
 
 typedef struct {
@@ -186,7 +188,7 @@ typedef struct {
   int8_t tera_type;               /* -1 unset: the species' first type */
   uint8_t level, nature, shiny, n_moves;
   int16_t moves[PS_MOVES];
-  uint8_t evs[6], ivs[6];         /* hp, atk, def, spa, spd, spe */
+  uint8_t evs[6], ivs[6];         /* hp, atk, def, spa, spd, spe; an IV is at most 31 */
 } ps_set;
 
 typedef struct {
@@ -230,6 +232,51 @@ int ps_error_detail(void); /* of the last failed call on this thread */
 
 static inline int ps_is_terminal(const ps_battle *b) { return b->result != 0; }
 static inline int ps_winner(const ps_battle *b) { return b->result == 1 ? 0 : b->result == 2 ? 1 : -1; } /* -1: a tie, or not over */
+
+/* ---- The damage query: Engine.DamageQuery of the reference, whose module comment says what runs and what the numbers mean. No call draws, allocates or changes
+ * the battle, and any number of threads may ask about one battle and one dex. Each call copies the battle to its own stack (about 13 kB for a query, 20 kB for a batch). */
+
+/* What a query and a cell of a batch answer. */
+enum {
+  PS_DAMAGE_OK = 0,
+  PS_DAMAGE_NO_DAMAGE = 1,       /* a status move, or a move that fails before the hit */
+  PS_DAMAGE_IMMUNE = 2,          /* the target is immune to the move's type */
+  PS_DAMAGE_UNEXPECTED_DRAW = 3, /* the path makes another draw than the critical hit's and the damage roll's (Present, a speed tie of two handlers); in a batch also a replaced
+                                  * Pokemon that has transformed or whose stats something rewrote */
+  PS_DAMAGE_INVALID = 4,         /* the question makes no sense for this battle: ps_damage_out.reason */
+  PS_DAMAGE_STAND_IN = 5,        /* batch only, as OK: the switch would have drawn, so the Pokemon that come in stand in the active slots as they were on the bench */
+  PS_DAMAGE_ERROR = 6            /* the engine failed (PS_ERR_LIMIT, PS_ERR_INTERNAL): ps_error_detail, in a batch the last such cell's */
+};
+enum { /* ps_damage_out.reason */
+  PS_INVALID_REQUEST = 1,  /* not at a decision point where both players choose a move */
+  PS_INVALID_ACTIVE = 2,   /* an active Pokemon is missing or has fainted */
+  PS_INVALID_SLOT = 3,     /* the attacker has no such move slot, or there is no such player */
+  PS_INVALID_TERA = 4,     /* the attacker cannot Terastallize now */
+  PS_INVALID_OGERPON = 5   /* its Terastallization has no effect (an Ogerpon with a Tera type that is none of its own) */
+};
+typedef struct {
+  int32_t rolls[16];          /* by the value of the damage roll, highest damage first; of the critical hit where that is certain */
+  int32_t crit_rolls[16];     /* all 0 unless crit_num is 1 */
+  int32_t crit_num, crit_den; /* the chance of a critical hit: 0/1 impossible, 1/1 certain */
+  int32_t draw_lo, draw_hi;   /* UNEXPECTED_DRAW: the draw's range [lo, hi) */
+  uint8_t status, reason;
+} ps_damage_out;
+
+/* The damage of the move in a slot (0 to 3) of the active Pokemon of player (0 or 1) against the other active Pokemon, as the first hit of the move, if it hit now; with tera, after the
+ * attacker's Terastallization. Returns out->status; every number that the status does not speak of is 0. ('damageQuery') */
+int ps_damage_query(const ps_battle *b, const ps_dex *dx, int player, int move_slot, int tera, ps_damage_out *out);
+/* The highest and the lowest roll without a critical hit (of the critical hit where that is certain), in a fraction of the time; 0 unless it returns PS_DAMAGE_OK. ('damageRange') */
+int ps_damage_range(const ps_battle *b, const ps_dex *dx, int player, int move_slot, int tera, int *high, int *low);
+
+/* One question of a batch: a move of one Pokemon against a Pokemon of the other side, both by their place in the team, on the field or not. */
+typedef struct { int8_t player, attacker, move_slot, defender, tera; } ps_damage_cell;
+typedef struct {
+  int32_t high, low; /* as ps_damage_range; 0 unless the status is OK or STAND_IN */
+  int32_t status;
+} ps_damage_cell_out;
+/* Answers n cells ('damageBatch'), at any request. A Pokemon that is not on the field comes in first, by the engine's own switch on a copy; the state is made once for each pair that comes
+ * in. A team that is not NULL replaces the sets of that side's Pokemon first ('replaceMember'); it needs a set for each. Returns PS_OK, or PS_ERR_TEAM with every cell INVALID. */
+int ps_damage_batch(const ps_battle *b, const ps_dex *dx, const ps_team *p1, const ps_team *p2, const ps_damage_cell *cells, int n, ps_damage_cell_out *out);
 
 /* ---- The canonical state, for comparison: the sections of c-backend/oracle/Canon.hs, as integers. */
 enum { PS_SECTIONS = 17, PS_SECTION_WORDS = 1024 };

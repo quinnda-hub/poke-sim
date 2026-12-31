@@ -12,7 +12,7 @@ Machine: `blueberry` (Core i7-10710U), one pinned core, governor `powersave` (`b
 | Instructions per battle | 8.04 M | 0.82 M | 9.8 times fewer |
 | Bytes allocated per step | 53.9 kB | 0 | |
 | Cloning a battle | | 152 ns | |
-| `sizeof(ps_battle)` | | 6,128 bytes | |
+| `sizeof(ps_battle)` | | 6,192 bytes | |
 
 2026-12-31, the runs of the two engines in turn on core 5 with the machine otherwise idle. All runs, steps/s: Haskell 39,036, 38,884, 38,931, 39,007, 39,120
 (3,600 battles each); C 649,682, 648,620, 648,386, 650,744, 547,825 (36,000 battles each; the last one was disturbed).
@@ -27,7 +27,8 @@ nothing and is not used.
 
 ## Parity
 
-On the tuned engine. No battle differs and none stops at a missing handler.
+On the tuned engine. No battle differs and none stops at a missing handler. With the damage query in place the recorded sets ran again in full, and 3,000 new random battles
+(`wild` 7301, `mixed` 7302): all agree.
 
 | Check | Build | Battles | Decision points | Draws |
 | --- | --- | --- | --- | --- |
@@ -49,8 +50,39 @@ boosts were lost. Fixed (`stored_boosts`); the seeds that showed it agree now.
 Coverage: all 594 handlers with a body ran in the last row's battles (`tools/coverage.py`). The rarest ran three times there, so rare interactions of rare effects are
 less tested than common ones.
 
-`make check-api` tests what these checks do not reach: refused teams and choices, error codes, clones, an exhausted tape (64 team pairs, 80,412 steps).
+`make check-api` tests what these checks do not reach: refused teams and choices, error codes, clones, an exhausted tape (64 team pairs, 80,359 steps), and damage queries: refusals, replaced
+teams that do not fit, a side's own sets in place of themselves, four threads on one battle.
 `make check-alloc` passes. The allocator is called 17 times, all in the loader, for no battle and for 40 (valgrind, no errors).
+
+### The damage query
+
+Every answer is compared with `Engine.DamageQuery`: all 16 rolls, all 16 of a critical hit, the odds, the status with its reason, the ends of the range, every cell of two batches a point
+(one with replaced sets), the state after a replacement and after the switches that a batch makes. No answer differs.
+
+| Check | Build | Points asked | At a move for both | Queries | Batch cells | Built states |
+| --- | --- | --- | --- | --- | --- | --- |
+| Recorded, `campaign`, every 16th battle | gcc | 16,931 | 14,350 | 346,981 | 9,989,290 | 249,480 |
+| Random: `wild` 6001, `ou` 6002 | gcc, clang | 18,857 | 14,566 | 353,875 | 10,496,094 | 261,700 |
+| Random, sanitizers: `wild` 6003, `mixed` 6004 | clang ASan, UBSan, implicit conversion | 9,268 | 7,310 | 177,398 | 5,110,840 | 128,830 |
+| Random, each roll as a hit of its own too: `uniform` 6005, `mixed` 6006 about charge moves, explosions and pivots | `COVERAGE=1` | 9,389 | 7,425 | 180,164 | 5,211,654 | 131,042 |
+| Random, about moves that ignore abilities (6007) and about changed stats, copies and forced switches (6008) | gcc, clang | 16,164 | 13,076 | 316,912 | 8,879,768 | 227,468 |
+| **Sum** | | **70,609** | **56,727** | **1,375,330** | **39,687,646** | **998,520** |
+
+The queries count the slots and Terastallizations that must be refused; about a quarter deal damage. The sanitizer build reported nothing.
+
+`make check-scenarios`: 84 situations, 168 battles, among them Supreme Overlord, Protosynthesis and Quark Drive with each source, the four Ruin abilities, Sharpness, Purifying Salt,
+Terastallization (a type it has, a new one, Stellar once and always), the four terrains, sun, rain, sand and snow, the screens and the moves that end them, Unaware on both sides, Mold Breaker,
+certain critical hits, Body Press, Foul Play, Psyshock, Loaded Dice and other moves of several hits, damage by level and by fraction, and immunities.
+
+The check was tried on 17 broken engines, one fault each. 16 are caught: 14 by random battles, 2 (the end of the charge turn before Electro Shot's hit, the HP of a user that explodes) only by
+battles about those moves, which the table therefore has. The 17th, a stand-in that leaves the other Pokemon marked active, changes no answer.
+
+Not exercised: a replaced set whose speed refresh would draw (the old speeds are then put back). It takes two tied Speed handlers on one Pokemon, and breaking it on purpose changes no answer.
+
+An independent review read the port against the Haskell line by line and ran 1,880 battles of its own on fresh seeds (7101 to 7127, gcc, `COVERAGE=1` and sanitizers) and 207 recorded ones. None
+differs. It also asked random nonsense (players, slots, cells, teams) under the sanitizers and ran the threads of `ps_api` under ThreadSanitizer: no report.
+
+One answer of the reference is known to be wrong, and C gives the same one: a move that ignores abilities, asked about while its user is locked into another move (the failing property below).
 
 ### The Haskell tests on this branch
 
@@ -58,7 +90,8 @@ Fast tier. This branch changes no Haskell source outside `c-backend/oracle`.
 
 - `parity` (2,080 of 2,080 traces), `trace-props`, `world-snapshot`: pass.
 - `view-lines`: fails on this clone for want of its fixture logs (`local/view-fixtures/logs`, not in the repository). Its three property checks pass.
-- `poke-sim-test`: 177 of 178 properties pass and one fails, `the damage query agrees with a real hit`, after 1,174 cases:
+- `poke-sim-test`: with the damage query in place all 178 properties pass. The cases are random: an earlier run failed one, `the damage query agrees with a real hit`, after 1,174 cases,
+  and nothing that this case tests has changed since:
   `recheckAt (Seed 8327908829188054424 618052522961198251) "1174:dG2rB4cHe2LhIh4Ek2E4hCw2EcHa"`. The case asks the damage query for Moongeist Beam against Shell Armor
   while the user is locked into the second turn of Electro Shot. A locked use loses the move's `ignoreAbility` (`battle-actions.ts` 488, `Turn.hs` 1079), so the real
   hit is no critical hit; the query answers as if it could be one. By reading, the engine is right and the query or the property's exclusions are not. It is in
@@ -76,3 +109,4 @@ None is left to port.
 - **M2** Core skeleton: done.
 - **M3** Native handlers: done.
 - **M4** High-volume fuzzing and tuning: done.
+- **M5** The damage query: done.

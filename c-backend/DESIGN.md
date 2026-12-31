@@ -17,11 +17,12 @@ where the two differ, the C code is wrong. `PROGRESS.md` holds the current numbe
 | `src/ps_queue.c` | the action queue | `Engine.Queue` |
 | `src/ps_move.c` | the callbacks that a move runs at the turn's own call sites | `Engine.Dispatch` |
 | `src/ps_turn.c` | the turn loop, the use of a move, choices, team set-up, the public calls | `Engine.Turn`, `Engine.Choice`, `Engine.Team` |
+| `src/ps_query.c` | the damage query, its range and its batch | `Engine.DamageQuery` |
 | `src/ps_native_*.c` | the native handlers | `runNative` and its continuations |
 | `src/ps_canon.c` | the canonical state | `oracle/Canon.hs` |
-| `oracle/` | the reference side, a Haskell executable (`c-oracle`) | |
-| `test/ps_replay.c`, `test/psco.h` | the differential check, and the reader of its stream | |
-| `test/ps_api.c` | the public calls: refusals, error codes, clones (`make check-api`) | |
+| `oracle/` | the reference side, a Haskell executable (`c-oracle`): battles, damage questions (`Ask`), named situations (`Scenarios`) | |
+| `test/ps_replay.c`, `test/asks.h`, `test/psco.h` | the differential check, its damage questions, and the reader of its stream | |
+| `test/ps_api.c` | the public calls: refusals, error codes, clones, queries from several threads (`make check-api`) | |
 | `bench/bench_playouts.c` | random playouts on one core | `bench/Main.hs` |
 | `tools/check.sh` | the differential check over several processes, with sums | |
 | `tools/coverage.py`, `tools/carriers.py` | which handlers never ran; what carries a handler | |
@@ -53,7 +54,7 @@ events and only 4 have a handler to run, so `event_heard` is one inline test of 
 says that there is a handler. `masks_follow` makes every mask again from the state and compares: `ps_replay` at each decision point, a build with `COVERAGE=1` at each event,
 where it also compares each `event_heard` test with the definition (`heard_away`).
 
-A `ps_battle` is 6,128 bytes, more than the 4,096 that was hoped for. Twelve Pokemon of 240 bytes are 2,880 of them. The volatiles are 1,280: forty a side,
+A `ps_battle` is 6,192 bytes, more than the 4,096 that was hoped for. Twelve Pokemon of 240 bytes are 2,880 of them. The volatiles are 1,280: forty a side,
 where six is the most that any compared battle had. A Baton Pass chain with both players helping could get far beyond six; two counts by hand put the most that
 the rules allow a little under forty, which is an estimate and not a proof. The other capacities are well above what the rules allow. A clone takes about a tenth
 of the time of a step (`PROGRESS.md`). Packing the flags into bits would save some hundred bytes and make every read of one dearer, so the fields stay whole.
@@ -90,6 +91,26 @@ The ids of `ps_ids.h` are compiled in. The loader refuses a `ps_dex.bin` with an
 
 A draw is never skipped because its result cannot matter, and an event point stays where Showdown has it even when nothing listens.
 
+## The damage query
+
+`ps_damage_query`, `ps_damage_range` and `ps_damage_batch` are `damageQuery`, `damageRange` and `damageBatch` of `Engine.DamageQuery`, whose module comment says what
+the numbers mean. They take a `const ps_battle *`, copy it to the stack, and run the engine's own code on the copy: there is no second damage formula.
+
+- **Draws.** `ps_env.ask` is set, and the generator has a tape, so every `roll` goes to `ps_tape_roll`, the path that a step under a seeded generator never takes. `ask_roll`
+  answers there. Before the hit a draw with one outcome is that outcome and any other fails (`Prep`). In the hit the critical hit's draw and the damage roll are answered,
+  each once, and any other fails (`Script`). A failure is `PS_ERR_DRAW` inside and `PS_DAMAGE_UNEXPECTED_DRAW` outside.
+- **Sixteen rolls from one hit.** The reference forks at the damage roll and runs the rest sixteen times. Here `getDamage` is in two halves, `before_roll` and `after_roll`, and
+  `hit_rolls` runs each once. That is exact because no handler of `ModifyDamage` reads the damage or acts by it: each only chains a modifier. So the event runs once on 4096 and gives
+  the modifier for all sixteen. **A new `ModifyDamage` handler that reads the damage would break this.** A build with `COVERAGE=1` runs every roll as a hit of its own too, and compares
+  damage, critical hit and state. The step itself runs `get_damage`, made of the same two halves.
+- **Replaced sets.** `replaceMember` compares whole spreads, and two spreads can give the same stats. `ps_spread.rest` keeps what `points` loses (the IVs, and the EVs modulo 4).
+- **The states of a batch.** A cell's state depends on who comes in on each side and whether the hit is read in the next turn, at most 2 * 7 * 7 of them. The cells of each state
+  are linked through the output array, each state is built once, and nothing is allocated. The reference memoises them lazily.
+- **Stand-ins.** A side has room for one Pokemon's volatiles. Where a switch would draw, the reference puts the Pokemon in the slot and leaves the other's volatiles on it; here
+  they go, because nothing reads the volatiles of a Pokemon that is not active.
+
+A query has about 13 kB of battles on the stack, a batch about 20.
+
 ## Failure
 
 A step runs inside a `setjmp`, in functions of its own that are kept out of line, so that no variable lives across it. A full array, a handler that is not
@@ -110,7 +131,19 @@ the range, value and number of draws of every step. For a seeded battle it also 
   `--species` make a run about some names. `--long` makes battles of nearly nothing but switches, most of which reach the limit of 1,000 turns; without it a
   battle stops after 400 decisions. A Pokemon that is locked into a move, or can only Struggle, is sometimes given the unlisted choice `testfight`.
 
-`tools/check.sh fuzz PROFILE SEED COUNT ..` and `tools/check.sh traces EVERY DIR` run either mode over several processes and add up. The oracle stops at a set
+With `--asks N` either mode also puts the reference's answers to damage questions at every N-th decision point (`Ask.hs`), and `ps_replay` asks the same and compares (`asks.h`):
+
+- `ps_damage_query` and `ps_damage_range` for both players, slots -1 to 4, with and without Terastallization: status, reason, the unexpected draw's range, odds, all 32 rolls;
+- `ps_damage_batch` for every cell of the two teams, the active pair with Terastallization and some cells that are out of range; and again with one or both sides' sets
+  replaced by changed ones, a quarter of the cells with Terastallization;
+- a checksum of the canonical state after the replacement and after up to eight of the switches that each batch makes, so a wrong state is found where no damage shows it
+  (a switch that draws is compared by the draw's range; the stand-in state that follows it only by its cells' answers);
+- that the battle asked about is unchanged.
+
+`make check-scenarios` does this for the situations of `Scenarios.hs`, one mechanic each. A scenario is two battles that differ in the mechanic alone, and the oracle refuses one in
+which the reference's own answer does not move as the mechanic says. No damage is written down.
+
+`tools/check.sh fuzz PROFILE SEED COUNT ..` and `tools/check.sh traces EVERY DIR` run either mode over several processes and add up (`ASKS=N` for the damage questions). The oracle stops at a set
 that the reference refuses (an unsupported name in the focus, for example); the script then says `SHORT` and fails.
 
 The first difference of each battle is printed with the name of the battle, the decision, the choices before it, the draws and the fields that differ. A

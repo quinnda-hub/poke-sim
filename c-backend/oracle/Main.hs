@@ -9,6 +9,8 @@
 --   c-oracle fuzz PROFILE SEED COUNT [FIRST] [--moves a,b] [--abilities a,b] [--items a,b] [--species a,b] [--long]
 --                                                random battles under SplitMix64, to standard output; PROFILE is ou, wild, mixed or uniform.
 --                                                With --long the players nearly always switch and no battle is cut short: most reach the turn limit
+--                                                With --asks N (traces too), every N-th decision point also has the answers of the damage query ("Ask")
+--   c-oracle scenarios                           named situations for the damage query ("Scenarios"), with every decision point asked, to standard output
 --   c-oracle freq                                native handlers by their weight in the Gen 9 OU usage data
 module Main (main) where
 
@@ -41,18 +43,21 @@ import System.Random.SplitMix (SMGen, mkSMGen, nextWord64, unseedSMGen)
 
 import Engine.Chance (MonadChance (..))
 import Engine.Choice
+import Engine.DamageQuery (damageQuery)
 import Engine.Dex
 import Engine.Event (Body (..), HandlerSpec (..))
 import Engine.Format (gen9ou)
 import Engine.Log (MonadLog (..))
-import Engine.State (Battle, Gender (..), Player (..), activeMon)
+import Engine.State (Battle, Player (..), activeMon)
 import Engine.Team
 import Engine.Turn (newBattle, step)
 import Trace (Step (..), TDraw (..), Trace (..), fromV1)
 import Trace.V2 (decodeV2)
 
+import Ask (asks, teamInts)
 import Canon
 import Export
+import Scenarios
 
 -- ---------------------------------------------------------------------------
 -- A chance monad that keeps every draw it makes
@@ -117,11 +122,7 @@ draws :: [D] -> BB.Builder
 draws ds = varint (length ds) <> foldMap (\(D l h r) -> varint l <> varint h <> varint r) ds
 
 teamB :: Team -> BB.Builder
-teamB t = varint (length (teamSets t)) <> foldMap set (teamSets t)
-  where
-    set s = foldMap varint ([ssSpecies s, ssAbility s, ssItem s, ssLevel s, ssNature s, maybe (-1) gender (ssGender s), fromMaybe (-1) (ssTeraType s), fromEnum (ssShiny s)]
-                              ++ U.toList (ssEvs s) ++ U.toList (ssIvs s)) <> ints (ssMoves s)
-    gender g = case g of { GenderM -> 0; GenderF -> 1; GenderNone -> 2 }
+teamB = foldMap varint . teamInts
 
 -- | The sections that differ from the previous decision point's: an empty marker for one that does not.
 stateB :: [[Int]] -> [[Int]] -> BB.Builder
@@ -139,15 +140,23 @@ requestB b = foldMap varint (case request b of
 -- | How the choices of a battle are made: given the decision index and the battle, the choices, or the end of the recording.
 type Chooser s = s -> Int -> Battle -> Rec (Maybe ((Maybe Choice, Maybe Choice), s))
 
+-- | Which decision points get a record of damage queries: every n-th, from one that depends on the battle's name on.
+type Asks = Maybe Int
+
 -- | One battle's record. The draws of a step are those the chooser made (kept apart, before them) and those of the engine.
-playB :: Dex -> String -> Maybe SMGen -> TS -> (Team, Team) -> Chooser s -> s -> (BB.Builder, Int, Int)
-playB dx name gen ts0 (t1, t2) choose s0 =
+playB :: Dex -> Asks -> String -> Maybe SMGen -> TS -> (Team, Team) -> Chooser s -> s -> (BB.Builder, Int, Int)
+playB dx every name gen ts0 (t1, t2) choose s0 =
   let (b0, TS src1 ds0) = runRec ts0 (newBattle dx gen9ou t1 t2)
       header = BB.word8 1 <> text name <> (case gen of { Nothing -> BB.word8 0; Just g -> let (a, c) = unseedSMGen g in BB.word8 1 <> BB.word64LE a <> BB.word64LE c })
         <> teamB t1 <> teamB t2 <> draws (reverse ds0)
-      go b src prev i s acc nd =
+      named = foldl (\h c -> (h `xor` fromIntegral (fromEnum c)) * 1099511628211) 14695981039346656037 name :: Word64
+      asksB i b = case every of
+        Just n | (i + fromIntegral (named `shiftR` 40)) `mod` n == 0 -> BB.word8 4 <> ints (asks dx (mkSMGen (named + fromIntegral i)) (t1, t2) b)
+        _ -> mempty
+      go b src prev i s acc0 nd =
         let cur = sections b
             here = stateB prev cur <> requestB b
+            acc = acc0 <> asksB i b
          in case request b of
               Finished _ -> (acc <> BB.word8 3 <> here, i, nd)
               _ -> case runRec (TS src []) (choose s i b) of
@@ -186,14 +195,42 @@ parseChoice mt = mt >>= \t -> case words (T.unpack t) of
   ["switch", n] -> Just (Switch (read n))
   _ -> throw (TapeError ("unknown choice " ++ T.unpack t))
 
-traceB :: Dex -> FilePath -> Trace -> (BB.Builder, Int, Int)
-traceB dx name tr = case trTeams tr of
+traceB :: Dex -> Asks -> FilePath -> Trace -> (BB.Builder, Int, Int)
+traceB dx every name tr = case trTeams tr of
   Array xs | [a, b] <- V.toList xs, Right t1 <- parseTeam dx a, Right t2 <- parseTeam dx b ->
-    playB dx name Nothing (TS (Tape [D l h r | TDraw l h r <- concatMap stDraws (trSteps tr) ++ trFinalDraws tr]) []) (t1, t2) follow (trSteps tr)
+    playB dx every name Nothing (TS (Tape [D l h r | TDraw l h r <- concatMap stDraws (trSteps tr) ++ trFinalDraws tr]) []) (t1, t2) follow (trSteps tr)
   _ -> throw (TapeError "teams the engine does not accept")
   where
     follow [] _ _ = pure Nothing
     follow (s : rest) _ _ = pure (Just ((parseChoice (fst (stChosen s)), parseChoice (snd (stChosen s))), rest))
+
+-- ---------------------------------------------------------------------------
+-- Scenarios
+
+-- | A scenario's two battles, checked to show its mechanic in the reference's answers.
+scenarioB :: Dex -> Int -> Scenario -> Either String [(String, (BB.Builder, Int, Int))]
+scenarioB dx i sc = do
+  (a, with) <- side "with" (scWith sc)
+  (b, without) <- side "without" (scWithout sc)
+  maybe (Right [with, without]) (Left . ((scName sc ++ ": ") ++)) (holds (scRelation sc, a, b))
+  where
+    side what pl = do
+      let gen = mkSMGen (fromIntegral i)
+          name = "scenario " ++ scName sc ++ ", " ++ what
+          (slot, tera) = plAsk pl
+          choices = [(choiceIn c1, choiceIn c2) | (c1, c2) <- plChoices pl]
+          choiceIn c = if T.null c then Nothing else parseChoice (Just c)
+          follow [] _ _ = pure Nothing
+          follow (c : rest) _ _ = pure (Just (c, rest))
+          end ts (t1, t2) = let (b0, ts0) = runRec ts (newBattle dx gen9ou t1 t2) in go b0 ts0 choices
+          go b _ [] = Right b
+          go b ts (c : cs) = case runRec ts (step dx b c) of
+            (Left e, _) -> Left (name ++ ": " ++ show e)
+            (Right b', ts') -> go b' ts' cs
+      t1 <- parseTeam dx (fst (plTeams pl))
+      t2 <- parseTeam dx (snd (plTeams pl))
+      b <- end (TS (Gen gen) []) (t1, t2)
+      pure (damageQuery dx b P1 slot tera, (name, playB dx (Just 1) name (Just gen) (TS (Gen gen) []) (t1, t2) follow choices))
 
 -- ---------------------------------------------------------------------------
 -- Random battles
@@ -358,7 +395,8 @@ asked b = case request b of { Awaiting _ x y -> (x, y); Finished _ -> (False, Fa
 
 main :: IO ()
 main = do
-  args <- getArgs
+  args0 <- getArgs
+  let (args, asking) = askArg args0
   dir <- fromMaybe "data/gen9" <$> lookupEnv "POKESIM_DEX"
   case args of
     "dex" : bin : hdr : rest -> loadDex (case rest of { (d : _) -> d; [] -> dir }) >>= \dx -> exportDex dx bin hdr
@@ -370,7 +408,7 @@ main = do
         if isDir then (\ns -> [p </> n | n <- sort ns, isTrace n]) <$> listDirectory p else pure [p]))
       hSetBinaryMode stdout True
       putHeader dx
-      r <- foldM (\acc f -> do { tr <- loadTrace f; x <- emitBattle f (traceB dx f tr); pure (plus acc x) }) (0, 0, 0) (take limit [f | (i, f) <- zip [0 :: Int ..] files, i `mod` every == 0])
+      r <- foldM (\acc f -> do { tr <- loadTrace f; x <- emitBattle f (traceB dx asking f tr); pure (plus acc x) }) (0, 0, 0) (take limit [f | (i, f) <- zip [0 :: Int ..] files, i `mod` every == 0])
       report r
     "fuzz" : prof : seed : count : rest0 -> do
       let long = "--long" `elem` rest0
@@ -389,9 +427,20 @@ main = do
             (v2, p2) = randomTeam dx pl profile p1
             name = "fuzz " ++ prof ++ " " ++ seed ++ " 1 " ++ show i ++ concat [' ' : a | a <- focusArgs rest ++ ["--long" | long]]
         case (parseTeam dx v1, parseTeam dx v2) of
-          (Right t1, Right t2) -> plus acc <$> emitBattle name (playB dx name (Just gen) (TS (Gen gen) []) (t1, t2) (policy long profile) p2)
+          (Right t1, Right t2) -> plus acc <$> emitBattle name (playB dx asking name (Just gen) (TS (Gen gen) []) (t1, t2) (policy long profile) p2)
           (Left e, _) -> hPutStrLn stderr (name ++ ": " ++ e) >> pure acc
           (_, Left e) -> hPutStrLn stderr (name ++ ": " ++ e) >> pure acc) (0, 0, 0) [first .. first + read count - 1 :: Int]
+      report r
+    ["scenarios"] -> do
+      dx <- loadDex dir
+      hSetBinaryMode stdout True
+      putHeader dx
+      let made = zipWith (scenarioB dx) [1 ..] scenarios
+          wrong = [e | Left e <- made]
+      forM_ wrong (hPutStrLn stderr . ("c-oracle: " ++))
+      when (not (null wrong)) (die ("c-oracle: " ++ show (length wrong) ++ " scenarios do not show their mechanic"))
+      r <- foldM (\acc (name, b) -> plus acc <$> emitBattle name b) (0, 0, 0) (concat [bs | Right bs <- made])
+      hPutStrLn stderr ("c-oracle: " ++ show (length made) ++ " scenarios, each with and without its mechanic")
       report r
     ["freq"] -> do
       dx <- loadDex dir
@@ -404,8 +453,11 @@ main = do
           silent = [n | n <- M.keys (natives dx), M.notMember n table]
       forM_ (sortBy (comparing (Down . fst . snd)) (M.toList table)) $ \(n, (w, who)) -> putStrLn (show (fromIntegral (round (w * 100000) :: Int) / 1000 :: Double) ++ "\t" ++ n ++ "\t" ++ T.unpack (T.intercalate "," who))
       forM_ silent (\n -> putStrLn ("0\t" ++ n ++ "\t"))
-    _ -> die "usage: c-oracle dex OUT.bin OUT.h | traces [--every N] [--limit N] PATH.. | fuzz PROFILE SEED COUNT [FIRST] [--moves a,b] .. | freq"
+    _ -> die "usage: c-oracle dex OUT.bin OUT.h | traces [--every N] [--limit N] PATH.. | fuzz PROFILE SEED COUNT [FIRST] [--moves a,b] .. | scenarios | freq"
   where
+    askArg xs = case break (== "--asks") xs of
+      (before, _ : n : rest) -> (before ++ rest, Just (read n))
+      _ -> (xs, Nothing)
     putHeader dx = BL.putStr (BB.toLazyByteString (BB.byteString "PSCO" <> BB.word32LE 1 <> BB.word64LE (dexHash dx) <> BB.word32LE (fromIntegral sectionCount)))
     plus (a, b, c) (x, y, z) = let { a' = a + x; b' = b + y; c' = c + z } in a' `seq` b' `seq` c' `seq` (a', b', c')
     report (n, s, d) = do

@@ -152,8 +152,6 @@ static void phazing(ps_env *E) { /* 'phazing' */
 }
 
 /* ---- The hit */
-static int hit_damage(ps_env *E, int user, int target, ps_mv *mv);
-
 static void set_self_switch(ps_env *E, int user, const ps_mv *mv) { /* 'setSelfSwitchFlag' */
   bool revive = mv->ix == MV_revivalblessing;
   ps_mon *m = mon_of(E, user);
@@ -187,8 +185,12 @@ static void apply_effect(ps_env *E, int user, const ps_mv *mv, int a, const ps_m
   }
 }
 
-/* 'getDamage': the damage, or NO_DAMAGE_HIT. The move comes back with what the hit marked on it. */
-static int get_damage(ps_env *E, int user, int target, ps_mv *mv) {
+/* 'getDamage' in two halves, before and after the draw of the damage roll. The damage query runs the second one once for all sixteen rolls ('hit_rolls'). */
+typedef struct {
+  int base, stab, type_mod;
+  bool crit, guts;
+} hit_calc;
+static inline bool before_roll(ps_env *E, int user, int target, ps_mv *mv, hit_calc *h) { /* false: no damage */
   static const uint8_t event_of[5] = {EV_ModifyAtk, EV_ModifyDef, EV_ModifySpA, EV_ModifySpD, EV_ModifySpe}, denominators[5] = {0, 24, 8, 2, 1};
   ps_battle *b = E->b;
   ps_mon *u = mon_of(E, user), *t = mon_of(E, target);
@@ -203,7 +205,7 @@ static int get_damage(ps_env *E, int user, int target, ps_mv *mv) {
 #undef SWAP_DEF
 
   int bp0 = base_power_callback(E, user, target, mv);
-  if (bp0 == 0 && (mv->ix == MV_fling || (mv->power == 0 && !move_spec(E, mv, EV_BasePowerCallback)))) return NO_DAMAGE_HIT;
+  if (bp0 == 0 && (mv->ix == MV_fling || (mv->power == 0 && !move_spec(E, mv, EV_BasePowerCallback)))) return false;
   int ratio = from_relay(mv->crit_ratio, run_event(E, EV_ModifyCritRatio, user, target, mv, RINT(mv->crit_ratio)));
   int den = denominators[ratio < 0 ? 0 : ratio > 4 ? 4 : ratio];
   bool crit = mv->will_crit || (den && random_chance(E, 1, den));
@@ -219,8 +221,13 @@ static int get_damage(ps_env *E, int user, int target, ps_mv *mv) {
   attack = from_relay(attack, run_event_full(E, false, false, KEY_NONE, mv->physical ? EV_ModifyAtk : EV_ModifySpA, user, target, mv, RINT(attack), mv));
   defense = from_relay(defense, run_event(E, event_of[def_sel], target, user, mv, RINT(defense)));
   int base = base_damage(u->level, power, attack, defense) + 2;
-  base = from_relay(base, run_event(E, EV_WeatherModifyDamage, user, target, mv, RINT(base)));
-  int roll16 = roll(E, 0, 16), stab = stab_modifier(E, user, mv);
+  h->base = from_relay(base, run_event(E, EV_WeatherModifyDamage, user, target, mv, RINT(base)));
+  h->crit = crit;
+  return true;
+}
+static inline void after_roll(ps_env *E, int user, int target, ps_mv *mv, hit_calc *h) { /* what the roll does not change */
+  ps_mon *t = mon_of(E, target);
+  int stab = stab_modifier(E, user, mv);
   if (mv->type >= 0 && !is_stellar(E, user)) stab = from_relay(stab, run_event(E, EV_ModifySTAB, user, target, mv, RINT(stab)));
 
   if (ps_unlikely(tera_shell_active(E, target))) {
@@ -229,25 +236,65 @@ static int get_damage(ps_env *E, int user, int target, ps_mv *mv) {
     int tm = move_type_mod(E, mv, target);
     if (t->ability_state.a != 1 && !mv->status && mv->ix != MV_struggle && !immune && tm >= 0 && t->hp >= t->max_hp) t->ability_state.a = 1;
   }
-  int tm = hit_type_mod(E, target, mv);
-  int pre = modify_damage(E, user, tm, mv, crit, has_ability(E, user, AB_guts), stab, roll16, base);
-  int damage = final_damage(from_relay(pre, run_event_full(E, crit, false, KEY_NONE, EV_ModifyDamage, user, target, mv, RINT(pre), NULL)));
-  mv->hit_type_mod = (int8_t)tm;
-  mv->hit_crit = crit;
+  h->stab = stab;
+  h->type_mod = hit_type_mod(E, target, mv);
+  h->guts = has_ability(E, user, AB_guts);
+}
+static inline void mark_hit(ps_env *E, int user, ps_mv *mv, const hit_calc *h) {
+  ps_mon *u = mon_of(E, user);
+  mv->hit_type_mod = (int8_t)h->type_mod;
+  mv->hit_crit = h->crit;
   if (ps_unlikely(stellar_boosts(E, user, mv))) {
     if (u->species != SP_terapagosstellar) u->stellar_boosted |= 1 << mv->type;
     mv->stellar_boosted = true;
   }
+}
+/* 'getDamage': the damage, or NO_DAMAGE_HIT. The move comes back with what the hit marked on it. */
+static int get_damage(ps_env *E, int user, int target, ps_mv *mv) {
+  hit_calc h;
+  if (!before_roll(E, user, target, mv, &h)) return NO_DAMAGE_HIT;
+  int roll16 = roll(E, 0, 16);
+  after_roll(E, user, target, mv, &h);
+  int pre = modify_damage(E, user, h.type_mod, mv, h.crit, h.guts, h.stab, roll16, h.base);
+  int damage = final_damage(from_relay(pre, run_event_full(E, h.crit, false, KEY_NONE, EV_ModifyDamage, user, target, mv, RINT(pre), NULL)));
+  mark_hit(E, user, mv, &h);
   return damage;
 }
 
-static int hit_damage(ps_env *E, int user, int target, ps_mv *mv) { /* 'hitDamage' */
+static inline bool without_formula(ps_env *E, int user, int target, const ps_mv *mv, int *damage) { /* the cases of 'hitDamage' before 'getDamage' */
   int max_hp = mon_of(E, target)->max_hp, by_callback = damage_callback(E, user, target, mv);
-  if (mv->ohko) return max_hp;
-  if (by_callback != DEALT_NOTHING) return by_callback;
-  if (mv->damage == DAMAGE_LEVEL) return mon_of(E, user)->level;
-  if (mv->damage != DAMAGE_NONE) return mv->damage;
-  return get_damage(E, user, target, mv);
+  if (mv->ohko) *damage = max_hp;
+  else if (by_callback != DEALT_NOTHING) *damage = by_callback;
+  else if (mv->damage == DAMAGE_LEVEL) *damage = mon_of(E, user)->level;
+  else if (mv->damage != DAMAGE_NONE) *damage = mv->damage;
+  else return false;
+  return true;
+}
+int hit_damage(ps_env *E, int user, int target, ps_mv *mv) { /* 'hitDamage' */
+  int damage;
+  return without_formula(E, user, target, mv, &damage) ? damage : get_damage(E, user, target, mv);
+}
+/* 'hitDamage' for several values of the damage roll at once, for the damage query. Every handler of ModifyDamage answers with a modifier and none reads the
+ * damage or acts by it, so the event runs once, on 4096: what comes back is the modifier (whole below 256 times, and those that can meet come to far less). A test build runs each roll by itself
+ * too (ps_query.c). */
+int hit_rolls(ps_env *E, int user, int target, ps_mv *mv, const uint8_t *rolls, int n, int32_t *out) {
+  int damage;
+  hit_calc h;
+  if (without_formula(E, user, target, mv, &damage)) {
+    if (damage == NO_DAMAGE_HIT) return HIT_NONE;
+    for (int i = 0; i < n; i++) out[i] = damage;
+    return HIT_FIXED;
+  }
+  if (!before_roll(E, user, target, mv, &h)) return HIT_NONE;
+  if (E->ask->rolled) PS_BUG(E);
+  E->ask->rolled = true;
+  after_roll(E, user, target, mv, &h);
+  for (int i = 0; i < n; i++) out[i] = modify_damage(E, user, h.type_mod, mv, h.crit, h.guts, h.stab, rolls[i], h.base);
+  ps_relay r = run_event_full(E, h.crit, false, KEY_NONE, EV_ModifyDamage, user, target, mv, RINT(4096), NULL);
+  if (r.tag != R_INT) PS_BUG(E);
+  for (int i = 0; i < n; i++) out[i] = final_damage(r.i != 4096 || out[i] >= 1 << 20 ? modify(out[i], r.i) : out[i]);
+  mark_hit(E, user, mv, &h);
+  return HIT_ROLLED;
 }
 
 #define RECOIL KEY(K_RECOIL, 0)
@@ -686,7 +733,7 @@ static ps_relay edit_move(ps_env *E, int ev, int user, int target, ps_mv *mv) { 
   if (r.tag == R_MOVEEDITS) *mv = work;
   return r;
 }
-static bool prepare_move_in_use(ps_env *E, int user, int target, ps_mv *mv) { /* 'prepareMoveInUse'; false when a handler stopped the move */
+bool prepare_move_in_use(ps_env *E, int user, int target, ps_mv *mv) { /* 'prepareMoveInUse'; false when a handler stopped the move */
   int at = own_side_target(mv) ? user : target;
   set_active_move(E, user, mv);
   single_move_event(E, EV_ModifyType, user, at, mv);
@@ -826,7 +873,7 @@ static void run_move(ps_env *E, int user, int slot, const ps_action *ac, int src
 }
 
 /* ---- Actions */
-static void terastallize(ps_env *E, int a) { /* 'terastallize' */
+void terastallize(ps_env *E, int a) { /* 'terastallize' */
   ps_mon *m = mon_of(E, a);
   const ps_species *sp = &E->dx->species[m->species];
   int shown = m->illusion < 0 ? -1 : E->dx->species[mon_of(E, ACTOR(PLAYER(a), m->illusion))->species].base_species;
@@ -914,7 +961,7 @@ static void start_action(ps_env *E) { /* 'startAction' */
   E->b->mid_turn = 1;
 }
 
-static void run_action(ps_env *E, const ps_action *ac) { /* 'runAction' */
+void run_action(ps_env *E, const ps_action *ac) { /* 'runAction' */
   int a = ac->actor;
   bool acts = a >= 0 && mon_of(E, a)->active && !mon_of(E, a)->fainted;
   switch (ac->kind) {
@@ -992,7 +1039,7 @@ static void forget_attackers(ps_env *E, ps_side *s) { /* the end of 'attackedBy'
   for (int i = 0; i < n; i++) s->attackers[i] = kept[n - 1 - i];
 }
 
-static void end_turn(ps_env *E) { /* 'endTurn' */
+void end_turn(ps_env *E) { /* 'endTurn' */
   ps_battle *b = E->b;
   b->turn++;
   b->last_successful = -1;
@@ -1068,7 +1115,7 @@ static void turn_loop(ps_env *E) { /* 'turnLoop' */
 
 /* ---- Requests and choices: Engine.Choice */
 static const ps_mon *active_of(const ps_battle *b, int p) { return &b->sides[p].mons[b->sides[p].slots[0]]; }
-static bool hard_locked(const ps_battle *b, int p) { /* 'hardLocked' */
+bool hard_locked(const ps_battle *b, int p) { /* 'hardLocked' */
   static const uint8_t locks[5] = {C_LockedMove, C_TwoTurnMove, C_MustRecharge, C_Rollout, C_Uproar};
   const ps_side *s = &b->sides[p];
   uint64_t in[2] = {0, 0};
@@ -1194,8 +1241,9 @@ static int choice_actions(ps_env *E, int p, ps_choice c, int lock, ps_action *ou
 static _Thread_local int error_detail, error_code;
 void ps_error_set(int code, int detail) { error_code = code; error_detail = detail; }
 int ps_error_detail(void) { return error_detail; }
+int ps_error_code(void) { return error_code; }
 
-static void commit(ps_env *E, ps_action *ac, int n) { /* 'commitChoices' */
+void commit_actions(ps_env *E, ps_action *ac, int n) { /* 'commitChoices' */
   ps_battle *b = E->b;
   update_speed_all(E);
   for (int i = 0; i < n; i++) resolve_action(E, &ac[i]);
@@ -1220,7 +1268,7 @@ static __attribute__((noinline)) int step_in(ps_env *E, ps_choice p1, ps_choice 
     if (k < 0) return PS_ERR_ILLEGAL;
     n += k;
   }
-  commit(E, ac, n);
+  commit_actions(E, ac, n);
   return PS_OK;
 }
 static int step_guarded(ps_env *E, ps_choice p1, ps_choice p2) {
@@ -1265,19 +1313,28 @@ static void build_mon(ps_env *E, int a, const ps_set *t) { /* 'buildMon' */
   m->speed = m->stats[S_SPE];
   m->n_moves = t->n_moves;
   for (int i = 0; i < t->n_moves; i++) {
-    const ps_mv *mv = move_data(E, t->moves[i]);
-    uint8_t pp = (uint8_t)(mv->no_pp_boosts || mv->ix == MV_trumpcard ? mv->pp : mv->pp * 8 / 5);
+    uint8_t pp = full_pp(move_data(E, t->moves[i]));
     m->moves[i] = (ps_move_slot){.move = t->moves[i], .pp = pp, .max_pp = pp};
   }
 }
-static bool set_ok(const ps_dex *dx, const ps_set *t) {
+bool set_ok(const ps_dex *dx, const ps_set *t) {
   if (t->species < 0 || t->species >= dx->n_species || !dx->species[t->species].supported) return false;
   if (t->ability < 0 || t->ability >= AB_COUNT || !ability_effect(dx, t->ability)->supported) return false;
   if (t->item < -1 || t->item >= IT_COUNT || (t->item >= 0 && !item_effect(dx, t->item)->supported)) return false;
   if (t->n_moves < 1 || t->n_moves > PS_MOVES || t->level < 1 || t->level > 100 || t->nature >= dx->n_natures) return false;
   if (t->gender < -1 || t->gender > 2 || t->tera_type < -1 || t->tera_type >= TY_COUNT) return false;
+  for (int i = 0; i < 6; i++) if (t->ivs[i] > 31) return false;
   for (int i = 0; i < t->n_moves; i++) if (t->moves[i] < 0 || t->moves[i] >= dx->n_moves || !dx->moves[t->moves[i]].supported) return false;
   return true;
+}
+ps_spread spread_of(const ps_set *t) {
+  ps_spread q = {.species = t->species, .nature = t->nature};
+  for (int k = 0; k < 6; k++) {
+    q.points[k] = (uint8_t)(t->ivs[k] + t->evs[k] / 4);
+    q.rest[k / 2] = (uint16_t)(q.rest[k / 2] << 7 | t->ivs[k] << 2 | (t->evs[k] & 3));
+  }
+  for (int k = 0; k < t->n_moves; k++) q.has_recycle |= t->moves[k] == MV_recycle;
+  return q;
 }
 static __attribute__((noinline)) void init_in(ps_env *E, const ps_team *p1, const ps_team *p2) { /* 'newBattle' */
   ps_battle *b = E->b;
@@ -1300,13 +1357,9 @@ static __attribute__((noinline)) void init_in(ps_env *E, const ps_team *p1, cons
     s->fainted_this_turn = s->fainted_last_turn = -1;
     for (int i = 0; i < team->n; i++) {
       const ps_set *t = &team->sets[i];
-      ps_spread *q = &s->spreads[i];
       s->slots[i] = (int8_t)i;
       s->set_items[i] = t->item;
-      q->species = t->species;
-      q->nature = t->nature;
-      for (int k = 0; k < 6; k++) q->points[k] = (uint8_t)(t->ivs[k] + t->evs[k] / 4);
-      for (int k = 0; k < t->n_moves; k++) q->has_recycle |= t->moves[k] == MV_recycle;
+      s->spreads[i] = spread_of(t);
       build_mon(E, ACTOR(p, i), t);
       heard_mon(E, ACTOR(p, i));
     }
@@ -1332,7 +1385,18 @@ void ps_rng_seed(ps_rng *r, uint64_t s) { /* 'mkSMGen' */
 }
 void ps_rng_replay(ps_rng *r, const ps_draw *tape, uint32_t len) { *r = (ps_rng){.tape = tape, .tape_len = len}; }
 int ps_rng_roll(ps_rng *r, int lo, int hi) { return ps_sample(r, lo, hi); }
+static int ask_roll(ps_env *E, int lo, int hi) { /* the chance monads of Engine.DamageQuery: 'Prep', and 'Script' for one value of the damage roll */
+  ps_ask *k = E->ask;
+  if (!k->hit) { if (hi - lo == 1) return lo; }
+  else if (lo == 0 && hi == 16 && !k->rolled) { k->rolled = true; return k->roll; }
+  else if (lo == 0 && (hi == 1 || hi == 2 || hi == 8 || hi == 24) && !k->crit_den && !k->rolled && !k->will_crit) {
+    k->crit_den = hi;
+    return k->crit || hi == 1 ? 0 : 1;
+  }
+  ps_fail(E, PS_ERR_DRAW, lo << 16 | (hi & 0xffff));
+}
 int ps_tape_roll(ps_env *E, int lo, int hi) {
+  if (E->ask) return ask_roll(E, lo, hi);
   ps_rng *r = E->rng;
   if (r->count >= r->tape_len || r->tape[r->count].lo != lo || r->tape[r->count].hi != hi) ps_fail(E, PS_ERR_TAPE, lo << 16 | (hi & 0xffff));
   return r->tape[r->count++].value;
