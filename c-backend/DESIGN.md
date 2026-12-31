@@ -20,10 +20,11 @@ where the two differ, the C code is wrong. `PROGRESS.md` holds the current numbe
 | `src/ps_query.c` | the damage query, its range and its batch | `Engine.DamageQuery` |
 | `src/ps_native_*.c` | the native handlers | `runNative` and its continuations |
 | `src/ps_canon.c` | the canonical state | `oracle/Canon.hs` |
-| `oracle/` | the reference side, a Haskell executable (`c-oracle`): battles, damage questions (`Ask`), named situations (`Scenarios`) | |
+| `oracle/` | the reference side, a Haskell executable (`c-oracle`): battles, damage questions (`Ask`), named situations (`Scenarios`), its half of `bench_damage` | |
 | `test/ps_replay.c`, `test/asks.h`, `test/psco.h` | the differential check, its damage questions, and the reader of its stream | |
 | `test/ps_api.c` | the public calls: refusals, error codes, clones, queries from several threads (`make check-api`) | |
 | `bench/bench_playouts.c` | random playouts on one core | `bench/Main.hs` |
+| `bench/bench_damage.c` | the damage query on one core | `oracle/BenchDamage.hs` |
 | `tools/check.sh` | the differential check over several processes, with sums | |
 | `tools/coverage.py`, `tools/carriers.py` | which handlers never ran; what carries a handler | |
 

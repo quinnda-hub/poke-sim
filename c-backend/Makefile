@@ -30,7 +30,9 @@ $(B)/ps_replay: test/ps_replay.c test/psco.h test/asks.h $(B)/libpokesim_c.a
 
 $(B)/bench_playouts: bench/bench_playouts.c test/psco.h $(B)/libpokesim_c.a
 	$(CC) $(CFLAGS) -o $@ $< $(B)/libpokesim_c.a
-bench: $(B)/bench_playouts
+$(B)/bench_damage: bench/bench_damage.c test/psco.h $(B)/libpokesim_c.a
+	$(CC) $(CFLAGS) -o $@ $< $(B)/libpokesim_c.a
+bench: $(B)/bench_playouts $(B)/bench_damage
 $(B)/ps_api: test/ps_api.c test/psco.h $(B)/libpokesim_c.a
 	$(CC) $(CFLAGS) -o $@ $< $(B)/libpokesim_c.a
 
@@ -40,7 +42,7 @@ dex:
 	cd .. && $(ORACLE) dex c-backend/build/ps_dex.bin c-backend/build/ps_ids.h
 
 clean:
-	rm -f $(B)/*.o $(B)/*.a $(B)/ps_natives.c $(B)/ps_replay $(B)/ps_api $(B)/bench_playouts
+	rm -f $(B)/*.o $(B)/*.a $(B)/ps_natives.c $(B)/ps_replay $(B)/ps_api $(B)/bench_playouts $(B)/bench_damage
 .PHONY: all bench dex clean check-alloc check-api check-scenarios
 
 # The public calls: refusals, error codes, clones, an exhausted tape. The teams come from the first battles of a small fuzz run.

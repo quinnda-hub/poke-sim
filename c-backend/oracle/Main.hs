@@ -11,6 +11,7 @@
 --                                                With --long the players nearly always switch and no battle is cut short: most reach the turn limit
 --                                                With --asks N (traces too), every N-th decision point also has the answers of the damage query ("Ask")
 --   c-oracle scenarios                           named situations for the damage query ("Scenarios"), with every decision point asked, to standard output
+--   c-oracle damage-bench MODE BATTLES PATH      the damage query's speed on the teams of the first 100 traces of PATH; MODE is active, range, batch or off (bench/bench_damage.c)
 --   c-oracle freq                                native handlers by their weight in the Gen 9 OU usage data
 module Main (main) where
 
@@ -55,6 +56,7 @@ import Trace (Step (..), TDraw (..), Trace (..), fromV1)
 import Trace.V2 (decodeV2)
 
 import Ask (asks, teamInts)
+import BenchDamage (benchDamage)
 import Canon
 import Export
 import Scenarios
@@ -442,6 +444,11 @@ main = do
       r <- foldM (\acc (name, b) -> plus acc <$> emitBattle name b) (0, 0, 0) (concat [bs | Right bs <- made])
       hPutStrLn stderr ("c-oracle: " ++ show (length made) ++ " scenarios, each with and without its mechanic")
       report r
+    ["damage-bench", mode, battles, path] -> do
+      dx <- loadDex dir
+      found <- listDirectory path
+      trs <- mapM (loadTrace . (path </>)) (take 100 (sort (filter isTrace found)))
+      benchDamage dx [(t1, t2) | tr <- trs, Array xs <- [trTeams tr], [a, b] <- [V.toList xs], Right t1 <- [parseTeam dx a], Right t2 <- [parseTeam dx b]] mode (read battles)
     ["freq"] -> do
       dx <- loadDex dir
       usage <- eitherDecodeFileStrict' "data/usage/gen9ou.json" >>= either die pure
@@ -453,7 +460,7 @@ main = do
           silent = [n | n <- M.keys (natives dx), M.notMember n table]
       forM_ (sortBy (comparing (Down . fst . snd)) (M.toList table)) $ \(n, (w, who)) -> putStrLn (show (fromIntegral (round (w * 100000) :: Int) / 1000 :: Double) ++ "\t" ++ n ++ "\t" ++ T.unpack (T.intercalate "," who))
       forM_ silent (\n -> putStrLn ("0\t" ++ n ++ "\t"))
-    _ -> die "usage: c-oracle dex OUT.bin OUT.h | traces [--every N] [--limit N] PATH.. | fuzz PROFILE SEED COUNT [FIRST] [--moves a,b] .. | scenarios | freq"
+    _ -> die "usage: c-oracle dex OUT.bin OUT.h | traces [--every N] [--limit N] PATH.. | fuzz PROFILE SEED COUNT [FIRST] [--moves a,b] .. | scenarios | damage-bench MODE BATTLES PATH | freq"
   where
     askArg xs = case break (== "--asks") xs of
       (before, _ : n : rest) -> (before ++ rest, Just (read n))

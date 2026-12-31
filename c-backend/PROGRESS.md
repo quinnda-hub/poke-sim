@@ -13,6 +13,8 @@ Machine: `blueberry` (Core i7-10710U), one pinned core, governor `powersave` (`b
 | Bytes allocated per step | 53.9 kB | 0 | |
 | Cloning a battle | | 152 ns | |
 | `sizeof(ps_battle)` | | 6,192 bytes | |
+| Damage query, active pair: 16 queries a position (median of 5) | 124.9 us | 4.29 us | 29.1 times |
+| Damage batch, full matrix: 296 cells a position (median of 5) | 806.2 us | 54.2 us | 14.9 times |
 
 2026-12-31, the runs of the two engines in turn on core 5 with the machine otherwise idle. All runs, steps/s: Haskell 39,036, 38,884, 38,931, 39,007, 39,120
 (3,600 battles each); C 649,682, 648,620, 648,386, 650,744, 547,825 (36,000 battles each; the last one was disturbed).
@@ -24,6 +26,25 @@ battles (27,429 steps) and none. The rate depends on the load and the clock: wit
 What tuning did, in instructions per step: 18,920 as ported; 17,877 with link-time optimisation; 13,375 with one inline test of all masks before an event; 12,009
 with the active Pokemon's masks by prefix. In time, side by side, the tuned engine was 1.4 times as fast as the ported one. Profile-guided optimisation gained
 nothing and is not used.
+
+### The damage query
+
+2026-12-31, core 5, the engines in turn with pauses so that the clock did not drop. `c-oracle damage-bench` and `bench_damage` play the same battles (the team pairs above,
+uniformly random choices, seed 20240601), ask the same questions at every decision point where both players choose a move, and print the same checksum of every number answered.
+
+| Workload | Haskell, us a position | C, us a position | | Haskell, instructions | C, instructions | |
+| --- | --- | --- | --- | --- | --- | --- |
+| Active pair, `damageQuery`: 4 slots, 2 players, without and with Terastallization | 124.9 | 4.29 | 29.1 times | 54,948 a query | 2,293 a query | 24.0 times |
+| The same questions, `damageRange` | 21.5 | 2.46 | 8.7 times | 11,029 a query | 1,016 a query | 10.9 times |
+| Full matrix, `damageBatch`: 288 cells and the active pair's 8 with Terastallization | 806.2 | 54.2 | 14.9 times | 14,751 a cell | 1,710 a cell | 8.6 times |
+
+Time is over 5,990 positions (1,311 for the matrix), instructions over 602 (valgrind, less those of a run that asks nothing). All runs, us: active 124.2, 124.8, 124.9, 125.5, 125.7
+against 4.26, 4.27, 4.29, 4.30, 4.31; matrix 805.0, 805.0, 806.2, 806.3, 816.0 against 53.97, 54.07, 54.18, 54.20, 54.31. Many of these questions are answered at once: of 190,160
+queries at 11,885 positions 91,801 are legal, the others mostly Terastallize a Pokemon that cannot. By legal query C takes 0.56 us and Haskell 16. The project's own `bench:damage` gives the same
+for Haskell (18 us a legal query on a warm machine).
+
+A step costs what it did. The query's draws take the path of the recorded tape, which a seeded step does not enter, and `ps_battle` grew by 64 bytes (`ps_spread.rest`). The engine before the
+damage query and with it, in turn: 646,160 and 651,883 steps/s (medians of 5), 12,016 instructions a step.
 
 ## Parity
 
@@ -52,7 +73,8 @@ less tested than common ones.
 
 `make check-api` tests what these checks do not reach: refused teams and choices, error codes, clones, an exhausted tape (64 team pairs, 80,359 steps), and damage queries: refusals, replaced
 teams that do not fit, a side's own sets in place of themselves, four threads on one battle.
-`make check-alloc` passes. The allocator is called 17 times, all in the loader, for no battle and for 40 (valgrind, no errors).
+`make check-alloc` passes. The allocator is called 17 times, all in the loader, for no battle and for 40 (valgrind, no errors); a run of `bench_damage`
+adds one, its own list of positions.
 
 ### The damage query
 
