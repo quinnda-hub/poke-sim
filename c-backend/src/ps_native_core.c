@@ -214,7 +214,7 @@ KEEPS(ChoiceLockStart)
 static int locked_move(ps_env *E, const ps_ctx *c) { const ps_effect_state *st = vol_state(E, c->holder, C_ChoiceLock); return st ? st->a : -1; }
 NATIVE(ChoiceLockBeforeMove) {
   if (!is_choice_item(holder_mon(E, c)->item)) return drop_lock(E, c);
-  return c->mv && c->mv->ix != MV_struggle && !ignoring_item(E, c->holder) && c->mv->ix >= 0 && c->mv->ix != locked_move(E, c) ? STOP : KEEP;
+  return c->mv && c->mv->ix != MV_struggle && !ignoring_item(E, c->holder) && (c->mv->ix < 0 || c->mv->ix != locked_move(E, c)) ? STOP : KEEP;
 }
 NATIVE(ChoiceLockDisableMove) {
   ps_mon *m = holder_mon(E, c);

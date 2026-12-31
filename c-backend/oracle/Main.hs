@@ -6,8 +6,9 @@
 -- Usage:
 --   c-oracle dex OUT.bin OUT.h [DEXDIR]          write the C backend's data file and id header
 --   c-oracle traces [--every N] [--limit N] PATH..   recorded Showdown battles (a set directory or trace files), to standard output
---   c-oracle fuzz PROFILE SEED COUNT [FIRST] [--moves a,b] [--abilities a,b] [--items a,b] [--species a,b]
---                                                random battles under SplitMix64, to standard output; PROFILE is ou, wild, mixed or uniform
+--   c-oracle fuzz PROFILE SEED COUNT [FIRST] [--moves a,b] [--abilities a,b] [--items a,b] [--species a,b] [--long]
+--                                                random battles under SplitMix64, to standard output; PROFILE is ou, wild, mixed or uniform.
+--                                                With --long the players nearly always switch and no battle is cut short: most reach the turn limit
 --   c-oracle freq                                native handlers by their weight in the Gen 9 OU usage data
 module Main (main) where
 
@@ -44,7 +45,7 @@ import Engine.Dex
 import Engine.Event (Body (..), HandlerSpec (..))
 import Engine.Format (gen9ou)
 import Engine.Log (MonadLog (..))
-import Engine.State (Battle, Gender (..), Player (..))
+import Engine.State (Battle, Gender (..), Player (..), activeMon)
 import Engine.Team
 import Engine.Turn (newBattle, step)
 import Trace (Step (..), TDraw (..), Trace (..), fromV1)
@@ -309,9 +310,9 @@ randomTeam dx pl prof g0 =
                      in (take 4 (fs ++ [m | m <- ms, m `notElem` fs]), g'')
 
 -- | Uniform over the legal choices with the battle's own generator, as bench/Main.hs plays, or weighted by kind with the policy's.
-policy :: Profile -> Chooser SMGen
-policy Uniform g i b
-  | i >= turnLimit = pure Nothing
+policy :: Bool -> Profile -> Chooser SMGen
+policy long Uniform g i b
+  | i >= decisionLimit long = pure Nothing
   | otherwise = do
       let (a1, a2) = asked b
       c1 <- pickU P1 a1
@@ -320,8 +321,8 @@ policy Uniform g i b
   where
     pickU _ False = pure Nothing
     pickU p True = let cs = legalChoices b p in (\k -> Just (cs !! k)) <$> roll 0 (length cs)
-policy _ g0 i b
-  | i >= turnLimit = pure Nothing
+policy long _ g0 i b
+  | i >= decisionLimit long = pure Nothing
   | otherwise =
       let (a1, a2) = asked b
           (c1, g1) = pickW P1 a1 g0
@@ -337,12 +338,18 @@ policy _ g0 i b
           (r, g') = upTo 100 g
           choose xs h = let (k, h') = upTo (length xs) h in (Just (xs !! k), h')
        in if null moves then choose cs g'
-          else if r < 12 && not (null switches) then choose switches g'
+          -- accepted in place of the one move there is (Engine.Turn, 'validate'), though 'legalChoices' does not list it
+          else if even r && probes p then (Just TestFight, snd (choose moves g'))
+          else if r < (if long then 99 else 12) && not (null switches) then choose switches g'
           else if r < 20 && not (null teras) then choose teras g'
           else choose moves g'
 
-turnLimit :: Int
-turnLimit = 400
+    probes p = case request b of
+      Awaiting MoveRequest _ _ -> hardLocked (activeMon p b) || mustStruggle b p
+      _ -> False
+
+decisionLimit :: Bool -> Int
+decisionLimit long = if long then 20000 else 400
 
 asked :: Battle -> (Bool, Bool)
 asked b = case request b of { Awaiting _ x y -> (x, y); Finished _ -> (False, False) }
@@ -365,7 +372,9 @@ main = do
       putHeader dx
       r <- foldM (\acc f -> do { tr <- loadTrace f; x <- emitBattle f (traceB dx f tr); pure (plus acc x) }) (0, 0, 0) (take limit [f | (i, f) <- zip [0 :: Int ..] files, i `mod` every == 0])
       report r
-    "fuzz" : prof : seed : count : rest -> do
+    "fuzz" : prof : seed : count : rest0 -> do
+      let long = "--long" `elem` rest0
+          rest = filter (/= "--long") rest0
       profile <- case prof of { "ou" -> pure Ou; "wild" -> pure Wild; "mixed" -> pure Mixed; "uniform" -> pure Uniform; _ -> die ("unknown profile " ++ prof) }
       let (first, focus) = fuzzArgs rest (0, ([], [], [], []))
       dx <- loadDex dir
@@ -378,9 +387,9 @@ main = do
             gen = mkSMGen s
             (v1, p1) = randomTeam dx pl profile (mkSMGen (s `xor` 0x5bd1e9955bd1e995))
             (v2, p2) = randomTeam dx pl profile p1
-            name = "fuzz " ++ prof ++ " " ++ seed ++ " 1 " ++ show i ++ concat [' ' : a | a <- focusArgs rest]
+            name = "fuzz " ++ prof ++ " " ++ seed ++ " 1 " ++ show i ++ concat [' ' : a | a <- focusArgs rest ++ ["--long" | long]]
         case (parseTeam dx v1, parseTeam dx v2) of
-          (Right t1, Right t2) -> plus acc <$> emitBattle name (playB dx name (Just gen) (TS (Gen gen) []) (t1, t2) (policy profile) p2)
+          (Right t1, Right t2) -> plus acc <$> emitBattle name (playB dx name (Just gen) (TS (Gen gen) []) (t1, t2) (policy long profile) p2)
           (Left e, _) -> hPutStrLn stderr (name ++ ": " ++ e) >> pure acc
           (_, Left e) -> hPutStrLn stderr (name ++ ": " ++ e) >> pure acc) (0, 0, 0) [first .. first + read count - 1 :: Int]
       report r

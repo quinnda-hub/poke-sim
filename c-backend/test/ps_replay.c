@@ -48,6 +48,20 @@ static const char *dex_kind(const char *label) {
   if (!strcmp(label, "last_move") || !strcmp(label, "last_move_used") || !strcmp(label, "last_successful") || !strcmp(label, "  .move")) return "n_moves";
   return NULL;
 }
+/* What the C engine keeps beside the reference's state, against what it is made from: the event masks and the volatiles' bits. */
+static bool derived_state(const ps_dex *dx, const ps_battle *b) {
+  for (int p = 0; p < 2; p++) {
+    const ps_side *s = &b->sides[p];
+    uint64_t ids[2] = {0, 0};
+    for (int i = 0; i < s->n_volatiles; i++) {
+      int c = s->volatiles[i].id;
+      if (ids[c >> 6] >> (c & 63) & 1) return false; /* twice in the list */
+      ids[c >> 6] |= 1ull << (c & 63);
+    }
+    if (memcmp(ids, s->volatile_ids, sizeof ids)) return false;
+  }
+  return masks_follow(dx, b);
+}
 /* Whether the state agrees; the first difference of each section to stdout. */
 static bool same_state(const ps_dex *dx, const ps_battle *b, bool print) {
   static int64_t got[PS_SECTION_WORDS];
@@ -163,6 +177,7 @@ int main(int argc, char **argv) {
           bool bad = code != PS_OK || what;
           int g1 = 0, g2 = 0, got = code == PS_OK ? ps_request(&b, &g1, &g2) : 0;
           if (!bad && !same_state(dx, &b, false)) { bad = true; what = "another state"; }
+          if (!bad && !derived_state(dx, &b)) { bad = true; what = "a stale mask, or stale volatile bits (derived_state)"; }
           if (!bad && (got != req || g1 != a1 || g2 != a2)) { bad = true; what = "another request"; }
           for (int p = 0; p < 2 && !bad && kind == 2; p++) {
             ps_choice mine_[PS_MAX_CHOICES];

@@ -54,8 +54,8 @@ enum { A_TEAM, A_START, A_INSTASWITCH, A_BEFORETURN, A_RUNSWITCH, A_SWITCH, A_TE
 enum { SLOT_STRUGGLE = -1, SLOT_RECHARGE = -2, SLOT_UNKNOWN = -9999 };
 /* 'reqOf': bits of ps_mon.hidden above the low byte */
 enum {
-  RQ_MAYBE_DISABLED = 1 << 8, RQ_MAYBE_TRAPPED = 2 << 8, RQ_TRAP_HIDDEN = 4 << 8, RQ_TYPE_UNKNOWN = 8 << 8,
-  RQ_UPDATED = 1 << 12, RQ_TRAPPED_NOW = 1 << 13, RQ_LOCKED_GONE = 1 << 14, RQ_UPDATE_BITS = (int)0xfffff000
+  RQ_MAYBE_DISABLED = 1 << 8, RQ_MAYBE_TRAPPED = 2 << 8, RQ_TRAP_HIDDEN = 4 << 8, RQ_TYPE_UNKNOWN = 8 << 8
+  /* the reference's higher bits record a rejected choice, which this engine refuses without a record: they are always 0 */
 };
 enum { FORME_REGRESSION = 1, FORME_HERO_SHOWN = 2, FORME_SHINY = 4 };
 
@@ -175,7 +175,7 @@ enum { T_FOE, T_SELF, T_FOE_SIDE, T_ALLY_SIDE, T_ALL, T_ALLY_TEAM, T_NONE }; /* 
 
 struct ps_dex {
   uint64_t hash;
-  int n_species, n_moves, n_effects, n_handlers;
+  int n_species, n_moves, n_effects, n_handlers, n_natures;
   /* where each kind starts in effects */
   int ability0, item0, field0;
   ps_species *species;
@@ -207,7 +207,7 @@ struct ps_env {
 };
 
 PS_COLD __attribute__((noreturn)) void ps_fail(ps_env *E, int code, int detail);
-void ps_error_set(int detail);
+void ps_error_set(int code, int detail);
 #define PS_BUG(E) ps_fail((E), PS_ERR_INTERNAL, __LINE__)
 #define PS_LIMIT(E, ok) do { if (ps_unlikely(!(ok))) ps_fail((E), PS_ERR_LIMIT, __LINE__); } while (0)
 #define PS_UNPORTED(E, native) ps_fail((E), PS_ERR_UNPORTED, (native))
@@ -293,7 +293,24 @@ void heard_side(ps_env *E, int p);
 void heard_slot(ps_env *E, int p);
 void heard_field(ps_env *E);
 void heard_reach(ps_env *E, int p);
-bool event_heard(ps_env *E, int ev, int target, int source);
+bool heard_away(ps_env *E, int ev, int target, int source);
+bool masks_follow(const ps_dex *dx, const ps_battle *b); /* for tests: whether every mask is what the state makes it */
+#ifdef PS_COVERAGE
+#define CHECK_MASKS(E) do { if (!masks_follow((E)->dx, (E)->b)) PS_BUG(E); } while (0) /* the test build looks at every event */
+#else
+#define CHECK_MASKS(E) ((void)0)
+#endif
+/* 'eventHeard': whether any handler could run. Most events end here, so this is all that they cost. A Pokemon that is not in play listens to its own events too. */
+static inline bool event_heard(ps_env *E, int ev, int target, int source) {
+  const ps_battle *b = E->b;
+  CHECK_MASKS(E);
+  uint32_t who = 1u << target | (uint32_t)(source >= 0) << (source & 15);
+  bool heard = ev_in(b->heard, ev) || (ps_unlikely(who & ~b->in_play) && heard_away(E, ev, target, source));
+#ifdef PS_COVERAGE
+  if (heard != heard_away(E, ev, target, source)) PS_BUG(E); /* the test build compares it with the definition */
+#endif
+  return heard;
+}
 
 /* ---- Arithmetic: Engine.Format, Engine.Modifier, Engine.Stats. */
 static inline int64_t trunc32(int64_t x) { return x & 0xffffffffLL; }
@@ -302,6 +319,7 @@ static inline int chain_modify(int prev, int n, int d) { return chain_mod(prev, 
 static inline int modify(int v, int m) { return (int)trunc32((trunc32((int64_t)v * m) + 2047) / 4096); }
 static inline int clamp_stage(int s) { return s > 6 ? 6 : s < -6 ? -6 : s; }
 static inline int boosted_stat(int stat, int stage) { /* 'boostedStat' */
+  if (stage == 0) return stat;
   return stage >= 0 ? stat * (2 + (stage > 6 ? 6 : stage)) / 2 : stat * 2 / (2 + (-stage > 6 ? 6 : -stage));
 }
 static inline int max_i(int a, int b) { return a > b ? a : b; }
@@ -321,10 +339,21 @@ struct ps_ctx {
 static inline ps_relay chained(ps_ctx *c, int n, int d) { c->mod = chain_modify(c->mod, n, d); return KEEP; }
 #define NATIVE(id) ps_relay ps_h_##id(ps_env *E PS_UNUSED, ps_ctx *c PS_UNUSED, ps_relay r PS_UNUSED)
 
-ps_relay run_event(ps_env *E, int ev, int target, int source, const ps_mv *mv, ps_relay r);
-ps_relay run_event_eff(ps_env *E, ps_key eff, int ev, int target, int source, const ps_mv *mv, ps_relay r);
+ps_relay run_heard(ps_env *E, bool crit, const ps_handler *own, ps_key eff, int ev, int target, int source, const ps_mv *mv, ps_relay r, ps_mv *marked);
+/* the relay of an event that nothing hears: 'finishRelay' with a modifier of 1, which only matters where the product wraps at 32 bits */
+static inline ps_relay unheard(ps_relay r) {
+  if (r.tag == R_INT && ps_unlikely(r.i >= 1 << 20)) r.i = modify(r.i, 4096);
+  return r;
+}
+static inline ps_relay run_event_eff(ps_env *E, ps_key eff, int ev, int target, int source, const ps_mv *mv, ps_relay r) {
+  return event_heard(E, ev, target, source) ? run_heard(E, false, NULL, eff, ev, target, source, mv, r, NULL) : unheard(r);
+}
+static inline ps_relay run_event(ps_env *E, int ev, int target, int source, const ps_mv *mv, ps_relay r) { return run_event_eff(E, KEY_NONE, ev, target, source, mv, r); }
 /* 'runEventFullMove': crit, onEffect, and the caller's own copy of the move when it wants the mark that a handler puts on it (then marked == mv), else NULL */
-ps_relay run_event_full(ps_env *E, bool crit, bool on_effect, ps_key eff, int ev, int target, int source, const ps_mv *mv, ps_relay r, ps_mv *marked);
+static inline ps_relay run_event_full(ps_env *E, bool crit, bool on_effect, ps_key eff, int ev, int target, int source, const ps_mv *mv, ps_relay r, ps_mv *marked) {
+  const ps_handler *own = on_effect && mv ? move_spec(E, mv, ev) : NULL; /* 'ownHandlers' */
+  return own || event_heard(E, ev, target, source) ? run_heard(E, crit, own, eff, ev, target, source, mv, r, marked) : unheard(r);
+}
 ps_relay run_event_side(ps_env *E, ps_key eff, int ev, int p, int source, ps_relay r);
 ps_relay single_event(ps_env *E, int ev, ps_key key, int owner, int source, const ps_mv *mv, ps_relay r);
 ps_relay single_event_fx(ps_env *E, int ev, ps_key key, int owner, int source, const ps_mv *mv, ps_key eff, ps_relay r);
@@ -429,7 +458,8 @@ bool battle_heal(ps_env *E, int target, int source, const ps_mv *mv, ps_key caus
 void heal_mon(ps_env *E, int a, int amount);
 int move_priority_event(ps_env *E, int user, int target, const ps_mv *mv);
 int get_action_speed(ps_env *E, int a);
-int modify_boost(ps_env *E, int a, int stat, int stage);
+int modify_boost_heard(ps_env *E, int a, int stat, int stage);
+static inline int modify_boost(ps_env *E, int a, int stat, int stage) { return event_heard(E, EV_ModifyBoost, a, -1) ? modify_boost_heard(E, a, stat, stage) : stage; }
 void update_speed_all(ps_env *E);
 bool boost_mon(ps_env *E, int source, const ps_mv *mv, ps_key cause, int a, const ps_boosts *changes);
 static inline ps_boosts one_boost(int stat, int by) { ps_boosts t = {.n = 1}; t.at[0].stat = (int8_t)stat; t.at[0].by = (int8_t)by; return t; }

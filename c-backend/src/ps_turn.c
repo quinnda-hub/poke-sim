@@ -1018,7 +1018,7 @@ static void end_turn(ps_env *E) { /* 'endTurn' */
     }
     bool hit = s->att_owner == (a & 7) && s->n_attackers;
     if (hit) { m->hidden &= ~(uint32_t)RQ_TYPE_UNKNOWN; forget_attackers(E, s); }
-    m->hidden &= ~(uint32_t)(RQ_MAYBE_TRAPPED | RQ_TRAP_HIDDEN | RQ_UPDATE_BITS);
+    m->hidden &= ~(uint32_t)(RQ_MAYBE_TRAPPED | RQ_TRAP_HIDDEN);
     m->trapped = 0;
     if (!m->fainted) m->active_turns++;
     run_event(E, EV_TrapPokemon, a, -1, NULL, RNONE);
@@ -1068,12 +1068,13 @@ static void turn_loop(ps_env *E) { /* 'turnLoop' */
 
 /* ---- Requests and choices: Engine.Choice */
 static const ps_mon *active_of(const ps_battle *b, int p) { return &b->sides[p].mons[b->sides[p].slots[0]]; }
-static bool vol_on_active(const ps_battle *b, int p, int c) {
-  const ps_side *s = &b->sides[p];
-  return s->has_active && s->vol_owner == s->slots[0] && (s->volatile_ids[c >> 6] >> (c & 63) & 1);
-}
 static bool hard_locked(const ps_battle *b, int p) { /* 'hardLocked' */
-  return vol_on_active(b, p, C_LockedMove) || vol_on_active(b, p, C_TwoTurnMove) || vol_on_active(b, p, C_MustRecharge) || vol_on_active(b, p, C_Rollout) || vol_on_active(b, p, C_Uproar);
+  static const uint8_t locks[5] = {C_LockedMove, C_TwoTurnMove, C_MustRecharge, C_Rollout, C_Uproar};
+  const ps_side *s = &b->sides[p];
+  uint64_t in[2] = {0, 0};
+  if (!s->has_active || s->vol_owner != s->slots[0]) return false;
+  for (int i = 0; i < 5; i++) in[locks[i] >> 6] |= 1ull << (locks[i] & 63);
+  return (s->volatile_ids[0] & in[0]) || (s->volatile_ids[1] & in[1]);
 }
 static bool switch_asked(const ps_battle *b, int p) { return b->sides[p].left > 0 && active_of(b, p)->switch_flag != SW_NONE; }
 
@@ -1134,10 +1135,21 @@ static bool team_order(const ps_battle *b, int p, ps_choice c) { /* 'isLegal' at
   for (int i = 0; i < n; i++, order >>= 3) seen |= 1 << (order & 7);
   return PS_CHOICE_KIND(c) == PS_CHOICE_TEAM && !order && seen == (1 << (n + 1)) - 2;
 }
+/* The common cases without the list of 'ps_legal_choices', which stays the definition: true only for a choice of that list. */
+static bool plainly_legal(const ps_battle *b, int p, ps_choice c) {
+  const ps_side *s = &b->sides[p];
+  const ps_mon *m = active_of(b, p);
+  int kind = PS_CHOICE_KIND(c), i = PS_CHOICE_ARG(c) - 1;
+  if (b->request != REQ_MOVE || i < 0 || hard_locked(b, p)) return false;
+  if (kind == PS_CHOICE_SWITCH) return i > 0 && i < s->n_mons && !m->trapped && s->mons[s->slots[i]].hp > 0;
+  if (kind == PS_CHOICE_MOVE_TERA && (s->tera_used || m->no_tera)) return false;
+  return (kind == PS_CHOICE_MOVE || kind == PS_CHOICE_MOVE_TERA) && i < m->n_moves && m->moves[i].pp && !m->moves[i].disabled;
+}
 static int check_choice(const ps_battle *b, int p, bool asked, ps_choice *c) { /* 'validate' */
   if (!asked) return *c == PS_CHOICE_NONE ? PS_OK : PS_ERR_UNEXPECTED;
   if (*c == PS_CHOICE_NONE) return PS_ERR_MISSING;
   if (b->request == REQ_TEAM) return team_order(b, p, *c) ? PS_OK : PS_ERR_ILLEGAL;
+  if (plainly_legal(b, p, *c)) return PS_OK;
   ps_choice legal[PS_MAX_CHOICES];
   int n = ps_legal_choices(b, p, legal);
   for (int i = 0; i < n; i++) if (legal[i] == *c) return PS_OK;
@@ -1179,8 +1191,8 @@ static int choice_actions(ps_env *E, int p, ps_choice c, int lock, ps_action *ou
 }
 
 /* ---- The calls */
-static _Thread_local int error_detail;
-void ps_error_set(int detail) { error_detail = detail; }
+static _Thread_local int error_detail, error_code;
+void ps_error_set(int code, int detail) { error_code = code; error_detail = detail; }
 int ps_error_detail(void) { return error_detail; }
 
 static void commit(ps_env *E, ps_action *ac, int n) { /* 'commitChoices' */
@@ -1196,27 +1208,35 @@ static void commit(ps_env *E, ps_action *ac, int n) { /* 'commitChoices' */
   turn_loop(E);
 }
 
+/* A failure leaves by longjmp ('ps_fail'). What can fail is out of line, so that nothing of it lives in the function that calls setjmp. */
+static __attribute__((noinline)) int step_in(ps_env *E, ps_choice p1, ps_choice p2) {
+  ps_battle *b = E->b;
+  ps_action ac[2 * PS_TEAM];
+  int n = 0;
+  for (int p = 0; p < 2; p++) {
+    ps_choice c = p ? p2 : p1;
+    if (c == PS_CHOICE_NONE) continue;
+    int lock = b->request == REQ_MOVE && PS_CHOICE_KIND(c) != PS_CHOICE_SWITCH ? get_locked_move(E, active_actor(E, p)) : -1, k = choice_actions(E, p, c, lock, ac + n);
+    if (k < 0) return PS_ERR_ILLEGAL;
+    n += k;
+  }
+  commit(E, ac, n);
+  return PS_OK;
+}
+static int step_guarded(ps_env *E, ps_choice p1, ps_choice p2) {
+  jmp_buf out;
+  E->out = &out;
+  if (setjmp(out)) return error_code;
+  return step_in(E, p1, p2);
+}
 int ps_step(ps_battle *b, const ps_dex *dx, ps_choice p1, ps_choice p2, ps_rng *rng) { /* 'step' */
   int a1, a2, r;
   error_detail = 0;
   ps_request(b, &a1, &a2);
   if (b->result) return PS_ERR_FINISHED;
   if ((r = check_choice(b, 0, a1, &p1)) || (r = check_choice(b, 1, a2, &p2))) return r;
-  jmp_buf out;
-  ps_env E = {.b = b, .dx = dx, .rng = rng, .out = &out};
-  if ((r = setjmp(out))) return r;
-  ps_action ac[2 * PS_TEAM];
-  int n = 0;
-  for (int p = 0; p < 2; p++) {
-    ps_choice c = p ? p2 : p1;
-    if (c == PS_CHOICE_NONE) continue;
-    int lock = b->request == REQ_MOVE && PS_CHOICE_KIND(c) != PS_CHOICE_SWITCH ? get_locked_move(&E, active_actor(&E, p)) : -1, k = choice_actions(&E, p, c, lock, ac + n);
-    if (k < 0) return PS_ERR_ILLEGAL;
-    n += k;
-  }
-  for (int p = 0; p < 2; p++) if (b->sides[p].has_active) active_mon(&E, p)->hidden &= ~(uint32_t)RQ_UPDATE_BITS; /* 'clearRequestUpdates' */
-  commit(&E, ac, n);
-  return PS_OK;
+  ps_env E = {.b = b, .dx = dx, .rng = rng};
+  return step_guarded(&E, p1, p2);
 }
 
 static void build_mon(ps_env *E, int a, const ps_set *t) { /* 'buildMon' */
@@ -1250,13 +1270,23 @@ static void build_mon(ps_env *E, int a, const ps_set *t) { /* 'buildMon' */
     m->moves[i] = (ps_move_slot){.move = t->moves[i], .pp = pp, .max_pp = pp};
   }
 }
-int ps_battle_init(ps_battle *b, const ps_dex *dx, const ps_team *p1, const ps_team *p2, ps_rng *rng) { /* 'newBattle' */
-  int r;
-  jmp_buf out;
-  ps_env env = {.b = b, .dx = dx, .rng = rng, .out = &out}, *E = &env;
-  error_detail = 0;
+static bool set_ok(const ps_dex *dx, const ps_set *t) {
+  if (t->species < 0 || t->species >= dx->n_species || !dx->species[t->species].supported) return false;
+  if (t->ability < 0 || t->ability >= AB_COUNT || !ability_effect(dx, t->ability)->supported) return false;
+  if (t->item < -1 || t->item >= IT_COUNT || (t->item >= 0 && !item_effect(dx, t->item)->supported)) return false;
+  if (t->n_moves < 1 || t->n_moves > PS_MOVES || t->level < 1 || t->level > 100 || t->nature >= dx->n_natures) return false;
+  if (t->gender < -1 || t->gender > 2 || t->tera_type < -1 || t->tera_type >= TY_COUNT) return false;
+  for (int i = 0; i < t->n_moves; i++) if (t->moves[i] < 0 || t->moves[i] >= dx->n_moves || !dx->moves[t->moves[i]].supported) return false;
+  return true;
+}
+static __attribute__((noinline)) void init_in(ps_env *E, const ps_team *p1, const ps_team *p2) { /* 'newBattle' */
+  ps_battle *b = E->b;
+  for (int p = 0; p < 2; p++) { /* both before the first draw */
+    const ps_team *team = p ? p2 : p1;
+    if (team->n < 1 || team->n > PS_TEAM) ps_fail(E, PS_ERR_TEAM, 10 * p + PS_TEAM);
+    for (int i = 0; i < team->n; i++) if (!set_ok(E->dx, &team->sets[i])) ps_fail(E, PS_ERR_TEAM, 10 * p + i);
+  }
   memset(b, 0, sizeof *b);
-  if ((r = setjmp(out))) return r;
   b->last_move = b->last_successful = b->weather = b->terrain = -1;
   b->weather_state = b->terrain_state = no_state;
   b->request = REQ_TEAM;
@@ -1266,7 +1296,6 @@ int ps_battle_init(ps_battle *b, const ps_dex *dx, const ps_team *p1, const ps_t
   for (int p = 0; p < 2; p++) {
     const ps_team *team = p ? p2 : p1;
     ps_side *s = side_of(E, p);
-    PS_LIMIT(E, team->n >= 1 && team->n <= PS_TEAM);
     s->n_mons = s->left = (uint8_t)team->n;
     s->fainted_this_turn = s->fainted_last_turn = -1;
     for (int i = 0; i < team->n; i++) {
@@ -1283,6 +1312,13 @@ int ps_battle_init(ps_battle *b, const ps_dex *dx, const ps_team *p1, const ps_t
     }
   }
   heard_field(E);
+}
+int ps_battle_init(ps_battle *b, const ps_dex *dx, const ps_team *p1, const ps_team *p2, ps_rng *rng) {
+  jmp_buf out;
+  ps_env E = {.b = b, .dx = dx, .rng = rng, .out = &out};
+  error_detail = 0;
+  if (setjmp(out)) return error_code;
+  init_in(&E, p1, p2);
   return PS_OK;
 }
 

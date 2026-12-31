@@ -2,7 +2,8 @@
 ifeq ($(origin CC),default)
 CC = gcc
 endif
-OPT ?= -O3 -march=native
+# gcc's fat objects hold machine code beside the LTO form: the library then links without LTO too, and check-alloc sees the names
+OPT ?= -O3 -march=native -flto $(if $(findstring clang,$(CC)),,-ffat-lto-objects)
 # COVERAGE=1 (with a B of its own): a test build that counts which native handlers run
 CFLAGS = -std=c11 $(OPT) $(if $(COVERAGE),-DPS_COVERAGE) $(EXTRA) -g -Wall -Wextra -Werror -Iinclude -Isrc -Ibuild
 B ?= build
@@ -11,7 +12,7 @@ NATIVE = $(sort $(wildcard src/ps_native_*.c))
 OBJ = $(patsubst src/%.c,$(B)/%.o,$(LIB) $(NATIVE)) $(B)/ps_natives.o
 HDR = include/pokesim_c.h $(wildcard src/*.h) build/ps_ids.h
 
-all: $(B)/ps_replay
+all: $(B)/ps_replay $(B)/ps_api
 
 $(B)/ps_natives.c: $(NATIVE) build/ps_ids.h tools/natives.py
 	@mkdir -p $(B)
@@ -30,6 +31,8 @@ $(B)/ps_replay: test/ps_replay.c test/psco.h $(B)/libpokesim_c.a
 $(B)/bench_playouts: bench/bench_playouts.c test/psco.h $(B)/libpokesim_c.a
 	$(CC) $(CFLAGS) -o $@ $< $(B)/libpokesim_c.a
 bench: $(B)/bench_playouts
+$(B)/ps_api: test/ps_api.c test/psco.h $(B)/libpokesim_c.a
+	$(CC) $(CFLAGS) -o $@ $< $(B)/libpokesim_c.a
 
 ORACLE = $$(cabal list-bin exe:c-oracle)
 dex:
@@ -37,10 +40,17 @@ dex:
 	cd .. && $(ORACLE) dex c-backend/build/ps_dex.bin c-backend/build/ps_ids.h
 
 clean:
-	rm -f $(B)/*.o $(B)/*.a $(B)/ps_natives.c $(B)/ps_replay
-.PHONY: all bench dex clean check-alloc
+	rm -f $(B)/*.o $(B)/*.a $(B)/ps_natives.c $(B)/ps_replay $(B)/ps_api $(B)/bench_playouts
+.PHONY: all bench dex clean check-alloc check-api
 
-# Only the loader may allocate: no other object of the library names an allocator.
+# The public calls: refusals, error codes, clones, an exhausted tape. The teams come from the first battles of a small fuzz run.
+check-api: $(B)/ps_api
+	@cd .. && $(ORACLE) fuzz mixed 1 64 2>/dev/null > c-backend/$(B)/teams.psco
+	$(B)/ps_api build/ps_dex.bin $(B)/teams.psco
+
+# Only the loader may allocate: no other object of the library names an allocator. readelf, because nm
+# asks the LTO plugin, which leaves out calloc and the other built-ins. The loader must show one, or the check sees nothing.
 check-alloc: $(B)/libpokesim_c.a
-	@bad=$$(for o in $(filter-out %/ps_dex.o,$(OBJ)); do nm -u $$o | grep -wE 'malloc|calloc|realloc|free|aligned_alloc|posix_memalign|strdup|mmap' | sed "s|^|$$o: |"; done); \
+	@readelf -Ws $(B)/ps_dex.o | grep UND | grep -qw calloc || { echo "readelf finds no allocator in ps_dex.o, which has one: this check sees nothing"; exit 1; }
+	@bad=$$(for o in $(filter-out %/ps_dex.o,$(OBJ)); do readelf -Ws $$o | grep UND | grep -wE 'malloc|calloc|realloc|free|aligned_alloc|posix_memalign|strdup|mmap' | sed "s|^|$$o: |"; done); \
 	if [ -n "$$bad" ]; then echo "$$bad"; exit 1; else echo "no object but ps_dex.o names an allocator"; fi

@@ -7,30 +7,47 @@ static const ps_effect_state no_state = {.a = -1, .b = -1};
 #define MASK_OR(to, from) ((to)[0] |= (from)[0], (to)[1] |= (from)[1])
 
 /* ---- Engine.Heard */
+static void heard_all(ps_battle *b) {
+  for (int w = 0; w < 2; w++) b->heard[w] = b->sides[0].reach[w] | b->sides[1].reach[w] | b->field_heard[w];
+}
+/* The effects that a Pokemon carries, slot conditions aside: at most its status, its ability, its item and its volatiles. */
+static int effects_on(ps_env *E, int a, const ps_effect *on[PS_MAX_VOLATILES + 3]) {
+  const ps_dex *dx = E->dx;
+  const ps_mon *m = mon_of(E, a);
+  const ps_side *s = side_of(E, PLAYER(a));
+  int n = 0, c = status_cond(m->status);
+  on[n++] = ability_effect(dx, m->ability);
+  if (m->item >= 0) on[n++] = item_effect(dx, m->item);
+  if (c >= 0) on[n++] = &dx->effects[c];
+  if (s->vol_owner == (a & 7)) for (int i = 0; i < s->n_volatiles; i++) on[n++] = &dx->effects[s->volatiles[i].id];
+  return n;
+}
 void heard_reach(ps_env *E, int p) { /* 'withReach' */
+  ps_battle *b = E->b;
   ps_side *s = side_of(E, p);
   s->reach[0] = s->conds_heard[0];
   s->reach[1] = s->conds_heard[1];
+  b->in_play &= ~(0xffu << (8 * p));
+  memset(b->active_by[p], 0, sizeof b->active_by[p]);
   if (s->has_active) {
     MASK_OR(s->reach, s->mons[s->slots[0]].heard);
     MASK_OR(s->reach, s->slot_heard);
+    b->in_play |= 1u << active_actor(E, p);
+    const ps_effect *on[PS_MAX_VOLATILES + 3];
+    int n = effects_on(E, active_actor(E, p), on);
+    for (int i = 0; i < n; i++) for (int k = 0; k < 5; k++) MASK_OR(b->active_by[p][k], on[i]->by[k]);
+    for (int i = 0; i < s->n_slot_conds; i++) for (int k = 0; k < 5; k++) MASK_OR(b->active_by[p][k], E->dx->effects[E->dx->field0 + s->slot_conds[i].id].by[k]);
   }
+  heard_all(b);
 }
 void heard_mon(ps_env *E, int a) { /* 'refreshMonHeard' in a 'modifyMon' */
-  const ps_dex *dx = E->dx;
   ps_mon *m = mon_of(E, a);
-  ps_side *s = side_of(E, PLAYER(a));
-  uint64_t h[2];
-  const ps_effect *ab = ability_effect(dx, m->ability);
-  h[0] = ab->events[0];
-  h[1] = ab->events[1];
-  int c = status_cond(m->status);
-  if (c >= 0) MASK_OR(h, dx->effects[c].events);
-  if (s->vol_owner == (a & 7)) for (int i = 0; i < s->n_volatiles; i++) MASK_OR(h, dx->effects[s->volatiles[i].id].events);
-  if (m->item >= 0) MASK_OR(h, item_effect(dx, m->item)->events);
+  const ps_effect *on[PS_MAX_VOLATILES + 3];
+  uint64_t h[2] = {0, 0};
+  for (int i = effects_on(E, a, on); i-- > 0;) MASK_OR(h, on[i]->events);
   m->heard[0] = h[0];
   m->heard[1] = h[1];
-  if (s->has_active && s->slots[0] == (a & 7)) heard_reach(E, PLAYER(a));
+  if (is_active_slot(E, a)) heard_reach(E, PLAYER(a));
 }
 static void conds_mask(ps_env *E, uint64_t h[2], const ps_effect_state *at, int n) {
   h[0] = h[1] = 0;
@@ -51,6 +68,19 @@ void heard_field(ps_env *E) {
   conds_mask(E, b->field_heard, b->pseudo, b->n_pseudo);
   if (b->weather >= 0) MASK_OR(b->field_heard, E->dx->effects[E->dx->field0 + b->weather].events);
   if (b->terrain >= 0) MASK_OR(b->field_heard, E->dx->effects[E->dx->field0 + b->terrain].events);
+  heard_all(b);
+}
+bool masks_follow(const ps_dex *dx, const ps_battle *b) {
+  ps_battle again;
+  ps_env E = {.b = &again, .dx = dx};
+  memcpy(&again, b, sizeof again);
+  for (int p = 0; p < 2; p++) {
+    for (int i = 0; i < b->sides[p].n_mons; i++) heard_mon(&E, ACTOR(p, i));
+    heard_side(&E, p);
+    heard_slot(&E, p);
+  }
+  heard_field(&E);
+  return !memcmp(&again, b, sizeof again);
 }
 static inline uint64_t extra_reach(ps_env *E, int w, int a) { /* 'extraReach' */
   const ps_side *s = side_of(E, PLAYER(a));
@@ -58,7 +88,7 @@ static inline uint64_t extra_reach(ps_env *E, int w, int a) { /* 'extraReach' */
   if (s->has_active && in) return 0;
   return s->mons[a & 7].heard[w] | (in ? s->slot_heard[w] : 0);
 }
-bool event_heard(ps_env *E, int ev, int target, int source) { /* 'eventHeard' */
+bool heard_away(ps_env *E, int ev, int target, int source) { /* 'eventHeard' as the reference has it */
   const ps_battle *b = E->b;
   int w = ev >> 6;
   uint64_t m = b->sides[0].reach[w] | b->sides[1].reach[w] | b->field_heard[w] | extra_reach(E, w, target);
@@ -634,8 +664,7 @@ int move_priority_event(ps_env *E, int user, int target, const ps_mv *mv) { /* '
   ps_relay r = run_event(E, EV_ModifyPriority, user, target, mv, RINT(single));
   return r.tag == R_INT ? r.i : single;
 }
-int modify_boost(ps_env *E, int a, int stat, int stage) { /* 'modifyBoost' */
-  if (!event_heard(E, EV_ModifyBoost, a, -1)) return stage;
+int modify_boost_heard(ps_env *E, int a, int stat, int stage) { /* 'modifyBoost', when something hears it */
   ps_boosts t = one_boost(stat, stage);
   ps_relay r = run_event(E, EV_ModifyBoost, a, -1, NULL, (ps_relay){R_BOOSTS, 0, &t});
   if (r.tag == R_BOOSTS) {

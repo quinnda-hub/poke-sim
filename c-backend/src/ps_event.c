@@ -99,11 +99,14 @@ static inline void add_handler(ps_env *E, handlers *hs, const ps_effect *cn, int
   x->end = end;
 }
 
-static void pokemon_handlers(ps_env *E, handlers *hs, bool by_duration, int pfx, int ev, int a) { /* 'pokemonHandlers' */
+/* Whether a Pokemon has a handler for the event under the prefix. */
+static inline bool mon_hears(ps_env *E, int pfx, int ev, int a) {
+  return E->b->in_play >> a & 1 ? ev_in(E->b->active_by[PLAYER(a)][pfx], ev) : ev_in(mon_of(E, a)->heard, ev);
+}
+static void add_pokemon_handlers(ps_env *E, handlers *hs, bool by_duration, int pfx, int ev, int a) {
   const ps_mon *m = mon_of(E, a);
   const ps_side *s = side_of(E, PLAYER(a));
   bool slots = s->n_slot_conds && s->slots[0] == (a & 7);
-  if (!ev_in(m->heard, ev) && !(slots && ev_in(s->slot_heard, ev))) return;
   const ps_dex *dx = E->dx;
   int speed = mon_speed_key(E, ev, a), c = status_cond(m->status);
   if (c >= 0) add_handler(E, hs, &dx->effects[c], pfx, ev, by_duration, KEY(K_STATUS, c), &m->status_state, a, a, speed, false, true);
@@ -116,6 +119,10 @@ static void pokemon_handlers(ps_env *E, handlers *hs, bool by_duration, int pfx,
     for (int i = 0; i < s->n_slot_conds; i++)
       add_handler(E, hs, &dx->effects[dx->field0 + s->slot_conds[i].id], pfx, ev, by_duration, KEY(K_SLOT, s->slot_conds[i].id), &s->slot_conds[i], OWN_SLOT(PLAYER(a)), a, speed, false,
                   true);
+}
+
+static inline void pokemon_handlers(ps_env *E, handlers *hs, bool by_duration, int pfx, int ev, int a) { /* 'pokemonHandlers' */
+  if (mon_hears(E, pfx, ev, a)) add_pokemon_handlers(E, hs, by_duration, pfx, ev, a);
 }
 
 /* 'Collect': custom >= 0 is the active Pokemon a side's or the field's handler is run for */
@@ -144,6 +151,7 @@ static void field_handlers(ps_env *E, handlers *hs, bool by_duration, int pfx, i
 }
 
 static void side_event_handlers(ps_env *E, handlers *hs, bool prefixed, int tp, int ev, int p) {
+  if (!ev_in(side_of(E, p)->conds_heard, ev)) return;
   if (p == tp) side_handlers(E, hs, false, PFX_Own, -1, ev, p);
   else if (prefixed) side_handlers(E, hs, false, PFX_Foe, -1, ev, p);
   if (prefixed) side_handlers(E, hs, false, PFX_Any, -1, ev, p);
@@ -153,6 +161,9 @@ static void active_handlers(ps_env *E, handlers *hs, int ev, int pfx, int p) { /
   if (!side_of(E, p)->has_active) return;
   int a = active_actor(E, p);
   if (mon_of(E, a)->hp <= 0) return;
+  const uint64_t (*by)[2] = E->b->active_by[p];
+  int w = ev >> 6, k = ev & 63;
+  if (!((by[pfx][w] | by[PFX_Any][w]) >> k & 1)) return;
   pokemon_handlers(E, hs, false, pfx, ev, a);
   pokemon_handlers(E, hs, false, PFX_Any, ev, a);
 }
@@ -278,26 +289,19 @@ static ps_relay run_sorted(ps_env *E, bool crit, ps_key eff, int ev, int target,
 }
 
 void ps_fail(ps_env *E, int code, int detail) {
-  ps_error_set(detail);
-  longjmp(*E->out, code);
+  ps_error_set(code, detail);
+  longjmp(*E->out, 1);
 }
 
-ps_relay run_event_full(ps_env *E, bool crit, bool on_effect, ps_key eff, int ev, int target, int source, const ps_mv *mv, ps_relay r, ps_mv *marked) {
-  const ps_handler *own = on_effect && mv ? move_spec(E, mv, ev) : NULL; /* 'ownHandlers' */
-  if (!own && !event_heard(E, ev, target, source)) return finish(r, 4096);
+ps_relay run_heard(ps_env *E, bool crit, const ps_handler *own, ps_key eff, int ev, int target, int source, const ps_mv *mv, ps_relay r, ps_mv *marked) {
   handlers hs;
   hs.n = 0;
   if (own) {
     hs.at[hs.n++] = (handler){.spec = own, .key = MOVE_CAUSE, .speed = mon_speed_key(E, ev, target), .owner = (int8_t)target, .holder = (int8_t)target, .suborder = (int8_t)own->suborder};
   }
   find_event_handlers(E, &hs, ev, target, source);
-  if (!hs.n) return finish(r, 4096);
+  if (!hs.n) return unheard(r);
   return run_sorted(E, crit, eff, ev, target, source, mv, r, &hs, marked);
-}
-
-ps_relay run_event(ps_env *E, int ev, int target, int source, const ps_mv *mv, ps_relay r) { return run_event_full(E, false, false, KEY_NONE, ev, target, source, mv, r, NULL); }
-ps_relay run_event_eff(ps_env *E, ps_key eff, int ev, int target, int source, const ps_mv *mv, ps_relay r) {
-  return run_event_full(E, false, false, eff, ev, target, source, mv, r, NULL);
 }
 
 ps_relay run_event_side(ps_env *E, ps_key eff, int ev, int tp, int source, ps_relay r) { /* 'runEventSide' over 'findSideEventHandlers' */
@@ -346,7 +350,7 @@ ps_relay single_event_fx(ps_env *E, int ev, ps_key key, int owner, int source, c
 }
 ps_relay single_event(ps_env *E, int ev, ps_key key, int owner, int source, const ps_mv *mv, ps_relay r) { return single_event_fx(E, ev, key, owner, source, mv, KEY_NONE, r); }
 
-int get_all_active(ps_env *E, bool fainted, int out[2]) { /* 'getAllActive' */
+inline int get_all_active(ps_env *E, bool fainted, int out[2]) { /* 'getAllActive' */
   int n = 0;
   for (int p = 0; p < 2; p++)
     if (side_of(E, p)->has_active) {
@@ -360,13 +364,17 @@ static inline int cmp_actor_speed(ps_env *E, int a, int b) { return cmp3(mon_of(
 PS_SPEED_SORT(sort_actors, int, cmp_actor_speed)
 void speed_sort_actors(ps_env *E, int *at, int n) { sort_actors(E, at, n); }
 
-void each_event(ps_env *E, int ev) { each_event_fx(E, KEY_NONE, ev); }
 void each_event_fx(ps_env *E, ps_key eff, int ev) { /* 'eachEventFx' */
   int at[2], n = get_all_active(E, false, at);
-  speed_sort_actors(E, at, n);
-  for (int i = 0; i < n; i++) run_event_eff(E, eff, ev, at[i], -1, NULL, RNONE);
+  CHECK_MASKS(E);
+  if (n == 2) {
+    int d = mon_of(E, at[0])->speed - mon_of(E, at[1])->speed;
+    if (d < 0 || (d == 0 && roll(E, 0, 2))) { int t = at[0]; at[0] = at[1]; at[1] = t; } /* 'sort_actors' for two */
+  }
+  if (ev_in(E->b->heard, ev)) for (int i = 0; i < n; i++) run_event_eff(E, eff, ev, at[i], -1, NULL, RNONE);
   if (ev == EV_Weather) each_event(E, EV_Update);
 }
+void each_event(ps_env *E, int ev) { each_event_fx(E, KEY_NONE, ev); }
 
 static void end_effect(ps_env *E, int owner, ps_key key) {
   int kind = KEY_KIND(key), i = KEY_ID(key);

@@ -81,6 +81,7 @@ static const char *build(ps_dex *dx, const uint32_t *data, size_t words) {
   dx->conds = calloc((size_t)cnd.rows + 1, sizeof *dx->conds);
   dx->moveeffects = calloc((size_t)mef.rows + XFX_COUNT, sizeof *dx->moveeffects);
   dx->natures = calloc((size_t)nat.rows, sizeof *dx->natures);
+  dx->n_natures = nat.rows;
   dx->plate_type = calloc((size_t)plate.rows, 1);
   dx->metronome = calloc((size_t)metro.rows + 1, sizeof *dx->metronome);
   dx->sym_move = calloc(SYM_COUNT, sizeof *dx->sym_move);

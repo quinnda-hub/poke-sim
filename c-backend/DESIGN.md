@@ -20,7 +20,11 @@ where the two differ, the C code is wrong. `PROGRESS.md` holds the current numbe
 | `src/ps_native_*.c` | the native handlers | `runNative` and its continuations |
 | `src/ps_canon.c` | the canonical state | `oracle/Canon.hs` |
 | `oracle/` | the reference side, a Haskell executable (`c-oracle`) | |
-| `test/ps_replay.c` | the differential check | |
+| `test/ps_replay.c`, `test/psco.h` | the differential check, and the reader of its stream | |
+| `test/ps_api.c` | the public calls: refusals, error codes, clones (`make check-api`) | |
+| `bench/bench_playouts.c` | random playouts on one core | `bench/Main.hs` |
+| `tools/check.sh` | the differential check over several processes, with sums | |
+| `tools/coverage.py`, `tools/carriers.py` | which handlers never ran; what carries a handler | |
 
 ## State
 
@@ -42,6 +46,22 @@ An actor is `player * 8 + original position`. An owner is an actor, a side (16, 
 
 Each Pokemon, side, slot and the field stores the set of events it listens to, as 128-bit masks (`heard`). An event that nobody hears returns at once.
 The masks are part of the canonical state, so a stale one is found where it goes stale.
+
+The battle keeps three more, which are not part of the reference and follow from the others in `heard_reach` and `heard_field`: `heard`, the union of both
+sides' reach and the field's; `in_play`, which Pokemon are in play; and `active_by`, the active Pokemon's events by the handler's prefix. A step runs about 50
+events and only 4 have a handler to run, so `event_heard` is one inline test of `heard`, and the collector walks a Pokemon's effects only where `active_by`
+says that there is a handler. `masks_follow` makes every mask again from the state and compares: `ps_replay` at each decision point, a build with `COVERAGE=1` at each event,
+where it also compares each `event_heard` test with the definition (`heard_away`).
+
+A `ps_battle` is 6,128 bytes, more than the 4,096 that was hoped for. Twelve Pokemon of 240 bytes are 2,880 of them. The volatiles are 1,280: forty a side,
+where six is the most that any compared battle had. A Baton Pass chain with both players helping could get far beyond six; two counts by hand put the most that
+the rules allow a little under forty, which is an estimate and not a proof. The other capacities are well above what the rules allow. A clone takes about a tenth
+of the time of a step (`PROGRESS.md`). Packing the flags into bits would save some hundred bytes and make every read of one dearer, so the fields stay whole.
+
+`ps_battle` has padding, so two equal battles need not be equal bytes: compare with `ps_canon`, not `memcmp`, unless one is a clone of the other.
+
+An ability's or an item's state leaves `id` and `has_target` unused. Mirror Herb and Opportunist gather seven boosts of six bits there, of which `a` holds five
+(`stored_boosts`, `store_boosts`); `ps_canon.c` puts the reference's 64-bit value together again.
 
 ## `ps_dex.bin`
 
@@ -72,8 +92,11 @@ A draw is never skipped because its result cannot matter, and an event point sta
 
 ## Failure
 
-A step runs inside a `setjmp`. A full array, a handler that is not ported, or a draw that is not on the tape ends the call with an error code, and
-`ps_error_detail()` says which. The battle is then unusable. A refused choice is different: it is found before anything changes.
+A step runs inside a `setjmp`, in functions of its own that are kept out of line, so that no variable lives across it. A full array, a handler that is not
+ported, or a draw that is not on the tape ends the call with an error code, and `ps_error_detail()` says which. The battle is then unusable.
+
+A refused choice and a refused team are different: they are found before anything changes. Where the reference tells the player what a refusal teaches (a
+switch that something hidden forbids: `ChoiceRejected`), this engine only refuses.
 
 ## The differential check
 
@@ -84,7 +107,11 @@ the range, value and number of draws of every step. For a seeded battle it also 
 - **Mode A, recorded battles:** `c-oracle traces PATH.. | ps_replay build/ps_dex.bin`. The teams, choices and draws come from Showdown traces.
 - **Mode B, random battles:** `c-oracle fuzz PROFILE SEED COUNT | ps_replay build/ps_dex.bin`. Profiles: `ou` draws sets from usage, `wild` draws species with
   moves, abilities and items of their own mixed with usage, `mixed` both, `uniform` anything that is supported. `--moves`, `--abilities`, `--items` and
-  `--species` make a run about some names.
+  `--species` make a run about some names. `--long` makes battles of nearly nothing but switches, most of which reach the limit of 1,000 turns; without it a
+  battle stops after 400 decisions. A Pokemon that is locked into a move, or can only Struggle, is sometimes given the unlisted choice `testfight`.
+
+`tools/check.sh fuzz PROFILE SEED COUNT ..` and `tools/check.sh traces EVERY DIR` run either mode over several processes and add up. The oracle stops at a set
+that the reference refuses (an unsupported name in the focus, for example); the script then says `SHORT` and fails.
 
 The first difference of each battle is printed with the name of the battle, the decision, the choices before it, the draws and the fields that differ. A
 fuzz battle's name is its profile, seed and number, which is all it takes to play it again (`fuzz PROFILE SEED 1 NUMBER`).

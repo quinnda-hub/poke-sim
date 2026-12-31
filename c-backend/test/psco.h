@@ -41,4 +41,31 @@ static inline void read_team(ps_team *t) {
     for (int k = 0; k < s->n_moves; k++) s->moves[k] = (int16_t)varint();
   }
 }
+
+static inline void skip_ints(int64_t n) { while (n-- > 0) varint(); }
+/* The team pairs of a stream's first battles, whose play is skipped. */
+static inline int read_pairs(const ps_dex *dx, const char *file, ps_team pairs[][2], int most) {
+  int n = 0;
+  open_stream(file, dx);
+  for (int c; n < most && (c = getc_unlocked(in)) != EOF; n++) {
+    if (c != 1) die("a battle was expected");
+    for (int64_t len = varint(); len > 0; len--) byte();
+    if (byte()) { word(8); word(8); }
+    read_team(&pairs[n][0]);
+    read_team(&pairs[n][1]);
+    skip_ints(3 * varint());
+    for (;;) {
+      int kind = byte();
+      for (int s = 0; s < PS_SECTIONS; s++) if (byte()) skip_ints(varint());
+      skip_ints(3);
+      if (kind == 3) break;
+      skip_ints(varint());
+      skip_ints(varint());
+      skip_ints(3);
+      skip_ints(3 * varint());
+    }
+  }
+  fclose(in);
+  return n;
+}
 #endif

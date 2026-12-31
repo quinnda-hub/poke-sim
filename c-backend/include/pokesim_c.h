@@ -19,13 +19,13 @@ extern "C" {
 enum {
   PS_TEAM = 6,
   PS_MOVES = 4,
-  PS_MAX_VOLATILES = 24,
+  PS_MAX_VOLATILES = 40, /* an estimate of the most that the rules let one Pokemon have; no compared battle had more than 6 */
   PS_MAX_SIDE_CONDS = 14,
   PS_MAX_SLOT_CONDS = 5,
   PS_MAX_PSEUDO = 8,
   PS_MAX_QUEUE = 14,
   PS_MAX_FAINTS = 6,
-  PS_MAX_ATTACKERS = 24,
+  PS_MAX_ATTACKERS = 16,
   PS_MAX_CHOICES = 16
 };
 
@@ -39,7 +39,8 @@ enum {
   PS_ERR_TAPE = 5,       /* replay: the engine asked for another draw than the recorded one */
   PS_ERR_UNPORTED = 6,   /* a handler that is not ported yet; ps_error_detail is its N_ id */
   PS_ERR_LIMIT = 7,      /* a capacity above is too small; ps_error_detail is the line that found it */
-  PS_ERR_INTERNAL = 8    /* a state the engine cannot be in; ps_error_detail is the line that found it */
+  PS_ERR_INTERNAL = 8,   /* a state the engine cannot be in; ps_error_detail is the line that found it */
+  PS_ERR_TEAM = 9        /* a team that the engine cannot play; ps_error_detail is 10 * player + the set's position, or 10 * player + 6 for the team's size */
 };
 
 /* ---- Chance. The generator is SplitMix64 as in System.Random.SplitMix; a tape replays recorded draws and checks the range of each. */
@@ -168,6 +169,9 @@ typedef struct {
   int16_t weather, terrain;
   ps_active_move active_move;
   uint64_t field_heard[2];
+  uint64_t heard[2];  /* the events that something in play or on the field listens to: both sides' reach and field_heard */
+  uint64_t active_by[2][5][2]; /* the events of each side's active Pokemon by the handler's prefix, PFX_Own to PFX_Any */
+  uint32_t in_play;   /* one bit for each Pokemon in play */
   ps_effect_state weather_state, terrain_state;
   ps_effect_state pseudo[PS_MAX_PSEUDO];
   ps_action queue[PS_MAX_QUEUE];
@@ -194,7 +198,7 @@ typedef struct {
  * position, the lead lowest. */
 typedef int32_t ps_choice;
 enum { PS_CHOICE_NONE = 0, PS_CHOICE_TEAM = 1, PS_CHOICE_MOVE = 2, PS_CHOICE_MOVE_TERA = 3, PS_CHOICE_SWITCH = 4, PS_CHOICE_TESTFIGHT = 5 };
-#define PS_CHOICE(kind, arg) ((ps_choice)((kind) | ((arg) << 3)))
+#define PS_CHOICE(kind, arg) ((ps_choice)((kind) + (arg) * 8))
 #define PS_CHOICE_KIND(c) ((c) & 7)
 #define PS_CHOICE_ARG(c) ((c) >> 3)
 
@@ -207,6 +211,7 @@ ps_dex *ps_dex_load(const char *path, char *error, size_t error_size); /* NULL, 
 void ps_dex_free(ps_dex *dx);
 uint64_t ps_dex_hash(const ps_dex *dx);
 
+/* PS_ERR_TEAM, before any draw, for an id out of range, or a species, move, ability or item that the engine does not support. Whether a team is legal in a format is not asked. */
 int ps_battle_init(ps_battle *b, const ps_dex *dx, const ps_team *p1, const ps_team *p2, ps_rng *rng);
 static inline void ps_battle_clone(ps_battle *to, const ps_battle *from) { memcpy(to, from, sizeof *to); }
 
@@ -216,7 +221,9 @@ int ps_request(const ps_battle *b, int *p1, int *p2);
 int ps_legal_choices(const ps_battle *b, int player, ps_choice *out);
 int ps_must_struggle(const ps_battle *b, int player);
 
-/* Play the choices up to the next decision point. On an error other than PS_ERR_FINISHED, MISSING, ILLEGAL and UNEXPECTED, which change nothing, the battle is
+/* Play the choices up to the next decision point. A choice outside ps_legal_choices is refused (PS_ERR_ILLEGAL), also where the player could not know: a switch
+ * or a move that something hidden forbids. The reference says there what the player learns ('ChoiceRejected'); this call does not. One choice is legal and not
+ * listed: PS_CHOICE_TESTFIGHT, for a Pokemon that is locked into its move or can only Struggle. On an error other than PS_ERR_FINISHED, MISSING, ILLEGAL and UNEXPECTED, which change nothing, the battle is
  * left part way and must be dropped. */
 int ps_step(ps_battle *b, const ps_dex *dx, ps_choice p1, ps_choice p2, ps_rng *rng);
 int ps_error_detail(void); /* of the last failed call on this thread */
