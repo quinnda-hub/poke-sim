@@ -1199,8 +1199,9 @@ switchedHitAgrees dex b0 s n slotK oChoice r genSeed = do
             pendingSwitch = null next && either (const False) (\ba -> case request ba of Awaiting SwitchRequest _ _ -> True; Finished _ -> True; _ -> False) rAfter
         annotate ("log: " ++ show msgsB)
         if st /= BatchInvalid && movesOf /= [mvIx slotMove] then aside "the first move is not the slot's"
-          -- (a damaging move may do none for a reason that is not the cell's: a miss, a failure (a Sucker Punch against the switch), a hit that is to come (Future Sight, a charge), a Substitute that took it)
-          else if st /= BatchInvalid && not (mvStatus slotMove) && null [() | MImmune i _ _ <- msgsB, i == targetId] then aside "a damaging move without damage that met no immunity"
+          -- (a damaging move may do none for a reason that is not the cell's: a miss, a failure (a Sucker Punch against the switch), a hit that is to come (Future Sight, a charge), a Substitute that took it.
+          -- A damage line is no such case: it contradicts the cell. An immunity that the query does not ask for, Dream Eater's or Bulletproof's, is not told from the type's)
+          else if st /= BatchInvalid && not (mvStatus slotMove) && null (moveDamageLines targetId msgsB) && null [() | MImmune i _ _ <- msgsB, i == targetId] then aside "a damaging move without damage that met no immunity"
           else do
             moveDamageLines targetId msgsB === []
             when (st == BatchInvalid) (assert (foeGone || targetFainted || pendingSwitch))

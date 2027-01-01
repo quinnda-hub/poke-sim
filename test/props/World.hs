@@ -296,7 +296,8 @@ damageKeys =
   , ("counter", "a"), ("counter", "b"), ("mirrorcoat", "a"), ("mirrorcoat", "b") ]
 
 -- | The description with every state reduced to its id, and what 'damageKeys' lists kept: no duration (nor the weather's and the terrain's), no raw slot, no other named key. A description
--- with @residual_pending@ keeps its durations too: the Residual still to run counts them down and ends what has one turn left before the turn that is read after it.
+-- with @residual_pending@ keeps its durations too: the Residual still to run counts them down and ends what has one turn left before the turn that is read after it. So it does the keys of a Wish
+-- and of a future move: whether that Residual is the one that they come true in is for @used_turn@ to say, and what they do there for the others.
 stripStates :: Dex -> Battle -> Value -> Value
 stripStates dx b = stripStatesExcept dx b (const False)
 
@@ -316,7 +317,8 @@ stripStatesExcept dx b whole v0 = (editKey "field" (unless "field" (dropKeys (du
     dropKeys ks (Object o) = Object (foldr (KM.delete . K.fromText) o ks)
     dropKeys _ v = v
     idOf o = case KM.lookup "id" o of Just (String t) -> t; _ -> ""
-    stripEntry (Object o) = Object (KM.filterWithKey (\k _ -> K.toText k == "id" || keepsTurn (K.toText k) || keep (idOf o) (K.toText k)) o)
+    lands i = pending && i `elem` ["wish", "futuremove"]
+    stripEntry (Object o) = Object (KM.filterWithKey (\k _ -> K.toText k == "id" || keepsTurn (K.toText k) || lands (idOf o) || keep (idOf o) (K.toText k)) o)
     stripEntry v = v
     stripList (Array es) = Array (V.map stripEntry es)
     stripList v = v
