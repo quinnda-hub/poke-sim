@@ -2,11 +2,13 @@
 ifeq ($(origin CC),default)
 CC = gcc
 endif
-# The library is portable by default. NATIVE=1 builds for this processor only, LTO=1 with link-time optimisation; the benchmarks of PROGRESS.md had both. gcc's fat
-# objects hold machine code beside the LTO form: the library then links without LTO too, and check-alloc sees the names (clang's LTO objects show none)
-OPT ?= -O3 $(if $(filter 1,$(NATIVE)),-march=native) $(if $(filter 1,$(LTO)),-flto $(if $(findstring clang,$(CC)),,-ffat-lto-objects))
+# The library is portable by default. NATIVE=1 builds for this processor only, LTO=1 with link-time optimisation, on the command line or in the environment, and also
+# beside an OPT of the caller's; the benchmarks of PROGRESS.md had both. gcc's fat objects hold machine code beside the LTO form: the library then links without LTO
+# too, and check-alloc sees the names (clang's LTO objects show none)
+OPT ?= -O3
+TUNE = $(if $(filter 1,$(NATIVE)),-march=native) $(if $(filter 1,$(LTO)),-flto $(if $(findstring clang,$(CC)),,-ffat-lto-objects))
 # COVERAGE=1 (with a B of its own): a test build that counts which native handlers run
-CFLAGS = -std=c11 $(OPT) $(if $(COVERAGE),-DPS_COVERAGE) $(EXTRA) -g -Wall -Wextra -Werror -Iinclude -Isrc -Ibuild
+CFLAGS = -std=c11 $(OPT) $(TUNE) $(if $(COVERAGE),-DPS_COVERAGE) $(EXTRA) -g -Wall -Wextra -Werror -Iinclude -Isrc -Ibuild
 B ?= build
 LIB = src/ps_dex.c src/ps_event.c src/ps_damage.c src/ps_state.c src/ps_queue.c src/ps_move.c src/ps_turn.c src/ps_query.c src/ps_canon.c
 HANDLERS = $(sort $(wildcard src/ps_native_*.c))
