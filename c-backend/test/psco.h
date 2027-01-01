@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <limits.h>
 #include "ps_internal.h"
 
 static const char *psco_program = "psco";
@@ -84,15 +85,18 @@ static inline bool read_added(psco_added a[2]) {
 
 static inline void skip_ints(int64_t n) { while (n-- > 0) varint(); }
 enum { MOST_COUNT = 1 << 24, MOST_NAME = 1 << 16 }; /* more than any count of the stream, and than a battle's name */
-/* The team pairs of a stream's first battles, whose play is skipped. */
+/* The team pairs of a stream's first battles, at most `most`. The stream is read to its end, the battles' play and the teams of the others unused, so that one that is cut does not pass. */
 static inline int read_pairs(const ps_dex *dx, const char *file, ps_team pairs[][2], int most) {
   int n = 0;
+  ps_team unused[2];
   open_stream(file, dx);
-  for (; n < most && another_battle(n); n++) {
+  for (; another_battle(n); n++) {
+    ps_team *pair = n < most ? pairs[n] : unused;
+    if (n == INT_MAX) die("too many battles");
     for (int64_t len = number(0, MOST_NAME); len > 0; len--) byte();
     if (byte()) { word(8); word(8); }
-    read_team(&pairs[n][0]);
-    read_team(&pairs[n][1]);
+    read_team(&pair[0]);
+    read_team(&pair[1]);
     skip_ints(3 * number(0, MOST_COUNT));
     for (;;) {
       int kind = byte();
@@ -110,6 +114,6 @@ static inline int read_pairs(const ps_dex *dx, const char *file, ps_team pairs[]
     }
   }
   fclose(in);
-  return n;
+  return n < most ? n : most;
 }
 #endif

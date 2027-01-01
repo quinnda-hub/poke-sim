@@ -14,6 +14,8 @@ B=${B:-build}; JOBS=${JOBS:-4}; COVERED=${COVERED:-}; ASKS=${ASKS:-}
 if [ -z "${ORACLE:-}" ]; then make --no-print-directory -s oracle >&2 || fail "the oracle does not build"; fi
 O=${ORACLE:-$(cd .. && cabal list-bin exe:c-oracle 2>/dev/null)} || fail "cabal does not name the oracle"
 [ -x "$O" ] || fail "no oracle at '$O'"
+# (not built here: B may have been built with other flags, which make does not know)
+make -q B="$B" "$B/ps_replay" 2>/dev/null || fail "$B/ps_replay is missing or older than its sources: build it first (make B=$B, with the flags of that build)"
 mode=${1:-}; shift || true
 case $mode in
   fuzz)
@@ -23,7 +25,10 @@ case $mode in
     for ((i = 0; i < ${#focus[@]}; i++)); do
       case ${focus[i]} in
         --long) ;;
-        --moves | --abilities | --items | --species) i=$((i + 1)); [ $i -lt ${#focus[@]} ] || fail "${focus[i - 1]} names nothing" ;;
+        --moves | --abilities | --items | --species)
+          [[ " ${seen:-} " != *" ${focus[i]} "* ]] || fail "${focus[i]} twice: name all in one list, a,b"
+          seen="${seen:-} ${focus[i]}"; i=$((i + 1))
+          [ $i -lt ${#focus[@]} ] && [ -n "${focus[i]//,/}" ] || fail "${focus[i - 1]} names nothing" ;;
         *) fail "'${focus[i]}' is no focus argument (--moves, --abilities, --items or --species NAMES, --long)" ;;
       esac
     done ;;

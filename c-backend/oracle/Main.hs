@@ -515,11 +515,11 @@ main = do
       p : rest -> traceArgs rest (e, l, ps ++ [p])
       [] -> (e, l, ps)
     fuzzArgs xs (f, (m, a, i, s)) = case xs of
-      "--moves" : v : rest -> fuzzArgs rest (f, (names v, a, i, s))
-      "--abilities" : v : rest -> fuzzArgs rest (f, (m, names v, i, s))
-      "--items" : v : rest -> fuzzArgs rest (f, (m, a, names v, s))
-      "--species" : v : rest -> fuzzArgs rest (f, (m, a, i, names v))
-      o : _ -> error ("unknown argument " ++ o)
+      "--moves" : v : rest | null m -> fuzzArgs rest (f, (names v, a, i, s))
+      "--abilities" : v : rest | null a -> fuzzArgs rest (f, (m, names v, i, s))
+      "--items" : v : rest | null i -> fuzzArgs rest (f, (m, a, names v, s))
+      "--species" : v : rest | null s -> fuzzArgs rest (f, (m, a, i, names v))
+      o : _ -> error ("an unknown argument, one given twice, or one without a name: " ++ o)
       [] -> (f, (m, a, i, s))
     focusArgs xs = case xs of { (n : rest) | all isDigit n -> rest; _ -> xs }
-    names v = filter (not . T.null) (T.splitOn "," (T.pack v))
+    names v = case filter (not . T.null) (T.splitOn "," (T.pack v)) of { [] -> error "a list without a name"; ns -> ns }

@@ -80,6 +80,7 @@ check-scenarios: $(B)/ps_replay oracle
 check-alloc: $(B)/libpokesim_c.a
 	@found=; for o in $(OBJ); do \
 	  names=$$(readelf -Ws $$o) && [ -n "$$names" ] || { echo "readelf cannot read $$o"; exit 1; }; \
+	  case $$names in *__gnu_lto_slim*) echo "$$o holds the LTO form alone, without the names: build with -ffat-lto-objects"; exit 1;; esac; \
 	  if printf '%s\n' "$$names" | grep UND | grep -wE 'malloc|calloc|realloc|free|aligned_alloc|posix_memalign|strdup|mmap' | sed "s|^|$$o: |" | grep .; then found="$$found $$o"; fi; \
 	done; \
 	[ "$$found" = " $(B)/ps_dex.o" ] || { echo "objects that name an allocator:$$found (ps_dex.o must, or this check sees nothing, and no other may)"; exit 1; }; \

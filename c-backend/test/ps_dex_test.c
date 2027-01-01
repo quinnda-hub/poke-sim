@@ -211,7 +211,8 @@ static void wide_table(void) {
   wide[at - 2] = ROWS;
   const int32_t values[] = {INT16_MAX, INT16_MAX + 1, ROWS - 1};
   for (int k = 0; k < 3; k++) {
-    cells_of(wide, "moves", NULL, &width)[width + MCOL_self_boost] = values[k];
+    int32_t *moves = cells_of(wide, "moves", NULL, &width);
+    moves[width + MCOL_self_boost] = values[k];
     seal(wide, size);
     CHECK(refuses(wide, size) == (values[k] > INT16_MAX));
   }
