@@ -9,7 +9,7 @@
 { # read whole before it runs, so that an edit does not change a run under way
 set -u -o pipefail; shopt -s nullglob
 fail() { echo "check.sh: $*" >&2; exit 2; }
-B=${B:-build}; JOBS=${JOBS:-4}; COVERED=${COVERED:-}; ASKS=${ASKS:-}
+B=${B:-build}; case $B in /*) at=$B ;; *) at=$PWD/$B ;; esac; JOBS=${JOBS:-4}; COVERED=${COVERED:-}; ASKS=${ASKS:-}
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || fail "JOBS=$JOBS is not a number of processes"
 if [ -z "${ORACLE:-}" ]; then make --no-print-directory -s oracle >&2 || fail "the oracle does not build"; fi
 O=${ORACLE:-$(cd .. && cabal list-bin exe:c-oracle 2>/dev/null)} || fail "cabal does not name the oracle"
@@ -52,7 +52,7 @@ else
 fi
 
 replay() { # of part $1, on what the oracle writes
-  "$here/$B/ps_replay" "$here/build/ps_dex.bin" -k "${SHOW:-3}" ${COVERED:+--covered "$out/$1.cov"} >"$out/$1.txt" 2>"$out/$1.replay.err"
+  "$at/ps_replay" "$here/build/ps_dex.bin" -k "${SHOW:-3}" ${COVERED:+--covered "$out/$1.cov"} >"$out/$1.txt" 2>"$out/$1.replay.err"
 }
 part() { # one process's battles; fails when the oracle or the replay does
   local j=$1; shift
