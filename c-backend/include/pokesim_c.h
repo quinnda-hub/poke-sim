@@ -236,8 +236,8 @@ int ps_legal_choices(const ps_battle *b, int player, ps_choice *out);
 int ps_must_struggle(const ps_battle *b, int player);
 
 /* Play the choices up to the next decision point. A choice outside ps_legal_choices is refused (PS_ERR_ILLEGAL), also where the player could not know: a switch
- * or a move that something hidden forbids. The reference says there what the player learns ('ChoiceRejected'); this call does not. One choice is legal and not
- * listed: PS_CHOICE_TESTFIGHT, for a Pokemon that is locked into its move or can only Struggle. On an error other than PS_ERR_FINISHED, MISSING, ILLEGAL and UNEXPECTED, which change nothing, the battle is
+ * or a move that something hidden forbids. The reference says there what the player learns ('ChoiceRejected'); this call does not. At a move request one choice is legal and not
+ * listed: PS_CHOICE_TESTFIGHT, for a Pokemon that is locked into its move or can only Struggle (at team preview, the orders that the list leaves out). On an error other than PS_ERR_FINISHED, MISSING, ILLEGAL and UNEXPECTED, which change nothing, the battle is
  * left part way and must be dropped. */
 int ps_step(ps_battle *b, const ps_dex *dx, ps_choice p1, ps_choice p2, ps_rng *rng);
 int ps_error_detail(void); /* of the last failed call on this thread: read it at once, a later call may overwrite or clear it */

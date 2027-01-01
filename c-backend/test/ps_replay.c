@@ -252,7 +252,7 @@ int main(int argc, char **argv) {
           bool bad = code != PS_OK || what;
           int g1 = 0, g2 = 0, got = code == PS_OK ? ps_request(&b, &g1, &g2) : 0;
           if (!bad && !same_state(dx, &b, false)) { bad = true; what = "another state"; }
-          if (!bad && seeded && !same_state(dx, &own, false)) { bad = true; what = "another state of the battle played from the seed"; }
+          if (!bad && seeded && (!same_state(dx, &own, false) || memcmp(&own, &b, sizeof b))) { bad = true; what = "another state of the battle played from the seed"; }
           if (!bad && !derived_state(dx, &b)) { bad = true; what = "a stale mask, or stale volatile bits (derived_state)"; }
           if (!bad && (got != req || g1 != a1 || g2 != a2)) { bad = true; what = "another request"; }
           if (!bad && (ps_is_terminal(&b) != (req < PS_REQ_TEAM) || ps_winner(&b) != (req == PS_REQ_P1_WON ? 0 : req == PS_REQ_P2_WON ? 1 : -1))) { bad = true; what = "another end"; }
@@ -305,7 +305,18 @@ int main(int argc, char **argv) {
         if (kind == 3) break;
         c1 = (ps_choice)number(0, INT32_MAX);
         c2 = (ps_choice)number(0, INT32_MAX);
-        for (int64_t picks = number(0, MOST_COUNT); picks > 0; picks--, drawn++) { ps_rng_roll(&gen, 0, 1); ps_rng_roll(&live, 0, 1); } /* the chooser's own draws: one step of the generator each */
+        read_draws(); /* the chooser's own, where it uses the battle's generator: one for each player who is asked, an index of the legal choices */
+        if (alive && n_draws) {
+          drawn += n_draws;
+          if (!same_generator(&gen) || !same_generator(&live)) what = "SplitMix64 gives the chooser another draw";
+          uint32_t k = 0;
+          for (int p = 0; p < 2; p++) {
+            if (!(p ? a2 : a1)) continue;
+            if (k == n_draws || draws[k].lo != 0 || draws[k].hi != n_legal[p] || legal[p][draws[k].value] != (p ? c2 : c1)) what = "the chooser's draw names another choice";
+            k++;
+          }
+          if (k != n_draws) what = "the chooser drew for another number of players";
+        }
         read_draws();
         if (!alive) continue;
         if (seeded && !same_generator(&gen)) what = "SplitMix64 gives another draw";

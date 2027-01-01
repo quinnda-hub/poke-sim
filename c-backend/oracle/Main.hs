@@ -197,7 +197,7 @@ playB dx every name seed ts0 (t1, t2) choose left s0 =
                     (Left e, _) -> throw (TapeError ("the engine refused the choices at decision " ++ show i ++ ": " ++ show e))
                     (Right b', TS src'' ds) ->
                       let rec' = BB.word8 2 <> here <> legal
-                            <> varint (choiceCode c1) <> varint (choiceCode c2) <> varint (length picks) <> draws (reverse ds)
+                            <> varint (choiceCode c1) <> varint (choiceCode c2) <> draws (reverse picks) <> draws (reverse ds)
                        in go (Just b) b' src'' cur (i + 1) s' (acc <> rec') (nd + length ds)
       unread src = case src of { Tape ds -> length ds; Gen _ -> 0 }
    in go Nothing b0 src1 [] (0 :: Int) s0 header (length ds0)
@@ -508,7 +508,7 @@ main = do
     askArg xs = case break (== "--asks") xs of
       (before, _ : n : rest) -> (before ++ rest, Just (read n))
       _ -> (xs, Nothing)
-    putHeader dx = BL.putStr (BB.toLazyByteString (BB.byteString "PSCO" <> BB.word32LE 7 <> BB.word64LE (dexHash dx) <> BB.word32LE (fromIntegral sectionCount)))
+    putHeader dx = BL.putStr (BB.toLazyByteString (BB.byteString "PSCO" <> BB.word32LE 8 <> BB.word64LE (dexHash dx) <> BB.word32LE (fromIntegral sectionCount)))
     plus (a, b, c) (x, y, z) = let { a' = a + x; b' = b + y; c' = c + z } in a' `seq` b' `seq` c' `seq` (a', b', c')
     -- every battle asked for, or a failure: one that the reference could not play has said why above
     report want (n, s, d) = do
