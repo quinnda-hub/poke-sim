@@ -267,7 +267,8 @@ enum { /* ps_damage_out.reason */
   PS_INVALID_OGERPON = 5   /* its Terastallization has no effect (an Ogerpon with a Tera type that is none of its own) */
 };
 typedef struct {
-  int32_t rolls[16];          /* by the value of the damage roll, highest damage first; of the critical hit where that is certain */
+  int32_t rolls[16];          /* by the value of the damage roll; of the critical hit where that is certain. The highest first, as long as the damage is below 65,536: from there on
+                               * Showdown keeps the low 16 bits, and the sixteen start again from 0 somewhere (the strongest hits on a Pokemon of a low level) */
   int32_t crit_rolls[16];     /* all 0 unless crit_num is 1 */
   int32_t crit_num, crit_den; /* the chance of a critical hit: 0/1 impossible, 1/1 certain */
   int32_t draw_lo, draw_hi;   /* UNEXPECTED_DRAW: the draw's range [lo, hi) */
@@ -275,9 +276,10 @@ typedef struct {
 } ps_damage_out;
 
 /* The damage of the move in a slot (0 to 3) of the active Pokemon of player (0 or 1) against the other active Pokemon, as the first hit of the move, if it hit now; with tera, after the
- * attacker's Terastallization. Returns out->status; every number that the status does not speak of is 0. ('damageQuery') */
+ * attacker's Terastallization. A callback that gives less than 0 (Endeavor against a target with less HP than the user, a move that then fails) is damage of 0. The attacker may be locked into another move: the answer is the
+ * hit that this one would make if it were chosen, in the state that the lock leaves, and it keeps what a use under a lock takes from the move of the lock (Moongeist Beam still ignores the target's ability). Returns out->status; every number that the status does not speak of is 0. ('damageQuery') */
 int ps_damage_query(const ps_battle *b, const ps_dex *dx, int player, int move_slot, int tera, ps_damage_out *out);
-/* The highest and the lowest roll without a critical hit (of the critical hit where that is certain), in a fraction of the time; 0 unless it returns PS_DAMAGE_OK. ('damageRange') */
+/* The greatest and the least of ps_damage_out.rolls, in a fraction of the time; 0 unless it returns PS_DAMAGE_OK. ('damageRange') */
 int ps_damage_range(const ps_battle *b, const ps_dex *dx, int player, int move_slot, int tera, int *high, int *low);
 
 /* One question of a batch: a move of one Pokemon against a Pokemon of the other side, both by their place in the team, on the field or not. */

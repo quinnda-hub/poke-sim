@@ -38,7 +38,7 @@ Request = namedtuple("Request", "kind p1_asked p2_asked winner")
 Damage = namedtuple("Damage", "status rolls crit_rolls crit_chance reason")
 """The answer of `Battle.damage`. `status` is "ok" (the others are empty), "none" (no damage: a status move, a move that fails before the hit), "immune",
 "unsupported" or "invalid" (`reason` says why). With "ok": `rolls` is 16 ints, the damage for the roll draw 0..15 in the engine's own order (highest
-first, never increasing); `crit_rolls` the same for a critical hit, or None when no critical hit can happen; `crit_chance` is (numerator, denominator),
+first, as long as it is below 65,536, where Showdown keeps the low 16 bits); `crit_rolls` the same for a critical hit, or None when no critical hit can happen; `crit_chance` is (numerator, denominator),
 (1, 1) when the hit is certain to crit (then `rolls` are the critical hit's), (0, 1) for none."""
 
 
@@ -302,7 +302,7 @@ class Battle:
         """The damage of many moves at once (`ps_damage_batch`): `cells` is an int32 array of shape (n, 5), one row for each question: the attacker's player (1 or 2), its team
         index on its side (0 to 5, in the order of the team it was built from, on the field or not), the move slot (0 to 3), tera (0 or 1) and the defender's team index on
         the other side. Returns an int32 array of shape (n, 3): the status (`PS_OK`, `PS_DAMAGE_OK_STANDIN`, `PS_DAMAGE_NONE`, `PS_DAMAGE_IMMUNE`, `PS_DAMAGE_UNSUPPORTED`
-        or `PS_DAMAGE_INVALID`), then the damage of the highest and of the lowest roll without a critical hit (0 unless the status is `PS_OK` or `PS_DAMAGE_OK_STANDIN`).
+        or `PS_DAMAGE_INVALID`), then the greatest and the least damage of the 16 rolls without a critical hit (0 unless the status is `PS_OK` or `PS_DAMAGE_OK_STANDIN`).
         A bad row is an invalid row and the others are as they would be alone. `as_p1` and `as_p2` are a `Team` with as many sets as the side has Pokemon, whose set i replaces
         the set of the side's Pokemon i, or None for the side as it is. Pokemon that are not on the field come in by the engine's own switch on a copy. Nothing is copied: `cells`
         must be a C-contiguous int32 array (a TypeError or ValueError otherwise), and a given `out` an int32 array of shape (n, 3) that is C-contiguous and writable, which is filled and

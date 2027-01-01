@@ -70,8 +70,8 @@ static __attribute__((noinline)) bool same_state(const ps_battle *a, const ps_ba
 }
 #endif
 
-/* One pass of the hit over some values of the damage roll, with the critical hit's draw answered by crit, on the battle of E, which it changes. */
-static int pass(ps_env *E, const question *q, const ps_mv *ready, bool crit, const uint8_t *rolls, int n, int32_t *out, bool *was_crit) {
+/* One pass of the hit over the values of the damage roll ('hit_rolls': all of them, or two), with the critical hit's draw answered by crit, on the battle of E, which it changes. */
+static int pass(ps_env *E, const question *q, const ps_mv *ready, bool crit, int *n, int32_t out[16], bool *was_crit) {
   int user = active_actor(E, q->p), target = active_actor(E, !q->p);
   ps_mv mv = *ready;
 #ifdef PS_COVERAGE
@@ -79,7 +79,7 @@ static int pass(ps_env *E, const question *q, const ps_mv *ready, bool crit, con
   ps_battle_clone(&start, E->b);
 #endif
   *E->ask = (ps_ask){.hit = true, .crit = crit, .will_crit = mv.will_crit};
-  int r = hit_rolls(E, user, target, &mv, rolls, n, out);
+  int r = hit_rolls(E, user, target, &mv, n, out);
   *was_crit = mv.hit_crit;
 #ifdef PS_COVERAGE
   /* the test build: every roll again, as a hit of its own from the same state ('runScript') */
@@ -87,42 +87,46 @@ static int pass(ps_env *E, const question *q, const ps_mv *ready, bool crit, con
   ps_battle again;
   ps_env F = *E;
   F.b = &again;
-  for (int i = 0; i < n; i++) {
+  for (int i = 0; i < *n; i++) {
     ps_battle_clone(&again, &start);
     mv = *ready;
-    *E->ask = (ps_ask){.hit = true, .crit = crit, .will_crit = mv.will_crit, .roll = rolls[i]};
+    *E->ask = (ps_ask){.hit = true, .crit = crit, .will_crit = mv.will_crit, .roll = (uint8_t)(*n == 2 ? 15 * i : i)};
     int d = hit_damage(&F, user, target, &mv);
     if (r == HIT_NONE ? d != NO_DAMAGE_HIT : d != out[i] || mv.hit_crit != *was_crit) PS_BUG(E);
     /* two runs need not agree in their padding: the canonical state, and the masks from what they are made of */
     if (E->ask->rolled != after.rolled || E->ask->crit_den != after.crit_den || !same_state(&again, E->b) || !masks_follow(E->dx, &again)) PS_BUG(E);
   }
 #endif
-  for (int i = 0; i < n && r != HIT_NONE; i++) out[i] = max_i(0, out[i]);
+  for (int i = 0; i < *n && r != HIT_NONE; i++) out[i] = max_i(0, out[i]);
   return r;
 }
 
 static __attribute__((noinline)) int range_in(ps_env *E, const question *q, int32_t ends[2], int *reason) { /* 'damageRangeAt' */
-  static const uint8_t highest_lowest[2] = {0, 15};
   ps_mv mv;
   bool was_crit;
-  int r = prepare(E, q, &mv, reason);
+  int32_t rolls[16];
+  int r = prepare(E, q, &mv, reason), n = 2;
   if (r != PS_DAMAGE_OK) return r;
-  r = pass(E, q, &mv, false, highest_lowest, 2, ends, &was_crit);
+  r = pass(E, q, &mv, false, &n, rolls, &was_crit);
   if (r == HIT_NONE) return PS_DAMAGE_NO_DAMAGE;
   if (r == HIT_FIXED && E->ask->crit_den) ps_fail(E, PS_ERR_DRAW, 0); /* "the damage has no random factor" */
+  ends[0] = ends[1] = rolls[0];
+  for (int i = 1; i < n; i++) {
+    ends[0] = max_i(ends[0], rolls[i]);
+    ends[1] = min_i(ends[1], rolls[i]);
+  }
   return PS_DAMAGE_OK;
 }
 
 static __attribute__((noinline)) int query_in(ps_env *E, const question *q, ps_damage_out *out, int *reason) { /* 'damageQuery' */
-  static const uint8_t all[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
   ps_mv mv;
   ps_battle ready;
   bool was_crit;
-  int r = prepare(E, q, &mv, reason);
+  int r = prepare(E, q, &mv, reason), all = 16;
   if (r != PS_DAMAGE_OK) return r;
   bool again = !mv.will_crit;
   if (again) ps_battle_clone(&ready, E->b);
-  r = pass(E, q, &mv, false, all, 16, out->rolls, &was_crit);
+  r = pass(E, q, &mv, false, &all, out->rolls, &was_crit);
   int den = E->ask->crit_den;
   out->crit_den = 1;
   if (r == HIT_NONE) return PS_DAMAGE_NO_DAMAGE;
@@ -132,7 +136,7 @@ static __attribute__((noinline)) int query_in(ps_env *E, const question *q, ps_d
   }
   if (den >= 2) {
     E->b = &ready;
-    if (pass(E, q, &mv, true, all, 16, out->crit_rolls, &was_crit) != HIT_ROLLED) PS_BUG(E);
+    if (pass(E, q, &mv, true, &all, out->crit_rolls, &was_crit) != HIT_ROLLED) PS_BUG(E);
     if (was_crit) out->crit_den = den;
     else memset(out->crit_rolls, 0, sizeof out->crit_rolls); /* the target cancels it (Shell Armor) */
   } else if (was_crit) memcpy(out->crit_rolls, out->rolls, sizeof out->rolls);

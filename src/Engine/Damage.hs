@@ -44,7 +44,8 @@ module Engine.Damage
   , baseDamage
   , modifyDamage
   , stabModifier
-  , finalDamage
+  , leastDamage
+  , truncDamage
   ) where
 
 import Data.Bits (testBit)
@@ -547,7 +548,7 @@ stabModifier dx attacker mv
     teraStab = monTerastallized attacker && monTeraType attacker == ty && (ty == pt1 || ty == pt2 || ty == pt3)
 
 -- | @modifyDamage@ (battle-actions.ts ~1790-1890) from after the @WeatherModifyDamage@ event, up to the @ModifyDamage@
--- event: crit, random factor, STAB, type effectiveness and the burn. 'finalDamage' is the rest. The caller adds 2 to
+-- event: crit, random factor, STAB, type effectiveness and the burn. 'leastDamage' and 'truncDamage' are the rest. The caller adds 2 to
 -- the base damage (`baseDamage += 2`), runs @WeatherModifyDamage@ on it (1804) and passes the result as @base1@.
 -- @roll16@ is the already drawn value of @random(16)@. @guts@ is @pokemon.hasAbility('guts')@ of the attacker (slice 8b), which the caller
 -- reads through 'hasAbility': a burned Guts holder's damage is not halved.
@@ -598,7 +599,12 @@ teraFloor dx user mv power
       Just _ -> True
       Nothing -> False
 
--- | The end of @modifyDamage@ after @runEvent('ModifyDamage')@: `if (this.battle.gen !== 5 && !baseDamage) return 1`,
--- then 16-bit truncation, which can truncate to 0 (battle-actions.ts 1895-1899).
-finalDamage :: Format -> Int -> Int
-finalDamage f d = if d == 0 then 1 else truncBits f 16 d
+-- | The end of @modifyDamage@ after @runEvent('ModifyDamage')@ (battle-actions.ts 1895-1899), in two parts: `if (this.battle.gen !== 5 && !baseDamage) return 1`, ...
+leastDamage :: Int -> Int
+leastDamage d = if d == 0 then 1 else d
+{-# INLINE leastDamage #-}
+
+-- | ... then the 16-bit truncation, which can truncate to 0. A damage that fits is as it is.
+truncDamage :: Format -> Int -> Int
+truncDamage f d = if d > 0xFFFF then truncBits f 16 d else d
+{-# INLINE truncDamage #-}

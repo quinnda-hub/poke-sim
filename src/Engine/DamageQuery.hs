@@ -48,9 +48,15 @@
 --
 -- The damage is the raw value @getDamage@ returns: before it is capped at the target's HP, and before every effect of applying it (Focus Sash, Sturdy,
 -- Endure, Disguise and Ice Face, a Substitute, the sum of a multi-hit move, Parental Bond). A 'DamageRolls' lists the 16 values for the random factor
--- @random(16)@ in the engine's own order: entry @i@ is the damage when that draw is @i@, which scales the damage by @(100 - i) / 100@, so the list never
--- increases (entry 0 is the highest roll, entry 15 the lowest). A move of fixed damage, or the damage of a callback, has 16 equal entries. A damage is never
+-- @random(16)@ in the engine's own order: entry @i@ is the damage when that draw is @i@, which scales the damage by @(100 - i) / 100@, so the list does not
+-- increase (entry 0 is the highest roll, entry 15 the lowest) as long as the damage is below 65,536. From there on Showdown keeps the low 16 bits (battle-actions.ts 1899), and a
+-- lower roll just below a multiple of 65,536 follows a higher one just above it: the strongest hits on a Pokemon of a low level. The range is the greatest and the least of the 16
+-- entries, wherever they stand. A move of fixed damage, or the damage of a callback, has 16 equal entries. A damage is never
 -- below 0: a callback that gives less (Endeavor against a target with less HP than the user, a move that then fails in its @onTryImmunity@) gives 0 here.
+--
+-- The question may be one that the next turn cannot ask: a move of a Pokemon that is locked into another one (Outrage, the second turn of a charge move, a recharge). The answer is the
+-- hit that the move would make if it were chosen and the lock did not stand in its way, in the state that the lock leaves. What a use under a lock does to the move of the lock, it does
+-- not do to this one: @runMove@ takes away @ignoreAbility@ from a locked use (battle-actions.ts 488), and Moongeist Beam asked about here still ignores the target's ability.
 --
 -- The critical hit is the draw @randomChance(1, d)@ with @d@ read from the draw's own range, so that @critChance@ is @(1, d)@. A hit that is certain to
 -- crit (@willCrit@, or a crit stage of 3 and more, whose denominator is 1) is @(1, 1)@, and its @rolls@ are the rolls of the critical hit, the same as
@@ -62,7 +68,7 @@
 -- == The batch
 --
 -- 'damageBatch' answers many questions at once, each a 'DamageCell': the move of one Pokemon against a Pokemon of the other side, both named by their place in the team, on the field
--- or not, and with either side's sets optionally replaced. It answers the highest and the lowest roll ('damageRange'), and it is valid at every request but the end of the battle.
+-- or not, and with either side's sets optionally replaced. It answers the greatest and the least of the 16 rolls ('damageRange'), and it is valid at every request but the end of the battle.
 -- A cell of the two active Pokemon is the range query's. A Pokemon that is not on the field comes in first, by the engine's own switch on a copy ('hypotheticalSwitch'), made as a turn
 -- makes its switches (two Pokemon that both come in follow the queue's order), with the foe's Intimidate, the weather and terrain that come in with it, the hazards and the rest of what a
 -- switch-in does, and at team preview both are leads. The hit is the one right after it in the same turn where the defender alone comes in at a move request or behind a pivot's switch request
@@ -105,6 +111,7 @@ import GHC.Exts (Int (I#), Int#, andI#, uncheckedIShiftL#, uncheckedIShiftRA#, (
 
 import Engine.Chance (MonadChance (..))
 import Engine.Choice (Request (..), RequestKind (..), hardLocked, mustStruggle, request)
+import Engine.Damage (truncDamage)
 import Engine.Dex
 import Engine.Dispatch
 import Engine.Event
@@ -118,14 +125,14 @@ import Engine.Team (SetSpec (..), Team, spreadStats, teamSets)
 import Engine.World (startedItem)
 import Engine.DamageQuery.Finish (finishTurn)
 import Engine.Queue (resolveAction, sortQueue)
-import Engine.Turn (SwitchHow (..), afterAction, endTurn, hitDamage, noDamageHit, prepareMoveInUse, runSwitch, startAction, switchInWith, terastallize)
+import Engine.Turn (SwitchHow (..), afterAction, endTurn, hitDamageWhole, noDamageHit, prepareMoveInUse, runSwitch, startAction, switchInWith, terastallize)
 
 -- | The answer of a damage query.
 data DamageResult
   = -- | The damage for each of the 16 values of the random factor, and the same for a critical hit.
     DamageRolls
       { dmgRolls :: [Int]
-      -- ^ 16 values, entry @i@ for the draw @i@ (never increasing); the damage of the critical hit when it is certain
+      -- ^ 16 values, entry @i@ for the draw @i@ (the highest first, but for the 16-bit truncation); the damage of the critical hit when it is certain
       , dmgCritRolls :: Maybe [Int]
       -- ^ the 16 values of a critical hit; 'Nothing' when no critical hit can happen
       , dmgCritChance :: (Int, Int)
@@ -289,14 +296,14 @@ damageQuery dx b0 p slot tera = case prepareQuery True dx b0 p slot tera of
             (Right plain, _) -> DamageRolls (map fst plain) (critOf plain) (critChanceOf plain 1)
       where
         allRolls = [0 .. 15]
-        rollsOfRuns = traverse (fmap (\(d, c, _) -> (max 0 d, c)))
+        rollsOfRuns = traverse (fmap (\(d, c, _) -> (truncDamage (bFormat b0) d, c)))
         -- the hit was a critical one in every run (a Shell Armor target drops it after its draw)
         critOf runs = if all snd runs then Just (map fst runs) else Nothing
         critChanceOf runs d = if all snd runs then (1, d) else (0, 1)
 
--- | The answer of a range query: the damage of the highest and the lowest roll without a critical hit.
+-- | The answer of a range query: the greatest and the least damage of the 16 rolls without a critical hit.
 data DamageRange
-  = -- | The highest roll (the damage roll draw 0) and the lowest (draw 15); the critical hit's, when it is certain.
+  = -- | The greatest and the least; the critical hit's, when it is certain.
     RangeRolls !Int !Int
   | RangeNone
   | RangeImmune
@@ -304,8 +311,8 @@ data DamageRange
   | RangeInvalid T.Text
   deriving (Eq, Show)
 
--- | The two ends of 'damageQuery''s @dmgRolls@ (entries 0 and 15), and the same outcome otherwise, from the preparation and two runs of the hit instead of
--- 33. The critical hit's rolls are not run, so a move whose only unsupported draw comes after a critical hit's draw is answered here where 'damageQuery' says
+-- | The greatest and the least entry of 'damageQuery''s @dmgRolls@, and the same outcome otherwise, from the preparation and two runs of the hit instead of
+-- 33: draws 0 and 15 have them unless the 16-bit truncation can come between, and then all 16 are run. The critical hit's rolls are not run, so a move whose only unsupported draw comes after a critical hit's draw is answered here where 'damageQuery' says
 -- 'DamageUnsupported'.
 damageRange :: Dex -> Battle -> Player -> Int -> Bool -> DamageRange
 damageRange = damageRangeAt True
@@ -330,7 +337,12 @@ damageRangeAt atPoint dx b0 p slot tera = case prepareQuery atPoint dx b0 p slot
       | stage == 0 -> RangeRolls (max 0 d0) (max 0 d0)
       | stage == 1 -> RangeUnsupported "the damage has no random factor"
       | otherwise -> case runs of
-          [_, Right (d15, _, _)] -> RangeRolls (max 0 d0) (max 0 d15)
+          [_, Right (d15, _, _)]
+            | d15 <= d0 && d0 <= 0xFFFF -> RangeRolls d0 d15
+            | otherwise -> case traverse (fmap (\(d, _, _) -> truncDamage (bFormat b0) d)) (hit False [0 .. 15]) of
+                Right ds@(_ : _) -> RangeRolls (maximum ds) (minimum ds)
+                Right [] -> RangeUnsupported "the run gave no answer"
+                Left why -> RangeUnsupported why
           [_, Left why] -> RangeUnsupported why
           _ -> RangeUnsupported "the run gave no answer for the lowest roll"
 
@@ -409,9 +421,9 @@ prepareQuery atPoint dx b0 p slot tera = case invalid of
                     moveTryHit dx user target mvHit1
                     pure (PrepReady mvHit1)
 
-    -- step 6, once for each draw the real hit could make
+    -- step 6, once for each draw the real hit could make; the damage as it is before the 16-bit truncation
     hitWith bPrep mv crit rolls = map (fmap (\(((d, mv'), _), seen) -> (d, mvHitCrit mv', seen)))
-      (runScript (Hit crit (mrWillCrit (mvRule mv)) rolls) (hitDamage fmt dx user target mv) bPrep)
+      (runScript (Hit crit (mrWillCrit (mvRule mv)) rolls) (hitDamageWhole fmt dx user target mv) bPrep)
 
 -- ---------------------------------------------------------------------------
 -- The switch of a hypothetical state
@@ -512,7 +524,7 @@ data DamageCell = DamageCell
 
 -- | How a cell was answered.
 data BatchStatus
-  = -- | the damage of the highest and the lowest roll
+  = -- | the greatest and the least damage of the 16 rolls
     BatchOk
   | -- | as 'BatchOk', on the stand-in state: a switch that would have drawn did not run (the Pokemon that come in are placed in the active slot as they are)
     BatchStandIn
@@ -522,7 +534,7 @@ data BatchStatus
   | BatchInvalid
   deriving (Eq, Show)
 
--- | The answer to a cell: the status and, for 'BatchOk' and 'BatchStandIn', the damage of the highest and the lowest roll without a critical hit (the critical hit's when that is
+-- | The answer to a cell: the status and, for 'BatchOk' and 'BatchStandIn', the greatest and the least damage of the 16 rolls without a critical hit (the critical hit's when that is
 -- certain: 'damageRange'); both 0 otherwise.
 data BatchResult = BatchResult
   { brStatus :: !BatchStatus

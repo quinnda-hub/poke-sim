@@ -19,6 +19,9 @@ data Play = Play { plTeams :: (Value, Value), plChoices :: [(T.Text, T.Text)], p
 data Relation = Above | Below | Same
   | Certain -- ^ the critical hit is certain, and is not without it
   | Draws -- ^ no answer, for a draw besides the hit's, where the battle without it has one
+  | CanCrit -- ^ a critical hit is possible, and is not without it
+  | Zeros -- ^ an answer of sixteen zeros, in both
+  | Truncated -- ^ a roll is followed by a greater one (the damage is above 65,535), and none is without it
 
 data Scenario = Scenario { scName :: String, scRelation :: Relation, scWith, scWithout :: Play }
 
@@ -30,9 +33,14 @@ holds (r, a, b) = case r of
   Same | top a == top b && top a > 0 && a == b -> Nothing
   Certain | odds a == (1, 1), odds b /= (1, 1) -> Nothing
   Draws | DamageUnsupported _ <- a, top b > 0 -> Nothing
+  CanCrit | fst (odds a) == 1, odds b == (0, 1), top b > 0 -> Nothing
+  Zeros | rolls a == replicate 16 0, rolls b == replicate 16 0 -> Nothing
+  Truncated | rises (rolls a), not (rises (rolls b)), top b > 0 -> Nothing
   _ -> Just ("with " ++ show a ++ ", without " ++ show b)
   where
     top x = case x of { DamageRolls (d : _) _ _ -> d; _ -> 0 }
+    rolls x = case x of { DamageRolls ds _ _ -> ds; _ -> [] }
+    rises ds = or (zipWith (<) ds (drop 1 ds))
     odds x = case x of { DamageRolls _ _ c -> c; _ -> (0, 1) }
 
 type Relation' = (Relation, DamageResult, DamageResult)
@@ -46,6 +54,10 @@ mon s a i ms = [("species", String s), ("ability", String a), ("item", String i)
 infixl 5 #
 (#) :: Set -> (T.Text, T.Text) -> Set
 s # (k, v) = (k, if k == "level" then Number (read (T.unpack v)) else String v) : filter ((/= k) . fst) s
+
+-- | EVs, the others none.
+evs :: [(T.Text, Int)] -> Set -> Set
+evs es s = ("evs", Object (KM.fromList [(K.fromText k, Number (fromIntegral v)) | (k, v) <- es])) : filter ((/= "evs") . fst) s
 
 team :: [Set] -> Value
 team = Array . V.fromList . map (Object . KM.fromList . map (\(k, v) -> (K.fromText k, v)))
@@ -144,6 +156,10 @@ scenarios =
   , Scenario "super fang after a hit" Below (duel (hitter ["superfang", "surf"]) (mon "blissey" "noability" "" ["growl"]) [("move 2", "move 1")] (0, False)) (now (hitter ["superfang", "surf"]) (mon "blissey" "noability" "" ["growl"]))
   , Scenario "ruination after a hit" Below (duel (hitter ["ruination", "surf"]) (mon "blissey" "noability" "" ["growl"]) [("move 2", "move 1")] (0, False)) (now (hitter ["ruination", "surf"]) (mon "blissey" "noability" "" ["growl"]))
   , Scenario "final gambit by HP" Below (now (hitter ["finalgambit"] # ("level", "50")) wall) (now (hitter ["finalgambit"]) wall)
+    -- (4 EVs are 1 HP; what the engine marks a hit without a damage with is no difference of HPs)
+  , Scenario "endeavor against 1 HP more, and against the same" Above (endeavor 0 4) (endeavor 0 0)
+  , Scenario "endeavor against 1 HP less, and 2 HP less" Zeros (endeavor 4 0) (endeavor 8 0)
+  , Scenario "endeavor against the same HP, and 1 HP less" Zeros (endeavor 0 0) (endeavor 4 0)
   , Scenario "sheer cold takes everything" Above (now (hitter ["sheercold"]) plainFoe) (now (hitter ["icebeam"]) plainFoe)
     -- immunities
   , Scenario "ground against a flying type" Below (now (hitter ["earthquake"]) wall) (now (hitter ["earthquake"]) (wall # ("item", "ironball")))
@@ -153,6 +169,8 @@ scenarios =
   , ability "levitate" Below (\a -> now (hitter ["earthquake"]) (mon "latios" a "" ["protect"])) "levitate"
     -- charge moves, items, other draws
   , Scenario "charge ends before electro shot's second turn" Same (duel (hitter ["electroshot", "charge", "protect"]) (mon "blissey" "noability" "" ["softboiled", "protect"]) [("move 2", "move 2")] (0, False)) (duel (hitter ["electroshot", "charge", "protect"]) (mon "blissey" "noability" "" ["softboiled", "protect"]) [("move 3", "move 2")] (0, False))
+  , Scenario "moongeist beam, asked about under electro shot's lock, goes through shell armor" CanCrit (underLock 0) (underLock 2)
+  , Scenario "more damage than 16 bits hold" Truncated (waterfall [("move 2", "move 1"), ("move 2", "move 1")]) (waterfall [("move 2", "move 1"), ("move 3", "move 1")])
   , Scenario "charge and thunderbolt" Above (duel (hitter ["thunderbolt", "charge", "protect"]) plainFoe [("move 2", "move 4")] (0, False)) (duel (hitter ["thunderbolt", "charge", "protect"]) plainFoe [("move 3", "move 4")] (0, False))
   , item "life orb" Above (\i -> now (hitter ["surf"] # ("item", i)) plainFoe) "lifeorb"
   , item "choice specs" Above (\i -> now (hitter ["surf"] # ("item", i)) plainFoe) "choicespecs"
@@ -172,6 +190,9 @@ scenarios =
     press = mon "corviknight" "noability" "" ["bodypress", "irondefense", "protect"]
     foul = mon "mandibuzz" "noability" "" ["foulplay", "protect"]
     psy = mon "gardevoir" "noability" "" ["psyshock", "psychic", "protect"]
+    endeavor mine theirs = now (evs [("hp", mine)] (hitter ["endeavor"])) (evs [("hp", theirs)] (mon "mew" "noability" "" ["splash"]))
+    underLock slot = duel (hitter ["moongeistbeam", "electroshot", "shadowball"]) (mon "mew" "shellarmor" "" ["splash"]) [("move 2", "move 1")] (slot, False)
+    waterfall cs = duel (evs [("atk", 252)] (mon "azumarill" "hugepower" "" ["waterfall", "swordsdance", "protect"] # ("nature", "adamant"))) (mon "geodude" "noability" "" ["splash"] # ("level", "1")) cs (0, False)
     -- the user sets the field, or protects itself
     field name r setter move foe = let me = hitter [move, setter, "protect"] in
       Scenario name r (duel me foe [("move 2", "move 1")] (0, False)) (duel me foe [("move 3", "move 1")] (0, False))

@@ -230,7 +230,9 @@ critical hit and the damage roll: Present, Fickle Beam, a speed tie between two 
 The numbers. They are `getDamage`'s value, so:
 
 * **Roll order.** Entry `i` is the damage when the draw `random(16)` is `i`, which scales the damage by `(100 - i) / 100`: entry 0 is the highest
-  roll and the list never increases. A fixed-damage move, a level
+  roll and the list does not increase, as long as the damage is below 65,536. From there on Showdown keeps the low 16 bits, so that a roll can be followed
+  by a greater one (the strongest hits on a Pokemon of a low level). A damage callback that gives less than 0 (Endeavor against a target with less HP than
+  the user, which then fails) is damage of 0. A fixed-damage move, a level
   damage and a damage callback have 16 equal entries.
 * **Critical hit.** The chance is read from the crit draw's own range: 1/24, 1/8, 1/2, or 1/1 for a hit that is certain (`willCrit`, or a crit
   stage that makes the draw `random(1)`); then `out[0..15]` already are the critical hit's damage, and equal `out[16..31]`. 0/1 with `-1`s means the
@@ -244,6 +246,9 @@ The numbers. They are `getDamage`'s value, so:
   tests of an OHKO move (which then reports the target's maximum HP), and the number of hits. The query sees the decision point's battle, whose turn queue is
   empty: Bolt Beak and Fishious Rend do not double (unless the target switched in this turn), Payback always doubles (the target has not moved), Avalanche,
   Revenge and Assurance read the turn as it stands, and Future Sight and Doom Desire are answered as an immediate hit.
+* **A lock.** A move of a Pokemon that is locked into another one (Outrage, the second turn of a charge move, a recharge) is answered as the hit it would
+  make if it were chosen, in the state that the lock leaves. What a use under a lock takes from the move of the lock it does not take from this one:
+  Moongeist Beam still ignores the target's ability.
 * **Run**, because they decide what the hit is: the move as the engine builds it for a use (`ModifyType` and `ModifyMove`, so Tera Blast, the -ate
   abilities, Weather Ball and the like have their real type and power), the `TryMove` events (Echoed Voice's chain, the
   Metronome item's count; a move that fails there, Double Shock without an Electric user, is `PS_DAMAGE_NONE`; a charge move answers the hit after its charge: the
@@ -258,13 +263,13 @@ and roll draws; the parity test checks that hit against Showdown.
 
 `ps_damage_batch(b, as_p1, as_p2, n, cells, out)` (Haskell: `damageBatch dex battle replaced1 replaced2 cells`, Python:
 `Battle.damage_batch(cells, as_p1=None, as_p2=None, out=None)`) answers many what-if damage questions in one call, for Pokemon that are on the field or
-not, and optionally with a side's sets replaced. It is the damage query's formula, asked for the highest and the lowest roll only, over a state that the
+not, and optionally with a side's sets replaced. It is the damage query's formula, asked for the greatest and the least of the 16 rolls only, over a state that the
 engine builds from the battle as this section states.
 
 **Cells and rows.** `cells` is `n` rows of 5 `int32_t`: the attacker's player (1 or 2), its team index on its side (0 to 5: its place in the team the
 battle was made from, whatever the order on the field), the move slot (0 to 3), `tera` (0 or 1: the attacker Terastallizes first, as for `ps_damage`)
-and the defender's team index on the other side. `out` is `n` rows of 3 `int32_t`: a status, the damage of the highest roll, and of the lowest roll,
-each without a critical hit (the damage of a hit that is certain to crit is the critical hit's: the first and the last of `ps_damage`'s `out[0..15]`).
+and the defender's team index on the other side. `out` is `n` rows of 3 `int32_t`: a status, the greatest and the least damage of the 16 rolls,
+each without a critical hit (the damage of a hit that is certain to crit is the critical hit's: the greatest and the least of `ps_damage`'s `out[0..15]`).
 The damage is 0 unless the status is `PS_OK` or `PS_DAMAGE_OK_STANDIN`. The statuses are `ps_damage`'s (`PS_OK`, `PS_DAMAGE_NONE`,
 `PS_DAMAGE_IMMUNE`, `PS_DAMAGE_UNSUPPORTED`, `PS_DAMAGE_INVALID`, with the same meanings; no reason text is kept for a row) and
 `PS_DAMAGE_OK_STANDIN`. A bad cell (a player, team index, slot or tera flag out of range, a Pokemon that has fainted, a Terastallization that cannot

@@ -176,8 +176,8 @@ int32_t ps_legal_mask(ps_battle *b, int32_t player, uint8_t mask[PS_NUM_ACTIONS]
  * and, with `tera`, only while the attacker can Terastallize (a PS_DAMAGE_INVALID otherwise). It is the damage of the hit only: no accuracy, no
  * Protect or absorbing ability, no Substitute, no Focus Sash or Sturdy; the number is `getDamage`'s, before it is capped at the target's HP.
  *
- * Returns PS_OK and writes 34 integers to `out`: out[0..15] the damage for the roll draw 0..15 (the engine's own order: out[0] is the highest, the
- * list never increases); out[16..31] the same for a critical hit, each -1 when no critical hit can happen; out[32], out[33] the chance of a critical
+ * Returns PS_OK and writes 34 integers to `out`: out[0..15] the damage for the roll draw 0..15 (the engine's own order: out[0] is the highest and the
+ * list does not increase, as long as the damage is below 65,536, where Showdown's 16-bit truncation starts it again from 0); out[16..31] the same for a critical hit, each -1 when no critical hit can happen; out[32], out[33] the chance of a critical
  * hit as numerator and denominator (1/24, 1/8, 1/2, 1/1 for a certain one, in which case out[0..15] are the damage of the critical hit; 0/1 for none).
  * Otherwise returns PS_DAMAGE_NONE, PS_DAMAGE_IMMUNE, PS_DAMAGE_UNSUPPORTED or PS_DAMAGE_INVALID and writes nothing (the last two leave their reason in
  * ps_last_error). A player other than 1 or 2, a slot outside 0..3 or a NULL `out` is PS_ERR_ARG. docs/ffi.md has the rest. */
@@ -186,8 +186,8 @@ int32_t ps_damage(ps_battle *b, int32_t player, int32_t slot, int32_t tera, int3
 /* The damage of many moves at once, for Pokemon that are on the field or not, optionally with a side's sets replaced. `cells` is `n` rows of 5 int32_t: the
  * attacker's player (1 or 2), its team index on its side (0 to 5: the order of the team handle the battle was made from, whatever the current order on the field),
  * the move slot (0 to 3), tera (0 or 1: the attacker Terastallizes first, as for ps_damage), and the defender's team index on the other side. `out` is `n` rows of 3
- * int32_t: a status, the damage of the highest roll, and of the lowest roll, each without a critical hit (a hit that is certain to crit gives the critical hit's damage:
- * the first and the last of ps_damage's out[0..15]); the damage is 0 unless the status is PS_OK or PS_DAMAGE_OK_STANDIN.
+ * int32_t: a status, the greatest and the least damage of the 16 rolls, each without a critical hit (a hit that is certain to crit gives the critical hit's damage:
+ * the greatest and the least of ps_damage's out[0..15]); the damage is 0 unless the status is PS_OK or PS_DAMAGE_OK_STANDIN.
  *
  * A status is PS_OK, PS_DAMAGE_OK_STANDIN, PS_DAMAGE_NONE, PS_DAMAGE_IMMUNE, PS_DAMAGE_UNSUPPORTED or PS_DAMAGE_INVALID, with the meanings of ps_damage's; there is no reason text for a
  * row. A bad cell (a player, index, slot or tera flag out of range, a Pokemon that has fainted, a Tera that cannot happen) is a PS_DAMAGE_INVALID row and does not fail the call or

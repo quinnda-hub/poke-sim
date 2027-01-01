@@ -513,7 +513,7 @@ void terastallize(ps_env *E, int a);
 bool prepare_move_in_use(ps_env *E, int user, int target, ps_mv *mv);
 int hit_damage(ps_env *E, int user, int target, ps_mv *mv);
 enum { HIT_NONE, HIT_FIXED, HIT_ROLLED };
-int hit_rolls(ps_env *E, int user, int target, ps_mv *mv, const uint8_t *rolls, int n, int32_t *out);
+int hit_rolls(ps_env *E, int user, int target, ps_mv *mv, int *n, int32_t out[16]);
 void run_action(ps_env *E, const ps_action *ac);
 void commit_actions(ps_env *E, ps_action *ac, int n);
 void end_turn(ps_env *E);
@@ -543,7 +543,7 @@ enum { FX_HEAL, FX_BOOST, FX_STATUS, FX_FLINCH, FX_ROOST, FX_OWNHIT, FX_OWNVOLAT
 enum { XFX_HEAL_QUARTER, XFX_GROWTH_SUN, XFX_TERA_STELLAR, XFX_CURSE, XFX_OWNHIT, XFX_STATUS, XFX_FLINCH = XFX_STATUS + 6, XFX_COUNT };
 /* 'HitResult': the called or instructed move is above the low three bits */
 enum { HIT_OK, HIT_NOTFAIL, HIT_FAIL, HIT_NULL, HIT_CALL, HIT_INSTRUCT };
-enum { NO_DAMAGE_HIT = -1, DEALT_NOTHING = INT32_MIN };
+enum { NO_DAMAGE_HIT = INT32_MIN + 1, DEALT_NOTHING = INT32_MIN }; /* below what a damage callback can answer (Endeavor's difference of two HPs) */
 static inline bool own_side_target(const ps_mv *mv) { return mv->target == T_SELF || mv->target == T_ALLY_SIDE || mv->target == T_ALLY_TEAM || mv->target == T_ALL; }
 int base_power_callback(ps_env *E, int user, int target, ps_mv *mv);
 int damage_callback(ps_env *E, int user, int target, const ps_mv *mv); /* DEALT_NOTHING without one */

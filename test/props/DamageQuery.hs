@@ -29,6 +29,7 @@ import qualified Hedgehog.Range as Range
 import System.Random.SplitMix (SMGen, mkSMGen, nextWord64)
 
 import Engine
+import Engine.Choice (hardLocked)
 import Engine.Damage (hasAbilityByName, hasItemByName, monTypes, moveTypeMod)
 import Engine.DamageQuery (DamageRange (..), damageRange, damageRangeAt, hypotheticalSwitch, beingReplaced, movePending, replaceSets, unsupportedReplaced)
 import Engine.Team (SetSpec (..), buildSide, teamSets)
@@ -48,11 +49,17 @@ damageProps dex n stat =
     , stat (agreesWithRealHit dex) )
   , ( fromString "after Charge, the damage query of Electro Shot is its second-turn hit as the engine makes it (the first turn ends the user's Charge): the check of the real-hit property, from a state where the user has used Charge"
     , stat (agreesAfterCharge dex) )
-  , ( fromString "the damage query's rolls never increase along the roll draw, a crit is at least a plain hit unless the crit chance is certain, a status move deals none, and it is invalid exactly when its conditions fail"
+  , ( fromString "the damage query's rolls do not increase along the roll draw but for the 16-bit truncation, a crit is at least a plain hit unless the crit chance is certain, a status move deals none, and it is invalid exactly when its conditions fail"
     , withTests (fromIntegral n) (queryInvariants dex) )
-  , ( fromString "the damage range is entries 0 and 15 of the damage query's rolls, with the same outcome otherwise"
-    , withTests (fromIntegral n) (rangeIsEndsOfRolls dex) )
-  , ( fromString "damage batch: the cells of the two active Pokemon at a move request, with no set replaced, are the damage range (and entries 0 and 15 of the damage query's rolls)"
+  , ( fromString "the damage range is the greatest and the least of the damage query's rolls, with the same outcome otherwise"
+    , withTests (fromIntegral n) (rangeIsExtremesOfRolls dex) )
+  , ( fromString "hits around and above 65,535: the rolls are the damage's low 16 bits, as a real hit's, and the damage range and the batch are their greatest and least"
+    , stat (truncatedHits dex) )
+  , ( fromString "Endeavor: the damage query, the range and the batch answer the difference of the HPs, and 0 below it, whatever the difference (-1 too)"
+    , stat (endeavorByDifference dex) )
+  , ( fromString "a move asked about while its user is locked into another one is answered as if it could be chosen: Moongeist Beam under Electro Shot's lock ignores Shell Armor"
+    , withTests 1 (lockedQuestion dex) )
+  , ( fromString "damage batch: the cells of the two active Pokemon at a move request, with no set replaced, are the damage range (and the greatest and the least of the damage query's rolls)"
     , withTests (fromIntegral n) (batchActivePairIsRange dex) )
   , ( fromString "damage batch: a Pokemon on the bench that the foe's move then hits after a real switch to it takes the damage of its cell (the roll pinned), where the turn draws nothing else before the roll"
     , stat (benchTargetRealHit dex) )
@@ -85,6 +92,8 @@ damageCovered :: Dex -> [(String, Property)]
 damageCovered dex =
   [ ("the damage query against a real hit", agreesWithRealHit dex)
   , ("the damage query against a real hit after Charge", agreesAfterCharge dex)
+  , ("the damage query's rolls past 65,535", truncatedHits dex)
+  , ("the damage query of Endeavor", endeavorByDifference dex)
   , ("the damage batch against a real switch and hit", benchTargetRealHit dex)
   , ("the damage batch of a bench attacker against the next move request", benchAttackerNextTurn dex)
   , ("the damage batch against the state the engine's switch builds", batchIsSwitchedRange dex)
@@ -218,6 +227,8 @@ excluded why = noFlags {fReason = Just why}
 --   does not run.
 -- * @gemHolder@: the attacker holds a Gem; its boost is a @TryPrimaryHit@ step, which the query does not run.
 -- * @overridden@: the first move line of the real use is not the slot's move: Encore (or a lock) replaces the choice at @runMove@, which the query does not run.
+-- * @lockedElsewhere@: the user is locked into another move (Outrage, the second turn of a charge move), so no turn uses the slot's: the query answers as if it could be chosen, and
+--   'runMove' would use it as the move of the lock (and take its @ignoreAbility@). 'lockedQuestion' has the case that showed it.
 -- * @unsupported@: the answer is 'DamageUnsupported'. Where the real use dealt damage, the range of the draw the answer names must be a draw it made, so a wrong
 --   Unsupported fails (an Unsupported use that dealt no damage is @didNotLand@).
 -- * @ogerpon@: the Terastallization of an Ogerpon whose Tera type crashes the game, which the query answers 'DamageInvalid'.
@@ -291,6 +302,7 @@ realHitAgrees dex b0 who teraWanted wantCrit r genSeed slot = do
           overridden = case [ix | MMove _ ix _ _ <- msgs0] of
             (ix : _) -> ix /= mvIx (moveData dex (msMove (monMoves (monOf b0 user) SV.! slot)))
             [] -> False
+          lockedElsewhere = hardLocked am && monLastMove am /= mvIx (moveData dex (msMove (monMoves am SV.! slot)))
       annotate ("result: " ++ show result)
       annotate ("draws: " ++ show draws0)
       annotate ("log: " ++ show msgs0)
@@ -301,6 +313,7 @@ realHitAgrees dex b0 who teraWanted wantCrit r genSeed slot = do
             | tera && spBaseSpecies (speciesData dex (monSpecies (monOf b0 user))) == "Ogerpon" && not (teraTypeOk dex (monOf b0 user)) -> pure (excluded "ogerpon")
             | otherwise -> footnote (T.unpack why) >> failure >> pure noFlags
           _ | overridden -> pure (excluded "overridden")
+          _ | lockedElsewhere -> pure (excluded "lockedElsewhere")
           DamageUnsupported why -> case landedLines msgs0 of
             [] -> pure (excluded "didNotLand")
             _ -> do
@@ -440,13 +453,13 @@ queryInvariants dex = property $ do
       case result of
         DamageRolls rolls critRolls (cn, cd) -> do
           length rolls === 16
-          assert (and (zipWith (>=) rolls (drop 1 rolls))) -- entry 0 is the highest roll: the engine's roll index scales the damage by (100 - index) / 100
+          assert (descending rolls) -- entry 0 is the highest roll: the engine's roll index scales the damage by (100 - index) / 100
           assert (all (>= 0) rolls) -- a damage callback gives 0 when there is nothing to return (Counter before a hit)
           case critRolls of
             Nothing -> (cn, cd) === (0, 1)
             Just cs -> do
               length cs === 16
-              assert (and (zipWith (>=) cs (drop 1 cs)))
+              assert (descending cs)
               cn === 1
               assert (cd `elem` [1, 2, 8, 24])
               -- the rolls of a critical hit are at least the plain ones, except where the crit chance is certain and `rolls` already are the critical hit's
@@ -462,11 +475,16 @@ queryInvariants dex = property $ do
 -- ---------------------------------------------------------------------------
 -- The range function
 
--- | 'damageRange' answers the highest and the lowest roll without a critical hit, which are entries 0 and 15 of 'damageQuery''s @dmgRolls@ (the critical hit's when it
+-- | Whether a list of rolls does not increase, but where the damage passes a multiple of 65,536 and only its low 16 bits stay (the step between two rolls is about a hundredth of the
+-- damage, so such an increase is nearly 65,536, and nothing else can look like it).
+descending :: [Int] -> Bool
+descending xs = and (zipWith (\x y -> x >= y || y - x > 32768) xs (drop 1 xs))
+
+-- | 'damageRange' answers the greatest and the least of the rolls without a critical hit, of 'damageQuery''s @dmgRolls@ (the critical hit's when it
 -- is certain, as there); every other answer has the same constructor (and the same reason, for an invalid query). The asks are those of the invariants property: any
 -- slot (out of range too) and any Tera flag, at random move decision points.
-rangeIsEndsOfRolls :: Dex -> Property
-rangeIsEndsOfRolls dex = property $ do
+rangeIsExtremesOfRolls :: Dex -> Property
+rangeIsExtremesOfRolls dex = property $ do
   mb <- genMovePoint dex
   who <- forAll Gen.enumBounded
   slot <- forAll (Gen.int (Range.linear (-1) 4))
@@ -479,12 +497,96 @@ rangeIsEndsOfRolls dex = property $ do
       annotate (show full)
       annotate (show range)
       case (full, range) of
-        (DamageRolls rolls _ _, RangeRolls hi lo) -> (take 1 rolls, take 1 (drop 15 rolls)) === ([hi], [lo])
+        (DamageRolls rolls _ _, RangeRolls hi lo) -> (maximum rolls, minimum rolls) === (hi, lo)
         (DamageNone, RangeNone) -> success
         (DamageImmune, RangeImmune) -> success
         (DamageUnsupported _, RangeUnsupported _) -> success
         (DamageInvalid a, RangeInvalid b) -> a === b
         _ -> footnote "the outcomes differ" >> failure
+
+-- | A team of one Pokemon from its set's fields, as JSON.
+soloTeam :: Dex -> [(T.Text, Value)] -> Team
+soloTeam dex fields = either (\e -> error ("a team of one was rejected: " ++ e)) id (parseTeam dex (Array (V.singleton (Object (KM.fromList [(fromText k, v) | (k, v) <- fields])))))
+
+-- | The set's fields: species, ability, moves, level, EVs.
+soloSet :: T.Text -> T.Text -> [T.Text] -> Int -> [(T.Text, Int)] -> [(T.Text, Value)]
+soloSet sp ab ms lvl evs =
+  [ ("species", String sp), ("ability", String ab), ("moves", Array (V.fromList (map String ms))), ("level", Number (fromIntegral lvl))
+  , ("evs", Object (KM.fromList [(fromText k, Number (fromIntegral v)) | (k, v) <- evs])) ]
+
+-- | One against one, at the first turn.
+soloStart :: Dex -> Word64 -> [(T.Text, Value)] -> [(T.Text, Value)] -> Battle
+soloStart dex seed s1 s2 = soloStep dex (fst (runSample (mkSMGen seed) (newBattle dex gen9ou (soloTeam dex s1) (soloTeam dex s2)))) (Team [1]) (Team [1])
+
+soloStep :: Dex -> Battle -> Choice -> Choice -> Battle
+soloStep dex b c1 c2 = either (error . show) id (fst (runSample (mkSMGen 7) (step dex b (Just c1, Just c2))))
+
+-- | A strong attacker that has raised its Attack against a Pokemon of a low level: the formula gives more than 16 bits hold (battle-actions.ts 1899: `tr(baseDamage, 16)`). The rolls are held against
+-- real hits by what they leave of the target, and against each other: the steps from roll to roll add up to what the damage loses from the first to the last, 15 hundredths of it (but for
+-- roundings), which tells how many times 65,536 the first entry is short of it; the same damage must be congruent to the entry.
+truncatedHits :: Dex -> Property
+truncatedHits dex = property $ do
+  lvl <- forAll (Gen.int (Range.constant 1 3))
+  foe <- forAll (Gen.element ["geodude", "larvitar", "numel", "rhyhorn"]) -- (Water does four times the damage)
+  atk <- forAll (Gen.element [0, 84, 252])
+  raises <- forAll (Gen.int (Range.constant 1 3))
+  r <- forAll (Gen.int (Range.linear 0 15))
+  genSeed <- forAll (Gen.word64 Range.linearBounded)
+  let start = soloStart dex 3 (("nature", String "adamant") : soloSet "azumarill" "hugepower" ["waterfall", "swordsdance"] 100 [("atk", atk)]) (soloSet foe "noability" ["splash"] lvl [])
+      b0 = iterate (\b -> soloStep dex b (Move 2) (Move 1)) start !! raises
+  annotate (show (damageQuery dex b0 P1 0 False))
+  case (damageQuery dex b0 P1 0 False, damageRange dex b0 P1 0 False) of
+    (DamageRolls rolls (Just crits) _, RangeRolls hi lo) -> do
+      (hi, lo) === (maximum rolls, minimum rolls)
+      batchOf dex b0 Nothing Nothing [DamageCell P1 0 0 False 0] === [BatchResult BatchOk hi lo]
+      assert (all (\x -> x >= 0 && x <= 65535) (rolls ++ crits))
+      assert (descending rolls && descending crits)
+      let first = fromMaybe 0 (listToMaybe rolls)
+          fall = sum (zipWith (\x y -> (x - y) `mod` 65536) rolls (drop 1 rolls))
+          short = [k | k <- [0 .. 40 :: Int], abs (15 * (first + 65536 * k) - 100 * fall) < 4000]
+      annotate ("from the first roll to the last the damage falls by " ++ show fall)
+      length short === 1
+      flags <- realHitAgrees dex b0 P1 False False r genSeed 0
+      cover 5 "the first and the last roll are not the greatest and the least" (take 1 rolls /= [hi] || drop 15 rolls /= [lo])
+      cover 5 "every roll is truncated" (short /= [0] && take 1 rolls == [hi])
+      cover 20 "every roll fits" (short == [0] && take 1 rolls == [hi])
+      cover 50 "the real hit landed and was checked" (fLanded flags)
+    other' -> footnote ("the query answered " ++ show other') >> failure
+
+-- | Endeavor (data/moves.ts 4790: `target.getUndynamaxedHP() - pokemon.hp`) asked with every difference around 0. The engine's mark for a hit without a damage is none of them. (A difference
+-- below 1 is no real hit: the move's @onTryImmunity@ fails it, which the query does not run.)
+endeavorByDifference :: Dex -> Property
+endeavorByDifference dex = property $ do
+  hp <- forAll (Gen.int (Range.linear 5 300))
+  by <- forAll (Gen.int (Range.linearFrom 0 (-4) 4))
+  let start = soloStart dex 3 (soloSet "mew" "noability" ["endeavor"] 100 []) (soloSet "mew" "noability" ["splash"] 100 [])
+      b0 = modifyMon (activeActor P1 start) (\m -> m {monHp = hp}) (modifyMon (activeActor P2 start) (\m -> m {monHp = hp + by}) start)
+      expected = max 0 by
+  damageQuery dex b0 P1 0 False === DamageRolls (replicate 16 expected) Nothing (0, 1)
+  damageRange dex b0 P1 0 False === RangeRolls expected expected
+  batchOf dex b0 Nothing Nothing [DamageCell P1 0 0 False 0] === [BatchResult BatchOk expected expected]
+  cover 3 "the target has 1 HP less" (by == -1)
+
+-- | A case that @the damage query agrees with a real hit@ found (hedgehog seed 8327908829188054424 618052522961198251, after 1,174 cases): the user is in the second turn of Electro Shot, and the
+-- question is Moongeist Beam against Shell Armor. The query answers the hit that the move makes if it is chosen, which ignores the ability; the property used to hold it against a use of the move
+-- under the lock, which no turn makes.
+lockedQuestion :: Dex -> Property
+lockedQuestion dex = property $ do
+  let start = soloStart dex 3 (soloSet "lunala" "noability" ["moongeistbeam", "electroshot", "shadowball", "calmmind"] 100 []) (soloSet "mew" "shellarmor" ["splash"] 100 [])
+      locked = soloStep dex start (Move 2) (Move 1)
+      free = soloStep dex start (Move 4) (Move 1) -- (Calm Mind raises Special Attack by one stage, as the charge does)
+      critChance slot = case damageQuery dex locked P1 slot False of
+        DamageRolls _ _ (n, _) -> Just n
+        _ -> Nothing
+  legalChoices locked P1 === [Move 1] -- (the move of the lock)
+  assert (isMovePoint locked && isMovePoint free)
+  damageQuery dex locked P1 0 False === damageQuery dex free P1 0 False
+  critChance 0 === Just 1
+  critChance 1 === Just 0
+  critChance 2 === Just 0
+  forM_ [False, True] $ \crit -> do
+    flags <- realHitAgrees dex locked P1 False crit 0 1 0
+    fReason flags === Just "lockedElsewhere"
 
 -- ---------------------------------------------------------------------------
 -- The batch: generators
@@ -773,7 +875,7 @@ transformedIn b p i = maybe False monTransformed (sMons (sideOf p b) SV.!? i)
 -- The batch: the active pair, and the cells that bring a Pokemon in
 
 -- | At a move request, the cells of the two active Pokemon (every slot and Tera flag, out of range slots included) are the damage range, and where the answer has rolls they are
--- entries 0 and 15 of the damage query's.
+-- the greatest and the least of the damage query's.
 batchActivePairIsRange :: Dex -> Property
 batchActivePairIsRange dex = property $ do
   mb <- genMovePoint dex
@@ -787,7 +889,7 @@ batchActivePairIsRange dex = property $ do
       got === map expected cells
       forM_ (zip cells got) $ \(c, r) -> when (brStatus r == BatchOk) $
         case damageQuery dex b0 (dcPlayer c) (dcSlot c) (dcTera c) of
-          DamageRolls rolls _ _ -> (take 1 rolls, take 1 (drop 15 rolls)) === ([brHigh r], [brLow r])
+          DamageRolls rolls _ _ -> (maximum rolls, minimum rolls) === (brHigh r, brLow r)
           other' -> footnote ("the query answered " ++ show other') >> failure
 
 -- | The log of a turn up to the residual (which opens with a blank line after the first move): what the moves did, without the damage of weather, status and the like that follows.

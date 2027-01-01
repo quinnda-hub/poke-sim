@@ -275,25 +275,33 @@ int hit_damage(ps_env *E, int user, int target, ps_mv *mv) { /* 'hitDamage' */
   int damage;
   return without_formula(E, user, target, mv, &damage) ? damage : get_damage(E, user, target, mv);
 }
-/* 'hitDamage' for several values of the damage roll at once, for the damage query. Every handler of ModifyDamage answers with a modifier and none reads the
- * damage or acts by it, so the event runs once, on 4096: what comes back is the modifier (whole below 256 times, and those that can meet come to far less). A test build runs each roll by itself
- * too (ps_query.c). */
-int hit_rolls(ps_env *E, int user, int target, ps_mv *mv, const uint8_t *rolls, int n, int32_t *out) {
+/* 'hitDamage' for several values of the damage roll at once, for the damage query: for all sixteen (*n is 16), or for the two that have the greatest and the least damage, draws 0 and 15
+ * (*n is 2), which becomes all sixteen where the truncation to 16 bits could come between them. Every handler of ModifyDamage answers with a modifier and none reads the
+ * damage or acts by it, so the event runs once, on 4096: what comes back is the modifier (whole below 256 times, and those that can meet come to far less than 64 times). A test build runs each
+ * roll by itself too (ps_query.c). */
+int hit_rolls(ps_env *E, int user, int target, ps_mv *mv, int *n, int32_t out[16]) {
   int damage;
   hit_calc h;
   if (without_formula(E, user, target, mv, &damage)) {
-    if (damage == NO_DAMAGE_HIT) return HIT_NONE;
-    for (int i = 0; i < n; i++) out[i] = damage;
+    for (int i = 0; i < *n; i++) out[i] = damage;
     return HIT_FIXED;
   }
   if (!before_roll(E, user, target, mv, &h)) return HIT_NONE;
   if (E->ask->rolled) PS_BUG(E);
   E->ask->rolled = true;
   after_roll(E, user, target, mv, &h);
-  for (int i = 0; i < n; i++) out[i] = modify_damage(E, user, h.type_mod, mv, h.crit, h.guts, h.stab, rolls[i], h.base);
+#define ROLL(roll16) modify_damage(E, user, h.type_mod, mv, h.crit, h.guts, h.stab, roll16, h.base)
+  if (*n == 2) {
+    out[0] = ROLL(0);
+    out[1] = ROLL(15);
+    if (ps_unlikely(out[0] >= 1 << 10 || out[1] > out[0])) *n = 16; /* 64 times as much would be 65,536 */
+  }
+  if (*n == 16) for (int i = 0; i < 16; i++) out[i] = ROLL(i);
+#undef ROLL
   ps_relay r = run_event_full(E, h.crit, false, KEY_NONE, EV_ModifyDamage, user, target, mv, RINT(4096), NULL);
   if (r.tag != R_INT) PS_BUG(E);
-  for (int i = 0; i < n; i++) out[i] = final_damage(r.i != 4096 || out[i] >= 1 << 20 ? modify(out[i], r.i) : out[i]);
+  if (r.i > 64 * 4096) PS_BUG(E);
+  for (int i = 0; i < *n; i++) out[i] = final_damage(r.i != 4096 || out[i] >= 1 << 20 ? modify(out[i], r.i) : out[i]);
   mark_hit(E, user, mv, &h);
   return HIT_ROLLED;
 }

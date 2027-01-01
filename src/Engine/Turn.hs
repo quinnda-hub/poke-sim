@@ -25,7 +25,7 @@ module Engine.Turn
     -- slice 10z
   , copyVolatileFrom
     -- the damage query ("Engine.DamageQuery")
-  , hitDamage
+  , hitDamageWhole
   , noDamageHit
   , prepareMoveInUse
   , moveTypeInUse
@@ -2237,15 +2237,25 @@ hitMove fmt dx user target mv = do
     _ -> hitTarget fmt dx user target mv
 
 -- | slice 10b. @getDamage@'s @undefined@ (a base power of 0, battle-actions.ts 1678) where the damage is otherwise a number: no damage, and `damage[i]` is no number in the
--- later steps (no @spreadDamage@ event, no @DamagingHit@ or @AfterHit@, no @timesAttacked@). A damage is never negative, so -1 is out of its range.
+-- later steps (no @spreadDamage@ event, no @DamagingHit@ or @AfterHit@, no @timesAttacked@). Below every number that a hit can give: a damage callback can answer below 0 (Endeavor's
+-- difference of two HPs, where the damage query asks it of a target with less HP than the user).
 noDamageHit :: Int
-noDamageHit = -1
+noDamageHit = minBound
 
 -- | The damage of one hit (@getDamage@, battle-actions.ts 1650-1779) of a move on a Pokemon: the damage callback or a fixed damage, which
 -- draw nothing, or the full formula.
-{-# INLINABLE hitDamage #-}
+{-# INLINE hitDamage #-}
 hitDamage :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Int, MoveData)
 hitDamage fmt dx user target mv = do
+  (whole, mv') <- hitDamageWhole fmt dx user target mv
+  let dmg = truncDamage fmt whole
+  dmg `seq` pure (dmg, mv')
+
+-- | 'hitDamage' before the formula's 16-bit truncation ('truncDamage', which changes no damage of another kind: those are far below 65,536). The damage query reads it, to
+-- know whether the truncation can part its rolls.
+{-# INLINABLE hitDamageWhole #-}
+hitDamageWhole :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Int, MoveData)
+hitDamageWhole fmt dx user target mv = do
   b <- get
   -- getDamage (battle-actions.ts 1665): `if (move.damageCallback) return move.damageCallback.call(...)`: the damage, with no
   -- crit roll, BasePower, random factor or modifier (and so no draw)
@@ -2509,7 +2519,7 @@ getDamageRest fmt dx user target b bp0 mv = do
     when (esA (monAbilityState tmon) /= 1 && not (mvStatus mv) && not (isMove mv (dxMvStruggle dx)) && not immuneTS && tmTS >= 0 && monHp tmon >= monMaxHp tmon) $ do
       emitB (\bF -> MActivate (Just (identOf bF target)) [abilityFull dx "terashell"] []) -- (pokemon.ts 2250: `-activate`, the target, `ability: Tera Shell`)
       modify' (modifyMon target (\x -> x {monAbilityState = (monAbilityState x) {esA = 1}}))
-  -- modifyDamage: ... runEvent('ModifyDamage', pokemon, target, move, baseDamage), then the minimum 1 and the 16-bit truncation
+  -- modifyDamage: ... runEvent('ModifyDamage', pokemon, target, move, baseDamage), then the minimum 1 (and the 16-bit truncation: 'hitDamage')
   -- (slice 8b: the burn's halving skips a Guts holder, `!pokemon.hasAbility('guts')`, battle-actions.ts 1874)
   -- (slice 9a: the hit's @typeMod@ is 'hitTypeMod': 0 against an intact Disguise)
   bNow <- get
@@ -2521,7 +2531,7 @@ getDamageRest fmt dx user target b bp0 mv = do
   when (typeModNow < 0) (emit (MResisted targetId))
   when crit (emit (MCrit targetId))
   let pre = modifyDamage fmt dx um typeModNow mv crit (hasAbility dx b user (dxAbGuts dx)) stabMod r weathered
-  dmg <- finalDamage fmt . fromRelay pre <$> runEventCrit dx crit EvModifyDamage user (Just target) (Just mv) (RInt pre)
+  dmg <- leastDamage . fromRelay pre <$> runEventCrit dx crit EvModifyDamage user (Just target) (Just mv) (RInt pre)
   -- modifyDamage's STAB step (1835-1841): a Stellar user's boost marks the move in use and pushes its type onto
   -- @stellarBoostedTypes@ (never cleared: pokemon.ts 504 is the constructor). The marker is set where the state is written, the
   -- hit's result is the same either way.

@@ -107,7 +107,7 @@ Not exercised: a replaced set whose speed refresh would draw (the old speeds are
 An independent review read the port against the Haskell line by line and ran 1,880 battles of its own on fresh seeds (7101 to 7127, gcc, `COVERAGE=1` and sanitizers) and 207 recorded ones. None
 differs. It also asked random nonsense (players, slots, cells, teams) under the sanitizers and ran the threads of `ps_api` under ThreadSanitizer: no report.
 
-One answer of the reference is known to be wrong, and C gives the same one: a move that ignores abilities, asked about while its user is locked into another move (the failing property below).
+A move asked about while its user is locked into another one is answered as if it could be chosen: `pokesim_c.h` and `Engine.DamageQuery` say so, and the property below now leaves that case out (a locked use of that move does not exist).
 
 ### The Haskell tests on this branch
 
@@ -119,8 +119,8 @@ Fast tier. This branch changes no Haskell source outside `c-backend/oracle`.
   and nothing that this case tests has changed since:
   `recheckAt (Seed 8327908829188054424 618052522961198251) "1174:dG2rB4cHe2LhIh4Ek2E4hCw2EcHa"`. The case asks the damage query for Moongeist Beam against Shell Armor
   while the user is locked into the second turn of Electro Shot. A locked use loses the move's `ignoreAbility` (`battle-actions.ts` 488, `Turn.hs` 1079), so the real
-  hit is no critical hit; the query answers as if it could be one. By reading, the engine is right and the query or the property's exclusions are not. It is in
-  code that `main` has too, and it is left for the owner.
+  hit is no critical hit; the query answers as if it could be one. The engine is right, and so is the query, whose question is the move as if it could be chosen: the property
+  compared it with a use that no turn makes, and now leaves it out (`lockedElsewhere`; the case itself is the test `lockedQuestion`).
 
 ## After an audit
 
