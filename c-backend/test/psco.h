@@ -83,6 +83,7 @@ static inline bool read_added(psco_added a[2]) {
   return true;
 }
 
+static inline int probe_mask(void) { int m = byte(); if (m > 3) die("a mask of more than two players"); return m; }
 static inline void skip_ints(int64_t n) { while (n-- > 0) varint(); }
 enum { MOST_COUNT = 1 << 24, MOST_NAME = 1 << 16 }; /* more than any count of the stream, and than a battle's name */
 /* The team pairs of a stream's first battles, at most `most`. The stream is read to its end, the battles' play and the teams of the others unused, so that one that is cut does not pass. */
@@ -108,7 +109,7 @@ static inline int read_pairs(const ps_dex *dx, const char *file, ps_team pairs[]
       read_added(added);
       skip_ints(number(0, PS_MAX_CHOICES));
       skip_ints(number(0, PS_MAX_CHOICES));
-      byte();
+      probe_mask();
       if (kind == 3) { skip_ints(2); break; }
       skip_ints(3);
       skip_ints(3 * number(0, MOST_COUNT));

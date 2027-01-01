@@ -75,14 +75,22 @@ static void refusals(const ps_dex *dx, const ps_team t[2]) {
 }
 
 /* At every decision point: each code of a small range is accepted exactly when the list has it, and a refusal changes nothing. testfight is the one choice
- * outside the list (Engine.Turn, 'validate'): Struggle takes it, a locked move takes it, nothing else does. A lock is not visible from outside, only that it
- * leaves one choice, move 1; the differential check covers which of those are locks. Accepted choices are played on a clone, which leaves the battle alone. */
+ * outside the list (Engine.Turn, 'validate'): Struggle takes it, a locked move takes it, nothing else does, a lone move 1 included; each of the three is met
+ * (`probed`). Which Pokemon are locked or must Struggle is the differential check's. A player who is not asked can choose nothing. Accepted choices are played on a clone, which leaves the battle alone. */
+static long probed[3]; /* testfight taken for a lock, taken for Struggle, refused where move 1 is the one choice */
 static long playout(const ps_dex *dx, const ps_team t[2], ps_rng *r, bool every) {
   static ps_battle b, c, was;
   long n = 0;
   CHECK(ps_battle_init(&b, dx, &t[0], &t[1], r) == PS_OK);
   for (int a1, a2; ps_request(&b, &a1, &a2) >= PS_REQ_TEAM && n < 3000; n++) {
     ps_choice c1 = pick(&b, 0, a1, r), c2 = pick(&b, 1, a2, r);
+    if (every && a1 != a2) {
+      ps_choice x[2] = {c1, c2};
+      x[a1 != 0] = PS_CHOICE_TESTFIGHT;
+      ps_rng q = *r;
+      ps_battle_clone(&c, &b);
+      CHECK(ps_step(&c, dx, x[0], x[1], &q) == PS_ERR_UNEXPECTED && !memcmp(&c, &b, sizeof b) && q.seed == r->seed);
+    }
     if (every && a1 && b.turn) {
       ps_choice legal[PS_MAX_CHOICES];
       int m = ps_legal_choices(&b, 0, legal), asks = ps_request(&b, &a1, &a2);
@@ -90,12 +98,13 @@ static long playout(const ps_dex *dx, const ps_team t[2], ps_rng *r, bool every)
       for (int kind = 1; kind < 8; kind++)
         for (int arg = -1; arg < 9; arg++) {
           ps_choice x = PS_CHOICE(kind, arg);
-          bool probe = x == PS_CHOICE_TESTFIGHT, lone = m == 1 && legal[0] == PS_CHOICE(PS_CHOICE_MOVE, 1), listed = probe && asks == PS_REQ_MOVE && ps_must_struggle(&b, 0);
+          bool probe = x == PS_CHOICE_TESTFIGHT, at_move = probe && asks == PS_REQ_MOVE, locked = at_move && hard_locked(&b, 0), listed = locked || (at_move && ps_must_struggle(&b, 0));
+          if (at_move && (listed || (m == 1 && legal[0] == PS_CHOICE(PS_CHOICE_MOVE, 1)))) probed[locked ? 0 : listed ? 1 : 2]++;
           for (int i = 0; i < m; i++) listed |= legal[i] == x;
           ps_rng q = *r;
           ps_battle_clone(&c, &b);
           int code = ps_step(&c, dx, x, c2, &q);
-          CHECK(listed ? code == PS_OK : code == PS_ERR_ILLEGAL || (probe && lone && code == PS_OK));
+          CHECK(code == (listed ? PS_OK : PS_ERR_ILLEGAL));
           if (code == PS_ERR_ILLEGAL) CHECK(!memcmp(&c, &b, sizeof b) && q.seed == r->seed);
         }
       CHECK(!memcmp(&b, &was, sizeof b));
@@ -301,6 +310,7 @@ static void *calls(void *arg) {
   for (int i = 0; i < n; i++) damage(dx, t[i], &r);
   long steps = 0;
   for (int i = 0; i < 20 * n; i++) steps += playout(dx, t[i % n], &r, i < 2 * n);
+  CHECK(probed[0] && probed[1] && probed[2]);
   static ps_battle b;
   ps_draw none = {0};
   ps_rng_replay(&r, &none, 0); /* an empty tape: the first draw fails, and says which one it wanted */

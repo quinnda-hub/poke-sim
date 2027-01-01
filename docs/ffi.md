@@ -237,7 +237,7 @@ The numbers. They are `getDamage`'s value, so:
 * **Critical hit.** The chance is read from the crit draw's own range: 1/24, 1/8, 1/2, or 1/1 for a hit that is certain (`willCrit`, or a crit
   stage that makes the draw `random(1)`); then `out[0..15]` already are the critical hit's damage, and equal `out[16..31]`. 0/1 with `-1`s means the
   crit cannot happen: the move has no crit draw (a fixed damage), or the target cancels it (Shell Armor, Battle Armor). A critical hit's damage is
-  at least the plain one's, roll for roll.
+  at least the plain one's, roll for roll, as long as neither is cut to 16 or 32 bits (see "Roll order").
 * **Raw damage.** Before it is capped at the target's HP and before the effects of applying it: Focus Sash, Sturdy, Endure, Disguise and Ice Face,
   a Substitute, the total of a multi-hit move, Parental Bond, Gem boosts (`TryPrimaryHit`).
 * **Not run**, because they decide whether the hit lands or happen at all: `BeforeMove`, PP and Pressure, the move's
@@ -554,7 +554,7 @@ unchanged: its handle is read-only, and so are its forks. The two calls differ i
   0. It has when `last_move` is set, when `active_turns` is 2 or more (`active_turns` counts the turn ends since it came in, a lead having been through the end of turn 0, and a Pokemon has no move in
   the turn it comes in, so one with 2 had a whole turn to move; a prevented move counts as run), or, at a request in the middle of a turn, when `this_turn_result` is given (its move of this turn has run).
 * `ateBerry` (Belch, `data/moves.ts` 1207-1210) of the active Pokemon from the Belch slot: Belch is disabled at the start of each turn when no berry was eaten, so a Belch that is **not disabled means
-  that the Pokemon has eaten a berry** (a description that leaves out `moves` or the slot's `disabled` says so too). A disabled Belch is read as no berry. A Pokemon that came in this turn has not had its moves disabled yet: its Belch is not disabled, berry or none, and is read as if it had eaten one (a gap, below).
+  that the Pokemon has eaten a berry** (a description that leaves out `moves` or the slot's `disabled` says so too). A disabled Belch is read as no berry. The flag of a Pokemon that came in this turn is the one its slot had before, not disabled where it has not been in play yet: such a Belch is read as if it had eaten a berry (a gap, below).
 * `moveSlot.used` (Last Resort, `data/moves.ts` 10073-10090) of the slot of the active Pokemon's `last_move`: it is set by every deduction of PP and reset at the switch-in, as `last_move` is.
 * `faintQueued` of a fainted Pokemon; `heroMessageDisplayed` of a Palafin in the Hero forme that is in play or fainted in it (`data/abilities.ts` 5631-5642); and `formeRegression`
   (`sim/pokemon.ts` 1471-1473, 1490; `data/abilities.ts` 3394; `sim/battle-actions.ts` 2018-2021), which puts the base species back when the Pokemon faints, for what sets it: a `base_species` of
@@ -602,7 +602,7 @@ Pokemon that fainted or left the field had in these fields until it comes in aga
 Two tests stand in for a referee, since Showdown cannot build a state from a description. A hedgehog property describes generated battles at move requests and replacement switch requests
 (with exact HP, every key the format has), builds them, and requires `damageBatch` over every generated cell, with and without the sides replaced, `legalChoices` and the heard caches to
 equal the original's, and the built battle to satisfy every invariant of a decision point (the documented gaps that single cells and choices reach are not set aside: a generated battle reaches one very rarely, and a failure on one names a limit of the format, not a fault of the engine); battles holding what the format refuses (a transformed Pokemon, a Pokemon under Illusion, a
-switch request whose queue holds an action that is not a move or the residual) are set aside by name and counted. Switch requests are generated too, in the middle of a turn as well (a pivot, a
+switch request whose queue holds an action that is not a move or the residual) or what it cannot carry for the whole battle (a revived Pokemon on the bench that remembers a hit) are set aside by name and counted. Switch requests are generated too, in the middle of a turn as well (a pivot, a
 slow pivot, an Eject Button, a forced switch, a Revival Blessing user), and described from the engine's flags and queue. A second property is the guard of what may be left out above: it takes the same descriptions at requests between turns, leaves out every duration and the keys of a Wish, a future move, a Substitute, a status and a Supreme Overlord's default count,
 builds, and requires the same answers as from the full description (a stand-in row, whose entering Pokemon has an ability with a state or is a Neutralizing Gas holder (it keeps its `ending` flag from its last turn in play), by its status alone). Teams for it carry Supreme Overlord, Protean, Libero, Slow Start, Protosynthesis, Quark Drive, the hazards, Echoed Voice, Rollout,
 Fury Cutter and the Metronome item, and in a third property the states of which everything is left out, and they count how often each is in play. A key that they find to matter is taken off that list. The `world-snapshot` suite takes Showdown's recorded state at every decision point of the traces (every 10th

@@ -139,10 +139,8 @@ asks dx g0 (t1, t2) b = queries ++ [2] ++ batch g1 Nothing Nothing plain ++ batc
     (ga, gb) = splitSMGen g0
     (g1, g2) = splitSMGen ga
     (g3, g4) = splitSMGen gb
-    movePoint = case request b of { Awaiting MoveRequest True True -> True; _ -> False }
     asked = [(p, s, t) | p <- [P1, P2], s <- [-1 .. 4], t <- [False, True]]
-    -- (where both players do not choose a move every query answers that: one is enough)
-    queries = let qs = if movePoint then asked else take 1 asked
+    queries = let qs = asked
                in length qs : concat [[fromEnum (p == P2), s, fromEnum t] ++ queryInts (damageQuery dx b p s t) ++ rangeInts (damageRange dx b p s t) | (p, s, t) <- qs]
     sides = maybe 0 (below 3) (listToMaybe (numbers g4))
     (gv1, gv2) = splitSMGen g4

@@ -1207,6 +1207,8 @@ switchedHitAgrees dex b0 s n slotK oChoice r genSeed = do
           else do
             moveDamageLines targetId msgsB === []
             when (st == BatchInvalid) (assert (foeGone || targetFainted || pendingSwitch))
+            -- (a status move has no damage to give; a damaging one is here for an immunity that the query asks for)
+            when (st /= BatchInvalid) (st === (if mvStatus slotMove then BatchNone else BatchImmune))
             label (fromString ("checked: no damage, the cell is " ++ show st))
             when (st == BatchInvalid && foeGone) (label "checked: invalid, the foe was gone")
             when (st == BatchInvalid && pendingSwitch) (label "checked: invalid, the turn stopped at a switch request as the target came in")

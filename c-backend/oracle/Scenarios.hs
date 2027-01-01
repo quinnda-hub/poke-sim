@@ -31,8 +31,8 @@ data Scenario = Scenario { scName :: String, scRelation :: Relation, scWith, scW
 -- | Why the reference's two answers do not show the mechanic, or nothing.
 holds :: Relation' -> Maybe String
 holds (r, a, b) = case r of
-  Above | top a > top b && top a > 0 -> Nothing
-  Below | top a < top b -> Nothing
+  Above | answered a, answered b, top a > top b && top a > 0 -> Nothing
+  Below | answered a, answered b, top a < top b -> Nothing
   Same | top a == top b && top a > 0 && a == b -> Nothing
   Certain | odds a == (1, 1), odds b /= (1, 1) -> Nothing
   Draws | DamageUnsupported _ <- a, top b > 0 -> Nothing
@@ -43,6 +43,8 @@ holds (r, a, b) = case r of
   _ -> Just ("with " ++ show a ++ ", without " ++ show b)
   where
     top x = case x of { DamageRolls (d : _) _ _ -> d; _ -> 0 }
+    -- (none and immune are answers; a query that could not be asked shows nothing)
+    answered x = case x of { DamageUnsupported _ -> False; DamageInvalid _ -> False; _ -> True }
     rolls x = case x of { DamageRolls ds _ _ -> ds; _ -> [] }
     rises ds = or (zipWith (<) ds (drop 1 ds))
     odds x = case x of { DamageRolls _ _ c -> c; _ -> (0, 1) }
