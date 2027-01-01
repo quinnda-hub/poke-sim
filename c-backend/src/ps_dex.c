@@ -142,7 +142,7 @@ static bool effects_ok(const table *t, int handlers) {
 }
 
 static bool handlers_ok(const table *t, int conds) {
-  static const range col[11] = {BELOW(PFX_COUNT), BELOW(EV_COUNT), {-MOST_ORDER, MOST_ORDER}, {-MOST_ORDER, MOST_ORDER}, {-MOST_ORDER, MOST_ORDER}, FLAG,
+  static const range col[11] = {BELOW(PFX_COUNT), BELOW(EV_COUNT), {-MOST_ORDER, MOST_ORDER}, {-MOST_ORDER, MOST_ORDER}, R_int8_t /* the collector's width */, FLAG,
                                 {BODY_NONE, BODY_CONST}, ANY, ANY, R_uint16_t, R_uint8_t};
   if (t->rows > UINT16_MAX || !within(t, col)) return false;
   for (int i = 0; i < t->rows; i++) {
