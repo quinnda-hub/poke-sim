@@ -62,6 +62,8 @@ On the tuned engine. No battle differs and none stops at a missing handler. With
 | Random, masks checked at every event: `wild` 3010, focused 3021 to 3024 | `COVERAGE=1` | 4,600 | 230,682 | 681,130 |
 | **Random, sum** | | **21,440** | **1,330,779** | **2,920,478** |
 
+(The focused seeds are of the generator as it was then. Since, the first Pokemon of every team has what a focused run is about, and each Pokemon one or two of its moves.)
+
 Each decision point compares the whole canonical state, the request, the legal choices, every draw's range, value and place, and the engine's own masks with
 what they are made from. The harness was checked by breaking the engine on purpose in five places (a draw's range, a PP cost, a flag, a legal choice, a mask that
 is not refreshed); each was reported.

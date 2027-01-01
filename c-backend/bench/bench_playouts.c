@@ -6,6 +6,7 @@
  *
  * POKESIM_BENCH_SECONDS (default 5), POKESIM_BENCH_BATTLES (exactly that many instead), POKESIM_BENCH_TEAMS (default all of the file). */
 #define _POSIX_C_SOURCE 200809L
+#include <errno.h>
 #include <time.h>
 
 #include "../test/psco.h"
@@ -14,7 +15,16 @@ enum { MAX_PAIRS = 4096 };
 static ps_team pairs[MAX_PAIRS][2];
 
 static double cpu_seconds(void) { struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
-static long env_int(const char *name, long dflt) { const char *v = getenv(name); return v ? atol(v) : dflt; }
+// a whole number of the environment, from `least` on
+static long env_int(const char *name, long dflt, long least) {
+  const char *v = getenv(name);
+  if (!v) return dflt;
+  char *end;
+  errno = 0;
+  long n = strtol(v, &end, 10);
+  if (end == v || *end || errno || n < least) { fprintf(stderr, "bench_playouts: %s=%s is no whole number from %ld on\n", name, v, least); exit(2); }
+  return n;
+}
 
 static ps_choice pick(const ps_battle *b, int p, int asked, ps_rng *rng) {
   ps_choice legal[PS_MAX_CHOICES];
@@ -41,11 +51,10 @@ int main(int argc, char **argv) {
   char error[256];
   ps_dex *dx = ps_dex_load(argv[1], error, sizeof error);
   if (!dx) die(error);
-  long most = env_int("POKESIM_BENCH_TEAMS", MAX_PAIRS), fixed = env_int("POKESIM_BENCH_BATTLES", -1), battles = 0, steps = 0;
-  if (most < 1) die("POKESIM_BENCH_TEAMS is no number of team pairs");
+  long most = env_int("POKESIM_BENCH_TEAMS", MAX_PAIRS, 1), fixed = env_int("POKESIM_BENCH_BATTLES", -1, 1), battles = 0, steps = 0;
   int n = read_pairs(dx, argv[2], pairs, most < MAX_PAIRS ? (int)most : MAX_PAIRS);
   if (!n) die("no team pairs");
-  double budget = (double)env_int("POKESIM_BENCH_SECONDS", 5), start = cpu_seconds(), cpu;
+  double budget = (double)env_int("POKESIM_BENCH_SECONDS", 5, 1), start = cpu_seconds(), cpu;
   ps_rng rng;
   ps_rng_seed(&rng, 20240601);
   for (; fixed >= 0 ? battles < fixed : cpu_seconds() - start < budget; battles++) steps += playout(dx, pairs[battles % n], &rng);

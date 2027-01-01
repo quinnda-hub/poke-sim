@@ -15,7 +15,7 @@ if [ -z "${ORACLE:-}" ]; then make --no-print-directory -s oracle >&2 || fail "t
 O=${ORACLE:-$(cd .. && cabal list-bin exe:c-oracle 2>/dev/null)} || fail "cabal does not name the oracle"
 [ -x "$O" ] || fail "no oracle at '$O'"
 # (not built here: B may have been built with other flags, which make does not know)
-make -q B="$B" "$B/ps_replay" 2>/dev/null || fail "$B/ps_replay is missing or older than its sources: build it first (make B=$B, with the flags of that build)"
+make -q B="$B" "$B/ps_replay" >&2 || fail "$B/ps_replay is missing or older than its sources: build it first (make B=$B, with the flags of that build)"
 mode=${1:-}; shift || true
 case $mode in
   fuzz)

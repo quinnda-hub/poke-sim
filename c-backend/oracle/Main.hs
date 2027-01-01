@@ -341,7 +341,9 @@ randomTeam dx pl prof g0 =
     member used g0' =
       let (wildOne, g1) = case prof of { Ou -> (False, g0'); Wild -> (True, g0'); _ -> chance 50 g0' }
           (sp0, g2) = if wildOne then oneOf (plSpecies pl) g1 else weighted [(s, w) | (s, w, _) <- plUsage pl, s `notElem` used] 0 g1
-          (sp, g3) = swapIn 60 focusSpecies sp0 g2
+          -- what a run is about: in every team, as its first Pokemon has it, and by chance in the others
+          often percent = if null used then 100 else percent
+          (sp, g3) = swapIn (often 60) focusSpecies sp0 g2
           known = [x | (s, _, x) <- plUsage pl, s == sp]
           (as, is, ms, ts) = case known of { (x : _) | not wildOne -> x; _ -> ([], [], [], []) }
           own = [i | (_, a) <- spAbilitySlots (speciesData dx sp), Just i <- [M.lookup (toId a) (dxAbilityIx dx)], cnSupported (dxAbilities dx V.! i)]
@@ -349,9 +351,9 @@ randomTeam dx pl prof g0 =
           (ab0, g5) | not (null as) = weighted as 0 g4
                     | useOwn && not (null own) = oneOf (U.fromList own) g4
                     | otherwise = oneOf (plAbilities pl) g4
-          (ab, g6) = swapIn 50 focusAbilities ab0 g5
+          (ab, g6) = swapIn (often 50) focusAbilities ab0 g5
           (it0, g7) = if null is then oneOf (if U.null (plItems pl) then U.singleton (-1) else plItems pl) g6 else weighted is (-1) g6
-          (it, g8) = swapIn 50 focusItems it0 g7
+          (it, g8) = swapIn (often 50) focusItems it0 g7
           (ms0, g9) = if null ms then distinct 4 (oneOf (plMoves pl)) g8 else distinct 4 (weighted ms 0) g8
           (ms1, g10) = focusOn ms0 g9
           (tera, g11) = if null ts then upTo (V.length (dxTypeNames dx)) g10 else weighted ts 0 g10
@@ -377,8 +379,8 @@ randomTeam dx pl prof g0 =
     -- a run about some moves gives each Pokemon one or two of them
     focusOn ms g
       | not focused || null focusMoves = (ms, g)
-      | otherwise = let (k, g') = upTo 3 g
-                        (fs, g'') = distinct (min k (length focusMoves)) (oneOf (U.fromList focusMoves)) g'
+      | otherwise = let (k, g') = upTo 2 g
+                        (fs, g'') = distinct (min (k + 1) (length focusMoves)) (oneOf (U.fromList focusMoves)) g'
                      in (take 4 (fs ++ [m | m <- ms, m `notElem` fs]), g'')
 
 -- | Uniform over the legal choices with the battle's own generator, as bench/Main.hs plays, or weighted by kind with the policy's.

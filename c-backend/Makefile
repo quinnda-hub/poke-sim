@@ -12,8 +12,12 @@ CFLAGS = -std=c11 $(OPT) $(TUNE) $(if $(COVERAGE),-DPS_COVERAGE) $(EXTRA) -g -Wa
 B ?= build
 LIB = src/ps_dex.c src/ps_event.c src/ps_damage.c src/ps_state.c src/ps_queue.c src/ps_move.c src/ps_turn.c src/ps_query.c src/ps_canon.c
 HANDLERS := $(sort $(wildcard src/ps_native_*.c))
-# The files that hold the handlers, as a file that is newer when one comes or goes: what is built from the others alone would not notice.
-LISTED := $(shell mkdir -p $(B) && { echo '$(HANDLERS)' | cmp -s - $(B)/handlers || echo '$(HANDLERS)' > $(B)/handlers; })
+# The files that hold the handlers, as a file that is newer when one comes or goes: what is built from the others alone would not notice. No target is made, or called
+# up to date, when it cannot be written.
+LISTED := $(shell mkdir -p $(B) && { echo '$(HANDLERS)' | cmp -s - $(B)/handlers || { echo '$(HANDLERS)' > $(B)/handlers.new && mv -f $(B)/handlers.new $(B)/handlers; }; } && echo written)
+ifneq ($(LISTED),written)
+$(error $(B)/handlers cannot be written)
+endif
 OBJ = $(patsubst src/%.c,$(B)/%.o,$(LIB) $(HANDLERS)) $(B)/ps_natives.o
 HDR = include/pokesim_c.h $(wildcard src/*.h) build/ps_ids.h
 
@@ -57,7 +61,7 @@ oracle:
 	@flock build/dex.lock sh -ec 'cd .. && cabal build -v1 exe:c-oracle'
 
 clean:
-	rm -f $(B)/*.o $(B)/*.a $(B)/handlers $(B)/ps_natives.c $(B)/ps_replay $(B)/ps_api $(B)/ps_dex_test $(B)/bench_playouts $(B)/bench_damage
+	rm -f $(B)/*.o $(B)/*.a $(B)/handlers $(B)/handlers.new $(B)/ps_natives.c $(B)/ps_replay $(B)/ps_api $(B)/ps_dex_test $(B)/bench_playouts $(B)/bench_damage
 .PHONY: all bench dex oracle clean check-alloc check-api check-dex check-scenarios
 
 # The public calls: refusals, error codes, clones, tapes that run out or lie, integer arguments. The teams come from the first battles of a small fuzz run; the
