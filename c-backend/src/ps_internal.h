@@ -59,6 +59,14 @@ enum {
 };
 enum { FORME_REGRESSION = 1, FORME_HERO_SHOWN = 2, FORME_SHINY = 4 };
 
+/* What the fixed-width sets of the state can name. */
+_Static_assert(EV_COUNT <= 128, "an event mask has 128 bits");
+_Static_assert(C_COUNT <= 128, "ps_side.volatile_ids has 128 bits");
+_Static_assert(TY_COUNT <= 30, "stellar_boosted has a bit a type, and apparent_type packs two in five bits each");
+_Static_assert(PFX_Any == 4 && PFX_Side == 5, "ps_battle.active_by has the five prefixes of a Pokemon's effects, which come first");
+_Static_assert(C_COUNT + AB_COUNT + IT_COUNT + FC_COUNT + MV_COUNT + 1 <= INT16_MAX, "ps_mv.effect is an index in 16 bits");
+_Static_assert(sizeof(ps_battle) % 16 == 0, "a battle is a whole number of 16-byte words");
+
 /* ---- Relays. A handler returns R_KEEP to leave the relay as it is, R_KEEPMARKED to also mark the move ('KeepMarked'), or the relay that takes its place. */
 enum { R_KEEP, R_NONE, R_BOOL, R_INT, R_TEXT, R_BOOSTS, R_MOVEEDITS, R_SECONDARIES, R_NULL, R_FUTURE, R_BOUNCE, R_KEEPMARKED };
 typedef struct {

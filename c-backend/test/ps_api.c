@@ -10,13 +10,14 @@
 static int failed;
 #define CHECK(ok) do { if (!(ok)) { printf("%s:%d: %s\n", __FILE__, __LINE__, #ok); failed++; } } while (0)
 
-static bool same(const ps_battle *a, const ps_battle *b) {
+/* Two battles that were run apart: their bytes may differ in the padding. The canonical state, and the masks from what they are made of. */
+static bool same(const ps_dex *dx, const ps_battle *a, const ps_battle *b) {
   static int64_t x[PS_SECTION_WORDS], y[PS_SECTION_WORDS];
   for (int s = 0; s < PS_SECTIONS; s++) {
     int n = ps_canon(a, s, x, NULL);
     if (n < 0 || n != ps_canon(b, s, y, NULL) || memcmp(x, y, sizeof x[0] * (size_t)n)) return false;
   }
-  return true;
+  return masks_follow(dx, a) && masks_follow(dx, b);
 }
 static ps_choice pick(const ps_battle *b, int p, int asked, ps_rng *r) {
   ps_choice legal[PS_MAX_CHOICES];
@@ -49,7 +50,7 @@ static void refusals(const ps_dex *dx, const ps_team t[2]) {
   BAD(bad.sets[bad.n - 1].species = 32000);
   CHECK(ps_error_detail() == 10 + bad.n - 1);
   CHECK(ps_battle_init(&b, dx, &t[0], &t[1], &r) == PS_OK);
-  was = b;
+  ps_battle_clone(&was, &b);
   CHECK(ps_step(&b, dx, PS_CHOICE_NONE, PS_CHOICE_NONE, &r) == PS_ERR_MISSING);
   CHECK(ps_step(&b, dx, PS_CHOICE(PS_CHOICE_MOVE, 1), PS_CHOICE(PS_CHOICE_MOVE, 1), &r) == PS_ERR_ILLEGAL);
   CHECK(!memcmp(&b, &was, sizeof b)); /* a refused choice changes nothing */
@@ -67,7 +68,7 @@ static long playout(const ps_dex *dx, const ps_team t[2], ps_rng *r, bool every)
     if (every && a1 && b.turn) {
       ps_choice legal[PS_MAX_CHOICES];
       int m = ps_legal_choices(&b, 0, legal), asks = ps_request(&b, &a1, &a2);
-      was = b;
+      ps_battle_clone(&was, &b);
       for (int kind = 1; kind < 8; kind++)
         for (int arg = -1; arg < 9; arg++) {
           ps_choice x = PS_CHOICE(kind, arg);
@@ -85,7 +86,7 @@ static long playout(const ps_dex *dx, const ps_team t[2], ps_rng *r, bool every)
     ps_rng q = *r;
     int code = ps_step(&b, dx, c1, c2, r);
     CHECK(code == PS_OK);
-    CHECK(ps_step(&c, dx, c1, c2, &q) == PS_OK && same(&b, &c) && q.seed == r->seed); /* a clone plays the same */
+    CHECK(ps_step(&c, dx, c1, c2, &q) == PS_OK && same(dx, &b, &c) && q.seed == r->seed); /* a clone plays the same */
     if (code) break;
   }
   if (b.result) {
@@ -139,7 +140,7 @@ static void damage(const ps_dex *dx, const ps_team t[2], ps_rng *r) {
   CHECK(!memcmp(&plain, &own, sizeof own)); /* a side's own sets in place of themselves */
   CHECK(random_step(dx, &b, r) == PS_OK);
   if (ps_request(&b, &a1, &a2) != PS_REQ_MOVE || !a1 || !a2) return;
-  was = b;
+  ps_battle_clone(&was, &b);
   static const int bad[][2] = {{-1, 0}, {2, 0}, {0, -1}, {1, 4}, {0, 1000}, {INT32_MIN, INT32_MAX}};
   for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
     CHECK(ps_damage_query(&b, dx, bad[i][0], bad[i][1], 0, &o) == PS_DAMAGE_INVALID && o.reason == PS_INVALID_SLOT && !o.rolls[0]);

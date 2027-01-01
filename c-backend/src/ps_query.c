@@ -59,12 +59,24 @@ static int prepare(ps_env *E, const question *q, ps_mv *mv, int *reason) {
   return PS_DAMAGE_OK;
 }
 
+#ifdef PS_COVERAGE
+static __attribute__((noinline)) bool same_state(const ps_battle *a, const ps_battle *b) {
+  int64_t x[PS_SECTION_WORDS], y[PS_SECTION_WORDS];
+  for (int s = 0; s < PS_SECTIONS; s++) {
+    int n = ps_canon(a, s, x, NULL);
+    if (n < 0 || n != ps_canon(b, s, y, NULL) || memcmp(x, y, sizeof x[0] * (size_t)n)) return false;
+  }
+  return true;
+}
+#endif
+
 /* One pass of the hit over some values of the damage roll, with the critical hit's draw answered by crit, on the battle of E, which it changes. */
 static int pass(ps_env *E, const question *q, const ps_mv *ready, bool crit, const uint8_t *rolls, int n, int32_t *out, bool *was_crit) {
   int user = active_actor(E, q->p), target = active_actor(E, !q->p);
   ps_mv mv = *ready;
 #ifdef PS_COVERAGE
-  ps_battle start = *E->b;
+  ps_battle start;
+  ps_battle_clone(&start, E->b);
 #endif
   *E->ask = (ps_ask){.hit = true, .crit = crit, .will_crit = mv.will_crit};
   int r = hit_rolls(E, user, target, &mv, rolls, n, out);
@@ -76,12 +88,13 @@ static int pass(ps_env *E, const question *q, const ps_mv *ready, bool crit, con
   ps_env F = *E;
   F.b = &again;
   for (int i = 0; i < n; i++) {
-    again = start;
+    ps_battle_clone(&again, &start);
     mv = *ready;
     *E->ask = (ps_ask){.hit = true, .crit = crit, .will_crit = mv.will_crit, .roll = rolls[i]};
     int d = hit_damage(&F, user, target, &mv);
     if (r == HIT_NONE ? d != NO_DAMAGE_HIT : d != out[i] || mv.hit_crit != *was_crit) PS_BUG(E);
-    if (E->ask->rolled != after.rolled || E->ask->crit_den != after.crit_den || memcmp(&again, E->b, sizeof again)) PS_BUG(E);
+    /* two runs need not agree in their padding: the canonical state, and the masks from what they are made of */
+    if (E->ask->rolled != after.rolled || E->ask->crit_den != after.crit_den || !same_state(&again, E->b) || !masks_follow(E->dx, &again)) PS_BUG(E);
   }
 #endif
   for (int i = 0; i < n && r != HIT_NONE; i++) out[i] = max_i(0, out[i]);
@@ -108,7 +121,7 @@ static __attribute__((noinline)) int query_in(ps_env *E, const question *q, ps_d
   int r = prepare(E, q, &mv, reason);
   if (r != PS_DAMAGE_OK) return r;
   bool again = !mv.will_crit;
-  if (again) ready = *E->b;
+  if (again) ps_battle_clone(&ready, E->b);
   r = pass(E, q, &mv, false, all, 16, out->rolls, &was_crit);
   int den = E->ask->crit_den;
   out->crit_den = 1;
