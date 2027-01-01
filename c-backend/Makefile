@@ -1,4 +1,4 @@
-# The C backend. `make dex` exports the dex with the Haskell oracle (needs a cabal build of exe:c-oracle); everything else is C only.
+# The C backend. `make dex` builds the Haskell oracle (cabal, exe:c-oracle) and exports the dex with it, and the checks record battles with it; everything else is C only.
 ifeq ($(origin CC),default)
 CC = gcc
 endif
@@ -42,9 +42,11 @@ $(B)/ps_dex_test: test/ps_dex_test.c test/psco.h $(B)/libpokesim_c.a
 	$(CC) $(CFLAGS) -o $@ $< $(B)/libpokesim_c.a
 
 ORACLE = $$(cabal list-bin exe:c-oracle)
-dex:
+dex: # (each file is whole or as it was, and two of different exports do not load together)
 	@mkdir -p build
-	cd .. && $(ORACLE) dex c-backend/build/ps_dex.bin c-backend/build/ps_ids.h
+	cd .. && cabal build -v1 exe:c-oracle && $(ORACLE) dex c-backend/build/ps_dex.bin.new c-backend/build/ps_ids.h.new
+	mv build/ps_dex.bin.new build/ps_dex.bin
+	mv build/ps_ids.h.new build/ps_ids.h
 
 clean:
 	rm -f $(B)/*.o $(B)/*.a $(B)/ps_natives.c $(B)/ps_replay $(B)/ps_api $(B)/ps_dex_test $(B)/bench_playouts $(B)/bench_damage

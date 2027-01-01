@@ -74,7 +74,8 @@ An ability's or an item's state leaves `id` and `has_target` unused. Mirror Herb
 data. The C code never sees JSON.
 
 - Header, eight words: `"PSDX"`, version 2, the hash (u64), number of tables, bytes of the body, FNV-1a-64 of the body (u64). The body is the tables.
-  The hash is of the tables and the constants of `ps_ids.h`: it says which data a build was made for. The checksum says that the file is whole.
+  The hash is of the tables, the constants of `ps_ids.h` and the loaded `Dex` as it is, texts included (the tables hold less: an index where the engine compares a name): it
+  says which data a build was made for, and a Haskell program can ask it of its own `Dex` (`dexHash` of `oracle/Export.hs`). The checksum says that the file is whole.
 - Table: name (16 bytes, zero-padded), rows (u32), columns (u32), then the rows.
 - Tables: `species`, `moves` (Struggle's own row is the last), `natures`, `typechart`, `typeimmune`, `typesyms`, `effects`, `handlers`, `ruleconds`,
   `moveeffects`, `secondaries`, `platetype`, `metronome`, `umbrella`, and one table of names a kind (`n_moves`, `n_natives` and so on, for messages only).

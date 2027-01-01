@@ -103,7 +103,7 @@ type Pool = ([[Int]], Int)
 addList :: [[Int]] -> Pool -> ((Int, Int), Pool)
 addList xs (acc, n) = ((if null xs then 0 else n, length xs), (reverse xs ++ acc, n + length xs))
 
--- | The hash that the data file, the id header and every recorded stream carry.
+-- | The hash that the data file, the id header and every recorded stream carry: two Dexes that differ in anything that the engine reads have different ones ('records').
 dexHash :: Dex -> Word64
 dexHash dx = let (h, _, _, _) = render dx in h
 
@@ -284,7 +284,13 @@ render dx = (hash, bin, header, "ps_dex.bin: " ++ show (B.length bin) ++ " bytes
       | otherwise = BB.byteString (B.take 16 (TE.encodeUtf8 (T.pack n) <> B.replicate 16 0)) <> BB.int32LE (fromIntegral (length rs)) <> BB.int32LE (fromIntegral c) <> foldMap (foldMap (BB.int32LE . toI32)) rs
     toI32 v | v >= -2147483648 && v <= 4294967295 = fromIntegral v :: Int32
             | otherwise = error ("value out of range: " ++ show v)
-    hash = fnv (body <> TE.encodeUtf8 (T.pack constants))
+    hash = fnv (body <> TE.encodeUtf8 (T.pack constants) <> TE.encodeUtf8 (T.pack records))
+    -- The loaded data as it is, for the hash alone. The tables say less: they have an index where the engine compares a text ("Pikachu" and "pikachu" are one base species there), -1 for any name that is not
+    -- in the data, and the first 47 bytes of a name. (Left out: the display names, which only the log has, and the ids that 'loadDex' looks up by name, which follow from the rest.)
+    records = concat
+      [ show speciesList, show allMoves, show (V.toList (dxNatures dx)), show (map V.toList [dxConditions dx, dxAbilities dx, dxItems dx, dxFieldConds dx]), show (V.toList (dxTypeNames dx))
+      , show (U.toList (dxTypeChart dx)), show (V.toList (dxTypeImmune dx)), show (V.toList (dxPlateType dx)), show (U.toList (dxMetronome dx)), show (dxUmbrellaWeathers dx), show (dxMvAccuracyOnUser dx)
+      , show (U.toList (dxTypeUnknownMakers dx)), show (map M.toList [dxFieldIx dx, dxAbilityIx dx, dxItemIx dx, dxSpeciesIx dx, dxMoveIx dx, dxNatureIx dx]) ]
     fnv = B.foldl' (\h w -> (h `xor` fromIntegral w) * 1099511628211) (14695981039346656037 :: Word64)
     -- the header of eight words ('ps_dex.c'): the hash says which data this is, the size and the checksum of the body that the file is whole
     bin = BL.toStrict (BB.toLazyByteString (BB.byteString "PSDX" <> BB.word32LE 2 <> BB.word64LE hash <> BB.word32LE (fromIntegral (length tables))

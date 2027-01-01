@@ -144,9 +144,9 @@ static void print_choice(const ps_dex *dx, const ps_battle *b, int p, ps_choice 
     case PS_CHOICE_NONE: printf("-"); break;
     case PS_CHOICE_TEAM: printf("team %d..", arg & 7); break;
     case PS_CHOICE_MOVE: case PS_CHOICE_MOVE_TERA:
-      printf("%s: move %d (%s)%s", ps_dex_name(dx, "n_species", m->species), arg, arg <= m->n_moves ? ps_dex_name(dx, "n_moves", m->moves[arg - 1].move) : "?", PS_CHOICE_KIND(c) == PS_CHOICE_MOVE_TERA ? " terastallize" : "");
+      printf("%s: move %d (%s)%s", ps_dex_name(dx, "n_species", m->species), arg, arg >= 1 && arg <= m->n_moves ? ps_dex_name(dx, "n_moves", m->moves[arg - 1].move) : "?", PS_CHOICE_KIND(c) == PS_CHOICE_MOVE_TERA ? " terastallize" : "");
       break;
-    case PS_CHOICE_SWITCH: printf("%s: switch %d (%s)", ps_dex_name(dx, "n_species", m->species), arg, ps_dex_name(dx, "n_species", s->mons[s->slots[arg - 1]].species)); break;
+    case PS_CHOICE_SWITCH: printf("%s: switch %d (%s)", ps_dex_name(dx, "n_species", m->species), arg, arg >= 1 && arg <= s->n_mons ? ps_dex_name(dx, "n_species", s->mons[s->slots[arg - 1]].species) : "?"); break;
     default: printf("testfight");
   }
 }
@@ -175,7 +175,7 @@ int main(int argc, char **argv) {
   }
   if (!n_files) files[n_files++] = "-";
   static int unported[N_COUNT];
-  long battles = 0, agree = 0, differ = 0, gaps = 0, points = 0, total_draws = 0, index = 0;
+  long battles = 0, named = 0, agree = 0, differ = 0, gaps = 0, points = 0, total_draws = 0, index = 0;
   static ps_battle b, before;
   for (int f = 0; f < n_files; f++) {
     open_stream(files[f], dx);
@@ -193,7 +193,8 @@ int main(int argc, char **argv) {
       read_team(&t2);
       memset(n_want, 0, sizeof n_want);
       read_draws();
-      bool mine = index++ % parts == part && (!only || strstr(name, only)), alive = mine;
+      bool meant = !only || strstr(name, only), mine = index++ % parts == part && meant, alive = mine;
+      named += meant;
       battles += mine;
       total_draws += mine ? n_draws : 0;
       const char *what = NULL;
@@ -289,6 +290,7 @@ int main(int argc, char **argv) {
     if (in != stdin) fclose(in);
   }
   if (!index) die("no battle in the input");
+  if (!named) die("no battle of the input has the name given with --only");
   printf("%ld battles: %ld agree, %ld differ, %ld stop at a handler that is not ported; %ld decision points and %ld draws compared\n", battles, agree, differ, gaps, points, total_draws);
   printf("attackers: turns=%ld forgotten=%ld\n", turns_ended, forgotten_compared);
   if (asked_total.points) print_asked();

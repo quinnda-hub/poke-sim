@@ -107,7 +107,13 @@ static bool same_batch(const ps_dex *dx, const ps_battle *b, bool print) {
   bool has[2], same = true;
   has[0] = take_in(0, 1);
   has[1] = take_in(0, 1);
-  for (int p = 0; p < 2; p++) if (has[p]) take_team(&teams[p]);
+  for (int p = 0; p < 2; p++) {
+    if (!has[p]) continue;
+    take_team(&teams[p]);
+    /* (ps_replace_sets is the engine's own, for sets that ps_damage_batch has looked at) */
+    if (teams[p].n != b->sides[p].n_mons) die("a damage query record replaces another number of sets than the side has");
+    for (int i = 0; i < teams[p].n; i++) if (!set_ok(dx, &teams[p].sets[i])) die("a damage query record has a set that is not one of this dex");
+  }
   const ps_team *const given[2] = {has[0] ? &teams[0] : NULL, has[1] ? &teams[1] : NULL};
   uint8_t unsupported[2] = {0, 0};
   if (ps_replace_sets(b, dx, given, &b1, unsupported) != PS_DAMAGE_OK) { same = false; if (print) printf("  replacing the sets failed (detail %d)\n", ps_error_detail()); }
