@@ -399,6 +399,7 @@ int ps_damage_batch(const ps_battle *b0, const ps_dex *dx, const ps_team *p1, co
   int32_t first[2][7][7]; /* the chain of each state: next turn or not, and who comes in on each side, 0 for none */
   int code = PS_OK;
   ps_error_set(0, 0);
+  if (n < 0) { ps_error_set(PS_ERR_ARGUMENT, 0); return PS_ERR_ARGUMENT; }
   for (int p = 0; p < 2; p++) {
     if (!teams[p]) continue;
     int bad = teams[p]->n != b0->sides[p].n_mons ? 6 : -1;

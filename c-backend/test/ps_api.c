@@ -17,7 +17,7 @@ static bool same(const ps_battle *a, const ps_battle *b) {
   static int64_t x[PS_SECTION_WORDS], y[PS_SECTION_WORDS];
   for (int s = 0; s < PS_SECTIONS; s++) {
     int n = ps_canon(a, s, x, NULL);
-    if (n != ps_canon(b, s, y, NULL) || memcmp(x, y, sizeof x[0] * (size_t)n)) return false;
+    if (n < 0 || n != ps_canon(b, s, y, NULL) || memcmp(x, y, sizeof x[0] * (size_t)n)) return false;
   }
   return true;
 }
@@ -173,6 +173,99 @@ static void damage(const ps_dex *dx, const ps_team t[2], ps_rng *r) {
   CHECK(ps_damage_batch(&b, dx, NULL, NULL, &cell, 1, &row) == PS_OK && row.status == PS_DAMAGE_INVALID);
 }
 
+/* The draws of one step from a clone of b, as a tape: the step is tried with the draws found so far, and says which it wants next. The values are gen's.
+ * Returns how many, or -1 for a step that fails otherwise or has more than most. */
+static int record(const ps_dex *dx, const ps_battle *b, const ps_choice c[2], ps_rng gen, ps_draw *tape, int most) {
+  static ps_battle on;
+  for (int n = 0; n <= most; n++) {
+    ps_rng r;
+    ps_rng_replay(&r, tape, (uint32_t)n);
+    ps_battle_clone(&on, b);
+    int code = ps_step(&on, dx, c[0], c[1], &r);
+    if (code == PS_OK) return n;
+    if (code != PS_ERR_TAPE || n == most) break;
+    int lo = ps_error_detail() >> 16, hi = ps_error_detail() & 0xffff;
+    tape[n] = (ps_draw){lo, hi, ps_rng_roll(&gen, lo, hi)};
+  }
+  return -1;
+}
+/* Every draw of the step with a value outside its range: the step ends there, before anything uses the value. */
+static void bad_values(const ps_dex *dx, const ps_battle *b, const ps_choice c[2], ps_draw *tape, int n) {
+  static ps_battle on;
+  for (int i = 0; i < n; i++) {
+    const ps_draw good = tape[i];
+    const int32_t bad[] = {-1, good.lo - 1, good.hi, 100000, INT32_MAX, INT32_MIN};
+    for (size_t k = 0; k < sizeof bad / sizeof bad[0]; k++) {
+      ps_rng r;
+      tape[i].value = bad[k];
+      ps_rng_replay(&r, tape, (uint32_t)n);
+      ps_battle_clone(&on, b);
+      CHECK(ps_step(&on, dx, c[0], c[1], &r) == PS_ERR_TAPE && ps_error_detail() == (good.lo << 16 | good.hi) && r.count == (uint32_t)i);
+    }
+    tape[i] = good;
+  }
+}
+static void tapes(const ps_dex *dx, const ps_team t[2]) {
+  enum { MOST = 256 };
+  static ps_draw tape[MOST];
+  static ps_battle b;
+  ps_rng r;
+  ps_choice legal[PS_MAX_CHOICES], c[2];
+  /* a team against itself: equal speeds, so the order of the leads is shuffled */
+  ps_rng_seed(&r, 11);
+  CHECK(ps_battle_init(&b, dx, &t[0], &t[0], &r) == PS_OK);
+  for (int p = 0; p < 2; p++) c[p] = ps_legal_choices(&b, p, legal) ? legal[0] : PS_CHOICE_NONE;
+  int n = record(dx, &b, c, r, tape, MOST), shuffles = 0;
+  for (int i = 0; i < n; i++) shuffles += tape[i].lo > 0;
+  CHECK(n > 0 && shuffles > 0);
+  bad_values(dx, &b, c, tape, n);
+  /* Roar: the Pokemon that is dragged in is drawn */
+  ps_set one = {.species = SP_blissey, .ability = AB_noability, .item = -1, .gender = -1, .tera_type = -1, .level = 100, .n_moves = 1, .moves = {MV_roar}, .ivs = {31, 31, 31, 31, 31, 31}};
+  ps_team roarer = {.n = 1, .sets = {one}}, six = {.n = PS_TEAM};
+  one.moves[0] = MV_calmmind;
+  for (int i = 0; i < PS_TEAM; i++) six.sets[i] = one;
+  CHECK(ps_battle_init(&b, dx, &roarer, &six, &r) == PS_OK);
+  for (int p = 0; p < 2; p++) c[p] = ps_legal_choices(&b, p, legal) ? legal[0] : PS_CHOICE_NONE;
+  CHECK(ps_step(&b, dx, c[0], c[1], &r) == PS_OK);
+  c[0] = c[1] = PS_CHOICE(PS_CHOICE_MOVE, 1);
+  n = record(dx, &b, c, r, tape, MOST);
+  int drags = 0;
+  for (int i = 0; i < n; i++) drags += tape[i].lo == 0 && tape[i].hi == PS_TEAM - 1;
+  CHECK(n > 0 && drags == 1);
+  bad_values(dx, &b, c, tape, n);
+}
+
+/* Integer arguments at their ends. */
+static void integers(const ps_dex *dx, const ps_team t[2]) {
+  static ps_battle b;
+  static int64_t words[PS_SECTION_WORDS];
+  ps_rng r;
+  ps_rng_seed(&r, 5);
+  int below = 0, above = 0;
+  for (int i = 0; i < 1000; i++) {
+    int x = ps_rng_roll(&r, INT32_MIN, INT32_MAX);
+    below += x < 0;
+    above += x > 0;
+    CHECK(x < INT32_MAX);
+    CHECK(ps_rng_roll(&r, INT32_MAX - 1, INT32_MAX) == INT32_MAX - 1);
+    CHECK(ps_rng_roll(&r, INT32_MIN, INT32_MIN + 1) == INT32_MIN);
+  }
+  CHECK(below > 400 && above > 400);
+  CHECK(ps_battle_init(&b, dx, &t[0], &t[1], &r) == PS_OK);
+  static const int sections[] = {INT32_MIN, INT32_MIN + 1, -1, PS_SECTIONS, INT32_MAX};
+  for (size_t i = 0; i < sizeof sections / sizeof sections[0]; i++) CHECK(ps_canon(&b, sections[i], words, NULL) == -1);
+  for (int s = 0; s < PS_SECTIONS; s++) CHECK(ps_canon(&b, s, words, NULL) >= 0);
+  static const int players[] = {INT32_MIN, -1, 2, INT32_MAX};
+  for (size_t i = 0; i < sizeof players / sizeof players[0]; i++) {
+    ps_choice legal[PS_MAX_CHOICES];
+    CHECK(ps_legal_choices(&b, players[i], legal) == 0 && !ps_must_struggle(&b, players[i]));
+  }
+  ps_damage_cell cell = {.player = 0};
+  ps_damage_cell_out row = {.status = 77};
+  static const int counts[] = {INT32_MIN, -1};
+  for (int i = 0; i < 2; i++) CHECK(ps_damage_batch(&b, dx, NULL, NULL, &cell, counts[i], &row) == PS_ERR_ARGUMENT && ps_error_detail() == 0 && row.status == 77);
+}
+
 int main(int argc, char **argv) {
   psco_program = "ps_api";
   if (argc != 3) die("usage: ps_api DEX TEAMS");
@@ -185,6 +278,7 @@ int main(int argc, char **argv) {
   int n = read_pairs(dx, argv[2], t, 64);
   if (!n) die("no team pairs");
   for (int i = 0; i < n; i++) refusals(dx, t[i]);
+  for (int i = 0; i < n; i++) { tapes(dx, t[i]); integers(dx, t[i]); }
   ps_rng r;
   ps_rng_seed(&r, 99);
   for (int i = 0; i < n; i++) damage(dx, t[i], &r);

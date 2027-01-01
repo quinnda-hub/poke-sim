@@ -5,10 +5,11 @@ typedef struct {
   int64_t *out;
   const char **labels;
   int n;
+  bool full; /* a number found no room */
 } sink;
 
 static void put(sink *k, const char *label, int64_t v) {
-  if (k->n >= PS_SECTION_WORDS) return;
+  if (k->n >= PS_SECTION_WORDS) { k->full = true; return; }
   if (k->labels) k->labels[k->n] = label;
   k->out[k->n++] = v;
 }
@@ -207,11 +208,12 @@ static void heard(sink *k, const ps_battle *b) {
 }
 
 int ps_canon(const ps_battle *b, int section, int64_t *out, const char **labels) {
-  sink k = {out, labels, 0};
+  sink k = {out, labels, 0, false};
+  if ((unsigned)section >= PS_SECTIONS) return -1;
   if (section == 0) battle(&k, b);
   else if (section == 1) field(&k, b);
   else if (section < 4) side(&k, &b->sides[section - 2]);
   else if (section < 16) mon(&k, &b->sides[(section - 4) / 6], (section - 4) % 6);
-  else if (section == 16) heard(&k, b);
-  return k.n;
+  else heard(&k, b);
+  return k.full ? -1 : k.n;
 }

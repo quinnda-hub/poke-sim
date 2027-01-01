@@ -1136,11 +1136,13 @@ int ps_request(const ps_battle *b, int *p1, int *p2) { /* 'request' */
   }
 }
 int ps_must_struggle(const ps_battle *b, int p) { /* 'mustStruggle' */
+  if (p < 0 || p > 1) return 0;
   const ps_mon *m = active_of(b, p);
   for (int i = 0; i < m->n_moves; i++) if (m->moves[i].pp && !m->moves[i].disabled) return 0;
   return 1;
 }
 int ps_legal_choices(const ps_battle *b, int p, ps_choice *out) { /* 'legalChoices' */
+  if (p < 0 || p > 1) return 0;
   const ps_side *s = &b->sides[p];
   const ps_mon *m = active_of(b, p);
   int asked[2], n = 0, kind = ps_request(b, &asked[0], &asked[1]);
@@ -1398,6 +1400,9 @@ static int ask_roll(ps_env *E, int lo, int hi) { /* the chance monads of Engine.
 int ps_tape_roll(ps_env *E, int lo, int hi) {
   if (E->ask) return ask_roll(E, lo, hi);
   ps_rng *r = E->rng;
-  if (r->count >= r->tape_len || r->tape[r->count].lo != lo || r->tape[r->count].hi != hi) ps_fail(E, PS_ERR_TAPE, lo << 16 | (hi & 0xffff));
-  return r->tape[r->count++].value;
+  const ps_draw *d = r->count < r->tape_len ? &r->tape[r->count] : NULL;
+  /* the value too, before anything uses it: a caller indexes arrays with it */
+  if (!d || d->lo != lo || d->hi != hi || d->value < lo || d->value >= hi) ps_fail(E, PS_ERR_TAPE, lo << 16 | (hi & 0xffff));
+  r->count++;
+  return d->value;
 }

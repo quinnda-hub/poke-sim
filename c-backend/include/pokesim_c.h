@@ -36,15 +36,16 @@ enum {
   PS_ERR_MISSING = 2,    /* a side that must choose gave no choice */
   PS_ERR_ILLEGAL = 3,    /* a choice that is not legal */
   PS_ERR_UNEXPECTED = 4, /* a choice from a side that is not asked */
-  PS_ERR_TAPE = 5,       /* replay: the engine asked for another draw than the recorded one */
+  PS_ERR_TAPE = 5,       /* replay: the engine asked for another draw than the recorded one, or the recorded value is outside its range */
   PS_ERR_UNPORTED = 6,   /* a handler that is not ported yet; ps_error_detail is its N_ id */
   PS_ERR_LIMIT = 7,      /* a capacity above is too small; ps_error_detail is the line that found it */
   PS_ERR_INTERNAL = 8,   /* a state the engine cannot be in; ps_error_detail is the line that found it */
   PS_ERR_TEAM = 9,       /* a team that the engine cannot play; ps_error_detail is 10 * player + the set's position, or 10 * player + 6 for the team's size */
-  PS_ERR_DRAW = 10       /* inside a damage query only, which answers it with PS_DAMAGE_UNEXPECTED_DRAW */
+  PS_ERR_DRAW = 10,      /* inside a damage query only, which answers it with PS_DAMAGE_UNEXPECTED_DRAW */
+  PS_ERR_ARGUMENT = 11   /* a count below zero */
 };
 
-/* ---- Chance. The generator is SplitMix64 as in System.Random.SplitMix; a tape replays recorded draws and checks the range of each. */
+/* ---- Chance. The generator is SplitMix64 as in System.Random.SplitMix; a tape replays recorded draws and checks the range and the value of each. */
 typedef struct {
   int32_t lo, hi, value;
 } ps_draw;
@@ -58,7 +59,8 @@ typedef struct {
 
 void ps_rng_seed(ps_rng *r, uint64_t seed); /* mkSMGen */
 void ps_rng_replay(ps_rng *r, const ps_draw *tape, uint32_t len);
-/* One draw: uniform in [lo, hi), always one step of the generator. For callers that pick choices from the battle's own generator. */
+/* One draw: uniform in [lo, hi), where lo < hi, always one step of the generator. For callers that pick choices from the battle's own generator. It needs a seeded
+ * generator (ps_rng_seed): it does not read a tape. */
 int ps_rng_roll(ps_rng *r, int lo, int hi);
 
 /* ---- The battle. */
@@ -219,7 +221,7 @@ static inline void ps_battle_clone(ps_battle *to, const ps_battle *from) { memcp
 
 /* What is asked now (PS_REQ_), and of which players. */
 int ps_request(const ps_battle *b, int *p1, int *p2);
-/* The legal choices of a player (0 or 1), in the reference's order; at most PS_MAX_CHOICES. */
+/* The legal choices of a player (0 or 1), in the reference's order; at most PS_MAX_CHOICES. Any other player has none, and need not struggle. */
 int ps_legal_choices(const ps_battle *b, int player, ps_choice *out);
 int ps_must_struggle(const ps_battle *b, int player);
 
@@ -275,12 +277,14 @@ typedef struct {
   int32_t status;
 } ps_damage_cell_out;
 /* Answers n cells ('damageBatch'), at any request. A Pokemon that is not on the field comes in first, by the engine's own switch on a copy; the state is made once for each pair that comes
- * in. A team that is not NULL replaces the sets of that side's Pokemon first ('replaceMember'); it needs a set for each. Returns PS_OK, or PS_ERR_TEAM with every cell INVALID. */
+ * in. A team that is not NULL replaces the sets of that side's Pokemon first ('replaceMember'); it needs a set for each. Returns PS_OK, or PS_ERR_TEAM with every cell INVALID,
+ * or PS_ERR_ARGUMENT for n < 0, which writes nothing. */
 int ps_damage_batch(const ps_battle *b, const ps_dex *dx, const ps_team *p1, const ps_team *p2, const ps_damage_cell *cells, int n, ps_damage_cell_out *out);
 
 /* ---- The canonical state, for comparison: the sections of c-backend/oracle/Canon.hs, as integers. */
 enum { PS_SECTIONS = 17, PS_SECTION_WORDS = 1024 };
-/* Writes one section and returns its length. With labels, also the name of each number. */
+/* Writes one section and returns its length; -1, for no such section or one longer than PS_SECTION_WORDS, of which nothing may be used. With labels, also the name of
+ * each number. */
 int ps_canon(const ps_battle *b, int section, int64_t *out, const char **labels);
 
 #ifdef __cplusplus

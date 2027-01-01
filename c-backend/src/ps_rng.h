@@ -15,7 +15,8 @@ static inline int ps_sample(ps_rng *r, int lo, int hi) {
   r->seed += r->gamma;
   uint64_t w = ps_mix64(r->seed);
   r->count++;
-  return lo + (int)(((w >> 32) * (uint64_t)(int64_t)(hi - lo)) >> 32);
+  /* in 64 bits: hi - lo of a wide interval does not fit in an int */
+  return (int)(lo + (int64_t)(((w >> 32) * (uint64_t)((int64_t)hi - lo)) >> 32));
 }
 
 #endif
