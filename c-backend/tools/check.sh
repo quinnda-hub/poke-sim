@@ -37,6 +37,7 @@ case $mode in
   *) fail "fuzz or traces, not '$mode'" ;;
 esac
 out=$(mktemp -d) || fail "no directory for the parts"
+case $out in /*) ;; *) out=$PWD/$out ;; esac # (a relative TMPDIR: the parts run in the repository's root)
 trap 'rm -rf "$out"' EXIT
 root=$(cd .. && pwd); here=$PWD
 if [ "$mode" = traces ]; then

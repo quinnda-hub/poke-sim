@@ -332,7 +332,8 @@ realHitAgrees dex b0 who teraWanted wantCrit r genSeed slot = do
           critDraw k = case drop (k - 1) draws0 of
             ((lo, hi, _) : _) | k >= 1, lo == 0, hi `elem` [1, 2, 8, 24 :: Int], not willCritMove -> Just hi
             _ -> Nothing
-          calledAnother = length [() | MMove {} <- msgs0] > 1
+          -- (the second line of a charge move is the move's own)
+          calledAnother = or [(i, ix) /= (identOf bUse user, mvIx (moveData dex (msMove (monMoves am SV.! slot)))) | MMove i ix _ _ <- msgs0]
           -- the damage lines of a use that landed: none when the target's Disguise or Ice Face took the hit ('tookByAbility')
           landedLines ms = if tookByAbility dex targetId ms then [] else moveDamageLines targetId ms
           -- the move the real use announced is not the slot's: Encore (or a lock) overrides the choice
@@ -1190,6 +1191,8 @@ switchedHitAgrees dex b0 s n slotK oChoice r genSeed = do
             pendingSwitch = null next && either (const False) (\ba -> case request ba of Awaiting SwitchRequest _ _ -> True; Finished _ -> True; _ -> False) rAfter
         annotate ("log: " ++ show msgsB)
         if st /= BatchInvalid && movesOf /= [mvIx slotMove] then aside "the first move is not the slot's"
+          -- (an accuracy draw after one of another kind, paralysis or a tie, is not pinned)
+          else if st /= BatchInvalid && not (null [() | MMiss {} <- msgsB]) then aside "the move missed"
           else do
             moveDamageLines targetId msgsB === []
             when (st == BatchInvalid) (assert (foeGone || targetFainted || pendingSwitch))
