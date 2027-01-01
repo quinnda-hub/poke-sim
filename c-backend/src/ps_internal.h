@@ -195,6 +195,7 @@ struct ps_dex {
   int n_metronome;
   int16_t *sym_move;                             /* by symbol: the move of that id, -1 for none */
   uint32_t *data;                                /* the file */
+  size_t words;                                  /* its size, as the loader checked it */
   int32_t name_rows[8];
 };
 

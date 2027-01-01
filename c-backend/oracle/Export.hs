@@ -21,6 +21,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Data.Word (Word64)
+import Numeric (showHex)
 
 import Engine.Dex
 import Engine.Event
@@ -76,10 +77,22 @@ effectRow e = case e of
   EOwnSelfVolatile -> row 12 0 0 []
   EOwnHitSide -> row 13 0 0 []
   where
-    row k a b bs = [k, a, b, length bs] ++ take 14 (concat [[boostIx s, v] | (s, v) <- bs] ++ repeat 0)
+    row k a b bs = [k, a, b, length bs] ++ pairs 7 [(boostIx s, v) | (s, v) <- bs]
 
 effectKinds :: [String]
 effectKinds = ["Heal", "Boost", "Status", "Flinch", "Roost", "OwnHit", "OwnVolatile", "OwnHitField", "Confuse", "SecondaryHit", "LockedMove", "MustRecharge", "OwnSelfVolatile", "OwnHitSide"]
+
+-- | A boost list in the room the C struct has for it: a longer one is an error, not a shorter list under the old count.
+pairs :: Int -> [(Int, Int)] -> [Int]
+pairs room xs
+  | length xs > room = error ("a list of " ++ show (length xs) ++ " boosts, where ps_dex.c has room for " ++ show room)
+  | otherwise = take (2 * room) (concat [[s, v] | (s, v) <- xs] ++ repeat 0)
+
+-- | A list that must fit the room that the C struct has for it.
+atMost :: Int -> String -> [a] -> [a]
+atMost room what xs
+  | length xs > room = error (show (length xs) ++ " " ++ what ++ ", where ps_dex.c has room for " ++ show room)
+  | otherwise = xs
 
 fromB :: Bool -> Int
 fromB = fromEnum
@@ -192,7 +205,7 @@ render dx = (hash, bin, header, "ps_dex.bin: " ++ show (B.length bin) ++ " bytes
       [ ("type1", spType1), ("type2", spType2), ("hp", base 0), ("atk", base 1), ("def", base 2), ("spa", base 3), ("spd", base 4), ("spe", base 5)
       , ("gender", \x -> case spGender x of { FixedMale -> 0; FixedFemale -> 1; FixedGenderless -> 2; GenderFree -> 3 }), ("max_hp", spMaxHp), ("supported", fromB . spSupported)
       , ("weight", spWeight), ("paradox", fromB . spParadox), ("base_species", speciesIx . spBaseSpecies), ("ability0", \x -> M.findWithDefault (-1) (spAbility0 x) (dxAbilityIx dx))
-      , ("battle_only", \x -> M.findWithDefault (-1) (spBattleOnly x) (dxSpeciesIx dx)), ("nfe", fromB . spNfe), ("trap_n", length . spTrapAbilities)
+      , ("battle_only", \x -> M.findWithDefault (-1) (spBattleOnly x) (dxSpeciesIx dx)), ("nfe", fromB . spNfe), ("trap_n", length . atMost 3 "trapping abilities" . spTrapAbilities)
       , ("trap0", trap 0), ("trap1", trap 1), ("trap2", trap 2) ]
       where
         base i x = spBase x U.! i
@@ -212,7 +225,7 @@ render dx = (hash, bin, header, "ps_dex.bin: " ++ show (B.length bin) ++ " bytes
       [ cnDuration cn, start, n, fromB (cnSupported cn), fromB (cnBreakable cn), fromB (cnCantSuppress cn), fromB (cnFailSkillSwap cn), fromB (cnIsBerry cn), fromB (cnIgnoreKlutz cn)
       , fromB (cnSuppressWeather cn), fromB (cnNoCopy cn), flagsOf cn, M.findWithDefault 0 (cnId cn) symIx
       , maybe (-1) flPower (cnFling cn), maybe 0 (maybe 0 sym . flStatus) (cnFling cn), maybe 0 (maybe 0 sym . flVolatile) (cnFling cn), maybe 0 (fromB . flEffect) (cnFling cn)
-      , length (cnItemBoosts cn) ] ++ take 10 (concat [[boostIx st, v] | (st, v) <- cnItemBoosts cn] ++ repeat 0)
+      , length (cnItemBoosts cn) ] ++ pairs 5 [(boostIx st, v) | (st, v) <- cnItemBoosts cn]
     effectColNames = ["duration", "handlers", "handlers_n", "supported", "breakable", "cant_suppress", "fail_skill_swap", "is_berry", "ignore_klutz", "suppress_weather", "no_copy", "flags", "sym"
       , "fling_power", "fling_status", "fling_volatile", "fling_effect", "boosts_n", "boosts"]
     handler (hs, cAcc, cN) (p, e, h) =
@@ -240,7 +253,7 @@ render dx = (hash, bin, header, "ps_dex.bin: " ++ show (B.length bin) ++ " bytes
       , Table "moves" (length moveCols) moveRows
       , Table "natures" 2 [[natPlus n, natMinus n] | n <- V.toList (dxNatures dx)]
       , Table "typechart" nTypes [[typeEffect dx d a | a <- [0 .. nTypes - 1]] | d <- [0 .. nTypes - 1]]
-      , Table "typeimmune" 9 [let ks = dxTypeImmune dx V.! t in length ks : take 8 (map sym ks ++ repeat 0) | t <- [0 .. nTypes - 1]]
+      , Table "typeimmune" 9 [let ks = atMost 8 "immunities of a type" (dxTypeImmune dx V.! t) in length ks : take 8 (map sym ks ++ repeat 0) | t <- [0 .. nTypes - 1]]
       , Table "typesyms" 1 [[sym t] | t <- V.toList (dxTypeNames dx)]
       , Table "effects" 28 effRows
       , Table "handlers" 11 handlerRows
@@ -273,12 +286,19 @@ render dx = (hash, bin, header, "ps_dex.bin: " ++ show (B.length bin) ++ " bytes
             | otherwise = error ("value out of range: " ++ show v)
     hash = fnv (body <> TE.encodeUtf8 (T.pack constants))
     fnv = B.foldl' (\h w -> (h `xor` fromIntegral w) * 1099511628211) (14695981039346656037 :: Word64)
-    bin = BL.toStrict (BB.toLazyByteString (BB.byteString "PSDX" <> BB.word32LE 1 <> BB.word64LE hash <> BB.word32LE (fromIntegral (length tables)) <> BB.word32LE 0)) <> body
+    -- the header of eight words ('ps_dex.c'): the hash says which data this is, the size and the checksum of the body that the file is whole
+    bin = BL.toStrict (BB.toLazyByteString (BB.byteString "PSDX" <> BB.word32LE 2 <> BB.word64LE hash <> BB.word32LE (fromIntegral (length tables))
+      <> BB.word32LE (fromIntegral (B.length body)) <> BB.word64LE (fnv body))) <> body
+
+    -- the events that each native handler is bound to, by its N_ id: the loader refuses any other binding
+    nativeEvents = M.fromListWith (.|.) [(mangle n, 1 `shiftL` fromEnum e :: Integer) | cn <- allEffects dx, (_, e, h) <- cnHandlers cn, Just (BNative n) <- [hsBody h]]
+    eventMasks = "#define PS_NATIVE_EVENTS { \\\n" ++ concat ["  {" ++ word m ++ ", " ++ word (m `shiftR` 64) ++ "}, \\\n" | n <- nativeNames, let m = M.findWithDefault 0 n nativeEvents] ++ "}\n"
+      where word w = "0x" ++ showHex (w .&. 0xFFFFFFFFFFFFFFFF) "ull"
 
     header = unlines
       [ "/* Generated by c-backend/oracle (the `dex` command). Do not edit: run `make dex` instead. */"
       , "#ifndef PS_IDS_H", "#define PS_IDS_H", ""
-      , "#define PS_DEX_HASH_HI " ++ show (hash `shiftR` 32) ++ "u", "#define PS_DEX_HASH_LO " ++ show (hash .&. 0xFFFFFFFF) ++ "u", "" ] ++ constants ++ "\n#endif\n"
+      , "#define PS_DEX_HASH_HI " ++ show (hash `shiftR` 32) ++ "u", "#define PS_DEX_HASH_LO " ++ show (hash .&. 0xFFFFFFFF) ++ "u", "" ] ++ constants ++ "\n" ++ eventMasks ++ "\n#endif\n"
     constants = unlines $
       enum "EV" "COUNT" (map (drop 2 . show) [minBound .. maxBound :: EventId])
         ++ enum "PFX" "COUNT" (map (drop 1 . show) [minBound .. maxBound :: Prefix])
