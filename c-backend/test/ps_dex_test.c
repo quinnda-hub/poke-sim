@@ -37,8 +37,9 @@ static ps_dex *load(const uint32_t *d, size_t n) {
 }
 static bool refuses(const uint32_t *d, size_t n) {
   ps_dex *dx = load(d, n);
+  bool refused = !dx;
   ps_dex_free(dx);
-  return !dx;
+  return refused;
 }
 
 static void use(const ps_dex *dx, ps_rng *r) {

@@ -266,6 +266,7 @@ excluded why = noFlags {fReason = Just why}
 -- * @lockedElsewhere@: the user is locked into another move (Outrage, the second turn of a charge move), so no turn uses the slot's: the query answers as if it could be chosen, and
 --   'runMove' would use it as the move of the lock (and take its @ignoreAbility@). 'lockedQuestion' has the case that showed it.
 -- * @cured@: the user's status ended as it moved (it woke up, or thawed), before the move line: the query answers for the status as it stands, which Guts and Facade read.
+-- * @gulpMissile@: Surf of a Cramorant with Gulp Missile ('gulps').
 -- * @unsupported@: the answer is 'DamageUnsupported'. Where the real use dealt damage, the range of the draw the answer names must be a draw it made, so a wrong
 --   Unsupported fails (an Unsupported use that dealt no damage is @didNotLand@).
 -- * @ogerpon@: the Terastallization of an Ogerpon whose Tera type crashes the game, which the query answers 'DamageInvalid'.
@@ -354,6 +355,7 @@ realHitAgrees dex b0 who teraWanted wantCrit r genSeed slot = do
           _ | overridden -> pure (excluded "overridden")
           _ | lockedElsewhere -> pure (excluded "lockedElsewhere")
           DamageRolls {} | cured -> pure (excluded "cured")
+          DamageRolls {} | gulps dex am (moveData dex (msMove (monMoves am SV.! slot))) -> pure (excluded "gulpMissile")
           DamageUnsupported why -> case landedLines msgs0 of
             [] -> pure (excluded "didNotLand")
             _ -> do
@@ -1039,6 +1041,10 @@ healthBeforeHit target msgs = listToMaybe (reverse (mapMaybe shown (takeWhile (n
       MHeal i h _ | i == target -> Just (hpOfHealth h)
       _ -> Nothing
 
+-- | Surf of a Cramorant with Gulp Missile: its forme change just before the hit (a @TryPrimaryHit@ step, which the query does not run) computes its stats anew, without what a Power Split made of them.
+gulps :: Dex -> Mon -> MoveData -> Bool
+gulps dex m mv = mvId mv == "surf" && abilityId dex (monAbility m) == "gulpmissile" && spId (speciesData dex (monSpecies m)) == "cramorant"
+
 -- | A bench Pokemon of one side is the foe's target: that side switches to it and the other side uses a move of its active Pokemon, in a real 'step' (the log of the omniscient channel;
 -- at a move request both choose, at a switch request, such as a pivot's, only the side that must switch does and the foe's move is the one queued behind it);
 -- the most and the least that the move takes from it, over the sixteen damage rolls, are the cell's (the attacker's slot against that bench Pokemon), with the draws of the turn before the roll
@@ -1049,8 +1055,9 @@ healthBeforeHit target msgs = listToMaybe (reverse (mapMaybe shown (takeWhile (n
 -- no crit, or to the certain one); the move is the slot's (no lock or Struggle overrides it) and lands on the new Pokemon, its first hit neither on a Substitute that was passed to it
 -- ('tookBySubstitute') nor taken by its Disguise or Ice Face ('tookByAbility'), and its power not raised by a Gem that it used up ('usedGem'). All of these are read from the log of the turn, as far as the
 -- foe's use of its move goes ('firstUse') and with both Pokemon by their own names ('unmasked'). Two things change the foe between what the query reads, the state after the switch, and its hit, and its power
--- may hang on them: an item that it used up as the turn's choices were made (a Custap Berry, before the switch), and a status that ended as it moved (it woke up, or its move thaws it). So is the HP the target
--- had at the hit ('healthBeforeHit'); the damage taken is min(the cell's greatest or least, that HP), where a target that an ability or an item left 1 HP ('heldOn') counts as
+-- may hang on them: an item that it used up as the turn's choices were made (a Custap Berry, before the switch), and a status that ended as it moved (it woke up, or its move thaws it); and so may its stats on
+-- Gulp Missile's forme change ('gulps'). These are set aside. The HP the target
+-- had at the hit is read from the log too ('healthBeforeHit'); the damage taken is min(the cell's greatest or least, that HP), where a target that an ability or an item left 1 HP ('heldOn') counts as
 -- one that lost all. 'switchedHitExclusions' has a turn for each of these.
 benchTargetRealHit :: Dex -> Property
 benchTargetRealHit dex = property $ do
@@ -1157,6 +1164,7 @@ switchedHitAgrees dex b0 s n slotK oChoice r genSeed = do
           ([], _) -> aside "the move did not land"
           _ | not (null usedUp) -> aside "the foe used up an item before the switch"
           _ | not (null cured) -> aside "the foe's status ended as it moved"
+          _ | gulps dex am slotMove -> aside "Gulp Missile's forme change"
           _ | tookByAbility dex targetId msgsB -> aside "Disguise or Ice Face took the hit"
           _ | tookBySubstitute dex targetId msgsB -> aside "the first hit went to a Substitute"
           _ | rolls && usedGem dex attackerId targetId msgsB -> aside "a Gem"   -- (it raises the base power, which a damage without a roll has not)
@@ -1193,6 +1201,8 @@ switchedHitAgrees dex b0 s n slotK oChoice r genSeed = do
         if st /= BatchInvalid && movesOf /= [mvIx slotMove] then aside "the first move is not the slot's"
           -- (an accuracy draw after one of another kind, paralysis or a tie, is not pinned)
           else if st /= BatchInvalid && not (null [() | MMiss {} <- msgsB]) then aside "the move missed"
+          -- (nor is the failure of a move that does damage, a Sucker Punch against the switch, which the query does not ask for)
+          else if st /= BatchInvalid && not (mvStatus slotMove) && not (null [() | MFail {} <- msgsB]) then aside "the move failed"
           else do
             moveDamageLines targetId msgsB === []
             when (st == BatchInvalid) (assert (foeGone || targetFainted || pendingSwitch))
@@ -1223,6 +1233,7 @@ switchedHitExclusions dex = property $ do
       -- the same after some turns
       -- a Pokemon with Guts that slept for its Rest and wakes up as it moves
       waking theirs = foldl play (withHp 2 (start [soloSet "conkeldurr" "guts" ["drainpunch", "rest"] 100 []] theirs)) [(Just (Move k), Just (Move 1)) | k <- [2, 1, 1]]
+      splitten = play (start [soloSet "cramorant" "gulpmissile" ["surf", "splash"] 100 []] [soloSet "smeargle" "noability" ["splash", "powersplit"] 100 [], blissey]) (Just (Move 2), Just (Move 2))
       later mine theirs = leaving . foldl play (start mine theirs) . map (\(k1, k2) -> (Just (Move k1), Just (Move k2)))
       withHp part b = modifyMon (activeActor P1 b) (\m -> m {monHp = monMaxHp m `div` part}) b
       replaced mine theirs = replacing [mine] [mon "snorlax" "noability" 100 [], theirs]
@@ -1240,8 +1251,14 @@ switchedHitExclusions dex = property $ do
     , replacing [soloSet "gengar" "noability" ["shadowball"] 100 []] [mon "gengar" "noability" 100 [], mon "ditto" "imposter" 100 []]
     -- Acrobatics after the Custap Berry; and Guts, of one that slept for its Rest
     , leaving (withHp 4 (start [holding "custapberry" (soloSet "talonflame" "flamebody" ["acrobatics"] 100 [])] [mon "snorlax" "noability" 100 [], mon "dondozo" "noability" 100 []]))
-    , leaving (waking [mon "snorlax" "noability" 100 [], blissey]) ]
-  aside === map Left ["Disguise or Ice Face took the hit", "the first hit went to a Substitute", "a Gem", "the switch draws", "the foe used up an item before the switch", "the foe's status ended as it moved"]
+    , leaving (waking [mon "snorlax" "noability" 100 [], blissey])
+    -- Surf of a Cramorant that had half its Special Attack taken; and a Fake Out after the first turn, which fails before the Ghost's immunity is asked for
+    , leaving splitten
+    , later [soloSet "mew" "noability" ["fakeout", "splash"] 100 []] [mon "snorlax" "noability" 100 [], mon "gengar" "noability" 100 []] [(2, 1)] ]
+  aside === map Left ["Disguise or Ice Face took the hit", "the first hit went to a Substitute", "a Gem", "the switch draws", "the foe used up an item before the switch", "the foe's status ended as it moved"
+                     , "Gulp Missile's forme change", "the move failed"]
+  gulping <- realHitAgrees dex splitten P1 False False r genSeed 0
+  fReason gulping === Just "gulpMissile"
   awake <- realHitAgrees dex (waking [mon "snorlax" "noability" 100 [], blissey]) P1 False False r genSeed 0
   fReason awake === Just "cured"
   checked <- mapM (fmap why)
