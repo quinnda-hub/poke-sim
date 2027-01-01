@@ -34,14 +34,14 @@ import Engine.Dex (Dex (..), typeCount, typeEffect)
 import Engine.Event (CondId (CSubstitute))
 import qualified Engine.Snapshot as S
 import Engine.Damage (monTypes)
-import Engine.State (Battle (..), Side (..))
+import Engine.State (Actor (..), Battle (..), FaintEntry (..), Mon (..), Side (..))
 import PokeSim.FFI (Cell (..), newCell, psBattleSnapshot, psDexName, psDexTable, psErrArg, psOk)
 import Playout (advanceWhile, genLockTeams, genOneOffTeams, genPivotTeams, genSlotTeams, genStatTeams, genTeams, genVolatileTeams, pickBoth, startBattle, stepCap)
 import World (atWhereIs, describe, excluded, genSnapshot)
 
 snapshotProps :: Dex -> Int -> [(PropertyName, Property)]
 snapshotProps dex n =
-  [ ( fromString "snapshot: at every decision point of random playouts every word is in range, the lists are consistent with their counts, the slots are a permutation, hp is 0 exactly when fainted, and the own side's words agree with the requests the players are sent (hp, status, item, ability, moves, pp, trapped)"
+  [ ( fromString "snapshot: at every decision point of random playouts every word is in range, the lists are consistent with their counts, the slots are a permutation, hp is 0 exactly when fainted (or, in a battle that is over, when the faint is still queued), and the own side's words agree with the requests the players are sent (hp, status, item, ability, moves, pp, trapped)"
     , withTests (fromIntegral n) (playoutInvariants dex) )
   , ( fromString "snapshot: the same invariants and agreements hold for a battle built from a view"
     , withTests (fromIntegral n) (viewBuiltInvariants dex) )
@@ -370,12 +370,17 @@ checkSnapshot dx b
           monBase o = sb + l "PS_SNAP_S_MONS" + o * l "PS_SNAP_MON_WORDS"
           mw o k = at (monBase o + l k)
           alive = [o | o <- [0 .. n - 1], mw o "PS_SNAP_M_HP" > 0]
+          -- once the battle has a winner no faint is made any more (Showdown's faintMessages returns at once): one that lost its last HP after that, to the Life Orb of the hit that won, stays queued with 0 HP
+          queued = case request b of
+            Finished _ -> [o | (o, m) <- zip [0 ..] (SV.toList (sMons s)), any (\f -> feTarget f == Actor p o) (bFaintQueue b), not (monFainted m)]
+            _ -> []
           actives = [o | o <- [0 .. n - 1], mw o "PS_SNAP_M_ACTIVE" == 1]
           who = show p ++ ": "
           typesWords o = let q = monBase o + l "PS_SNAP_M_TYPES" in (at q, at (q + 1), at (q + 2))
        in [ (sort (take n slots) == [0 .. n - 1] && all (== -1) (drop n slots), who ++ "slots are a permutation: " ++ show slots)
           , (sw "PS_SNAP_S_ACTIVE" == slot0 || (sw "PS_SNAP_S_ACTIVE" == -1 && preview), who ++ "the active orig is slot 0's")
-          , (sw "PS_SNAP_S_LEFT" == length alive, who ++ "left counts the Pokemon with hp")
+          , (sw "PS_SNAP_S_LEFT" == length alive + length queued && sw "PS_SNAP_S_LEFT" == sLeft s, who ++ "left counts the Pokemon with hp")
+          , (all (\o -> (mw o "PS_SNAP_M_HP", mw o "PS_SNAP_M_FAINTED") == (0, 0)) queued, who ++ "a Pokemon whose faint is queued has no hp and has not fainted")
           , (sw "PS_SNAP_S_TERA_USED" `elem` [0, 1], who ++ "tera used")
           , (length [() | o <- [0 .. n - 1], mw o "PS_SNAP_M_TERASTALLIZED" == 1] <= 1, who ++ "at most one terastallized")
           , (sw "PS_SNAP_S_TOTAL_FAINTED" >= 0 && sw "PS_SNAP_S_FAINTED_LAST_TURN" `inRangeOr` n, who ++ "faint counters")
@@ -383,12 +388,12 @@ checkSnapshot dx b
           ]
             ++ entryConds (who ++ "side conditions") (sb + l "PS_SNAP_S_COND_COUNT") (sb + l "PS_SNAP_S_CONDS") (l "PS_SNAP_S_COND_CAP") nFields
             ++ entryConds (who ++ "slot conditions") (sb + l "PS_SNAP_S_SLOT_COND_COUNT") (sb + l "PS_SNAP_S_SLOT_CONDS") (l "PS_SNAP_S_SLOT_COND_CAP") nFields
-            ++ concat [monConds who o mw (monBase o) | o <- [0 .. n - 1]]
+            ++ concat [monConds who (o `elem` queued) o mw (monBase o) | o <- [0 .. n - 1]]
             ++ [(mw o "PS_SNAP_M_SPECIES" == -1, who ++ "a block past the team has no species") | o <- [n .. 5]]
             ++ [ (typesWords o == monTypes dx m, who ++ "mon " ++ show o ++ ": the type words are Engine.Damage.monTypes: " ++ show (typesWords o, monTypes dx m)) | (o, m) <- zip [0 ..] (SV.toList (sMons s)) ]
             ++ requestAgrees p s sb
     inRangeOr x hi = x >= -1 && x < hi
-    monConds who o mw base =
+    monConds who isQueued o mw base =
       let w k = mw o k
           hp = w "PS_SNAP_M_HP"
           mx = w "PS_SNAP_M_MAX_HP"
@@ -403,7 +408,7 @@ checkSnapshot dx b
           , (w "PS_SNAP_M_LEVEL" >= 1 && w "PS_SNAP_M_LEVEL" <= 100, mon ++ "level")
           , (w "PS_SNAP_M_GENDER" `elem` [0, 1, 2], mon ++ "gender")
           , (hp >= 0 && hp <= mx && mx >= 1, mon ++ "hp " ++ show hp ++ "/" ++ show mx)
-          , ((hp == 0) == (w "PS_SNAP_M_FAINTED" == 1), mon ++ "hp is 0 exactly when fainted")
+          , ((hp == 0) == (w "PS_SNAP_M_FAINTED" == 1 || isQueued), mon ++ "hp is 0 exactly when fainted")
           , (inRange 0 7 (w "PS_SNAP_M_STATUS"), mon ++ "status")
           , (w "PS_SNAP_M_FAINTED" == 0 || (w "PS_SNAP_M_STATUS", w "PS_SNAP_M_STATUS_DURATION", w "PS_SNAP_M_STATUS_A", w "PS_SNAP_M_STATUS_B") == (0, 0, 0, 0), mon ++ "a fainted Pokemon has no status and no state")
           , (w "PS_SNAP_M_STATUS" /= 0 || (w "PS_SNAP_M_STATUS_DURATION", w "PS_SNAP_M_STATUS_A", w "PS_SNAP_M_STATUS_B") == (0, 0, 0), mon ++ "no status, no state")

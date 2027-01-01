@@ -66,7 +66,7 @@ continue; compare runs at the same N.
 choose a move), asks `damageQuery` for every move slot of both players, and for its Tera variant where the request offers one. It
 is fixed work too: `POKESIM_BENCH_BATTLES` (default 1000) battles from the fixed seed, and `POKESIM_BENCH_MODE`: `off` (play and
 build the cells, ask nothing), `full` (`damageQuery`, the default) or `range` (`damageRange`, the internal function that answers the
-highest and the lowest roll; the `range checksum` of the `exact:` line is the same in `full` and in `range`). The queries do not touch the generator, so every mode plays the
+greatest and the least of the 16 rolls; the `range checksum` of the `exact:` line is the same in `full` and in `range`). The queries do not touch the generator, so every mode plays the
 same battles. The playout and the cells of a battle are made outside the timed region; the timed region is the queries alone, and
 the benchmark prints its seconds, queries/s, microseconds and bytes allocated per query (`GHC.Stats`), the queries by outcome, and
 the `exact:` line (counts, a checksum of every number returned, bytes) that two runs of the same N and mode repeat to the digit and

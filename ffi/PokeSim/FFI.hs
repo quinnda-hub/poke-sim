@@ -341,7 +341,7 @@ batchCellOf pl a sl t d = case (playerOf pl, t) of
   (Just p, _) -> DamageCell p (-1) (fromIntegral sl) False (fromIntegral d)
   (Nothing, _) -> DamageCell P1 (-1) (fromIntegral sl) False (fromIntegral d)
 
--- | The row of @ps_damage_batch@'s @out@ for an answer: status, the damage of the highest roll, of the lowest.
+-- | The row of @ps_damage_batch@'s @out@ for an answer: status, the greatest and the least damage of the 16 rolls.
 batchRow :: BatchResult -> [Int32]
 batchRow (BatchResult st hi lo) = [batchCode st, fromIntegral hi, fromIntegral lo]
 

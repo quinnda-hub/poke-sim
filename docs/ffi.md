@@ -230,12 +230,14 @@ critical hit and the damage roll: Present, Fickle Beam, a speed tie between two 
 The numbers. They are `getDamage`'s value, so:
 
 * **Roll order.** Entry `i` is the damage when the draw `random(16)` is `i`, which scales the damage by `(100 - i) / 100`: entry 0 is the highest
-  roll and the list never increases. A fixed-damage move, a level
+  roll and the list does not increase, as long as the damage is below 65,536. From there on Showdown keeps the low 16 bits, so that a roll can be followed
+  by a greater one (the strongest hits on a Pokemon of a low level; from some hundred thousand on a product of the formula is cut to 32 bits too, and the rolls are in no order). A damage callback that gives less than 0 (Endeavor against a target with less HP than
+  the user, which then fails) is damage of 0. A fixed-damage move, a level
   damage and a damage callback have 16 equal entries.
 * **Critical hit.** The chance is read from the crit draw's own range: 1/24, 1/8, 1/2, or 1/1 for a hit that is certain (`willCrit`, or a crit
   stage that makes the draw `random(1)`); then `out[0..15]` already are the critical hit's damage, and equal `out[16..31]`. 0/1 with `-1`s means the
   crit cannot happen: the move has no crit draw (a fixed damage), or the target cancels it (Shell Armor, Battle Armor). A critical hit's damage is
-  at least the plain one's, roll for roll.
+  at least the plain one's, roll for roll, as long as neither is cut to 16 or 32 bits (see "Roll order").
 * **Raw damage.** Before it is capped at the target's HP and before the effects of applying it: Focus Sash, Sturdy, Endure, Disguise and Ice Face,
   a Substitute, the total of a multi-hit move, Parental Bond, Gem boosts (`TryPrimaryHit`).
 * **Not run**, because they decide whether the hit lands or happen at all: `BeforeMove`, PP and Pressure, the move's
@@ -244,6 +246,9 @@ The numbers. They are `getDamage`'s value, so:
   tests of an OHKO move (which then reports the target's maximum HP), and the number of hits. The query sees the decision point's battle, whose turn queue is
   empty: Bolt Beak and Fishious Rend do not double (unless the target switched in this turn), Payback always doubles (the target has not moved), Avalanche,
   Revenge and Assurance read the turn as it stands, and Future Sight and Doom Desire are answered as an immediate hit.
+* **A lock.** A move of a Pokemon that is locked into another one (Outrage, the second turn of a charge move, a recharge) is answered as the hit it would
+  make if it were chosen, in the state that the lock leaves. What a use under a lock takes from the move of the lock it does not take from this one:
+  Moongeist Beam still ignores the target's ability.
 * **Run**, because they decide what the hit is: the move as the engine builds it for a use (`ModifyType` and `ModifyMove`, so Tera Blast, the -ate
   abilities, Weather Ball and the like have their real type and power), the `TryMove` events (Echoed Voice's chain, the
   Metronome item's count; a move that fails there, Double Shock without an Electric user, is `PS_DAMAGE_NONE`; a charge move answers the hit after its charge: the
@@ -258,13 +263,13 @@ and roll draws; the parity test checks that hit against Showdown.
 
 `ps_damage_batch(b, as_p1, as_p2, n, cells, out)` (Haskell: `damageBatch dex battle replaced1 replaced2 cells`, Python:
 `Battle.damage_batch(cells, as_p1=None, as_p2=None, out=None)`) answers many what-if damage questions in one call, for Pokemon that are on the field or
-not, and optionally with a side's sets replaced. It is the damage query's formula, asked for the highest and the lowest roll only, over a state that the
+not, and optionally with a side's sets replaced. It is the damage query's formula, asked for the greatest and the least of the 16 rolls only, over a state that the
 engine builds from the battle as this section states.
 
 **Cells and rows.** `cells` is `n` rows of 5 `int32_t`: the attacker's player (1 or 2), its team index on its side (0 to 5: its place in the team the
 battle was made from, whatever the order on the field), the move slot (0 to 3), `tera` (0 or 1: the attacker Terastallizes first, as for `ps_damage`)
-and the defender's team index on the other side. `out` is `n` rows of 3 `int32_t`: a status, the damage of the highest roll, and of the lowest roll,
-each without a critical hit (the damage of a hit that is certain to crit is the critical hit's: the first and the last of `ps_damage`'s `out[0..15]`).
+and the defender's team index on the other side. `out` is `n` rows of 3 `int32_t`: a status, the greatest and the least damage of the 16 rolls,
+each without a critical hit (the damage of a hit that is certain to crit is the critical hit's: the greatest and the least of `ps_damage`'s `out[0..15]`).
 The damage is 0 unless the status is `PS_OK` or `PS_DAMAGE_OK_STANDIN`. The statuses are `ps_damage`'s (`PS_OK`, `PS_DAMAGE_NONE`,
 `PS_DAMAGE_IMMUNE`, `PS_DAMAGE_UNSUPPORTED`, `PS_DAMAGE_INVALID`, with the same meanings; no reason text is kept for a row) and
 `PS_DAMAGE_OK_STANDIN`. A bad cell (a player, team index, slot or tera flag out of range, a Pokemon that has fainted, a Terastallization that cannot
@@ -498,7 +503,7 @@ A key that is left out takes the value the engine's own start of that state woul
 * An ability's state, for the active Pokemon when none is given: Supreme Overlord's `fallen` is the side's `total_fainted` capped at 5 (as it was when the Pokemon came in; give `fallen` if an ally
   has fainted since); Protean's and Libero's `used` is true when the Pokemon's `types` are no longer its species' (the type change they make), else false; Slow Start's `counter` is 6 minus
   `active_turns` at a move request and 5 minus it at a replacement request (the end of turn has run and `active_turns` has not gone up yet), from 0 to 5; Gluttony's flag is set (a best guess like
-  the others: the ability's start sets it, and the only reader is Custap Berry's threshold); Unnerve's and As One's flag is set (the foe's berries are kept from it only then), and Trace is still looking for an ability (a Pokemon that has Trace has found
+  the others: the ability's start sets it, and the berries that it lets the Pokemon eat at half its HP read it); Unnerve's and As One's flag is set (the foe's berries are kept from it only then), and Trace is still looking for an ability (a Pokemon that has Trace has found
   none that it can copy; not with an Ability Shield nor opposite a Pokemon with No Ability, which one described without its ability has), neither for a Pokemon that came in under a Neutralizing Gas that is still there. Other abilities' states are empty.
 * An item's state, for the active Pokemon when none is given: Booster Energy's `started` is true (Showdown runs the item's start at every switch-in and whenever the item is given, and it sets the flag, `data/items.ts` 641-653; an ignored item (Magic Room, Klutz) starts too,
   `sim/battle.ts` 614 and 881). Give `started: false` for a holder whose item was taken and put back by a Trick or Switcheroo that then failed (taking an item clears its state, and the plain assignment that
@@ -511,18 +516,19 @@ A key that is left out takes the value the engine's own start of that state woul
   active Pokemon's states, then P1, then P2.
 * The state a client cannot know and no key carries: the order the volatiles were added in beyond the list order given, Substitute's HP (give `hp`), Stockpile's layers (`layers`), Perish Song's
   count, Encore's move (`move`), Protosynthesis's stat (`stat`), a Choice lock from an item the foe has not shown, `unburden`'s history, a `lockedmove`'s `true_duration` (best guess above), anything the log shows only to the owner.
-* **What changes a damage answer.** *Of a state's keys* (this list is checked, see "Checks"): the `stat` and `from_booster` of Protosynthesis and Quark Drive (a Booster Energy's boost is not
-  ended by a weather change), Booster Energy's `started` (an active holder that has not started it does not use the item when the sun or the terrain goes, or when Neutralizing Gas leaves; only a failed Trick leaves a holder so), Rollout's `hit_count`, Fury Cutter's `multiplier`, the `move` of Encore and of a Choice lock (the default, the Pokemon's last move, is Struggle's after it has run out of PP: give the encored or locked move), a Locked move's `true_duration` (it never changes a damage; it decides whether the cell of a locked user's charge move is `BatchUnsupported`, the lock ending with a confusion that draws, or a stand-in row at a slow pivot's request.
+* **What changes a damage answer.** *Of a state's keys* the client gives every one that it knows. Those that matter most often: the `stat` and `from_booster` of Protosynthesis and Quark Drive (a Booster Energy's boost is not
+  ended by a weather change), Booster Energy's `started` (an active holder that has not started it does not use the item when the sun or the terrain goes, or when Neutralizing Gas leaves; only a failed Trick leaves a holder so), Rollout's `hit_count`, Fury Cutter's `multiplier`, Stockpile's `layers` (Spit Up's power), Ripen's raw `a` (1 when the Pokemon has eaten a berry that weakens a hit before there was one, as Teatime makes it: the next hit is weakened), the `move` of Encore and of a Choice lock (the default, the Pokemon's last move, is Struggle's after it has run out of PP: give the encored or locked move), a Locked move's `true_duration` (it never changes a damage; it decides whether the cell of a locked user's charge move is `BatchUnsupported`, the lock ending with a confusion that draws, or a stand-in row at a slow pivot's request.
   Showdown draws it from 2 to 3 when the lock starts and the Residual counts it down, so between turns it is 1 after two uses of the move and 1 or 2 after one, which the client cannot know: the default, 2, is right after one use only when the draw was 3; give it where the client knows), the Metronome item's `count` and `move`, the `layers` of Spikes and Toxic Spikes (a Pokemon that comes in takes
   their damage first), Echoed Voice's `multiplier`, Slow Start's `counter`, and Protean's and Libero's `used` (the default, that `types` differ from the species', is a best guess that is wrong for a Pokemon that has not used
   the ability but has had its type changed by Soak, Magic Powder, Burn Up and the like: give `used` there), and the raw slots of Counter and Mirror Coat (a move still to be made at a request in the middle of a turn: `a` is the
-  damage it gives back, twice what the Pokemon has taken, `b` the index of the side that it goes to). Every other key of every state (all durations at a request between turns, the other raw slots, `fallen` but for a Supreme Overlord that came in under Neutralizing Gas, whose count is 0, the status's `stage`
-  and `time`, Substitute's `hp`, Stockpile's `layers`, Wish's and a future move's keys, a weather's and a terrain's turns) can be left out without changing an answer. *At a request in the middle of a turn* (`residual_pending`) the durations (`turns` of every
-  state, `weather_turns`, `terrain_turns`) are among the keys that change an answer, and the client gives them: the Residual that is still to run counts every duration down, and the cells read in the next turn see what has ended (a weather with one turn left is gone), and Echoed Voice's duration is 2 after a use that turn, where a second use in the same turn does not raise its multiplier (the default, 1, is its duration between turns). *Of the other keys*: a Pokemon's `hp`, `status`, `boosts`, `item`, `ability`,
+  damage it gives back, twice what the Pokemon has taken, `b` the index of the side that it goes to). More rarely: Disable's `move`, Gluttony's `gluttony` (false after a Neutralizing Gas has left, until the Pokemon is next damaged), Trace's raw `a` (0 when it has stopped looking for an ability), the boosts that
+  Mirror Herb and Opportunist have yet to copy (raw `a` and `b`). At a request between turns these can be left out without changing an answer (this is checked, see "Checks"): every duration (`turns`, `weather_turns`, `terrain_turns`), the `fallen` of a Supreme Overlord in play but for one that came in under Neutralizing Gas, whose count is 0, the status's `stage`
+  and `time`, Substitute's `hp`, and a Wish's and a future move's keys. *At a request in the middle of a turn* (`residual_pending`) any key of any state can change an answer, and the client gives all that it knows, the durations (`turns` of every
+  state, `weather_turns`, `terrain_turns`) among them: the Residual that is still to run counts every duration down, and the cells read in the next turn see what has ended (a weather with one turn left is gone), and Echoed Voice's duration is 2 after a use that turn, where a second use in the same turn does not raise its multiplier (the default, 1, is its duration between turns). A Wish or a future move may come true in that Residual (`used_turn`), and what it takes of the HP or gives back is there for the hit that reads the HP: Toxic's `stage`, a binding move's share under a Binding Band, the berry that Cud Chew remembers (the raw slots `a` and `b` of its state). *Of the other keys*: a Pokemon's `hp`, `status`, `boosts`, `item`, `ability`,
   `species`, `base_species`, `terastallized`, `types`, `added_type`, `stats`, `stellar_boosted`, `triggered` (the once-a-battle boosts), `times_attacked` (Rage Fist), `last_turn_result`
   (Stomping Tantrum), `stats_lowered_this_turn` (Lash Out), `last_move`, `attacked_by`, `active_turns`; a side's `tera_used` (a Terastallization that has been spent cannot happen again),
   `total_fainted` (Supreme Overlord, Last Respects) and `fainted_last_turn` (Retaliate); and the top level's `turn`, `last_move` and `field`. A stand-in row (`PS_DAMAGE_OK_STANDIN`) reads the ability
-  state of a Pokemon that is not on the field, which is left over from its last turn in play and which no description carries; its damage is as approximate as that row says.
+  state of a Pokemon that is not on the field, which is left over from its last turn in play and which the description has where the client knows it and gives it (a Supreme Overlord's `fallen`); its damage is as approximate as that row says.
 * A description of a Pokemon whose moves it has used (`attacked_by`, `last_move`) does not describe the turn's queue: the queue is the mid-turn keys' (a pending move, the residual), and the rest
   of the turn's history is what the client read and wrote (`attacked_by`, `this_turn_result`, `active_turns`, a lowered stat's flag). A queue that holds anything but a move and the residual
   (a Terastallization or a switch still to run, a queued `priorityChargeMove`: the charge of Focus Punch, Shell Trap or Beak Blast) is not described: a request that Showdown makes after a Pokemon's switch-in effect while the turn's switches or
@@ -548,7 +554,7 @@ unchanged: its handle is read-only, and so are its forks. The two calls differ i
   0. It has when `last_move` is set, when `active_turns` is 2 or more (`active_turns` counts the turn ends since it came in, a lead having been through the end of turn 0, and a Pokemon has no move in
   the turn it comes in, so one with 2 had a whole turn to move; a prevented move counts as run), or, at a request in the middle of a turn, when `this_turn_result` is given (its move of this turn has run).
 * `ateBerry` (Belch, `data/moves.ts` 1207-1210) of the active Pokemon from the Belch slot: Belch is disabled at the start of each turn when no berry was eaten, so a Belch that is **not disabled means
-  that the Pokemon has eaten a berry** (a description that leaves out `moves` or the slot's `disabled` says so too). A disabled Belch is read as no berry.
+  that the Pokemon has eaten a berry** (a description that leaves out `moves` or the slot's `disabled` says so too). A disabled Belch is read as no berry. The flag of a Pokemon that came in this turn is the one its slot had before, not disabled where it has not been in play yet: such a Belch is read as if it had eaten a berry (a gap, below).
 * `moveSlot.used` (Last Resort, `data/moves.ts` 10073-10090) of the slot of the active Pokemon's `last_move`: it is set by every deduction of PP and reset at the switch-in, as `last_move` is.
 * `faintQueued` of a fainted Pokemon; `heroMessageDisplayed` of a Palafin in the Hero forme that is in play or fainted in it (`data/abilities.ts` 5631-5642); and `formeRegression`
   (`sim/pokemon.ts` 1471-1473, 1490; `data/abilities.ts` 3394; `sim/battle-actions.ts` 2018-2021), which puts the base species back when the Pokemon faints, for what sets it: a `base_species` of
@@ -556,7 +562,11 @@ unchanged: its handle is read-only, and so are its forks. The two calls differ i
   a status gave (Disguise's, Ice Face's, Zero to Hero's, Terapagos's Tera Shift, Shaymin's thaw) sets none.
 
 **Documented gaps.** What a built battle does not have, because no key carries it and it cannot be derived. Each is read by one mechanic or by none that a request which stepping accepts reaches; a
-client that needs it exact plays from a state that it described at the start of a turn, where these are the engine's own.
+client that needs it exact plays from a state that it described at the start of a turn, where these are the engine's own. A damage query asks of moves that the battle itself would not run from there, so it can read a gap that
+stepping does not reach. The cells known to differ from the answers of the battle described: at a request in the middle of a turn, Assurance against a Pokemon hurt earlier in the turn (`hurtThisTurn`: 60 for 120), Payback against one
+that came in earlier in the turn (`newlySwitched`: 100 for 50), Retaliate where a teammate fainted this turn and its replacement is asked to leave at once (70 for 140), Fusion Bolt and Fusion Flare in a stand-in row after the other of the two (`bLastSuccessfulMoveThisTurn`: 100 for 200), and Knock Off against a Harvest holder that gets its berry back in the
+Residual still to run (`lastItem`); at any request, whether a Pokemon that comes in, or came in this turn, with Belch alone may Terastallize (`ateBerry`), Metal Burst and Comeuppance of a revived Pokemon (`attackedBy`), and after turn 100 a cell that the Endless Battle
+Clause makes invalid, the battle ending as the Pokemon comes in (the staleness counters). A move that a Pokemon copies as it comes in (Imposter) reads them as its own would. The list is what is known, not a proof that there is no other.
 
 * `lastItem` (`sim/pokemon.ts`; Harvest, Recycle, Pickup): the last item used up or eaten.
 * The count of `activeMoveActions` above 1, and a Pokemon that was prevented from moving (flinch, sleep) in an earlier turn with no `last_move`: it is read as one that did not.
@@ -575,25 +585,27 @@ client that needs it exact plays from a state that it described at the start of 
 * `statsRaisedThisTurn`, `usedItemThisTurn` and `hurtThisTurn` (Burning Jealousy, Pickup, Assurance): what the turn's moves left at a request in the middle of a turn (set until the turn ends, `sim/battle.ts`
   1693-1699, so a replacement of a Pokemon that fainted in the Residual comes first), and in a battle described in turn 1 what the end of turn 0 kept. No move runs before the reset in the first case.
 * The staleness counters of the Endless Battle Clause (`sim/battle.ts` 1683-1790): the clause acts after turn 100, and a battle described later counts from its own start.
+* `attackedBy` of a Pokemon on the bench that a Revival Blessing has revived: it still has the hit that knocked it out, and keeps it when it comes in while the Pokemon that made the hit is still in play. A damage query of its Metal Burst or
+  Comeuppance as it comes in reads that hit; the built battle has none, and answers 0.
 * `newlySwitched` of the Pokemon that came in earlier in the turn at a switch request (Payback reads it; no move runs after the request).
 * A Mimic'd slot's original move (`mtBaseMoves`, `mtMimicMask`): the slot does not revert at the switch-out.
 * The apparent type of a Terastallized Pokemon (`sim/battle-actions.ts` 2009): read only by the endTurn compare, which skips a Terastallized Pokemon (`sim/battle.ts` 1729), and of a fainted one.
 * The request's hints `maybeDisabled`, `maybeTrapped` and the hidden trap (`sim/pokemon.ts` 1129-1160), which only `ps_request_json` shows and the turn's start recomputes.
+* That a move disabled by Imprison is disabled in secret (the request shows it as enabled). Where Imprison disables every move that a Pokemon has left, the battle described accepts each of those slots as Struggle, with its Terastallized form, and
+  the built battle accepts `move 1` alone.
 
 A Pokemon that is not in play has, in the built battle, what Showdown's `clearVolatile` leaves (`attackedBy` empty, `newlySwitched`, both move results undefined). The engine's own battle keeps what a
-Pokemon that fainted or left the field had in these fields until it comes in again; nothing reads them in between.
+Pokemon that fainted or left the field had in these fields until it comes in again; nothing reads them in between, but for a revived Pokemon's `attackedBy` (the gap above).
 
 ### Checks
 
 Two tests stand in for a referee, since Showdown cannot build a state from a description. A hedgehog property describes generated battles at move requests and replacement switch requests
 (with exact HP, every key the format has), builds them, and requires `damageBatch` over every generated cell, with and without the sides replaced, `legalChoices` and the heard caches to
-equal the original's, and the built battle to satisfy every invariant of a decision point; battles holding what the format refuses (a transformed Pokemon, a Pokemon under Illusion, a
-switch request whose queue holds an action that is not a move or the residual) are set aside by name and counted. Switch requests are generated too, in the middle of a turn as well (a pivot, a
-slow pivot, an Eject Button, a forced switch, a Revival Blessing user), and described from the engine's flags and queue. A second property is the guard of the list above: it takes the same descriptions, reduces every state of every
-kind (status, ability, item, volatiles, side conditions, slot conditions, pseudo-weathers, the field's turns) to its id plus the keys that the list names (and every duration, for a description with `residual_pending`), builds, and requires the same answers
-as from the full description (a stand-in row, whose entering Pokemon has an ability with a state or is a Neutralizing Gas holder (it keeps its `ending` flag from its last turn in play), by its status alone). Teams for it carry Supreme Overlord, Protean, Libero, Slow Start, Protosynthesis, Quark Drive, the hazards, Echoed Voice, Rollout,
-Fury Cutter and the Metronome item, and it counts how often each is in play. The list is complete as far as those cases reach, and a key that the property finds to matter is added to it and to
-the documents. The `world-snapshot` suite takes Showdown's recorded state at every decision point of the traces (every 10th
+equal the original's, and the built battle to satisfy every invariant of a decision point (the documented gaps that single cells and choices reach are not set aside: a generated battle reaches one very rarely, and a failure on one names a limit of the format, not a fault of the engine); battles holding what the format refuses (a transformed Pokemon, a Pokemon under Illusion, a
+switch request whose queue holds an action that is not a move or the residual) or what it cannot carry for the whole battle (a revived Pokemon on the bench that remembers a hit) are set aside by name and counted. Switch requests are generated too, in the middle of a turn as well (a pivot, a
+slow pivot, an Eject Button, a forced switch, a Revival Blessing user), and described from the engine's flags and queue. A second property is the guard of what may be left out above: it takes the same descriptions at requests between turns, leaves out every duration and the keys of a Wish, a future move, a Substitute, a status and a Supreme Overlord's default count,
+builds, and requires the same answers as from the full description (a stand-in row, whose entering Pokemon has an ability with a state or is a Neutralizing Gas holder (it keeps its `ending` flag from its last turn in play), by its status alone). Teams for it carry Supreme Overlord, Protean, Libero, Slow Start, Protosynthesis, Quark Drive, the hazards, Echoed Voice, Rollout,
+Fury Cutter and the Metronome item, and in a third property the states of which everything is left out, and they count how often each is in play. A key that they find to matter is taken off that list. The `world-snapshot` suite takes Showdown's recorded state at every decision point of the traces (every 10th
 trace in the fast tier, all in the long), turns it into a description, builds, and compares the built battle with the recorded state using the parity test's own comparison
 (`test/parity/Compare.hs`, unchanged), leaving out the cached speed and the status state of a Pokemon whose status is none but that keeps one. It gives what a client has: the sets, the
 public state, `tera_used` from the trace's recorded choices (a side has used it once one of its choices terastallized), `base_species` where a Pokemon's species is not its set's, `max_pp` for a slot whose move is not its set's, and the stats of the Pokemon in

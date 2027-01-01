@@ -3034,9 +3034,9 @@ checkBattle dx b = do
           -- (slice 10x, stacking: a foe that transformed into the heal's knower (a Transform copies the moves of the target, which is on this side) heals this side's Pokemon too)
           transformOn sd = any (\x -> any (\ms -> mvId (dxMoves dx V.! msMove ms) == "transform") (SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)) || abilityId dx (monSetAbility x) == "imposter") (SV.toList (sMons sd))
           -- (slice 10z: a foe that took the Magic Bounce of a holder on this side during the battle held it when it sent the heal back: Entrainment bounced by the holder gives the user the
-          -- holder's ability (moves.ts entrainment, `reflectable`; abilities.ts 2440-2460), and Skill Swap, Role Play and Trace copy it (moves.ts skillswap, roleplay; abilities.ts trace);
+          -- holder's ability (moves.ts entrainment, `reflectable`; abilities.ts 2440-2460), and Skill Swap, Role Play, Doodle and Trace copy it (moves.ts skillswap, roleplay, doodle; abilities.ts trace), and Metronome may call any of them;
           -- the borrowed ability is gone by the check, once the foe has switched out)
-          copiesAbility sd = or [mvId (dxMoves dx V.! msMove ms) `elem` ["entrainment", "skillswap", "roleplay"] | x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
+          copiesAbility sd = or [mvId (dxMoves dx V.! msMove ms) `elem` ["entrainment", "skillswap", "roleplay", "doodle", "metronome"] | x <- SV.toList (sMons sd), ms <- SV.toList (monMoves x) ++ SV.toList (monBaseMoves x)]
             || any (\x -> any (\f -> abilityId dx (f x) == "trace") [monAbility, monSetAbility, monBaseAbility]) (SV.toList (sMons sd))
           healedByFoe = knowsHeal (sideOf (other p) b) || (knowsHeal (sideOf p b) && (bounceOn (sideOf (other p) b) || transformOn (sideOf (other p) b) || (bounceOn (sideOf p b) && (copiesAbility (sideOf (other p) b) || copiesAbility (sideOf p b) {- an Entrainment or Skill Swap of this side's holder gives the foe the ability -}))))
       -- (slice 10c: Leppa Berry's staleness is external (moves.ts 1929, 5762, 13459; rulesets.ts 2489): Bug Bite and Pluck make the berry's former holder externally stale, and

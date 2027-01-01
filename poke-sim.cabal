@@ -445,3 +445,31 @@ executable trace-pack
         directory >= 1.3 && < 1.4,
         filepath >= 1.4 && < 1.6,
         vector >= 0.13.2 && < 0.14
+
+-- The reference side of the C backend's differential test (c-backend/): it exports the loaded dex and plays battles through
+-- the engine for the C one to repeat. It only calls the engine. Specialising the engine for its recording monad would
+-- compile the whole engine a second time, so that is turned off.
+executable c-oracle
+    import:           warnings
+    default-language: Haskell2010
+    main-is:          Main.hs
+    other-modules:    Ask,
+                      BenchDamage,
+                      Canon,
+                      Export,
+                      Scenarios
+    hs-source-dirs:   c-backend/oracle
+    ghc-options:      -O1 -fno-specialise -fno-cross-module-specialise -rtsopts "-with-rtsopts=-A64m"
+    build-depends:
+        base ^>=4.20.1.0,
+        poke-sim:internal,
+        poke-sim:trace,
+        aeson >= 2.2.3 && < 2.3,
+        bytestring >= 0.11.5 && < 0.13,
+        containers >= 0.6.7 && < 0.8,
+        directory >= 1.3 && < 1.4,
+        filepath >= 1.4 && < 1.6,
+        scientific >= 0.3.7 && < 0.4,
+        splitmix >= 0.1.0.4 && < 0.2,
+        text >= 2.0.2 && < 2.2,
+        vector >= 0.13.2 && < 0.14

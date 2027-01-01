@@ -25,7 +25,7 @@ module Engine.Turn
     -- slice 10z
   , copyVolatileFrom
     -- the damage query ("Engine.DamageQuery")
-  , hitDamage
+  , hitDamageSteady
   , noDamageHit
   , prepareMoveInUse
   , moveTypeInUse
@@ -2237,15 +2237,24 @@ hitMove fmt dx user target mv = do
     _ -> hitTarget fmt dx user target mv
 
 -- | slice 10b. @getDamage@'s @undefined@ (a base power of 0, battle-actions.ts 1678) where the damage is otherwise a number: no damage, and `damage[i]` is no number in the
--- later steps (no @spreadDamage@ event, no @DamagingHit@ or @AfterHit@, no @timesAttacked@). A damage is never negative, so -1 is out of its range.
+-- later steps (no @spreadDamage@ event, no @DamagingHit@ or @AfterHit@, no @timesAttacked@). Below every number that a hit can give: a damage callback can answer below 0 (Endeavor's
+-- difference of two HPs, where the damage query asks it of a target with less HP than the user).
 noDamageHit :: Int
-noDamageHit = -1
+noDamageHit = minBound
 
 -- | The damage of one hit (@getDamage@, battle-actions.ts 1650-1779) of a move on a Pokemon: the damage callback or a fixed damage, which
 -- draw nothing, or the full formula.
-{-# INLINABLE hitDamage #-}
+{-# INLINE hitDamage #-}
 hitDamage :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Int, MoveData)
 hitDamage fmt dx user target mv = do
+  (dmg, mv', _) <- hitDamageSteady fmt dx user target mv
+  pure (dmg, mv')
+
+-- | 'hitDamage', and whether no truncation to 32 or 16 bits changed a number of the formula ('steadyBase', 'steadyFrom', 'steadyTo'), or there was no formula. Then the damage of the same hit with a
+-- later draw of the roll is steady too, and is not greater. The damage query reads it ('Engine.DamageQuery.damageRange'), the turn loop does not.
+{-# INLINABLE hitDamageSteady #-}
+hitDamageSteady :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Int, MoveData, Bool)
+hitDamageSteady fmt dx user target mv = do
   b <- get
   -- getDamage (battle-actions.ts 1665): `if (move.damageCallback) return move.damageCallback.call(...)`: the damage, with no
   -- crit roll, BasePower, random factor or modifier (and so no draw)
@@ -2261,7 +2270,7 @@ hitDamage fmt dx user target mv = do
         (_, Just DamageLevel) -> Just (monLevel um)
         (_, Just (DamageFixed n)) -> Just n
         _ -> Nothing
-  maybe (getDamage fmt dx user target mv) (\d -> pure (d, mv)) fixed
+  maybe (getDamage fmt dx user target mv) (\d -> pure (d, mv, True)) fixed
 
 -- | ESCAPE HATCH: substitute (slice 7b). The hit of a damaging move that the Substitute takes: the body of @substitute.condition.
 -- onTryPrimaryHit@ (data/moves.ts 18348-18381) after its test ('Engine.Dispatch', 'NSubstituteTryPrimaryHit'), and what
@@ -2399,7 +2408,7 @@ hitTargetRest' dx user target mv mv' dealt = do
 -- the crit roll, @BasePower@), the stats (with the overrides of Body Press, Psyshock, Foul Play and the ignored defensive stage of
 -- Sacred Sword), the base damage, then @modifyDamage@.
 {-# INLINABLE getDamage #-}
-getDamage :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Int, MoveData)
+getDamage :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Int, MoveData, Bool)
 getDamage fmt dx user target mv0 = do
   b <- get
   -- getDamage: `basePower = move.basePowerCallback.call(this.battle, source, target, move)` (1675-1677, before the crit
@@ -2413,11 +2422,11 @@ getDamage fmt dx user target mv0 = do
   -- slice 10z: and a move with no callback whose base power is 0 (Present, once its @onModifyMove@ chose a heal): `basePower = move.basePower`, 0, returns undefined. The test
   -- is made on the move's own power before any callback runs, so a callback's fraction below 1 (Eruption, Water Spout), which the integer arithmetic here floors to 0, is no 0
   let hasCallback = isJust (moveSpec mv POwn EvBasePowerCallback)
-  if bp0 == 0 && (isMove mv (dxMvFling dx) || (not hasCallback && mvPower mv == 0)) then pure (noDamageHit, mv) else getDamageRest fmt dx user target b bp0 mv
+  if bp0 == 0 && (isMove mv (dxMvFling dx) || (not hasCallback && mvPower mv == 0)) then pure (noDamageHit, mv, True) else getDamageRest fmt dx user target b bp0 mv
 
 -- | The rest of 'getDamage' once the base power is known and is not 0 (@b@ is the state 'getDamage' began from).
 {-# INLINABLE getDamageRest #-}
-getDamageRest :: MonadEngine m => Format -> Dex -> Actor -> Actor -> Battle -> Int -> MoveData -> Eng m (Int, MoveData)
+getDamageRest :: MonadEngine m => Format -> Dex -> Actor -> Actor -> Battle -> Int -> MoveData -> Eng m (Int, MoveData, Bool)
 getDamageRest fmt dx user target b bp0 mv = do
   let um = monOf b user
       tm = monOf b target
@@ -2521,7 +2530,9 @@ getDamageRest fmt dx user target b bp0 mv = do
   when (typeModNow < 0) (emit (MResisted targetId))
   when crit (emit (MCrit targetId))
   let pre = modifyDamage fmt dx um typeModNow mv crit (hasAbility dx b user (dxAbGuts dx)) stabMod r weathered
-  dmg <- finalDamage fmt . fromRelay pre <$> runEventCrit dx crit EvModifyDamage user (Just target) (Just mv) (RInt pre)
+  whole <- fromRelay pre <$> runEventCrit dx crit EvModifyDamage user (Just target) (Just mv) (RInt pre)
+  let dmg = finalDamage fmt whole
+      steady = ((2 * monLevel um) `quot` 5 + 2) * power * attack < 4294967296 && base < steadyBase && weathered < steadyFrom && pre < steadyTo && whole <= 0xFFFF
   -- modifyDamage's STAB step (1835-1841): a Stellar user's boost marks the move in use and pushes its type onto
   -- @stellarBoostedTypes@ (never cleared: pokemon.ts 504 is the constructor). The marker is set where the state is written, the
   -- hit's result is the same either way.
@@ -2533,8 +2544,19 @@ getDamageRest fmt dx user target b bp0 mv = do
     then do
       unless (monSpecies um == dxSpTerapagosstellar dx) $
         modify' (modifyMon user (\x -> x {monTypeBits = setBit (monTypeBits x) (mvType mv)}))
-      pure (dmg, mvT {mvStellarBoosted = True})
-    else pure (dmg, mvT)
+      steady `seq` pure (dmg, mvT {mvStellarBoosted = True}, steady)
+    else steady `seq` pure (dmg, mvT, steady)
+
+-- | Bounds under which the numbers of the formula stay whole ('hitDamageSteady'). A product is truncated to 32 bits before it is divided again ('Engine.Modifier.modify'), so that
+-- a damage of many millions comes out as any number, and a later roll's can be the greater. The product of level, power and attack is compared itself. Below 'steadyBase' the product of the
+-- @WeatherModifyDamage@ event, whose modifiers are less than 2, does not reach 2^32. From what comes out of it, below 'steadyFrom', no product of 'modifyDamage' reaches 2^32: 1.5 for a critical
+-- hit, 2.25 for STAB at most (Adaptability's), 64 for the types at most (the modifier is clamped to 6 doublings), 2048 for the burn. What comes out of it falls with the roll, each step being
+-- a multiplication and a division that keep the order. The @ModifyDamage@ event then multiplies with a modifier that the roll does not change: with less than 64 times 4096, which no chain
+-- of its handlers comes near, a value below 'steadyTo' does not reach 2^32 either.
+steadyBase, steadyFrom, steadyTo :: Int
+steadyBase = 500000
+steadyFrom = 8192
+steadyTo = 16384
 
 -- | The stat of a Pokemon a stat selector names (only the five stats the overrides can name).
 statOf :: BoostStat -> Stats -> Int
