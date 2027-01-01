@@ -13,6 +13,7 @@ B=${B:-build}; case $B in /*) at=$B ;; *) at=$PWD/$B ;; esac; JOBS=${JOBS:-4}; C
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || fail "JOBS=$JOBS is not a number of processes"
 if [ -z "${ORACLE:-}" ]; then make --no-print-directory -s oracle >&2 || fail "the oracle does not build"; fi
 O=${ORACLE:-$(cd .. && cabal list-bin exe:c-oracle 2>/dev/null)} || fail "cabal does not name the oracle"
+case $O in /*) ;; *) O=$PWD/$O ;; esac # (it runs from the repository's root)
 [ -x "$O" ] || fail "no oracle at '$O'"
 # (not built here: B may have been built with other flags, which make does not know)
 make -q B="$B" "$B/ps_replay" >&2 || fail "$B/ps_replay is missing or older than its sources: build it first (make B=$B, with the flags of that build)"

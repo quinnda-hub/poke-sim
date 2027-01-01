@@ -374,9 +374,11 @@ realHitAgrees dex b0 who teraWanted wantCrit r genSeed slot = do
                 (u1, u2, u3) = monTypes dex atk
                 gemHolder = "gem" `T.isSuffixOf` itemId dex (monItem atk)
                 behindSubstitute = SV.any (\(Volatile i _) -> i == fromEnum CSubstitute) (monVolatiles tm)
-                survives expected = expected >= hpBefore
-                  && (hasItemByName dex b0 "focusband" tm || (hasItemByName dex b0 "focussash" tm && hpBefore == monMaxHp tm)
-                      || (hasAbilityByName dex b0 target "sturdy" && hpBefore == monMaxHp tm)
+                -- (what it has at the hit: a berry that weakens the hit may heal it first)
+                hpAt = fromMaybe hpBefore . healthBeforeHit targetId
+                survives hp expected = expected >= hp
+                  && (hasItemByName dex b0 "focusband" tm || (hasItemByName dex b0 "focussash" tm && hp == monMaxHp tm)
+                      || (hasAbilityByName dex b0 target "sturdy" && hp == monMaxHp tm)
                       || mvId (moveData dex (msMove (monMoves atk SV.! slot))) `elem` ["falseswipe", "holdback"])
                 flagsOf msgsB = Flags
                   { fLanded = True
@@ -395,8 +397,8 @@ realHitAgrees dex b0 who teraWanted wantCrit r genSeed slot = do
                   let expected = fromMaybe 0 (listToMaybe rolls)
                   assert (all (== expected) rolls)
                   critRolls === Nothing
-                  if behindSubstitute then pure (excluded "substitute") else if survives expected then pure (excluded "survives") else if gemHolder then pure (excluded "gem") else do
-                    hpBefore - hpOfHealth h === min expected hpBefore
+                  if behindSubstitute then pure (excluded "substitute") else if survives (hpAt msgs0) expected then pure (excluded "survives") else if gemHolder then pure (excluded "gem") else do
+                    hpAt msgs0 - hpOfHealth h === min expected (hpAt msgs0)
                     pure (flagsOf msgs0)
               Just k -> do
                 let crit = wantCrit
@@ -410,8 +412,8 @@ realHitAgrees dex b0 who teraWanted wantCrit r genSeed slot = do
                   (h : _) -> do
                     -- the crit draw's range is the query's crit chance, when a crit is possible and uncertain
                     when (possible && not certain) (fmap (\d -> (1, d)) (critDraw k) === Just (cn, cd))
-                    if behindSubstitute then pure (excluded "substitute") else if survives expected then pure (excluded "survives") else if gemHolder then pure (excluded "gem") else do
-                      hpBefore - hpOfHealth h === min expected hpBefore
+                    if behindSubstitute then pure (excluded "substitute") else if survives (hpAt msgsB) expected then pure (excluded "survives") else if gemHolder then pure (excluded "gem") else do
+                      hpAt msgsB - hpOfHealth h === min expected (hpAt msgsB)
                       pure (flagsOf msgsB)
 
 -- | The labels and coverage statements of the cases the property checked.
@@ -1078,7 +1080,7 @@ benchTargetRealHit dex = property $ do
     r <- forAll (Gen.int (Range.constant 0 15)) -- (whose run is looked at; what it took, and the other fifteen's, is compared)
     genSeed <- forAll (Gen.word64 Range.linearBounded)
     switchedHitAgrees dex b0 s n slotK oChoice r genSeed
-  let checked = outcome == Right ()
+  let checked = either (const False) (const True) outcome
   when checked (label (fromString ("checked at a " ++ (if w == AtSwitch then "switch" else "move") ++ " request")))
   cover 10 "the damage taken was checked against the cell" checked
   cover 2 "the damage taken was checked where the switch-in changed the damage" mattered
@@ -1089,8 +1091,8 @@ benchTargetRealHit dex = property $ do
   cover 0.5 "checked: invalid, the real turn ended at a switch request" (checked && invalidPending)
 
 -- | The checks of 'benchTargetRealHit' for one decision point: player @s@ switches to its @n@-th Pokemon and the foe uses the move of slot @slotK@ with its choice, if it is asked for one. Why the
--- case was set aside, if it was; whether the switch-in changed the damage; and the classes of the coverage statements.
-switchedHitAgrees :: Dex -> Battle -> Player -> Int -> Int -> Maybe Choice -> Int -> Word64 -> PropertyT IO (Either String (), Bool, (Bool, Bool, Bool))
+-- case was set aside, if it was, or else the cell's status; whether the switch-in changed the damage; and the classes of the coverage statements.
+switchedHitAgrees :: Dex -> Battle -> Player -> Int -> Int -> Maybe Choice -> Int -> Word64 -> PropertyT IO (Either String BatchStatus, Bool, (Bool, Bool, Bool))
 switchedHitAgrees dex b0 s n slotK oChoice r genSeed = do
     let o = other s
         target = sSlots (sideOf s b0) U.! (n - 1)
@@ -1172,12 +1174,12 @@ switchedHitAgrees dex b0 s n slotK oChoice r genSeed = do
             when (any fst outcomes) (label "checked: an ability or an item left the target 1 HP")
             when (isNothing rollIx) (label "checked: a damage without a roll")
             -- (whether the switch-in mattered: the cell is not what the Pokemon placed in the slot with no event would give)
-            pure (Right (), bare /= result, (itemId dex (monItem tm) `elem` ["sitrusberry", "lumberry", "aguavberry"] && not (SV.null (sConds (sideOf s b0))), abilityId dex (monAbility am) == "stakeout", False))
+            pure (Right BatchOk, bare /= result, (itemId dex (monItem tm) `elem` ["sitrusberry", "lumberry", "aguavberry"] && not (SV.null (sConds (sideOf s b0))), abilityId dex (monAbility am) == "stakeout", False))
       (BatchResult BatchOk _ _, Nothing) -> aside "a draw other than accuracy and the crit before the roll"
       -- a cell with no damage to give (none, immune, or invalid: the target fainted of the hazards as it came in) is checked against the real turn too: the foe's move deals the target no damage
-      -- (the move itself, not one that it calls: 'firstUse')
+      -- (the move itself, not one that it calls: 'firstUse'; with the accuracy pinned to a hit, so that a miss is not taken for a move that does no damage)
       (BatchResult st _ _, _) | st `elem` [BatchNone, BatchImmune, BatchInvalid] -> do
-        let turn@((rAfter, _), _) = run M.empty
+        let turn@((rAfter, _), _) = run hits
             msgsB = saidOf turn
             movesOf = [ix' | MMove i ix' _ _ <- msgsB, i == attackerId]
             -- why a cell is invalid, which the battle before the turn or the entry alone must show, before the foe does anything: the foe had fainted or was to be replaced itself, the target fainted as it came in, or
@@ -1195,7 +1197,7 @@ switchedHitAgrees dex b0 s n slotK oChoice r genSeed = do
             when (st == BatchInvalid && foeGone) (label "checked: invalid, the foe was gone")
             when (st == BatchInvalid && pendingSwitch) (label "checked: invalid, the turn stopped at a switch request as the target came in")
             when (st == BatchInvalid && targetFainted) (label "checked: invalid, the target fainted on entry")
-            pure (Right (), False, (False, False, st == BatchInvalid && pendingSwitch))
+            pure (Right st, False, (False, False, st == BatchInvalid && pendingSwitch))
       (BatchResult st _ _, _) -> aside ("the cell is " ++ show st)
 
 -- | Named turns for the checks of 'benchTargetRealHit': those that it must set aside, each for its reason, and next to them those that it must check. The first damage line is not the first hit's
@@ -1255,16 +1257,23 @@ switchedHitExclusions dex = property $ do
     , later [holding "normalgem" (soloSet "maushold" "noability" ["superfang", "splash"] 100 [])] [soloSet "slowking" "noability" ["futuresight", "splash"] 100 [], blissey] [(2, 1), (2, 2)]
     -- a berry that weakens the hit, and heals more than that, of a Pokemon that the rocks hurt
     , later [soloSet "snorlax" "noability" ["bodyslam", "stealthrock"] 100 []] [mon "mew" "noability" 100 [], holding "chilanberry" (mon "greedent" "cheekpouch" 100 [])] [(2, 1)]
-    -- a move without damage that ends the foe's turn with a request for its switch
-    , replacing [soloSet "slowking" "noability" ["chillyreception"] 100 [], blissey] [mon "mew" "noability" 100 [], blissey]
     -- each Pokemon in turn under an Illusion that the hit ends, or that stays: the lines name the last of its team
     , replacing [mew "earthquake"] [mon "snorlax" "noability" 100 [], mon "zoroark" "illusion" 100 [], blissey]
     , replacing [soloSet "zoroark" "illusion" ["nightdaze"] 100 [], blissey] [mon "snorlax" "noability" 100 [], mon "chansey" "noability" 100 []]
     -- Trace draws which foe to copy, of one
-    , replaced (soloSet "garchomp" "roughskin" ["earthquake"] 100 []) (mon "porygon2" "trace" 100 [])
+    , replaced (soloSet "garchomp" "roughskin" ["earthquake"] 100 []) (mon "porygon2" "trace" 100 []) ]
+  checked === map (const (Right BatchOk)) checked
+  harmless <- mapM (fmap why)
+    -- a move without damage that ends the foe's turn with a request for its switch
+    [ replacing [soloSet "slowking" "noability" ["chillyreception"] 100 [], blissey] [mon "mew" "noability" 100 [], blissey]
     -- a dance without damage, which the Pokemon that comes in repeats at the cost of its own HP
     , replaced (soloSet "kommoo" "noability" ["clangoroussoul"] 100 []) (mon "oricorio" "dancer" 100 []) ]
-  checked === map (const (Right ())) checked
+  harmless === map (const (Right BatchNone)) harmless
+  -- the berry that heals more than it weakens, of the Pokemon that is there
+  let hurt = foldl play (start [soloSet "snorlax" "noability" ["bodyslam", "stealthrock", "splash"] 100 []] [mon "mew" "noability" 100 [], holding "chilanberry" (mon "greedent" "cheekpouch" 100 [])])
+        [(Just (Move 2), Just (Move 1)), (Just (Move 3), Just (Switch 2))]
+  there <- realHitAgrees dex hurt P1 False False r genSeed 0
+  (fLanded there, fReason there) === (True, Nothing)
 
 -- | The request of a Revival Blessing is answered with a switch's choice, and is none: the fainted Pokemon comes back on the bench, and the foe's move hits the one that used it. So the cell of the
 -- fainted one is invalid, as of any Pokemon that cannot be hit ('benchTargetRealHit' leaves these requests to this property).

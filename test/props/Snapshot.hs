@@ -34,7 +34,7 @@ import Engine.Dex (Dex (..), typeCount, typeEffect)
 import Engine.Event (CondId (CSubstitute))
 import qualified Engine.Snapshot as S
 import Engine.Damage (monTypes)
-import Engine.State (Actor (..), Battle (..), FaintEntry (..), Side (..))
+import Engine.State (Actor (..), Battle (..), FaintEntry (..), Mon (..), Side (..))
 import PokeSim.FFI (Cell (..), newCell, psBattleSnapshot, psDexName, psDexTable, psErrArg, psOk)
 import Playout (advanceWhile, genLockTeams, genOneOffTeams, genPivotTeams, genSlotTeams, genStatTeams, genTeams, genVolatileTeams, pickBoth, startBattle, stepCap)
 import World (atWhereIs, describe, excluded, genSnapshot)
@@ -372,15 +372,15 @@ checkSnapshot dx b
           alive = [o | o <- [0 .. n - 1], mw o "PS_SNAP_M_HP" > 0]
           -- once the battle has a winner no faint is made any more (Showdown's faintMessages returns at once): one that lost its last HP after that, to the Life Orb of the hit that won, stays queued with 0 HP
           queued = case request b of
-            Finished _ -> [o | o <- [0 .. n - 1], any (\f -> feTarget f == Actor p o) (bFaintQueue b), mw o "PS_SNAP_M_FAINTED" == 0]
+            Finished _ -> [o | (o, m) <- zip [0 ..] (SV.toList (sMons s)), any (\f -> feTarget f == Actor p o) (bFaintQueue b), not (monFainted m)]
             _ -> []
           actives = [o | o <- [0 .. n - 1], mw o "PS_SNAP_M_ACTIVE" == 1]
           who = show p ++ ": "
           typesWords o = let q = monBase o + l "PS_SNAP_M_TYPES" in (at q, at (q + 1), at (q + 2))
        in [ (sort (take n slots) == [0 .. n - 1] && all (== -1) (drop n slots), who ++ "slots are a permutation: " ++ show slots)
           , (sw "PS_SNAP_S_ACTIVE" == slot0 || (sw "PS_SNAP_S_ACTIVE" == -1 && preview), who ++ "the active orig is slot 0's")
-          , (sw "PS_SNAP_S_LEFT" == length alive + length queued, who ++ "left counts the Pokemon with hp")
-          , (all (\o -> mw o "PS_SNAP_M_HP" == 0) queued, who ++ "a Pokemon whose faint is queued has no hp")
+          , (sw "PS_SNAP_S_LEFT" == length alive + length queued && sw "PS_SNAP_S_LEFT" == sLeft s, who ++ "left counts the Pokemon with hp")
+          , (all (\o -> (mw o "PS_SNAP_M_HP", mw o "PS_SNAP_M_FAINTED") == (0, 0)) queued, who ++ "a Pokemon whose faint is queued has no hp and has not fainted")
           , (sw "PS_SNAP_S_TERA_USED" `elem` [0, 1], who ++ "tera used")
           , (length [() | o <- [0 .. n - 1], mw o "PS_SNAP_M_TERASTALLIZED" == 1] <= 1, who ++ "at most one terastallized")
           , (sw "PS_SNAP_S_TOTAL_FAINTED" >= 0 && sw "PS_SNAP_S_FAINTED_LAST_TURN" `inRangeOr` n, who ++ "faint counters")

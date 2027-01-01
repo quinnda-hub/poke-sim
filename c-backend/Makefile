@@ -66,7 +66,7 @@ clean:
 
 # The public calls: refusals, error codes, clones, tapes that run out or lie, integer arguments. The teams come from the first battles of a small fuzz run; the
 # oracle fails when it does not write every one. (Each check has a file of its own: make -j may run them together.)
-TEAMS = cd .. && $(ORACLE) fuzz mixed 1 64 > $(abspath $(B))/$@.psco
+TEAMS = (cd .. && $(ORACLE) fuzz mixed 1 64) > $(B)/$@.psco
 check-api: $(B)/ps_api oracle
 	@$(TEAMS)
 	$(B)/ps_api build/ps_dex.bin $(B)/$@.psco
@@ -78,7 +78,7 @@ check-dex: $(B)/ps_dex_test oracle
 
 # The damage query in named situations, one mechanic each (oracle/Scenarios.hs): the oracle refuses one that does not show its mechanic.
 check-scenarios: $(B)/ps_replay oracle
-	@cd .. && $(ORACLE) scenarios > $(abspath $(B))/$@.psco
+	@(cd .. && $(ORACLE) scenarios) > $(B)/$@.psco
 	$(B)/ps_replay build/ps_dex.bin $(B)/$@.psco
 
 # Only the loader may allocate: no other object of the library names an allocator. readelf, because nm
