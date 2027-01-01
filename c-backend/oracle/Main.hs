@@ -16,7 +16,7 @@
 module Main (main) where
 
 import Control.Exception (Exception, SomeException, evaluate, throw, try)
-import Control.Monad (foldM, forM, forM_, when)
+import Control.Monad (foldM, forM, forM_, unless, when)
 import Data.Aeson (Value (..), eitherDecodeFileStrict')
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
@@ -454,6 +454,9 @@ main = do
       dx <- loadDex dir
       usage <- eitherDecodeFileStrict' "data/usage/gen9ou.json" >>= either die pure
       let pl = pool dx usage focus
+          (fMoves, fAbilities, fItems, fSpecies) = plFocus pl   -- (every name is looked up before a battle is made: one that no team happens to ask for would pass unseen)
+      forM_ [("move", fMoves, plMoves), ("ability", fAbilities, plAbilities), ("item", fItems, plItems), ("species", fSpecies, plSpecies)] $ \(what, named, known) ->
+        unless (all (`U.elem` known pl) named) (die ("a focus " ++ what ++ " is not one that teams are made of"))
       hSetBinaryMode stdout True
       putHeader dx
       r <- foldM (\acc i -> do

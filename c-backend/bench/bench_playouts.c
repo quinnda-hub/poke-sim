@@ -42,6 +42,7 @@ int main(int argc, char **argv) {
   ps_dex *dx = ps_dex_load(argv[1], error, sizeof error);
   if (!dx) die(error);
   long most = env_int("POKESIM_BENCH_TEAMS", MAX_PAIRS), fixed = env_int("POKESIM_BENCH_BATTLES", -1), battles = 0, steps = 0;
+  if (most < 1) die("POKESIM_BENCH_TEAMS is no number of team pairs");
   int n = read_pairs(dx, argv[2], pairs, most < MAX_PAIRS ? (int)most : MAX_PAIRS);
   if (!n) die("no team pairs");
   double budget = (double)env_int("POKESIM_BENCH_SECONDS", 5), start = cpu_seconds(), cpu;

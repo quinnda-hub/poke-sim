@@ -66,8 +66,10 @@ damageProps dex n stat =
     , withTests (fromIntegral n) (batchActivePairIsRange dex) )
   , ( fromString "damage batch: a Pokemon on the bench that the foe's move then hits after a real switch to it takes at most and at least the damage of its cell, over the sixteen rolls, where the turn draws nothing else before the roll"
     , stat (benchTargetRealHit dex) )
-  , ( fromString "damage batch: the check of a switched-in Pokemon's damage sets aside a hit that its Disguise took and one on a Substitute that was passed to it, and no other"
+  , ( fromString "damage batch: the check of a switched-in Pokemon's damage sets aside a hit that its Disguise took, one on a Substitute that was passed to it and one with a Gem, and checks the turns next to these"
     , withTests (fromIntegral n) (switchedHitExclusions dex) )
+  , ( fromString "damage batch: the Pokemon that a Revival Blessing's request names comes back on the bench and the foe's move hits the user: its cell is invalid"
+    , withTests (fromIntegral n) (revivalIsNoSwitch dex) )
   , ( fromString "damage batch: a bench Pokemon's cell is the damage range of its side's next move request after a real switch to it, where the turn changed nothing the formula reads"
     , stat (benchAttackerNextTurn dex) )
   , ( fromString "damage batch: replacing a side by its own sets (as the battle holds them now) changes no cell, at every request kind"
@@ -198,13 +200,30 @@ tookByAbility dex target msgs = not (null [() | MActivate (Just i) (Full (EAbili
 -- | Whether the first hit of the real use went to a Substitute of the target: the line of the Substitute that holds (`-activate`) or breaks (`-end`) stands before the first damage line. A later
 -- hit of the move may reach the target.
 tookBySubstitute :: Dex -> Ident -> [Msg] -> Bool
-tookBySubstitute dex target msgs = any isSubstitute (takeWhile (not . isDamage) (drop 1 (dropWhile (not . isMoveLine) msgs)))
-  where isMoveLine m = case m of MMove {} -> True; _ -> False
-        isDamage m = case m of MDamage i _ tags -> i == target && null [() | TFrom _ <- tags]; _ -> False
-        isSubstitute m = case m of
+tookBySubstitute dex target msgs = any isSubstitute (saidOfFirstHit target msgs)
+  where isSubstitute m = case m of
           MActivate (Just i) es _ -> i == target && es == [moveFull dex "substitute"]
           MEnd i es _ -> i == target && es == [effText dex "Substitute"]
           _ -> False
+
+-- | The lines of the real use between the move line and the first damage line of the target: what was said of its first hit.
+saidOfFirstHit :: Ident -> [Msg] -> [Msg]
+saidOfFirstHit target msgs = takeWhile (not . isDamage) (drop 1 (dropWhile (not . isMoveLine) msgs))
+  where isMoveLine m = case m of MMove {} -> True; _ -> False
+        isDamage m = case m of MDamage i _ tags -> i == target && null [() | TFrom _ <- tags]; _ -> False
+
+-- | Whether the target's Sturdy, Focus Sash or Focus Band left it 1 HP of the first hit: the line that each writes.
+heldOn :: Dex -> Ident -> [Msg] -> Bool
+heldOn dex target msgs = any held (saidOfFirstHit target msgs)
+  where held m = case m of
+          MAbility i es _ -> i == target && es == [effText dex "Sturdy"]
+          MEndItem i ix _ -> i == target && itemId dex ix == "focussash"
+          MActivate (Just i) es _ -> i == target && not (null [() | Full (EItem ix) <- es, itemId dex ix == "focusband"])
+          _ -> False
+
+-- | Whether the attacker used up a Gem for the first hit.
+usedGem :: Dex -> Ident -> Ident -> [Msg] -> Bool
+usedGem dex attacker target msgs = not (null [() | MEndItem i ix _ <- saidOfFirstHit target msgs, i == attacker, "gem" `T.isSuffixOf` itemId dex ix])
 
 hpOfHealth :: Health -> Int
 hpOfHealth (Health s _) = case s of
@@ -992,11 +1011,11 @@ healthBeforeMove target msgs = listToMaybe (reverse (mapMaybe shown (takeWhile (
 -- pinned to the hit that the cell assumes.
 --
 -- The hypotheses, each a counted exclusion and not a discard: the case has a switch and a move to choose; the cell answers with damage (not the stand-in, not none, immune or
--- unsupported); the first damage roll of the step is preceded only by accuracy draws (range 100, pinned to a hit) and the critical-hit draw immediately before it (pinned to
+-- unsupported); the first damage roll of the step, if it has one, is preceded only by accuracy draws (range 100, pinned to a hit) and the critical-hit draw immediately before it (pinned to
 -- no crit, or to the certain one); the move is the slot's (no lock or Struggle overrides it) and lands on the new Pokemon, its first hit neither on a Substitute that was passed to it
--- ('tookBySubstitute') nor taken by its Disguise or Ice Face ('tookByAbility'); the target neither holds a Focus Sash or Band nor has Sturdy where the hit would take it to 0; the attacker holds
--- no Gem. The HP the target had at the move is read from the log (hazards and a berry on
--- entry included), and the damage taken is min(the cell's greatest or least, that HP).
+-- ('tookBySubstitute') nor taken by its Disguise or Ice Face ('tookByAbility'), and without a Gem that it used up ('usedGem'). All of these are read from the log of the turn. So is the HP the target
+-- had at the move (hazards and a berry on entry included); the damage taken is min(the cell's greatest or least, that HP), where a target that an ability or an item left 1 HP ('heldOn') counts as
+-- one that lost all. 'switchedHitExclusions' has a turn for each of these.
 benchTargetRealHit :: Dex -> Property
 benchTargetRealHit dex = property $ do
   w <- forAll (Gen.element [AtMove, AtSwitch])
@@ -1019,12 +1038,14 @@ benchTargetRealHit dex = property $ do
         Awaiting MoveRequest True True -> [(k - 1, Just c) | c@(Move k) <- if null damaging then allMoves else damaging]
         Awaiting SwitchRequest _ _ | null (queuedFor KTerastallize) -> [(acArg ac, Nothing) | ac <- queuedFor KMove, acArg ac >= 0, isJust (monMoves (activeMon o b0) SV.!? acArg ac)]
         _ -> []
-  (checked, mattered, (hazardBerry, stakeoutFoe, invalidPending)) <- if isNothing switcher then label "excluded: not a move request or a switch request of one side" >> pure (False, False, (False, False, False)) else if null switches || null oMoves then label "excluded: no switch, or no move of the foe" >> pure (False, False, (False, False, False)) else do
+      aside why = label (fromString ("excluded: " ++ why)) >> pure (Left why, False, (False, False, False))
+  (outcome, mattered, (hazardBerry, stakeoutFoe, invalidPending)) <- if isNothing switcher then aside "not a move request or a switch request of one side" else if null switches || null oMoves then aside "no switch, or no move of the foe" else if monSwitchFlag (activeMon s b0) == SwitchRevive then aside "the request is a revival's" else do
     n <- forAll (Gen.element switches)
     (slotK, oChoice) <- forAll (Gen.element oMoves)
     r <- forAll (Gen.int (Range.constant 0 15)) -- (whose run is looked at; what it took, and the other fifteen's, is compared)
     genSeed <- forAll (Gen.word64 Range.linearBounded)
     switchedHitAgrees dex b0 s n slotK oChoice r genSeed
+  let checked = outcome == Right ()
   when checked (label (fromString ("checked at a " ++ (if w == AtSwitch then "switch" else "move") ++ " request")))
   cover 10 "the damage taken was checked against the cell" checked
   cover 2 "the damage taken was checked where the switch-in changed the damage" mattered
@@ -1034,9 +1055,9 @@ benchTargetRealHit dex = property $ do
   cover 0.5 "checked where the foe's Stakeout met the entering Pokemon" (checked && stakeoutFoe)
   cover 0.5 "checked: invalid, the real turn ended at a switch request" (checked && invalidPending)
 
--- | The checks of 'benchTargetRealHit' for one decision point: player @s@ switches to its @n@-th Pokemon and the foe uses the move of slot @slotK@ with its choice, if it is asked for one. Whether the
--- damage was checked, whether the switch-in changed it, and the classes of the coverage statements.
-switchedHitAgrees :: Dex -> Battle -> Player -> Int -> Int -> Maybe Choice -> Int -> Word64 -> PropertyT IO (Bool, Bool, (Bool, Bool, Bool))
+-- | The checks of 'benchTargetRealHit' for one decision point: player @s@ switches to its @n@-th Pokemon and the foe uses the move of slot @slotK@ with its choice, if it is asked for one. Why the
+-- case was set aside, if it was; whether the switch-in changed the damage; and the classes of the coverage statements.
+switchedHitAgrees :: Dex -> Battle -> Player -> Int -> Int -> Maybe Choice -> Int -> Word64 -> PropertyT IO (Either String (), Bool, (Bool, Bool, Bool))
 switchedHitAgrees dex b0 s n slotK oChoice r genSeed = do
     let o = other s
         target = sSlots (sideOf s b0) U.! (n - 1)
@@ -1045,12 +1066,14 @@ switchedHitAgrees dex b0 s n slotK oChoice r genSeed = do
         result = fromMaybe (BatchResult BatchInvalid 0 0) (listToMaybe (batchOf dex b0 Nothing Nothing [cell]))
         choices = if s == P1 then (Just (Switch n), oChoice) else (oChoice, Just (Switch n))
         run over = runPin over (mkSMGen genSeed) (runLogged (const 0) (step dex b0 choices))
-        ((_, msgs0), draws0) = run M.empty
+        isAccuracy (_, (lo, hi, _)) = lo == 0 && hi == 100
+        -- the accuracy draws that come first, pinned to a hit (a miss would end the move before its other draws)
+        hits = M.fromList [(j, 0) | (j, _) <- takeWhile isAccuracy (zip [0 :: Int ..] (snd (run M.empty)))]
+        (_, draws0) = run hits
         targetId = Ident s target True
         attackerId = Ident o (activeOrig (sideOf o b0)) True
         slotMove = moveData dex (maybe 0 msMove (monMoves am SV.!? slotK))
         rollIx = fst <$> find (\(_, (lo, hi, _)) -> lo == 0 && hi == 16) (zip [0 :: Int ..] draws0)
-        isAccuracy (_, (lo, hi, _)) = lo == 0 && hi == 100
         -- what precedes the roll: accuracy draws, and perhaps the crit draw last
         pinning ix =
           let pre = zip [0 :: Int ..] (take ix draws0)
@@ -1058,45 +1081,49 @@ switchedHitAgrees dex b0 s n slotK oChoice r genSeed = do
                ((i, (lo, hi, _)) : rest) | lo == 0, hi `elem` [1, 2, 8, 24], all isAccuracy rest, not (mrWillCrit (mvRule slotMove)) -> Just (M.fromList ((i, if hi == 1 then 0 else 1) : [(j, 0) | (j, _) <- rest]))
                _ | all isAccuracy pre -> Just (M.fromList [(j, 0) | (j, _) <- pre])
                _ -> Nothing
+        -- the turn with each of the sixteen rolls, or the one turn of a move that rolls no damage (Seismic Toss)
+        turns = case rollIx of
+          Just ix -> (\pins -> [M.insert ix k pins | k <- [0 .. 15]]) <$> pinning ix
+          Nothing -> Just [hits]
+        aside why = label (fromString ("excluded: " ++ why)) >> pure (Left why, False, (False, False, False))
     annotate ("result: " ++ show result)
-    case (result, rollIx >>= \ix -> (,) ix <$> pinning ix) of
-      (BatchResult BatchOk hi lo, Just (ix, pins)) -> do
-        let ((_, msgsFull), drawsB) = run (M.insert ix r pins)
+    case (result, turns) of
+      (BatchResult BatchOk hi lo, Just overs) -> do
+        let runs = map run overs
+            ((_, msgsFull), drawsB) = runs !! (r `mod` length runs)
             msgsB = beforeResidual msgsFull
             -- the pinned run makes the same draws up to the roll (pinning a draw that is no accuracy test, an item's chance for one, changes the turn)
-            rangesOf = map (\(l, h, _) -> (l, h)) . take (ix + 1)
+            rangesOf = map (\(l, h, _) -> (l, h)) . take (maybe (M.size hits) (+ 1) rollIx)
             sameDraws = rangesOf drawsB == rangesOf draws0
-            -- what the hit takes of the HP, by the roll (a damage of which the low 16 bits are 0 shows no line)
-            taken hp k = maybe 0 ((hp -) . hpOfHealth) (listToMaybe (moveDamageLines targetId (beforeResidual (snd (fst (run (M.insert ix k pins)))))))
             firstMove = listToMaybe [ix' | MMove i ix' _ _ <- msgsB, i == attackerId]
-            overridden = firstMove /= Just (mvIx slotMove)
-            hpBefore = healthBeforeMove targetId msgsB
             tm = monOf b0 (Actor s target)
-            -- (read from the Pokemon itself: it is on the bench in the battle the cell is asked of)
-            survives hp = hi >= hp
-              && (itemId dex (monItem tm) == "focusband" || (itemId dex (monItem tm) == "focussash" && hp == monMaxHp tm) || (abilityId dex (monAbility tm) == "sturdy" && hp == monMaxHp tm)
-                  || mvId slotMove `elem` ["falseswipe", "holdback"])
-            gemHolder = "gem" `T.isSuffixOf` itemId dex (monItem am)
-        annotate ("draws: " ++ show draws0 ++ " " ++ show (length msgs0))
+        annotate ("draws: " ++ show draws0)
         annotate ("log: " ++ show msgsB)
-        case (moveDamageLines targetId msgsB, hpBefore) of
-          _ | not sameDraws -> label "excluded: pinning the draws changed the turn" >> pure (False, False, (False, False, False))
-          _ | overridden -> label "excluded: the first move is not the slot's" >> pure (False, False, (False, False, False))
-          ([], _) -> label "excluded: the move did not land" >> pure (False, False, (False, False, False))
-          _ | tookByAbility dex targetId msgsB -> label "excluded: Disguise or Ice Face took the hit" >> pure (False, False, (False, False, False))
-          _ | tookBySubstitute dex targetId msgsB -> label "excluded: the first hit went to a Substitute" >> pure (False, False, (False, False, False))
-          (_, Nothing) -> label "excluded: no HP shown before the move" >> pure (False, False, (False, False, False))
-          (_ : _, Just hp)
-            | survives hp -> label "excluded: the target survives the hit" >> pure (False, False, (False, False, False))
-            | gemHolder -> label "excluded: a Gem" >> pure (False, False, (False, False, False))
-            | otherwise -> do
-                let losses = map (taken hp) [0 .. 15]
-                (maximum losses, minimum losses) === (min hi hp, min lo hp)
-                -- whether the switch-in mattered: the cell is not what the Pokemon placed in the slot with no event would give
-                let ents = if s == P1 then (target, -1) else (-1, target)
-                    bare = rangeCell (damageRangeAt False dex (standInRef b0 ents) o slotK False)
-                pure (True, bare /= result, (itemId dex (monItem tm) `elem` ["sitrusberry", "lumberry", "aguavberry"] && not (SV.null (sConds (sideOf s b0))), abilityId dex (monAbility am) == "stakeout", False))
-      (BatchResult BatchOk _ _, Nothing) -> label "excluded: a draw other than accuracy and the crit before the roll" >> pure (False, False, (False, False, False))
+        case (moveDamageLines targetId msgsB, healthBeforeMove targetId msgsB) of
+          _ | not sameDraws -> aside "pinning the draws changed the turn"
+          _ | firstMove /= Just (mvIx slotMove) -> aside "the first move is not the slot's"
+          ([], _) -> aside "the move did not land"
+          _ | tookByAbility dex targetId msgsB -> aside "Disguise or Ice Face took the hit"
+          _ | tookBySubstitute dex targetId msgsB -> aside "the first hit went to a Substitute"
+          _ | usedGem dex attackerId targetId msgsB -> aside "a Gem"
+          (_, Nothing) -> aside "no HP shown before the move"
+          (_ : _, Just hp) -> do
+            let -- what the hit takes of the HP (a damage of which the low 16 bits are 0 shows no line), and whether an ability or an item left the target the last 1 of it
+                outcome ((_, ms), _) = let ms' = beforeResidual ms in (heldOn dex targetId ms', maybe 0 ((hp -) . hpOfHealth) (listToMaybe (moveDamageLines targetId ms')))
+                outcomes = map outcome runs
+                -- a target that held on took a damage of all its HP at least
+                losses = [if held then hp else loss | (held, loss) <- outcomes]
+                -- (False Swipe and Hold Back leave 1 HP, without a line that says so)
+                most = if mvId slotMove `elem` ["falseswipe", "holdback"] then hp - 1 else hp
+            [loss | (True, loss) <- outcomes] === [hp - 1 | (True, _) <- outcomes]
+            (maximum losses, minimum losses) === (min hi most, min lo most)
+            when (any fst outcomes) (label "checked: an ability or an item left the target 1 HP")
+            when (isNothing rollIx) (label "checked: a damage without a roll")
+            -- whether the switch-in mattered: the cell is not what the Pokemon placed in the slot with no event would give
+            let ents = if s == P1 then (target, -1) else (-1, target)
+                bare = rangeCell (damageRangeAt False dex (standInRef b0 ents) o slotK False)
+            pure (Right (), bare /= result, (itemId dex (monItem tm) `elem` ["sitrusberry", "lumberry", "aguavberry"] && not (SV.null (sConds (sideOf s b0))), abilityId dex (monAbility am) == "stakeout", False))
+      (BatchResult BatchOk _ _, Nothing) -> aside "a draw other than accuracy and the crit before the roll"
       -- a cell with no damage to give (none, immune, or invalid: the target fainted of the hazards as it came in) is checked against the real turn too: the foe's move deals the target no damage
       -- (a move that calls another, and a first move that is not the slot's, are the exclusions of 'agreesWithRealHit')
       (BatchResult st _ _, _) | st `elem` [BatchNone, BatchImmune, BatchInvalid] -> do
@@ -1107,35 +1134,79 @@ switchedHitAgrees dex b0 s n slotK oChoice r genSeed = do
             targetFainted = either (const False) (\ba -> let m = monOf ba (Actor s target) in monFainted m || monHp m <= 0) rAfter
             pendingSwitch = either (const False) (\ba -> case request ba of Awaiting SwitchRequest _ _ -> True; Finished _ -> True; _ -> False) rAfter
         annotate ("log: " ++ show msgsB)
-        if st /= BatchInvalid && take 1 movesOf /= [mvIx slotMove] then label "excluded: the first move is not the slot's" >> pure (False, False, (False, False, False))
-          else if length movesOf > 1 then label "excluded: the move calls another" >> pure (False, False, (False, False, False))
+        if st /= BatchInvalid && take 1 movesOf /= [mvIx slotMove] then aside "the first move is not the slot's"
+          else if length movesOf > 1 then aside "the move calls another"
           else do
             moveDamageLines targetId msgsB === []
             when (st == BatchInvalid) (assert (targetFainted || pendingSwitch))
             label (fromString ("checked: no damage, the cell is " ++ show st))
             when (st == BatchInvalid && pendingSwitch) (label "checked: invalid, the real turn ended at a switch request")
             when (st == BatchInvalid && targetFainted) (label "checked: invalid, the target fainted on entry")
-            pure (True, False, (False, False, st == BatchInvalid && pendingSwitch))
-      (BatchResult st _ _, _) -> label (fromString ("excluded: the cell is " ++ show st)) >> pure (False, False, (False, False, False))
--- | The two situations in which the first damage line is not the first hit's damage, each beside the same battle without what makes the difference: a Mimikyu that comes in with its Disguise or
--- without an ability, and a Blissey that comes in behind the Substitute of a Shed Tail or after a U-turn. The property must set the first of each pair aside and check the second.
+            pure (Right (), False, (False, False, st == BatchInvalid && pendingSwitch))
+      (BatchResult st _ _, _) -> aside ("the cell is " ++ show st)
+
+-- | Named turns for the checks of 'benchTargetRealHit': those that it must set aside, each for its reason, and next to them those that it must check. The first damage line is not the first hit's
+-- damage where a Disguise takes the hit or where the Pokemon comes in behind the Substitute of a Shed Tail, and the damage is not the cell's where the attacker's Gem is used up. It is, in the same
+-- turns without an ability, after a U-turn, and with a Gem of another type; where Sturdy (the Pokemon's own, or one that Imposter copied), a Focus Sash or False Swipe leaves it 1 HP; where
+-- Mold Breaker ignores that Sturdy; and for a damage without a roll.
 switchedHitExclusions :: Dex -> Property
 switchedHitExclusions dex = property $ do
   r <- forAll (Gen.int (Range.constant 0 15))
   genSeed <- forAll (Gen.word64 Range.linearBounded)
   let hardy = (("nature", String "hardy") :)
-      start mine theirs = fst (runSample (mkSMGen 3) (newBattle dex gen9ou (soloTeam dex (hardy mine)) (fieldsTeam dex (map hardy theirs))))
+      holding item = (("item", String item) :)
       play b cs = either (error . show) id (fst (runSample (mkSMGen 7) (step dex b cs)))
-      disguise ab = play (start (soloSet "mew" "noability" ["earthquake"] 100 []) [soloSet "snorlax" "noability" ["splash"] 100 [], soloSet "mimikyu" ab ["splash"] 100 []]) (Just (Team [1]), Just (Team [1, 2]))
-      passed mv = play (play (start (soloSet "mew" "noability" ["doublekick"] 100 []) [soloSet "cyclizar" "noability" [mv] 100 [], soloSet "blissey" "noability" ["splash"] 100 []])
-        (Just (Team [1]), Just (Team [1, 2]))) (Just (Move 1), Just (Move 1))
-      wasChecked (x, _, _) = x
-  request (passed "shedtail") === Awaiting SwitchRequest False True
-  request (passed "uturn") === Awaiting SwitchRequest False True
-  aside <- mapM (fmap wasChecked) [switchedHitAgrees dex (disguise "disguise") P2 2 0 (Just (Move 1)) r genSeed, switchedHitAgrees dex (passed "shedtail") P2 2 0 Nothing r genSeed]
-  aside === [False, False]
-  held <- mapM (fmap wasChecked) [switchedHitAgrees dex (disguise "noability") P2 2 0 (Just (Move 1)) r genSeed, switchedHitAgrees dex (passed "uturn") P2 2 0 Nothing r genSeed]
-  cover 50 "the hit without a Disguise, and the one without a Substitute, were checked" (held == [True, True])
+      start mine theirs = play (fst (runSample (mkSMGen 3) (newBattle dex gen9ou (soloTeam dex (hardy mine)) (fieldsTeam dex (map hardy theirs))))) (Just (Team [1]), Just (Team [1, 2]))
+      mew mv = soloSet "mew" "noability" [mv] 100 []
+      mon sp ab = soloSet sp ab ["splash"]
+      -- the foe's lead leaves for the Pokemon at the request for moves
+      replaced mine theirs = switchedHitAgrees dex (start mine [mon "snorlax" "noability" 100 [], theirs]) P2 2 0 (Just (Move 1)) r genSeed
+      -- the foe's lead has made way with a move of its own, and the other move is still to come
+      madeWay mv = play (start (mew "doublekick") [soloSet "cyclizar" "noability" [mv] 100 [], mon "chansey" "noability" 100 []]) (Just (Move 1), Just (Move 1))
+      why (x, _, _) = x
+  request (madeWay "shedtail") === Awaiting SwitchRequest False True
+  request (madeWay "uturn") === Awaiting SwitchRequest False True
+  aside <- mapM (fmap why)
+    [ replaced (mew "earthquake") (mon "mimikyu" "disguise" 100 [])
+    , switchedHitAgrees dex (madeWay "shedtail") P2 2 0 Nothing r genSeed
+    , replaced (holding "normalgem" (mew "bodyslam")) (mon "chansey" "noability" 100 []) ]
+  aside === map Left ["Disguise or Ice Face took the hit", "the first hit went to a Substitute", "a Gem"]
+  checked <- mapM (fmap why)
+    [ replaced (mew "earthquake") (mon "mimikyu" "noability" 100 [])
+    , switchedHitAgrees dex (madeWay "uturn") P2 2 0 Nothing r genSeed
+    , replaced (holding "normalgem" (mew "earthquake")) (mon "chansey" "noability" 100 [])
+    , replaced (mew "earthquake") (mon "geodude" "sturdy" 1 [])
+    , replaced (soloSet "excadrill" "moldbreaker" ["earthquake"] 100 []) (mon "geodude" "sturdy" 1 [])
+    , replaced (soloSet "donphan" "sturdy" ["earthquake"] 100 []) (holding "choicescarf" (mon "ditto" "imposter" 1 []))
+    , replaced (mew "earthquake") (holding "focussash" (mon "pichu" "noability" 1 []))
+    , replaced (mew "falseswipe") (mon "geodude" "noability" 1 [])
+    , replaced (mew "seismictoss") (mon "chansey" "noability" 100 []) ]
+  checked === map (const (Right ())) checked
+
+-- | The request of a Revival Blessing is answered with a switch's choice, and is none: the fainted Pokemon comes back on the bench, and the foe's move hits the one that used it. So the cell of the
+-- fainted one is invalid, as of any Pokemon that cannot be hit ('benchTargetRealHit' leaves these requests to this property).
+revivalIsNoSwitch :: Dex -> Property
+revivalIsNoSwitch dex = property $ do
+  genSeed <- forAll (Gen.word64 Range.linearBounded)
+  let hardy = (("nature", String "hardy") :)
+      play b cs = either (error . show) id (fst (runSample (mkSMGen 7) (step dex b cs)))
+      b0 = foldl play (fst (runSample (mkSMGen 3) (newBattle dex gen9ou (soloTeam dex (hardy (soloSet "snorlax" "noability" ["splash", "tackle"] 100 [])))
+        (fieldsTeam dex (map hardy [soloSet "electrode" "noability" ["explosion"] 50 [], soloSet "pawmot" "noability" ["revivalblessing"] 100 []])))))
+        [(Just (Team [1]), Just (Team [1, 2])), (Just (Move 1), Just (Move 1)), (Nothing, Just (Switch 2)), (Just (Move 2), Just (Move 1))]
+  request b0 === Awaiting SwitchRequest False True
+  monSwitchFlag (activeMon P2 b0) === SwitchRevive
+  case legalChoices b0 P2 of
+    [Switch n] -> do
+      let fainted = sSlots (sideOf P2 b0) U.! (n - 1)
+          user = activeOrig (sideOf P2 b0)
+          ((after, msgs), _) = runPin M.empty (mkSMGen genSeed) (runLogged (const 0) (step dex b0 (Nothing, Just (Switch n))))
+      assert (monFainted (monOf b0 (Actor P2 fainted)))
+      map brStatus (batchOf dex b0 Nothing Nothing [DamageCell P1 (activeOrig (sideOf P1 b0)) 1 False fainted]) === [BatchInvalid]
+      b1 <- evalEither after
+      activeOrig (sideOf P2 b1) === user
+      assert (let m = monOf b1 (Actor P2 fainted) in monHp m > 0 && not (monFainted m))
+      moveDamageLines (Ident P2 fainted True) (beforeResidual msgs) === []
+    cs -> footnote ("the choices are " ++ show cs) >> failure
 
 -- | What the damage formula reads of the two active Pokemon and the field, for 'benchAttackerNextTurn' (the attacker's side is @att@): both sides' active Pokemon (species, level, stats,
 -- stages, status, volatile ids, ability, item, types, Tera, HP, whether the side can Terastallize and must Struggle), the side conditions' ids, the weather, terrain and pseudo-weathers'
@@ -1611,7 +1682,8 @@ reviewCases dex = property $ do
 
 -- | At a switch request with no move of the other side queued behind it (a replacement that ends a turn, a slow pivot's request with only the residual phase queued), the asked sides really
 -- switch, and the cells of the Pokemon that come in (every slot, both Tera flags, both directions) are the damage range at the next move request exactly, the residual phase included. The
--- only exclusion is a draw: where the switches draw the state the cells read is the stand-in, which is nothing to compare. Where the real turn ends at another switch request (a switch the entry forced,
+-- request of a Revival Blessing is none of these: no Pokemon comes in ('revivalIsNoSwitch'). The only other exclusion is a draw: where the switches draw the state the cells read is the stand-in, which is
+-- nothing to compare. Where the real turn ends at another switch request (a switch the entry forced,
 -- a Pokemon that fainted in the residual phase) or the battle ends, every such cell is invalid (a status move's included).
 finishedTurnSwitch :: Dex -> Property
 finishedTurnSwitch dex = property $ do
@@ -1619,12 +1691,13 @@ finishedTurnSwitch dex = property $ do
   let asked = case request b0 of
         Awaiting SwitchRequest a1 a2 -> [p | (p, True) <- [(P1, a1), (P2, a2)]]
         _ -> []
+      revival = any (\p -> monSwitchFlag (activeMon p b0) == SwitchRevive) asked
       -- a move still queued for a Pokemon that stays (the other side's, behind a pivot): the turn is not finished by the switch. Decided here from the request, not by the query's
       -- own test: a queued move whose user's side is asked to switch is cancelled by that switch
       moveQueued = any (\a -> acKind a == KMove && maybe False (\(Actor q _) -> q `notElem` asked) (acActor a)) (SV.toList (bQueue b0))
       ownMoveQueued = any (\a -> acKind a == KMove && maybe False (\(Actor q _) -> q `elem` asked) (acActor a)) (SV.toList (bQueue b0))
       options p = [n | Switch n <- legalChoices b0 p]
-  (checked, slow, pending) <- if null asked || moveQueued || any (null . options) asked then label "excluded: not a switch request with nothing of the foe's queued" >> pure (False, False, False) else do
+  (checked, slow, pending) <- if revival then label "excluded: the request of a Revival Blessing" >> pure (False, False, False) else if null asked || moveQueued || any (null . options) asked then label "excluded: not a switch request with nothing of the foe's queued" >> pure (False, False, False) else do
     picks <- forM asked (\p -> forAll (Gen.element (options p)))
     seed <- forAll (Gen.word64 Range.linearBounded)
     let chosen = zip asked picks

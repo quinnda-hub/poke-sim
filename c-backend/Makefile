@@ -11,13 +11,15 @@ TUNE = $(if $(filter 1,$(NATIVE)),-march=native) $(if $(filter 1,$(LTO)),-flto $
 CFLAGS = -std=c11 $(OPT) $(TUNE) $(if $(COVERAGE),-DPS_COVERAGE) $(EXTRA) -g -Wall -Wextra -Werror -Iinclude -Isrc -Ibuild
 B ?= build
 LIB = src/ps_dex.c src/ps_event.c src/ps_damage.c src/ps_state.c src/ps_queue.c src/ps_move.c src/ps_turn.c src/ps_query.c src/ps_canon.c
-HANDLERS = $(sort $(wildcard src/ps_native_*.c))
+HANDLERS := $(sort $(wildcard src/ps_native_*.c))
+# The files that hold the handlers, as a file that is newer when one comes or goes: what is built from the others alone would not notice.
+LISTED := $(shell mkdir -p $(B) && { echo '$(HANDLERS)' | cmp -s - $(B)/handlers || echo '$(HANDLERS)' > $(B)/handlers; })
 OBJ = $(patsubst src/%.c,$(B)/%.o,$(LIB) $(HANDLERS)) $(B)/ps_natives.o
 HDR = include/pokesim_c.h $(wildcard src/*.h) build/ps_ids.h
 
 all: $(B)/ps_replay $(B)/ps_api $(B)/ps_dex_test
 
-$(B)/ps_natives.c: $(HANDLERS) build/ps_ids.h tools/natives.py
+$(B)/ps_natives.c: $(HANDLERS) $(B)/handlers build/ps_ids.h tools/natives.py
 	@mkdir -p $(B)
 	python3 tools/natives.py build/ps_ids.h $(HANDLERS) > $@
 $(B)/ps_natives.o: $(B)/ps_natives.c $(HDR)
@@ -25,9 +27,9 @@ $(B)/ps_natives.o: $(B)/ps_natives.c $(HDR)
 $(B)/%.o: src/%.c $(HDR)
 	@mkdir -p $(B)
 	$(CC) $(CFLAGS) -c -o $@ $<
-$(B)/libpokesim_c.a: $(OBJ)
+$(B)/libpokesim_c.a: $(OBJ) $(B)/handlers
 	rm -f $@
-	ar rcs $@ $^
+	ar rcs $@ $(OBJ)
 $(B)/ps_replay: test/ps_replay.c test/psco.h test/asks.h $(B)/libpokesim_c.a
 	$(CC) $(CFLAGS) -o $@ $< $(B)/libpokesim_c.a
 
@@ -55,7 +57,7 @@ oracle:
 	@flock build/dex.lock sh -ec 'cd .. && cabal build -v1 exe:c-oracle'
 
 clean:
-	rm -f $(B)/*.o $(B)/*.a $(B)/ps_natives.c $(B)/ps_replay $(B)/ps_api $(B)/ps_dex_test $(B)/bench_playouts $(B)/bench_damage
+	rm -f $(B)/*.o $(B)/*.a $(B)/handlers $(B)/ps_natives.c $(B)/ps_replay $(B)/ps_api $(B)/ps_dex_test $(B)/bench_playouts $(B)/bench_damage
 .PHONY: all bench dex oracle clean check-alloc check-api check-dex check-scenarios
 
 # The public calls: refusals, error codes, clones, tapes that run out or lie, integer arguments. The teams come from the first battles of a small fuzz run; the
