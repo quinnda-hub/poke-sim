@@ -47,8 +47,10 @@ worldProps dex n stat =
     , withTests (fromIntegral n) (midTurnRefusals dex) )
   , ( fromString "a description with the mid-turn keys written as false (or left out) builds the battle it builds without them, at move requests and replacement switch requests"
     , withTests (fromIntegral n) (absentKeys dex) )
-  , ( fromString "a description whose every state is reduced to its id (no duration unless the request is in the middle of a turn, no raw slot, no optional key) except the keys that the docs list as changing a damage answer builds a battle that answers the damage batch as the full description does, with and without the sides replaced"
+  , ( fromString "a description of a request between turns whose every state is reduced to its id (no duration, no raw slot, no optional key) except the keys that the docs list as changing a damage answer builds a battle that answers the damage batch as the full description does, with and without the sides replaced"
     , stat (strippedDefaults dex) )
+  , ( fromString "the same for the states that few teams have: a Stockpile that Spit Up reads, and a Ripen holder whose berry weakens the next hit"
+    , stat (strippedMore dex) )
   , ( fromString "a replaced set that changes an active Pokemon's item gives the item the state of a battle built from a description with that item (Booster Energy started), and the damage batch answers with sets replaced as it does on the battle described with the new items, at move requests and switch requests"
     , stat (replacedItemStarts dex) )
   , ( fromString "an HP given as a fraction is the HP it stands for (the exact HP when the denominator is the maximum HP, the largest HP that Showdown shows as that percentage for a denominator of 100, else the nearest, at least 1 unless the numerator is 0), and a Pokemon is fainted exactly when its HP is 0"
@@ -57,7 +59,7 @@ worldProps dex n stat =
 
 -- | The property with coverage statements, for the long tier's full count with the statements set aside.
 worldCovered :: Dex -> [(String, Property)]
-worldCovered dex = [("a battle built from a view against the original", roundTrip dex), ("a battle built from a view with its states reduced to their defaults", strippedDefaults dex), ("a replaced set's new item on an active Pokemon", replacedItemStarts dex)]
+worldCovered dex = [("a battle built from a view against the original", roundTrip dex), ("a battle built from a view with its states reduced to their defaults", strippedDefaults dex), ("the same with a Stockpile and a Ripen berry", strippedMore dex), ("a replaced set's new item on an active Pokemon", replacedItemStarts dex)]
 
 -- ---------------------------------------------------------------------------
 -- The description of a battle
@@ -286,30 +288,29 @@ switchTeams dex = Gen.frequency
 -- Refusals
 
 -- | The keys of a state that change what a damage query answers, which a client therefore gives where it knows them: (the id of the condition, volatile or ability, the key). Every other key
--- of every state (the durations, the raw slots, the named keys not listed) has a default that gives the same answers; 'strippedDefaults' checks it. The list is the one in docs/ffi.md, "What
+-- of every state (the durations, the raw slots, the named keys not listed) has a default that gives the same answers at a request between turns; 'strippedDefaults' and 'strippedMore' check it. The list is the one in docs/ffi.md, "What
 -- changes a damage answer".
 damageKeys :: [(T.Text, T.Text)]
 damageKeys =
   [ ("protosynthesis", "stat"), ("protosynthesis", "from_booster"), ("quarkdrive", "stat"), ("quarkdrive", "from_booster"), ("slowstart", "counter"), ("protean", "used"), ("libero", "used"), ("rollout", "hit_count"), ("furycutter", "multiplier"), ("metronome", "count"), ("metronome", "move")
+  , ("stockpile", "layers"), ("ripen", "a")
   , ("spikes", "layers"), ("toxicspikes", "layers"), ("echoedvoice", "multiplier"), ("boosterenergy", "started"), ("lockedmove", "true_duration"), ("encore", "move"), ("choicelock", "move")
   -- (the hit that a Counter still to be made remembers, at a request in the middle of a turn: the damage it gives back and the side it goes to)
   , ("counter", "a"), ("counter", "b"), ("mirrorcoat", "a"), ("mirrorcoat", "b") ]
 
 -- | The description with every state reduced to its id, and what 'damageKeys' lists kept: no duration (nor the weather's and the terrain's), no raw slot, no other named key. A description
--- with @residual_pending@ keeps its durations too: the Residual still to run counts them down and ends what has one turn left before the turn that is read after it. So it does the keys of a Wish
--- and of a future move: whether that Residual is the one that they come true in is for @used_turn@ to say, and what they do there for the others.
+-- with @residual_pending@ stays whole: the Residual still to run counts the durations down and ends what has one turn left before the turn that is read after it, a Wish and a future move may come
+-- true in it, and what it takes of the HP (Toxic by its stage, a binding move by the Binding Band) or gives back (the berry that Cud Chew remembers) is what the hit then reads.
 stripStates :: Dex -> Battle -> Value -> Value
 stripStates dx b = stripStatesExcept dx b (const False)
 
 -- | 'stripStates' leaving the named units whole (for finding which state an answer reads): @field@, @side0 conditions@, @side1 slot_conditions@, @side0 pokemon 2 volatiles@, and so on.
 stripStatesExcept :: Dex -> Battle -> (T.Text -> Bool) -> Value -> Value
-stripStatesExcept dx b whole v0 = (editKey "field" (unless "field" (dropKeys (durationKeys ["weather_turns", "terrain_turns"]) . editKey "pseudo" stripList)) . editKey "sides" (\v -> case v of
+stripStatesExcept dx b whole v0 = if pending then v0 else (editKey "field" (unless "field" (dropKeys ["weather_turns", "terrain_turns"] . editKey "pseudo" stripList)) . editKey "sides" (\v -> case v of
   Array xs -> Array (V.imap side xs)
   o -> o)) v0
   where
     pending = case v0 of Object o -> KM.lookup "residual_pending" o == Just (Bool True); _ -> False
-    durationKeys ks = if pending then [] else ks
-    keepsTurn k = pending && k == "turns"
     unless name f = if whole name then id else f
     sideName si = "side" <> T.pack (show (si :: Int))
     pokeName si j k = sideName si <> " pokemon " <> T.pack (show (j :: Int)) <> " " <> k
@@ -317,12 +318,11 @@ stripStatesExcept dx b whole v0 = (editKey "field" (unless "field" (dropKeys (du
     dropKeys ks (Object o) = Object (foldr (KM.delete . K.fromText) o ks)
     dropKeys _ v = v
     idOf o = case KM.lookup "id" o of Just (String t) -> t; _ -> ""
-    lands i = pending && i `elem` ["wish", "futuremove"]
-    stripEntry (Object o) = Object (KM.filterWithKey (\k _ -> K.toText k == "id" || keepsTurn (K.toText k) || lands (idOf o) || keep (idOf o) (K.toText k)) o)
+    stripEntry (Object o) = Object (KM.filterWithKey (\k _ -> K.toText k == "id" || keep (idOf o) (K.toText k)) o)
     stripEntry v = v
     stripList (Array es) = Array (V.map stripEntry es)
     stripList v = v
-    stripOwned i (Object o) = Object (KM.filterWithKey (\k _ -> keepsTurn (K.toText k) || keep i (K.toText k)) o)
+    stripOwned i (Object o) = Object (KM.filterWithKey (\k _ -> keep i (K.toText k)) o)
     stripOwned _ v = v
     -- an active Booster Energy holder's `started` is left out too when it is set, so that the build's default (started) is what is tested; a holder that has not started it (its item was taken
     -- and put back by a Trick that failed: `takeItem` clears the state and a plain assignment restores the item) keeps the key
@@ -339,10 +339,44 @@ stripStatesExcept dx b whole v0 = (editKey "field" (unless "field" (dropKeys (du
         in editKey "volatiles" (unless (nm "volatiles") stripList) (editKey "status_state" (unless (nm "status_state") (stripOwned "")) (editKey "item_state" (unless (nm "item_state") (stripItem mon)) (editKey "ability_state" (unless (nm "ability_state") (stripAbility p mon)) m)))) ms)
       o -> o
 
+-- | The teams of 'strippedTeams', and any.
 strippedDefaults :: Dex -> Property
-strippedDefaults dex = property $ do
+strippedDefaults dex = property $ strippedCase dex (Gen.frequency [(2, teamsGen dex), (3, strippedTeams dex)]) $ \b -> do
+  let ab p = abilityId dex (monAbility (activeMon p b))
+      sideHas p names = or [fcId i `elem` names | CondEntry i _ <- SV.toList (sConds (sideOf p b))]
+      fcId i = maybe "" cnId (dxFieldConds dex V.!? i)
+  cover 1 "a Supreme Overlord holder in play with a fallen ally" (or [ab p == "supremeoverlord" && sTotalFainted (sideOf p b) > 0 | p <- [P1, P2]])
+  cover 1 "a Protean or Libero holder that has changed type" (or [ab p `elem` ["protean", "libero"] && esA (monAbilityState (activeMon p b)) == 1 | p <- [P1, P2]])
+  cover 1 "Spikes or Toxic Spikes on a side" (or [sideHas p ["spikes", "toxicspikes"] | p <- [P1, P2]])
+  cover 1 "Echoed Voice in play" (or [fcId i == "echoedvoice" | CondEntry i _ <- SV.toList (fPseudo (bField b))])
+  cover 1 "a Slow Start holder in play" (or [ab p == "slowstart" | p <- [P1, P2]])
+  cover 1 "a Gluttony holder in play" (or [ab p == "gluttony" | p <- [P1, P2]])
+  cover 1 "a Booster Energy holder in play" (or [itemId dex (monItem (activeMon p b)) == "boosterenergy" | p <- [P1, P2]])
+  cover 1 "a Metronome item holder in play" (or [itemId dex (monItem (activeMon p b)) == "metronome" | p <- [P1, P2]])
+  cover 1 "built and compared" True
+
+-- | The same for the states that few teams have: a Stockpile, which Spit Up reads, and the berry that a Teatime made a Ripen holder eat before the hit that it weakens.
+strippedMore :: Dex -> Property
+strippedMore dex = property $ strippedCase dex teams $ \b -> do
+  let actives = [activeMon p b | p <- [P1, P2]]
+      knows mv m = any ((== mv) . mvId . moveData dex . msMove) (SV.toList (monMoves m))
+  -- (about 3 and 12 percent)
+  cover 1 "a Stockpile of two or three layers, and Spit Up" (or [knows "spitup" m | m <- actives, Volatile i st <- SV.toList (monVolatiles m), i == fromEnum CStockpile, esA st >= 2])
+  cover 4 "a Ripen holder whose berry weakens the next hit" (or [abilityId dex (monAbility m) == "ripen" && esA (monAbilityState m) == 1 | m <- actives])
+  cover 30 "built and compared" True
+  where
+    teams = kitTeams
+      [ ("pressure", "", pure ["stockpile", "spitup"])
+      , ("intimidate", "", pure ["stockpile", "spitup"])
+      , ("ripen", "yacheberry", pure ["teatime", "icebeam"])
+      , ("ripen", "occaberry", pure ["teatime", "flamethrower"]) ]
+      ["tackle"] dex
+
+-- | One case of the two: a battle of the teams at a request, the cells asked of the battle built from the full description and of that from the reduced one, and then the caller's coverage.
+strippedCase :: Dex -> Gen (Team, Team) -> (Battle -> PropertyT IO ()) -> PropertyT IO ()
+strippedCase dex teams covers = do
   w <- forAll (Gen.frequency [(3, pure AtMove), (1, pure AtSwitch)])
-  b <- genPointWith dex (Gen.frequency [(2, teamsGen dex), (3, strippedTeams dex)]) w
+  b <- genPointWith dex teams w
   if not (atWhereIs w b)
     then label "the battle ended before the request"
     else case excluded b of
@@ -355,9 +389,6 @@ strippedDefaults dex = property $ do
         cells <- forAll (genCells b)
         (r1, r2) <- forAll (genReplacements dex b)
         let answers x t1 t2 = SV.toList (damageBatch dex x t1 t2 (SV.fromList cells))
-            ab p = abilityId dex (monAbility (activeMon p b))
-            sideHas p names = or [fcId i `elem` names | CondEntry i _ <- SV.toList (sConds (sideOf p b))]
-            fcId i = maybe "" cnId (dxFieldConds dex V.!? i)
         -- a stand-in row is on the stored state of a Pokemon that is not on the field, and the ability state it reads is what is left of the Pokemon's last turn in play: no description
         -- carries it, so a stand-in row whose entering Pokemon has an ability with a state is compared by its status alone (the sets of the replaced sides are the ones that come in)
         -- (the abilities with a named state, and Neutralizing Gas, whose `ending` flag a benched holder keeps from its last turn in play: no key stands for it)
@@ -377,15 +408,7 @@ strippedDefaults dex = property $ do
         -- default is that: a holder whose `started` the reduced description leaves out has it as the full description says
         assert (and [esA (monItemState m) `elem` [-1, 1] | p <- [P1, P2], let m = activeMon p b, monActive m, itemId dex (monItem m) == "boosterenergy"])
         assert (and [esA (monItemState (activeMon p bStripped)) == esA (monItemState (activeMon p bFull)) | p <- [P1, P2], let m = activeMon p b, monActive m, itemId dex (monItem m) == "boosterenergy"])
-        cover 1 "a Supreme Overlord holder in play with a fallen ally" (or [ab p == "supremeoverlord" && sTotalFainted (sideOf p b) > 0 | p <- [P1, P2]])
-        cover 1 "a Protean or Libero holder that has changed type" (or [ab p `elem` ["protean", "libero"] && esA (monAbilityState (activeMon p b)) == 1 | p <- [P1, P2]])
-        cover 1 "Spikes or Toxic Spikes on a side" (or [sideHas p ["spikes", "toxicspikes"] | p <- [P1, P2]])
-        cover 1 "Echoed Voice in play" (or [fcId i == "echoedvoice" | CondEntry i _ <- SV.toList (fPseudo (bField b))])
-        cover 1 "a Slow Start holder in play" (or [ab p == "slowstart" | p <- [P1, P2]])
-        cover 1 "a Gluttony holder in play" (or [ab p == "gluttony" | p <- [P1, P2]])
-        cover 1 "a Booster Energy holder in play" (or [itemId dex (monItem (activeMon p b)) == "boosterenergy" | p <- [P1, P2]])
-        cover 1 "a Metronome item holder in play" (or [itemId dex (monItem (activeMon p b)) == "metronome" | p <- [P1, P2]])
-        cover 1 "built and compared" True
+        covers b
 
 -- | Teams with the abilities whose state a damage answer may read, and the moves that make the conditions with a state (the hazards, Echoed Voice).
 strippedTeams :: Dex -> Gen (Team, Team)
