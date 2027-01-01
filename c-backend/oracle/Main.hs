@@ -186,6 +186,7 @@ playB dx every name seed ts0 (t1, t2) choose left s0 =
             here = stateB prev cur <> requestB b <> attackedB was b
             acc = acc0 <> asksB i b
             legal = ints (map (choiceCode . Just) (legalChoices b P1)) <> ints (map (choiceCode . Just) (legalChoices b P2))
+              <> BB.word8 (sum [n | (p, n) <- [(P1, 1), (P2, 2)], probes b p])
             end = (acc <> BB.word8 3 <> here <> legal <> varint (unread src) <> varint (left s), i, nd)
          in case request b of
               Finished _ -> end
@@ -414,14 +415,16 @@ policy long _ g0 i b
           choose xs h = let (k, h') = upTo (length xs) h in (Just (xs !! k), h')
        in if null moves then choose cs g'
           -- accepted in place of the one move there is (Engine.Turn, 'validate'), though 'legalChoices' does not list it
-          else if even r && probes p then (Just TestFight, snd (choose moves g'))
+          else if even r && probes b p then (Just TestFight, snd (choose moves g'))
           else if r < (if long then 99 else 12) && not (null switches) then choose switches g'
           else if r < 20 && not (null teras) then choose teras g'
           else choose moves g'
 
-    probes p = case request b of
-      Awaiting MoveRequest _ _ -> hardLocked (activeMon p b) || mustStruggle b p
-      _ -> False
+-- | Whether a player may choose 'TestFight', which 'legalChoices' does not list (Engine.Turn, 'validate').
+probes :: Battle -> Player -> Bool
+probes b p = case request b of
+  Awaiting MoveRequest _ _ -> hardLocked (activeMon p b) || mustStruggle b p
+  _ -> False
 
 decisionLimit :: Bool -> Int
 decisionLimit long = if long then 20000 else 400
@@ -505,7 +508,7 @@ main = do
     askArg xs = case break (== "--asks") xs of
       (before, _ : n : rest) -> (before ++ rest, Just (read n))
       _ -> (xs, Nothing)
-    putHeader dx = BL.putStr (BB.toLazyByteString (BB.byteString "PSCO" <> BB.word32LE 5 <> BB.word64LE (dexHash dx) <> BB.word32LE (fromIntegral sectionCount)))
+    putHeader dx = BL.putStr (BB.toLazyByteString (BB.byteString "PSCO" <> BB.word32LE 6 <> BB.word64LE (dexHash dx) <> BB.word32LE (fromIntegral sectionCount)))
     plus (a, b, c) (x, y, z) = let { a' = a + x; b' = b + y; c' = c + z } in a' `seq` b' `seq` c' `seq` (a', b', c')
     -- every battle asked for, or a failure: one that the reference could not play has said why above
     report want (n, s, d) = do

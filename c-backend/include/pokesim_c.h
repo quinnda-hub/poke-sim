@@ -240,7 +240,7 @@ int ps_must_struggle(const ps_battle *b, int player);
  * listed: PS_CHOICE_TESTFIGHT, for a Pokemon that is locked into its move or can only Struggle. On an error other than PS_ERR_FINISHED, MISSING, ILLEGAL and UNEXPECTED, which change nothing, the battle is
  * left part way and must be dropped. */
 int ps_step(ps_battle *b, const ps_dex *dx, ps_choice p1, ps_choice p2, ps_rng *rng);
-int ps_error_detail(void); /* of the last call on this thread, where it failed: read it at once, the next call clears it */
+int ps_error_detail(void); /* of the last failed call on this thread: read it at once, a later call may overwrite or clear it */
 
 static inline int ps_is_terminal(const ps_battle *b) { return b->result != 0; }
 static inline int ps_winner(const ps_battle *b) { return b->result == 1 ? 0 : b->result == 2 ? 1 : -1; } /* -1: a tie, or not over */
@@ -268,7 +268,8 @@ enum { /* ps_damage_out.reason */
 };
 typedef struct {
   int32_t rolls[16];          /* by the value of the damage roll; of the critical hit where that is certain. The highest first, as long as the damage is below 65,536: from there on
-                               * Showdown keeps the low 16 bits, and the sixteen start again from 0 somewhere (the strongest hits on a Pokemon of a low level) */
+                               * Showdown keeps the low 16 bits, and the sixteen start again from 0 somewhere (the strongest hits on a Pokemon of a low level);
+                               * from a base damage of some hundred thousand on a product is cut to 32 bits too, and they are in no order */
   int32_t crit_rolls[16];     /* all 0 unless crit_num is 1 */
   int32_t crit_num, crit_den; /* the chance of a critical hit: 0/1 impossible, 1/1 certain */
   int32_t draw_lo, draw_hi;   /* UNEXPECTED_DRAW: the draw's range [lo, hi) */

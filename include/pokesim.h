@@ -177,7 +177,7 @@ int32_t ps_legal_mask(ps_battle *b, int32_t player, uint8_t mask[PS_NUM_ACTIONS]
  * Protect or absorbing ability, no Substitute, no Focus Sash or Sturdy; the number is `getDamage`'s, before it is capped at the target's HP.
  *
  * Returns PS_OK and writes 34 integers to `out`: out[0..15] the damage for the roll draw 0..15 (the engine's own order: out[0] is the highest and the
- * list does not increase, as long as the damage is below 65,536, where Showdown's 16-bit truncation starts it again from 0); out[16..31] the same for a critical hit, each -1 when no critical hit can happen; out[32], out[33] the chance of a critical
+ * list does not increase, as long as the damage is below 65,536, where Showdown's 16-bit truncation starts it again from 0, and no product of the formula passes 32 bits, which takes a base damage of some hundred thousand); out[16..31] the same for a critical hit, each -1 when no critical hit can happen; out[32], out[33] the chance of a critical
  * hit as numerator and denominator (1/24, 1/8, 1/2, 1/1 for a certain one, in which case out[0..15] are the damage of the critical hit; 0/1 for none).
  * Otherwise returns PS_DAMAGE_NONE, PS_DAMAGE_IMMUNE, PS_DAMAGE_UNSUPPORTED or PS_DAMAGE_INVALID and writes nothing (the last two leave their reason in
  * ps_last_error). A player other than 1 or 2, a slot outside 0..3 or a NULL `out` is PS_ERR_ARG. docs/ffi.md has the rest. */

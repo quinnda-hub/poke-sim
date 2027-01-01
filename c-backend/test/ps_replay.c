@@ -47,6 +47,18 @@ static const char *dex_kind(const char *label) {
   if (!strcmp(label, "last_move") || !strcmp(label, "last_move_used") || !strcmp(label, "last_successful") || !strcmp(label, "  .move")) return "n_moves";
   return NULL;
 }
+/* Whether the engine takes 'testfight' from player p here, with any legal choice of the other. */
+static bool takes_probe(const ps_dex *dx, const ps_battle *b, int p, bool asked, bool other_asked, const ps_choice *others) {
+  static ps_battle c;
+  ps_choice x[2] = {PS_CHOICE_NONE, PS_CHOICE_NONE};
+  ps_rng r;
+  if (!asked) return false;
+  x[p] = PS_CHOICE_TESTFIGHT;
+  if (other_asked) x[!p] = others[0];
+  ps_rng_seed(&r, 1);
+  ps_battle_clone(&c, b);
+  return ps_step(&c, dx, x[0], x[1], &r) == PS_OK;
+}
 /* What the C engine keeps beside the reference's state, against what it is made from: the event masks and the volatiles' bits. */
 static bool derived_state(const ps_dex *dx, const ps_battle *b) {
   for (int p = 0; p < 2; p++) {
@@ -230,6 +242,7 @@ int main(int argc, char **argv) {
           n_legal[p] = (int)number(0, PS_MAX_CHOICES);
           for (int i = 0; i < n_legal[p]; i++) legal[p][i] = (ps_choice)number(0, INT32_MAX);
         }
+        int probes = byte(); /* whose 'testfight' the reference takes: 1 player 1's, 2 player 2's */
         int64_t left_draws = 0, left_choices = 0; /* of the recording, at the battle's end */
         if (kind == 3) { left_draws = number(0, MOST_COUNT); left_choices = number(0, MOST_COUNT); }
         if (alive) {
@@ -243,6 +256,9 @@ int main(int argc, char **argv) {
             ps_choice mine_[PS_MAX_CHOICES];
             int n = ps_legal_choices(&b, p, mine_);
             if (n != n_legal[p] || memcmp(mine_, legal[p], sizeof mine_[0] * (size_t)n)) { bad = true; what = p ? "other legal choices for player 2" : "other legal choices for player 1"; }
+          }
+          for (int p = 0; p < 2 && !bad; p++) {
+            if (takes_probe(dx, &b, p, p ? a2 : a1, p ? a1 : a2, legal[!p]) != (probes >> p & 1)) { bad = true; what = p ? "testfight taken or refused otherwise for player 2" : "testfight taken or refused otherwise for player 1"; }
           }
           if (!bad && !same_attackers(&before, &b, ended, added, differ < show)) { bad = true; what = "another list of attackers put together from the kept and the forgotten entries"; }
           if (!bad && asked && !same_answers(dx, &b, differ < show)) { bad = true; what = "another answer of the damage query"; }

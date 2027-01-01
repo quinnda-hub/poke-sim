@@ -133,7 +133,7 @@ switch that something hidden forbids: `ChoiceRejected`), this engine only refuse
 
 `c-oracle` plays battles with the reference and writes a `PSCO` stream; `ps_replay` plays the same battles in C and compares. At every decision point of a
 battle it compares the whole canonical state (17 sections, every field of the reference's `Battle`; of each set what a replaced set is compared with: species, level,
-spread and whether it has Recycle), the request and both players' legal choices, and on the way the range, value and number of draws of every step. At
+spread and whether it has Recycle), the request and both players' legal choices, whether each player's `testfight` is taken (the one choice that the list leaves out), and on the way the range, value and number of draws of every step. At
 a battle's last point, which may be a request that the battle asked for does not answer, it compares the same. For a seeded battle it also checks that `ps_rng_seed` makes the same generator of the seed and that the C generator gives the same draws. After a step that ended a turn it also
 puts `attackedBy` together from the kept and the forgotten entries and compares it with what the reference kept of the list from before the step and added to it.
 

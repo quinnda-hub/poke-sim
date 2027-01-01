@@ -38,7 +38,7 @@ Request = namedtuple("Request", "kind p1_asked p2_asked winner")
 Damage = namedtuple("Damage", "status rolls crit_rolls crit_chance reason")
 """The answer of `Battle.damage`. `status` is "ok" (the others are empty), "none" (no damage: a status move, a move that fails before the hit), "immune",
 "unsupported" or "invalid" (`reason` says why). With "ok": `rolls` is 16 ints, the damage for the roll draw 0..15 in the engine's own order (highest
-first, as long as it is below 65,536, where Showdown keeps the low 16 bits); `crit_rolls` the same for a critical hit, or None when no critical hit can happen; `crit_chance` is (numerator, denominator),
+first, as long as it is below 65,536, where Showdown keeps the low 16 bits, and no product of the formula passes 32 bits); `crit_rolls` the same for a critical hit, or None when no critical hit can happen; `crit_chance` is (numerator, denominator),
 (1, 1) when the hit is certain to crit (then `rolls` are the critical hit's), (0, 1) for none."""
 
 
