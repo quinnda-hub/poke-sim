@@ -18,7 +18,12 @@ import Engine.State (Player (..))
 data Play = Play { plTeams :: (Value, Value), plChoices :: [(T.Text, T.Text)], plAsk :: (Int, Bool), plCell :: Maybe DamageCell }
 
 -- | What the mechanic does to the highest roll, compared with the battle without it.
-data Relation = Above | Below | Same
+data Relation
+  = Above -- ^ more damage with the mechanic than without (which may be 0)
+  | Below -- ^ less, and some
+  | Same
+  | Immune -- ^ an immunity, and damage without it
+  | Reached -- ^ damage, and an immunity without it
   | Certain -- ^ the critical hit is certain, and is not without it
   | Draws -- ^ no answer, for a draw besides the hit's, where the battle without it has one
   | CanCrit -- ^ a critical hit is possible, and is not without it
@@ -31,10 +36,12 @@ data Scenario = Scenario { scName :: String, scRelation :: Relation, scWith, scW
 -- | Why the reference's two answers do not show the mechanic, or nothing.
 holds :: Relation' -> Maybe String
 holds (r, a, b) = case r of
-  Above | answered a, answered b, top a > top b && top a > 0 -> Nothing
-  Below | answered a, answered b, top a < top b -> Nothing
+  Above | rolled a, rolled b, top a > top b -> Nothing
+  Below | rolled a, rolled b, top a < top b, top a > 0 -> Nothing
+  Immune | DamageImmune <- a, top b > 0 -> Nothing
+  Reached | top a > 0, DamageImmune <- b -> Nothing
   Same | top a == top b && top a > 0 && a == b -> Nothing
-  Certain | odds a == (1, 1), odds b /= (1, 1) -> Nothing
+  Certain | odds a == (1, 1), odds b /= (1, 1), top a > 0, top b > 0 -> Nothing
   Draws | DamageUnsupported _ <- a, top b > 0 -> Nothing
   CanCrit | fst (odds a) == 1, odds b == (0, 1), top b > 0 -> Nothing
   Zeros | rolls a == replicate 16 0, rolls b == replicate 16 0 -> Nothing
@@ -43,8 +50,7 @@ holds (r, a, b) = case r of
   _ -> Just ("with " ++ show a ++ ", without " ++ show b)
   where
     top x = case x of { DamageRolls (d : _) _ _ -> d; _ -> 0 }
-    -- (none and immune are answers; a query that could not be asked shows nothing)
-    answered x = case x of { DamageUnsupported _ -> False; DamageInvalid _ -> False; _ -> True }
+    rolled x = not (null (rolls x))
     rolls x = case x of { DamageRolls ds _ _ -> ds; _ -> [] }
     rises ds = or (zipWith (<) ds (drop 1 ds))
     odds x = case x of { DamageRolls _ _ c -> c; _ -> (0, 1) }
@@ -101,7 +107,7 @@ scenarios =
   , ability "orichalcum pulse" Above (\a -> duel (mon "koraidon" a "" ["closecombat", "sunnyday"]) wall [("move 2", "move 4")] (0, False)) "orichalcumpulse"
   , ability "hadron engine" Above (\a -> duel (mon "miraidon" a "" ["dracometeor", "electricterrain"]) wall [("move 2", "move 4")] (0, False)) "hadronengine"
   , ability "guts with a flame orb" Above (\a -> duel (mon "ursaring" a "flameorb" ["bodyslam", "protect"]) wall [("move 2", "move 4")] (0, False)) "guts"
-  , ability "scrappy against a ghost" Above (\a -> now (mon "ursalunabloodmoon" a "" ["hypervoice"]) (mon "dragapult" "noability" "" ["protect"])) "scrappy"
+  , ability "scrappy against a ghost" Reached (\a -> now (mon "ursalunabloodmoon" a "" ["hypervoice"]) (mon "dragapult" "noability" "" ["protect"])) "scrappy"
     -- abilities of the target
   , ability "purifying salt" Below (\a -> now (mon "gholdengo" "noability" "" ["shadowball"]) (mon "garganacl" a "" ["protect"])) "purifyingsalt"
   , ability "multiscale" Below (\a -> now (mon "gholdengo" "noability" "" ["shadowball"]) (mon "dragonite" a "" ["protect"])) "multiscale"
@@ -109,14 +115,15 @@ scenarios =
   , Scenario "tera shell at full HP" Below (duel (hitter ["closecombat", "surf", "protect"]) (mon "terapagos" "terashift" "" ["calmmind"]) [("move 3", "move 1")] (0, False)) (duel (hitter ["closecombat", "surf", "protect"]) (mon "terapagos" "terashift" "" ["calmmind"]) [("move 2", "move 1")] (0, False))
   , ability "unaware target after swords dance" Below (\a -> duel (mon "kingambit" "noability" "" ["ironhead", "swordsdance"]) (mon "dondozo" a "" ["protect"]) [("move 2", "move 1")] (0, False)) "unaware"
   , ability "unaware user against iron defense" Above (\a -> duel (mon "skeledirge" a "" ["earthquake", "protect"]) plainFoe [("move 2", "move 2")] (0, False)) "unaware"
-  , ability "mold breaker through levitate" Above (\a -> now (mon "excadrill" a "" ["earthquake"]) (mon "latios" "levitate" "" ["protect"])) "moldbreaker"
+  , ability "mold breaker through levitate" Reached (\a -> now (mon "excadrill" a "" ["earthquake"]) (mon "latios" "levitate" "" ["protect"])) "moldbreaker"
   , ability "mold breaker through multiscale" Above (\a -> now (mon "excadrill" a "" ["rockslide"]) (mon "dragonite" "multiscale" "" ["protect"])) "moldbreaker"
     -- Terastallization
   , tera "tera stab, the type it has" (mon "kingambit" "noability" "" ["kowtowcleave"] # ("teraType", "Dark"))
   , tera "tera stab, a new type" (mon "kingambit" "noability" "" ["lowkick", "terablast"] # ("teraType", "Fighting")) 
   , tera "tera stellar, a move of a type it has" (mon "kingambit" "noability" "" ["kowtowcleave"] # ("teraType", "Stellar"))
   , tera "tera blast stellar" (mon "dragonite" "noability" "" ["terablast"] # ("teraType", "Stellar"))
-  , tera "tera raises a weak move to 60" (mon "scizor" "noability" "" ["bulletpunch"] # ("teraType", "Steel"))
+  , Scenario "tera raises a weak move to 60" Same (terastal (mon "corviknight" "noability" "" ["peck"] # ("teraType", "Flying"))) (terastal (mon "corviknight" "noability" "" ["aerialace"] # ("teraType", "Flying")))
+  , tera "tera and a weak move of priority, which it does not raise" (mon "scizor" "noability" "" ["bulletpunch"] # ("teraType", "Steel"))
   , Scenario "tera stellar, the boost once for a type" Below (duel stellar (mon "blissey" "noability" "" ["softboiled"]) [("move 1 terastallize", "move 1")] (0, False)) (duel stellar (mon "blissey" "noability" "" ["softboiled"]) [("move 2", "move 1")] (0, True))
   , Scenario "tera changes what the target resists" Above (duel gambit (mon "kingambit" "noability" "" ["protect"] # ("teraType", "Ghost")) [("move 2", "move 1 terastallize")] (0, False)) (duel gambit (mon "kingambit" "noability" "" ["protect"] # ("teraType", "Ghost")) [("move 2", "move 1")] (0, False))
   , tera "ogerpon hearthflame" (mon "ogerponhearthflame" "moldbreaker" "hearthflamemask" ["ivycudgel"] # ("teraType", "Fire"))
@@ -158,7 +165,7 @@ scenarios =
   , item "muscle band and triple axel" Above (\i -> now (hitter ["tripleaxel"] # ("item", i)) plainFoe) "muscleband"
     -- damage that is no formula's
   , Scenario "seismic toss by level" Below (now (hitter ["seismictoss"] # ("level", "57")) plainFoe) (now (hitter ["seismictoss"]) plainFoe)
-  , Scenario "night shade against a normal type" Below (now (hitter ["nightshade"]) plainFoe) (now (hitter ["nightshade"]) wall)
+  , Scenario "night shade against a normal type" Immune (now (hitter ["nightshade"]) plainFoe) (now (hitter ["nightshade"]) wall)
   , Scenario "super fang after a hit" Below (duel (hitter ["superfang", "surf"]) (mon "blissey" "noability" "" ["growl"]) [("move 2", "move 1")] (0, False)) (now (hitter ["superfang", "surf"]) (mon "blissey" "noability" "" ["growl"]))
   , Scenario "ruination after a hit" Below (duel (hitter ["ruination", "surf"]) (mon "blissey" "noability" "" ["growl"]) [("move 2", "move 1")] (0, False)) (now (hitter ["ruination", "surf"]) (mon "blissey" "noability" "" ["growl"]))
   , Scenario "final gambit by HP" Below (now (hitter ["finalgambit"] # ("level", "50")) wall) (now (hitter ["finalgambit"]) wall)
@@ -168,11 +175,11 @@ scenarios =
   , Scenario "endeavor against the same HP, and 1 HP less" Zeros (endeavor 0 0) (endeavor 4 0)
   , Scenario "sheer cold takes everything" Above (now (hitter ["sheercold"]) plainFoe) (now (hitter ["icebeam"]) plainFoe)
     -- immunities
-  , Scenario "ground against a flying type" Below (now (hitter ["earthquake"]) wall) (now (hitter ["earthquake"]) (wall # ("item", "ironball")))
-  , field "gravity and a flying type" Above "gravity" "earthquake" wall
-  , Scenario "poison against a steel type" Below (now (hitter ["sludgebomb"]) wall) (now (hitter ["sludgebomb"]) plainFoe)
-  , item "ring target" Above (\i -> now (hitter ["sludgebomb"]) (wall # ("item", i))) "ringtarget"
-  , ability "levitate" Below (\a -> now (hitter ["earthquake"]) (mon "latios" a "" ["protect"])) "levitate"
+  , Scenario "ground against a flying type" Immune (now (hitter ["earthquake"]) wall) (now (hitter ["earthquake"]) (wall # ("item", "ironball")))
+  , field "gravity and a flying type" Reached "gravity" "earthquake" wall
+  , Scenario "poison against a steel type" Immune (now (hitter ["sludgebomb"]) wall) (now (hitter ["sludgebomb"]) plainFoe)
+  , item "ring target" Reached (\i -> now (hitter ["sludgebomb"]) (wall # ("item", i))) "ringtarget"
+  , ability "levitate" Immune (\a -> now (hitter ["earthquake"]) (mon "latios" a "" ["protect"])) "levitate"
     -- charge moves, items, other draws
   , Scenario "charge ends before electro shot's second turn" Same (duel (hitter ["electroshot", "charge", "protect"]) (mon "blissey" "noability" "" ["softboiled", "protect"]) [("move 2", "move 2")] (0, False)) (duel (hitter ["electroshot", "charge", "protect"]) (mon "blissey" "noability" "" ["softboiled", "protect"]) [("move 3", "move 2")] (0, False))
   , Scenario "moongeist beam, asked about under electro shot's lock, goes through shell armor" CanCrit (underLock 0) (underLock 2)
@@ -190,7 +197,8 @@ scenarios =
   where
     ability name r play a = Scenario name r (play a) (play "noability")
     item name r play i = Scenario name r (play i) (play "")
-    tera name s = Scenario name Above ((now s wall) {plAsk = (0, True)}) (now s wall)
+    terastal s = (now s wall) {plAsk = (0, True)}
+    tera name s = Scenario name Above (terastal s) (now s wall)
     -- a Pokemon with no ability, whose types few of the moves have
     hitter = mon "mew" "noability" ""
     gambit = mon "kingambit" "noability" "" ["kowtowcleave", "protect"]

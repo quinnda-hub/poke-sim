@@ -186,7 +186,7 @@ playB dx every name seed ts0 (t1, t2) choose left s0 =
             here = stateB prev cur <> requestB b <> attackedB was b
             acc = acc0 <> asksB i b
             legal = ints (map (choiceCode . Just) (legalChoices b P1)) <> ints (map (choiceCode . Just) (legalChoices b P2))
-              <> BB.word8 (sum [n | (p, n) <- [(P1, 1), (P2, 2)], probes b p])
+              <> BB.word8 (sum ([n | (p, n) <- [(P1, 1), (P2, 2)], probes b p] ++ [n | (p, n) <- [(P1, 4), (P2, 8)], mustStruggle b p]))
             end = (acc <> BB.word8 3 <> here <> legal <> varint (unread src) <> varint (left s), i, nd)
          in case request b of
               Finished _ -> end

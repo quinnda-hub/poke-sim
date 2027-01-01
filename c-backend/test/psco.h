@@ -13,6 +13,7 @@ static const char *psco_program = "psco";
 static FILE *in;
 static _Noreturn void die(const char *why) { fprintf(stderr, "%s: %s\n", psco_program, why); exit(2); }
 static inline int byte(void) { int c = getc_unlocked(in); if (c == EOF) die("the stream ends early"); return c; }
+static inline bool flag(void) { int c = byte(); if (c > 1) die("a flag that is neither 0 nor 1"); return c; }
 static inline int64_t varint(void) {
   uint64_t w = 0;
   for (int s = 0;; s += 7) {
@@ -66,9 +67,9 @@ static inline void read_team(ps_team *t) {
 /* What a step that ended a turn added to 'attackedBy' of each side's active Pokemon (attackedB of oracle/Main.hs). False: the step ended no turn. */
 typedef struct { bool stayed; int n; ps_attacker at[PS_MAX_ATTACKERS]; } psco_added;
 static inline bool read_added(psco_added a[2]) {
-  if (!byte()) return false;
+  if (!flag()) return false;
   for (int p = 0; p < 2; p++) {
-    a[p].stayed = byte();
+    a[p].stayed = flag();
     a[p].n = (int)number(0, PS_MAX_ATTACKERS);
     for (int i = 0; i < a[p].n; i++) {
       ps_attacker *at = &a[p].at[i];
@@ -83,7 +84,8 @@ static inline bool read_added(psco_added a[2]) {
   return true;
 }
 
-static inline int probe_mask(void) { int m = byte(); if (m > 3) die("a mask of more than two players"); return m; }
+/* 1, 2: the player whose 'testfight' the reference takes; 4, 8: the one whose Pokemon must Struggle */
+static inline int player_bits(void) { int m = byte(); if (m > 15) die("bits of more than two players"); return m; }
 static inline void skip_ints(int64_t n) { while (n-- > 0) varint(); }
 enum { MOST_COUNT = 1 << 24, MOST_NAME = 1 << 16 }; /* more than any count of the stream, and than a battle's name */
 /* The team pairs of a stream's first battles, at most `most`. The stream is read to its end, the battles' play and the teams of the others unused, so that one that is cut does not pass. */
@@ -95,7 +97,7 @@ static inline int read_pairs(const ps_dex *dx, const char *file, ps_team pairs[]
     ps_team *pair = n < most ? pairs[n] : unused;
     if (n == INT_MAX) die("too many battles");
     for (int64_t len = number(0, MOST_NAME); len > 0; len--) byte();
-    if (byte()) { word(8); word(8); word(8); }
+    if (flag()) { word(8); word(8); word(8); }
     read_team(&pair[0]);
     read_team(&pair[1]);
     skip_ints(3 * number(0, MOST_COUNT));
@@ -103,13 +105,13 @@ static inline int read_pairs(const ps_dex *dx, const char *file, ps_team pairs[]
       int kind = byte();
       if (kind == 4) { skip_ints(number(0, MOST_COUNT)); continue; }
       if (kind != 2 && kind != 3) die("a decision point was expected");
-      for (int s = 0; s < PS_SECTIONS; s++) if (byte()) skip_ints(number(0, PS_SECTION_WORDS));
+      for (int s = 0; s < PS_SECTIONS; s++) if (flag()) skip_ints(number(0, PS_SECTION_WORDS));
       skip_ints(3);
       psco_added added[2];
       read_added(added);
       skip_ints(number(0, PS_MAX_CHOICES));
       skip_ints(number(0, PS_MAX_CHOICES));
-      probe_mask();
+      player_bits();
       if (kind == 3) { skip_ints(2); break; }
       skip_ints(3);
       skip_ints(3 * number(0, MOST_COUNT));

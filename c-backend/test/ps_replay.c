@@ -33,7 +33,7 @@ static int64_t want[PS_SECTIONS][PS_SECTION_WORDS];
 static int n_want[PS_SECTIONS];
 static void read_state(void) {
   for (int s = 0; s < PS_SECTIONS; s++) {
-    if (!byte()) continue;
+    if (!flag()) continue;
     n_want[s] = (int)number(0, PS_SECTION_WORDS);
     for (int i = 0; i < n_want[s]; i++) want[s][i] = varint();
   }
@@ -198,7 +198,7 @@ int main(int argc, char **argv) {
       int64_t len = number(0, MOST_NAME);
       for (int64_t i = 0; i < len; i++) name[i] = (char)byte();
       name[len] = 0;
-      bool seeded = byte();
+      bool seeded = flag();
       ps_rng gen = {0}, rng;
       bool seeds = true;
       if (seeded) { /* the seed, and the two words that 'mkSMGen' makes of it */
@@ -241,7 +241,7 @@ int main(int argc, char **argv) {
           n_legal[p] = (int)number(0, PS_MAX_CHOICES);
           for (int i = 0; i < n_legal[p]; i++) legal[p][i] = (ps_choice)number(0, INT32_MAX);
         }
-        int probes = probe_mask(); /* whose 'testfight' the reference takes: 1 player 1's, 2 player 2's */
+        int bits = player_bits();
         int64_t left_draws = 0, left_choices = 0; /* of the recording, at the battle's end */
         if (kind == 3) { left_draws = number(0, MOST_COUNT); left_choices = number(0, MOST_COUNT); }
         if (alive) {
@@ -251,13 +251,15 @@ int main(int argc, char **argv) {
           if (!bad && !same_state(dx, &b, false)) { bad = true; what = "another state"; }
           if (!bad && !derived_state(dx, &b)) { bad = true; what = "a stale mask, or stale volatile bits (derived_state)"; }
           if (!bad && (got != req || g1 != a1 || g2 != a2)) { bad = true; what = "another request"; }
+          if (!bad && (ps_is_terminal(&b) != (req < PS_REQ_TEAM) || ps_winner(&b) != (req == PS_REQ_P1_WON ? 0 : req == PS_REQ_P2_WON ? 1 : -1))) { bad = true; what = "another end"; }
+          for (int p = 0; p < 2 && !bad; p++) if (!ps_must_struggle(&b, p) != !(bits >> (2 + p) & 1)) { bad = true; what = p ? "another answer of ps_must_struggle for player 2" : "another answer of ps_must_struggle for player 1"; }
           for (int p = 0; p < 2 && !bad; p++) {
             ps_choice mine_[PS_MAX_CHOICES];
             int n = ps_legal_choices(&b, p, mine_);
             if (n != n_legal[p] || memcmp(mine_, legal[p], sizeof mine_[0] * (size_t)n)) { bad = true; what = p ? "other legal choices for player 2" : "other legal choices for player 1"; }
           }
           for (int p = 0; p < 2 && !bad; p++) {
-            int say = probes >> p & 1 ? PS_OK : !a1 && !a2 ? PS_ERR_FINISHED : (p ? a2 : a1) ? PS_ERR_ILLEGAL : PS_ERR_UNEXPECTED;
+            int say = bits >> p & 1 ? PS_OK : !a1 && !a2 ? PS_ERR_FINISHED : (p ? a2 : a1) ? PS_ERR_ILLEGAL : PS_ERR_UNEXPECTED;
             if (probe_code(dx, &b, p, p ? a1 : a2, legal[!p]) != say) { bad = true; what = p ? "testfight taken or refused otherwise for player 2" : "testfight taken or refused otherwise for player 1"; }
           }
           if (!bad && !same_attackers(&before, &b, ended, added, differ < show)) { bad = true; what = "another list of attackers put together from the kept and the forgotten entries"; }
