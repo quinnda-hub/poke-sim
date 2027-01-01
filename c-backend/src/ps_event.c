@@ -2,6 +2,13 @@
 #include "ps_internal.h"
 #include "ps_sort.h"
 
+#ifdef PS_COVERAGE
+#include <stdatomic.h>
+/* How often each native handler ran, for the test builds: relaxed counts, since several threads may ask about battles at once. */
+static atomic_long covered[N_COUNT];
+long ps_coverage(int native) { return atomic_load_explicit(&covered[native], memory_order_relaxed); }
+#endif
+
 /* 'Handler' with its 'SortKey' */
 typedef struct {
   const ps_handler *spec;
@@ -235,7 +242,7 @@ ps_relay run_body(ps_env *E, const ps_handler *h, ps_ctx *c, ps_relay r) { /* 'r
     case BODY_NATIVE:
       if (ps_unlikely(!h->fn)) PS_UNPORTED(E, h->a);
 #ifdef PS_COVERAGE
-      { extern long ps_covered[]; ps_covered[h->a]++; } /* the test build counts: test/ps_replay.c */
+      atomic_fetch_add_explicit(&covered[h->a], 1, memory_order_relaxed);
 #endif
       return h->fn(E, c, r);
     default: PS_BUG(E);

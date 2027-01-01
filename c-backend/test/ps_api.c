@@ -7,9 +7,6 @@
 
 #include "psco.h"
 
-#ifdef PS_COVERAGE
-long ps_covered[N_COUNT];
-#endif
 static int failed;
 #define CHECK(ok) do { if (!(ok)) { printf("%s:%d: %s\n", __FILE__, __LINE__, #ok); failed++; } } while (0)
 

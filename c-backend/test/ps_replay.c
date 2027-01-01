@@ -13,10 +13,6 @@
 const char *ps_dex_name(const ps_dex *dx, const char *which, int i);
 #include "asks.h"
 
-#ifdef PS_COVERAGE
-long ps_covered[N_COUNT];
-#endif
-
 enum { MAX_DRAWS = 4096 };
 static ps_draw draws[MAX_DRAWS];
 static uint32_t n_draws;
@@ -253,7 +249,7 @@ int main(int argc, char **argv) {
 #ifdef PS_COVERAGE
     FILE *out = fopen(covered, "a");
     if (!out) die(covered);
-    for (int i = 0; i < N_COUNT; i++) if (ps_covered[i]) fprintf(out, "%s %ld\n", ps_dex_name(dx, "n_natives", i), ps_covered[i]);
+    for (int i = 0; i < N_COUNT; i++) if (ps_coverage(i)) fprintf(out, "%s %ld\n", ps_dex_name(dx, "n_natives", i), ps_coverage(i));
     fclose(out);
 #else
     die("--covered needs a build with COVERAGE=1");

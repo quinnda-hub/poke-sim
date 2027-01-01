@@ -303,6 +303,7 @@ void heard_reach(ps_env *E, int p);
 bool heard_away(ps_env *E, int ev, int target, int source);
 bool masks_follow(const ps_dex *dx, const ps_battle *b); /* for tests: whether every mask is what the state makes it */
 #ifdef PS_COVERAGE
+long ps_coverage(int native); /* how often the handler N_ native ran, in this process */
 #define CHECK_MASKS(E) do { if (!masks_follow((E)->dx, (E)->b)) PS_BUG(E); } while (0) /* the test build looks at every event */
 #else
 #define CHECK_MASKS(E) ((void)0)
