@@ -59,6 +59,7 @@ void add_attacker(ps_env *E, int a, const ps_attacker *at) {
   }
   PS_LIMIT(E, s->n_attackers < PS_MAX_ATTACKERS);
   s->attackers[s->n_attackers++] = *at;
+  s->n_forgotten = s->forgotten_before = 0; /* overwritten */
 }
 
 /* ---- Base power and fixed damage */

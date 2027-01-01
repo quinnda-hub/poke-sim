@@ -840,7 +840,7 @@ void clear_volatile_turn_state(ps_env *E, int a) { /* 'clearVolatileTurnState' *
   restore_move_slots(E, a);
   m->move_this_turn = m->move_last_turn = MR_UNDEFINED;
   ps_side *s = side_of(E, PLAYER(a));
-  if (s->att_owner == (a & 7)) s->n_attackers = 0;
+  if (s->att_owner == (a & 7)) s->n_attackers = s->n_forgotten = s->forgotten_before = 0;
   m->newly_switched = 1;
   m->volatile_staleness = 0;
   m->hurt_this_turn = -1;

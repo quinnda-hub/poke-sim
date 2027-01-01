@@ -140,6 +140,11 @@ typedef struct {
   int8_t fainted_this_turn, fainted_last_turn;
   int8_t vol_owner, att_owner;
   uint8_t n_volatiles, n_conds, n_slot_conds, n_attackers;
+  /* After ps_step, attackers[n_attackers .. n_attackers + n_forgotten) are the entries that the reference keeps and this engine does not need (their source still
+   * active, this_turn cleared, oldest first): what the step's end of turn took out of the list. forgotten_before is how many of them are older than the older of two
+   * kept entries, so that the reference's whole list can be put together again: f[0 .. forgotten_before), kept[0], f[forgotten_before ..), kept[1]; with one kept
+   * entry all are before it. ps_step sets both to 0 when it starts, and so does whatever empties the list. ps_canon leaves them out: the reference has no such fields. */
+  uint8_t n_forgotten, forgotten_before;
 } ps_side;
 
 typedef struct {

@@ -91,7 +91,7 @@ static void switch_in(ps_env *E, int how, int src, int p, int target) { /* 'swit
       PS_LIMIT(E, s->n_attackers == 1);
       m->has_killer = 1;
       m->killer = s->attackers[0];
-      s->n_attackers = 0;
+      s->n_attackers = s->n_forgotten = s->forgotten_before = 0;
     }
     for (int i = 1; i < s->n_mons; i++) if (s->slots[i] == target) { s->slots[i] = s->slots[0]; s->slots[0] = (int8_t)target; break; }
   }
@@ -104,6 +104,7 @@ static void switch_in(ps_env *E, int how, int src, int p, int target) { /* 'swit
     t->has_killer = 0;
     s->att_owner = (int8_t)target;
     s->n_attackers = 1;
+    s->n_forgotten = s->forgotten_before = 0;
     s->attackers[0] = t->killer;
   }
   t->ability_state = t->item_state = no_state;
@@ -1024,19 +1025,30 @@ static bool endless_battle(ps_env *E, const bool trapped[2], const int stale[2])
   return true;
 }
 
-static void forget_attackers(ps_env *E, ps_side *s) { /* the end of 'attackedBy's turn: of what stays, only the entries that can still be read are kept */
-  ps_attacker kept[2];
-  int n = 0;
-  for (int i = s->n_attackers - 1; i >= 0; i--) {
+/* The end of 'attackedBy's turn: of what stays, only the entries that can still be read are kept (the newest, and the newest whose damage was a number). The others
+ * that stay follow them in the array, for a caller that wants the reference's whole list (ps_side.n_forgotten). */
+static void forget_attackers(ps_env *E, ps_side *s) {
+  ps_attacker gone[PS_MAX_ATTACKERS];
+  int last = -1, number = -1, n = 0, n_gone = 0, before = 0;
+  for (int i = s->n_attackers - 1; i >= 0 && number < 0; i--) {
     if (!mon_of(E, s->attackers[i].source)->active) continue;
-    if (n == 0 || (s->attackers[i].numeric && !kept[0].numeric)) {
-      kept[n] = s->attackers[i];
-      kept[n++].this_turn = 0;
-      if (n == 2) break;
+    if (last < 0) last = i;
+    if (s->attackers[i].numeric) number = i;
+  }
+  for (int i = 0; i < s->n_attackers; i++) {
+    ps_attacker at = s->attackers[i];
+    if (!mon_of(E, at.source)->active) continue;
+    at.this_turn = 0;
+    if (i == last || i == number) s->attackers[n++] = at;
+    else {
+      before += number < 0 || number == last || i < number;
+      gone[n_gone++] = at;
     }
   }
+  memcpy(&s->attackers[n], gone, sizeof *gone * (size_t)n_gone);
   s->n_attackers = (uint8_t)n;
-  for (int i = 0; i < n; i++) s->attackers[i] = kept[n - 1 - i];
+  s->n_forgotten = (uint8_t)n_gone;
+  s->forgotten_before = (uint8_t)before;
 }
 
 void end_turn(ps_env *E) { /* 'endTurn' */
@@ -1247,6 +1259,7 @@ int ps_error_code(void) { return error_code; }
 
 void commit_actions(ps_env *E, ps_action *ac, int n) { /* 'commitChoices' */
   ps_battle *b = E->b;
+  for (int p = 0; p < 2; p++) b->sides[p].n_forgotten = b->sides[p].forgotten_before = 0; /* what an earlier step forgot */
   update_speed_all(E);
   for (int i = 0; i < n; i++) resolve_action(E, &ac[i]);
   sort_queue(E, ac, n);
