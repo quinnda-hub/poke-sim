@@ -97,6 +97,16 @@ static void side(sink *k, const ps_side *s) {
   for (int i = 0; i < s->n_mons; i++) put(k, "  .set_item", s->set_items[i]);
   put_conds(k, "conds", s->conds, s->n_conds);
   put_conds(k, "slot_conds", s->slot_conds, s->n_slot_conds);
+  put(k, "spreads", s->n_mons);
+  for (int i = 0; i < s->n_mons; i++) {
+    const ps_spread *sp = &s->spreads[i];
+    put(k, "  .species", sp->species);
+    put(k, "  .level", s->mons[i].level);
+    put(k, "  .nature", sp->nature);
+    for (int t = 0; t < 6; t++) put(k, "  .points", sp->points[t]);
+    for (int t = 0; t < 3; t++) put(k, "  .rest", sp->rest[t]);
+    put(k, "  .has_recycle", sp->has_recycle);
+  }
 }
 
 static void put_moves(sink *k, const char *label, const ps_move_slot *at, int n) {
@@ -109,6 +119,7 @@ static void put_moves(sink *k, const char *label, const ps_move_slot *at, int n)
     put(k, "  .used", at[i].used);
   }
 }
+/* Without n_forgotten and what follows the list: the reference has no such fields, and what stays here is compared by ps_replay's own check of them. */
 static void put_attackers(sink *k, const ps_attacker *at, int n) {
   put(k, "attackers", n);
   for (int i = 0; i < n; i++) {

@@ -33,6 +33,7 @@ import Data.Scientific (toRealFloat)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Vector as V
+import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 import Data.Word (Word64)
 import System.Directory (doesDirectoryExist, listDirectory)
@@ -50,6 +51,7 @@ import Engine.Event (Body (..), HandlerSpec (..))
 import Engine.Format (gen9ou)
 import Engine.Log (MonadLog (..))
 import Engine.State (Battle, Player (..), activeMon)
+import qualified Engine.State as S
 import Engine.Team
 import Engine.Turn (newBattle, step)
 import Trace (Step (..), TDraw (..), Trace (..), fromV1)
@@ -126,6 +128,29 @@ draws ds = varint (length ds) <> foldMap (\(D l h r) -> varint l <> varint h <> 
 teamB :: Team -> BB.Builder
 teamB = foldMap varint . teamInts
 
+-- | What a step that ended a turn added to 'attackedBy' of each side's active Pokemon, for ps_replay to hold the C engine's kept and forgotten entries against: whether
+-- that Pokemon stayed in over the step (then the entries that it had and whose source is still active come first in its list, and are not written) and the
+-- entries after those. A step that ended no turn: one 0.
+attackedB :: Maybe Battle -> Battle -> BB.Builder
+attackedB (Just a) b | S.bTurn b > S.bTurn a = BB.word8 1 <> foldMap side [P1, P2]
+  where
+    side p
+      | not (S.sHasActive (S.sideOf p b)) = BB.word8 0 <> varint 0
+      | otherwise = BB.word8 (fromIntegral (fromEnum stayed)) <> varint (length new) <> foldMap (foldMap varint . entry) new
+      where
+        o = S.activeOrig (S.sideOf p b)
+        m = S.sMons (S.sideOf p b) SV.! o
+        m0 = S.sMons (S.sideOf p a) SV.! o
+        stayed = o == S.activeOrig (S.sideOf p a) && S.monActive m0 && not (S.monFainted m) && S.monActiveTurns m == S.monActiveTurns m0 + 1
+        list_ = SV.toList (S.mtAttackedBy (S.monTurn m))
+        survivors = [x | x <- SV.toList (S.mtAttackedBy (S.monTurn m0)), S.monActive (S.monOf b (S.atSource x))]
+        new
+          | not stayed = list_
+          | map entry survivors == map entry (take (length survivors) list_) = drop (length survivors) list_
+          | otherwise = error "the entries of 'attackedBy' that should have stayed are not the first of the list"
+    entry x = [actorCode (S.atSource x), S.atDamage x, fromEnum (S.atNumeric x), S.atMove x, fromEnum (S.atPhysical x)]
+attackedB _ _ = BB.word8 0
+
 -- | The sections that differ from the previous decision point's: an empty marker for one that does not.
 stateB :: [[Int]] -> [[Int]] -> BB.Builder
 stateB prev cur = mconcat [if p == c then BB.word8 0 else BB.word8 1 <> ints c | (p, c) <- zip (prev ++ repeat [-1]) cur]
@@ -145,9 +170,10 @@ type Chooser s = s -> Int -> Battle -> Rec (Maybe ((Maybe Choice, Maybe Choice),
 -- | Which decision points get a record of damage queries: every n-th, from one that depends on the battle's name on.
 type Asks = Maybe Int
 
--- | One battle's record. The draws of a step are those the chooser made (kept apart, before them) and those of the engine.
-playB :: Dex -> Asks -> String -> Maybe SMGen -> TS -> (Team, Team) -> Chooser s -> s -> (BB.Builder, Int, Int)
-playB dx every name gen ts0 (t1, t2) choose s0 =
+-- | One battle's record. The draws of a step are those the chooser made (kept apart, before them) and those of the engine. At its end, how much of a recording is left:
+-- the draws of the tape, and the choices that @left@ counts. A whole recording leaves none.
+playB :: Dex -> Asks -> String -> Maybe SMGen -> TS -> (Team, Team) -> Chooser s -> (s -> Int) -> s -> (BB.Builder, Int, Int)
+playB dx every name gen ts0 (t1, t2) choose left s0 =
   let (b0, TS src1 ds0) = runRec ts0 (newBattle dx gen9ou t1 t2)
       header = BB.word8 1 <> text name <> (case gen of { Nothing -> BB.word8 0; Just g -> let (a, c) = unseedSMGen g in BB.word8 1 <> BB.word64LE a <> BB.word64LE c })
         <> teamB t1 <> teamB t2 <> draws (reverse ds0)
@@ -155,22 +181,24 @@ playB dx every name gen ts0 (t1, t2) choose s0 =
       asksB i b = case every of
         Just n | (i + fromIntegral (named `shiftR` 40)) `mod` n == 0 -> BB.word8 4 <> ints (asks dx (mkSMGen (named + fromIntegral i)) (t1, t2) b)
         _ -> mempty
-      go b src prev i s acc0 nd =
-        let cur = sections b
-            here = stateB prev cur <> requestB b
+      go was b src prev i s acc0 nd =
+        let cur = sections dx b
+            here = stateB prev cur <> requestB b <> attackedB was b
             acc = acc0 <> asksB i b
+            end = (acc <> BB.word8 3 <> here <> varint (unread src) <> varint (left s), i, nd)
          in case request b of
-              Finished _ -> (acc <> BB.word8 3 <> here, i, nd)
+              Finished _ -> end
               _ -> case runRec (TS src []) (choose s i b) of
-                (Nothing, _) -> (acc <> BB.word8 3 <> here, i, nd)
+                (Nothing, _) -> end
                 (Just ((c1, c2), s'), TS src' picks) ->
                   case runRec (TS src' []) (step dx b (c1, c2)) of
                     (Left e, _) -> throw (TapeError ("the engine refused the choices at decision " ++ show i ++ ": " ++ show e))
                     (Right b', TS src'' ds) ->
                       let rec' = BB.word8 2 <> here <> ints (map (choiceCode . Just) (legalChoices b P1)) <> ints (map (choiceCode . Just) (legalChoices b P2))
                             <> varint (choiceCode c1) <> varint (choiceCode c2) <> varint (length picks) <> draws (reverse ds)
-                       in go b' src'' cur (i + 1) s' (acc <> rec') (nd + length ds)
-   in go b0 src1 [] (0 :: Int) s0 header (length ds0)
+                       in go (Just b) b' src'' cur (i + 1) s' (acc <> rec') (nd + length ds)
+      unread src = case src of { Tape ds -> length ds; Gen _ -> 0 }
+   in go Nothing b0 src1 [] (0 :: Int) s0 header (length ds0)
 
 -- | Write one battle, or say why the reference could not play it.
 emitBattle :: String -> (BB.Builder, Int, Int) -> IO (Int, Int, Int)
@@ -200,7 +228,7 @@ parseChoice mt = mt >>= \t -> case words (T.unpack t) of
 traceB :: Dex -> Asks -> FilePath -> Trace -> (BB.Builder, Int, Int)
 traceB dx every name tr = case trTeams tr of
   Array xs | [a, b] <- V.toList xs, Right t1 <- parseTeam dx a, Right t2 <- parseTeam dx b ->
-    playB dx every name Nothing (TS (Tape [D l h r | TDraw l h r <- concatMap stDraws (trSteps tr) ++ trFinalDraws tr]) []) (t1, t2) follow (trSteps tr)
+    playB dx every name Nothing (TS (Tape [D l h r | TDraw l h r <- concatMap stDraws (trSteps tr) ++ trFinalDraws tr]) []) (t1, t2) follow length (trSteps tr)
   _ -> throw (TapeError "teams the engine does not accept")
   where
     follow [] _ _ = pure Nothing
@@ -232,7 +260,7 @@ scenarioB dx i sc = do
       t1 <- parseTeam dx (fst (plTeams pl))
       t2 <- parseTeam dx (snd (plTeams pl))
       b <- end (TS (Gen gen) []) (t1, t2)
-      pure (damageQuery dx b P1 slot tera, (name, playB dx (Just 1) name (Just gen) (TS (Gen gen) []) (t1, t2) follow choices))
+      pure (damageQuery dx b P1 slot tera, (name, playB dx (Just 1) name (Just gen) (TS (Gen gen) []) (t1, t2) follow length choices))
 
 -- ---------------------------------------------------------------------------
 -- Random battles
@@ -410,8 +438,9 @@ main = do
         if isDir then (\ns -> [p </> n | n <- sort ns, isTrace n]) <$> listDirectory p else pure [p]))
       hSetBinaryMode stdout True
       putHeader dx
-      r <- foldM (\acc f -> do { tr <- loadTrace f; x <- emitBattle f (traceB dx asking f tr); pure (plus acc x) }) (0, 0, 0) (take limit [f | (i, f) <- zip [0 :: Int ..] files, i `mod` every == 0])
-      report r
+      let chosen = take limit [f | (i, f) <- zip [0 :: Int ..] files, i `mod` every == 0]
+      r <- foldM (\acc f -> do { tr <- loadTrace f; x <- emitBattle f (traceB dx asking f tr); pure (plus acc x) }) (0, 0, 0) chosen
+      report (length chosen) r
     "fuzz" : prof : seed : count : rest0 -> do
       let long = "--long" `elem` rest0
           rest = filter (/= "--long") rest0
@@ -429,10 +458,10 @@ main = do
             (v2, p2) = randomTeam dx pl profile p1
             name = "fuzz " ++ prof ++ " " ++ seed ++ " 1 " ++ show i ++ concat [' ' : a | a <- focusArgs rest ++ ["--long" | long]]
         case (parseTeam dx v1, parseTeam dx v2) of
-          (Right t1, Right t2) -> plus acc <$> emitBattle name (playB dx asking name (Just gen) (TS (Gen gen) []) (t1, t2) (policy long profile) p2)
+          (Right t1, Right t2) -> plus acc <$> emitBattle name (playB dx asking name (Just gen) (TS (Gen gen) []) (t1, t2) (policy long profile) (const 0) p2)
           (Left e, _) -> hPutStrLn stderr (name ++ ": " ++ e) >> pure acc
           (_, Left e) -> hPutStrLn stderr (name ++ ": " ++ e) >> pure acc) (0, 0, 0) [first .. first + read count - 1 :: Int]
-      report r
+      report (read count) r
     ["scenarios"] -> do
       dx <- loadDex dir
       hSetBinaryMode stdout True
@@ -443,7 +472,7 @@ main = do
       when (not (null wrong)) (die ("c-oracle: " ++ show (length wrong) ++ " scenarios do not show their mechanic"))
       r <- foldM (\acc (name, b) -> plus acc <$> emitBattle name b) (0, 0, 0) (concat [bs | Right bs <- made])
       hPutStrLn stderr ("c-oracle: " ++ show (length made) ++ " scenarios, each with and without its mechanic")
-      report r
+      report (2 * length scenarios) r
     ["damage-bench", mode, battles, path] -> do
       dx <- loadDex dir
       found <- listDirectory path
@@ -465,11 +494,13 @@ main = do
     askArg xs = case break (== "--asks") xs of
       (before, _ : n : rest) -> (before ++ rest, Just (read n))
       _ -> (xs, Nothing)
-    putHeader dx = BL.putStr (BB.toLazyByteString (BB.byteString "PSCO" <> BB.word32LE 1 <> BB.word64LE (dexHash dx) <> BB.word32LE (fromIntegral sectionCount)))
+    putHeader dx = BL.putStr (BB.toLazyByteString (BB.byteString "PSCO" <> BB.word32LE 2 <> BB.word64LE (dexHash dx) <> BB.word32LE (fromIntegral sectionCount)))
     plus (a, b, c) (x, y, z) = let { a' = a + x; b' = b + y; c' = c + z } in a' `seq` b' `seq` c' `seq` (a', b', c')
-    report (n, s, d) = do
+    -- every battle asked for, or a failure: one that the reference could not play has said why above
+    report want (n, s, d) = do
       hPutStrLn stderr ("c-oracle: " ++ show (n :: Int) ++ " battles, " ++ show (s :: Int) ++ " decision points, " ++ show (d :: Int) ++ " draws")
       when (n == 0) (die "c-oracle: no battle was written")
+      when (n /= want) (die ("c-oracle: " ++ show n ++ " battles written of " ++ show (want :: Int)))
     isTrace n = ".trace" `isSuffixOf` n || (".json" `isSuffixOf` n && not (any (`isSuffixOf` n) ["-moves.json", "-species.json", "-abilities.json", "-items.json", "teams.json"]))
     traceArgs xs (e, l, ps) = case xs of
       "--every" : n : rest -> traceArgs rest (read n, l, ps)

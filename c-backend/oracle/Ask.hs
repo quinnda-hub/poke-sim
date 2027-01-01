@@ -81,8 +81,8 @@ mix :: Word64 -> Int -> Word64
 mix h x = (h `xor` fromIntegral x) * 1099511628211
 
 -- | A checksum of the canonical state.
-hashOf :: Battle -> Int
-hashOf b = fromIntegral (foldl (\h s -> foldl mix (mix h (length s)) s) 14695981039346656037 (sections b))
+hashOf :: Dex -> Battle -> Int
+hashOf dx b = fromIntegral (foldl (\h s -> foldl mix (mix h (length s)) s) 14695981039346656037 (sections dx b))
 
 -- | Every move slot of every Pokemon of each side against every Pokemon of the other: 288 cells for two teams of six.
 viewCells :: Battle -> [DamageCell]
@@ -158,7 +158,7 @@ asks dx g0 (t1, t2) b = queries ++ [2] ++ batch g1 Nothing Nothing plain ++ batc
           b1 = replaceSets dx m1 m2 b
           pairs = case request b of { Finished _ -> []; _ -> pairsOf b1 }
           chosen = map snd (take 8 (sort (zip (numbers g) pairs)))
-          state (e1, e2, nt) = [e1, e2, fromEnum nt] ++ case hypotheticalSwitch dx e1 e2 nt b1 of { Left why -> 0 : drawOf why ++ [0]; Right bh -> [1, 0, 0, hashOf bh] }
-       in [fromEnum (maybe False (const True) m1), fromEnum (maybe False (const True) m2)] ++ maybe [] teamInts m1 ++ maybe [] teamInts m2 ++ [hashOf b1]
+          state (e1, e2, nt) = [e1, e2, fromEnum nt] ++ case hypotheticalSwitch dx e1 e2 nt b1 of { Left why -> 0 : drawOf why ++ [0]; Right bh -> [1, 0, 0, hashOf dx bh] }
+       in [fromEnum (maybe False (const True) m1), fromEnum (maybe False (const True) m2)] ++ maybe [] teamInts m1 ++ maybe [] teamInts m2 ++ [hashOf dx b1]
             ++ length cells : concat [[fromEnum (dcPlayer c == P2), dcMon c, dcSlot c, dcFoe c, fromEnum (dcTera c)] ++ rowInts r | (c, r) <- zip cells (SV.toList rows)]
             ++ length chosen : concatMap state chosen

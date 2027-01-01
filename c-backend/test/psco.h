@@ -14,56 +14,90 @@ static _Noreturn void die(const char *why) { fprintf(stderr, "%s: %s\n", psco_pr
 static inline int byte(void) { int c = getc_unlocked(in); if (c == EOF) die("the stream ends early"); return c; }
 static inline int64_t varint(void) {
   uint64_t w = 0;
-  for (int s = 0;; s += 7) { int c = byte(); w |= (uint64_t)(c & 127) << s; if (c < 128) break; }
+  for (int s = 0;; s += 7) {
+    int c = byte();
+    if (s == 63 && c > 1) die("a number of more than 64 bits");
+    w |= (uint64_t)(c & 127) << s;
+    if (c < 128) break;
+  }
   return (int64_t)(w >> 1) ^ -(int64_t)(w & 1);
+}
+/* A number of the stream that must lie in [lo, hi]: every count and id is read so, before it is narrowed or indexes anything. */
+static inline int64_t number(int64_t lo, int64_t hi) {
+  int64_t v = varint();
+  if (v < lo || v > hi) die("a number out of its range");
+  return v;
 }
 static inline uint64_t word(int n) { uint64_t w = 0; for (int i = 0; i < n; i++) w |= (uint64_t)byte() << (8 * i); return w; }
 
 static inline void open_stream(const char *file, const ps_dex *dx) {
   in = strcmp(file, "-") ? fopen(file, "rb") : stdin;
   if (!in) die(file);
-  if (word(4) != 0x4f435350u || word(4) != 1) die("not a PSCO stream of version 1");
+  if (word(4) != 0x4f435350u || word(4) != 2) die("not a PSCO stream of version 2");
   if (word(8) != ps_dex_hash(dx)) die("the stream was made with another dex");
   if (word(4) != PS_SECTIONS) die("the stream has another number of sections");
 }
 
 static inline void read_team(ps_team *t) {
-  t->n = (int)varint();
-  if (t->n > PS_TEAM) die("a team of more than six");
+  t->n = (int)number(0, PS_TEAM);
   for (int i = 0; i < t->n; i++) {
     ps_set *s = &t->sets[i];
-    s->species = (int16_t)varint(); s->ability = (int16_t)varint(); s->item = (int16_t)varint(); s->level = (uint8_t)varint(); s->nature = (uint8_t)varint();
-    s->gender = (int8_t)varint(); s->tera_type = (int8_t)varint(); s->shiny = (uint8_t)varint();
-    for (int k = 0; k < 6; k++) s->evs[k] = (uint8_t)varint();
-    for (int k = 0; k < 6; k++) s->ivs[k] = (uint8_t)varint();
-    s->n_moves = (uint8_t)varint();
-    if (s->n_moves > PS_MOVES) die("a set of more than four moves");
-    for (int k = 0; k < s->n_moves; k++) s->moves[k] = (int16_t)varint();
+    s->species = (int16_t)number(INT16_MIN, INT16_MAX); s->ability = (int16_t)number(INT16_MIN, INT16_MAX); s->item = (int16_t)number(INT16_MIN, INT16_MAX);
+    s->level = (uint8_t)number(0, UINT8_MAX); s->nature = (uint8_t)number(0, UINT8_MAX);
+    s->gender = (int8_t)number(INT8_MIN, INT8_MAX); s->tera_type = (int8_t)number(INT8_MIN, INT8_MAX); s->shiny = (uint8_t)number(0, UINT8_MAX);
+    for (int k = 0; k < 6; k++) s->evs[k] = (uint8_t)number(0, UINT8_MAX);
+    for (int k = 0; k < 6; k++) s->ivs[k] = (uint8_t)number(0, UINT8_MAX);
+    s->n_moves = (uint8_t)number(0, PS_MOVES);
+    for (int k = 0; k < s->n_moves; k++) s->moves[k] = (int16_t)number(INT16_MIN, INT16_MAX);
   }
 }
 
+/* What a step that ended a turn added to 'attackedBy' of each side's active Pokemon (attackedB of oracle/Main.hs). False: the step ended no turn. */
+typedef struct { bool stayed; int n; ps_attacker at[PS_MAX_ATTACKERS]; } psco_added;
+static inline bool read_added(psco_added a[2]) {
+  if (!byte()) return false;
+  for (int p = 0; p < 2; p++) {
+    a[p].stayed = byte();
+    a[p].n = (int)number(0, PS_MAX_ATTACKERS);
+    for (int i = 0; i < a[p].n; i++) {
+      ps_attacker *at = &a[p].at[i];
+      *at = (ps_attacker){0};
+      at->source = (int8_t)number(0, 15);
+      at->damage = (int16_t)number(INT16_MIN, INT16_MAX);
+      at->numeric = (uint8_t)number(0, 1);
+      at->move = (int16_t)number(INT16_MIN, INT16_MAX);
+      at->physical = (uint8_t)number(0, 1);
+    }
+  }
+  return true;
+}
+
 static inline void skip_ints(int64_t n) { while (n-- > 0) varint(); }
+enum { MOST_COUNT = 1 << 24 }; /* more than any count of the stream */
 /* The team pairs of a stream's first battles, whose play is skipped. */
 static inline int read_pairs(const ps_dex *dx, const char *file, ps_team pairs[][2], int most) {
   int n = 0;
   open_stream(file, dx);
   for (int c; n < most && (c = getc_unlocked(in)) != EOF; n++) {
     if (c != 1) die("a battle was expected");
-    for (int64_t len = varint(); len > 0; len--) byte();
+    for (int64_t len = number(0, 1 << 16); len > 0; len--) byte();
     if (byte()) { word(8); word(8); }
     read_team(&pairs[n][0]);
     read_team(&pairs[n][1]);
-    skip_ints(3 * varint());
+    skip_ints(3 * number(0, MOST_COUNT));
     for (;;) {
       int kind = byte();
-      if (kind == 4) { skip_ints(varint()); continue; }
-      for (int s = 0; s < PS_SECTIONS; s++) if (byte()) skip_ints(varint());
+      if (kind == 4) { skip_ints(number(0, MOST_COUNT)); continue; }
+      if (kind != 2 && kind != 3) die("a decision point was expected");
+      for (int s = 0; s < PS_SECTIONS; s++) if (byte()) skip_ints(number(0, PS_SECTION_WORDS));
       skip_ints(3);
-      if (kind == 3) break;
-      skip_ints(varint());
-      skip_ints(varint());
+      psco_added added[2];
+      read_added(added);
+      if (kind == 3) { skip_ints(2); break; }
+      skip_ints(number(0, PS_MAX_CHOICES));
+      skip_ints(number(0, PS_MAX_CHOICES));
       skip_ints(3);
-      skip_ints(3 * varint());
+      skip_ints(3 * number(0, MOST_COUNT));
     }
   }
   fclose(in);

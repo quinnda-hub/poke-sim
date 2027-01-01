@@ -2,12 +2,14 @@
 -- the C state, so two states are equal exactly when their sections are. The order and the meaning of the numbers here are the contract between the two.
 module Canon (sections, sectionCount, actorCode, choiceCode) where
 
-import Data.Bits (shiftL, (.|.))
+import Data.Bits (shiftL, (.&.), (.|.))
+import qualified Data.Map.Strict as M
+import qualified Data.Text as T
 import qualified Data.Vector.Strict as SV
 import qualified Data.Vector.Unboxed as U
 
 import Engine.Choice (Choice (..))
-import Engine.Dex (EvMask (..))
+import Engine.Dex (Dex (..), EvMask (..))
 import Engine.Event (EffectKey (..), EffectKind (..))
 import Engine.State
 
@@ -28,11 +30,12 @@ choiceCode mc = case mc of
   Just (Switch n) -> 4 .|. (n `shiftL` 3)
   Just TestFight -> 5
 
-sections :: Battle -> [[Int]]
-sections b =
-  [battle b, field (bField b), side (bP1 b), side (bP2 b)] ++ mons (bP1 b) ++ mons (bP2 b) ++ [heard b]
+sections :: Dex -> Battle -> [[Int]]
+sections dx b =
+  [battle b, field (bField b), side recycle (bP1 b), side recycle (bP2 b)] ++ mons (bP1 b) ++ mons (bP2 b) ++ [heard b]
   where
     mons s = [maybe [] mon (sMons s SV.!? i) | i <- [0 .. 5]]
+    recycle = M.findWithDefault (-1) (T.pack "recycle") (dxMoveIx dx)
 
 bool :: Bool -> Int
 bool = fromEnum
@@ -93,13 +96,24 @@ action a = [kind, acOrder a, acPriority a, acSpeed a, maybe (-1) actorCode (acAc
 field :: Field -> [Int]
 field f = [fWeather f] ++ effectState (fWeatherState f) ++ [fTerrain f] ++ effectState (fTerrainState f) ++ list cond (SV.toList (fPseudo f))
 
-side :: Side -> [Int]
-side s =
+-- | The last argument of a side's section: the sets' spreads, as far as the C engine keeps them ('ps_spread' and the level): what a replaced set is compared with
+-- ('spreadOf s == old' of the damage batch), and whether the set has Recycle (the index is the first argument).
+side :: Int -> Side -> [Int]
+side recycle s =
   [sLeft s, bool (sHasActive s), bool (sTeraUsed s), sTotalFainted s, sFaintedThisTurn s, sFaintedLastTurn s]
     ++ list pure (U.toList (sSlots s))
     ++ list pure (U.toList (sSetItems s))
     ++ list cond (SV.toList (sConds s))
     ++ list cond (SV.toList (sSlotConds s))
+    ++ list spread (SV.toList (sSetSpreads s))
+  where
+    spread sp =
+      let ivs = U.toList (spIvs sp)
+          evs = U.toList (spEvs sp)
+          low = zipWith (\iv ev -> iv * 4 + ev .&. 3) ivs evs -- the IV and the EVs modulo 4 of a stat, seven bits
+          twos (x : y : more) = x * 128 + y : twos more
+          twos _ = []
+       in [spSpecies sp, spLevel sp, spNature sp] ++ zipWith (\iv ev -> iv + ev `quot` 4) ivs evs ++ twos low ++ [bool (recycle `U.elem` spMoves sp)]
 
 mon :: Mon -> [Int]
 mon m =

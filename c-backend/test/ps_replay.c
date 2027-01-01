@@ -17,10 +17,12 @@ enum { MAX_DRAWS = 4096 };
 static ps_draw draws[MAX_DRAWS];
 static uint32_t n_draws;
 static void read_draws(void) {
-  int64_t n = varint();
-  if (n > MAX_DRAWS) die("more draws in a step than MAX_DRAWS");
-  n_draws = (uint32_t)n;
-  for (uint32_t i = 0; i < n_draws; i++) { draws[i].lo = (int32_t)varint(); draws[i].hi = (int32_t)varint(); draws[i].value = (int32_t)varint(); }
+  n_draws = (uint32_t)number(0, MAX_DRAWS);
+  for (uint32_t i = 0; i < n_draws; i++) {
+    draws[i].lo = (int32_t)number(INT32_MIN, INT32_MAX);
+    draws[i].hi = (int32_t)number(INT32_MIN, INT32_MAX);
+    draws[i].value = (int32_t)number(INT32_MIN, INT32_MAX);
+  }
 }
 /* The seeded generator gives the draws of the tape. */
 static bool same_generator(ps_rng *gen) {
@@ -32,8 +34,7 @@ static int n_want[PS_SECTIONS];
 static void read_state(void) {
   for (int s = 0; s < PS_SECTIONS; s++) {
     if (!byte()) continue;
-    n_want[s] = (int)varint();
-    if (n_want[s] > PS_SECTION_WORDS) die("a section longer than PS_SECTION_WORDS");
+    n_want[s] = (int)number(0, PS_SECTION_WORDS);
     for (int i = 0; i < n_want[s]; i++) want[s][i] = varint();
   }
 }
@@ -70,6 +71,7 @@ static bool same_state(const ps_dex *dx, const ps_battle *b, bool print) {
     if (n == n_want[s] && !memcmp(got, want[s], sizeof got[0] * (size_t)n)) continue;
     same = false;
     if (!print) return false;
+    if (n < 0) { printf("    section %d: the canonical state is longer than PS_SECTION_WORDS\n", s); continue; }
     ps_canon(b, s, got, labels);
     char name[64];
     if (s < 4) snprintf(name, sizeof name, "%s", section_names[s]);
@@ -95,6 +97,45 @@ static bool same_state(const ps_dex *dx, const ps_battle *b, bool print) {
   return same;
 }
 
+/* The reference's whole list of 'attackedBy' after a step, put together from the C engine's kept and forgotten entries, against what it must be: the entries of
+ * before the step whose source is still active, when the Pokemon stayed in, and then the reference's new ones. A step that ended no turn forgot nothing. */
+static long turns_ended, forgotten_compared;
+static bool same_attackers(const ps_battle *was, const ps_battle *b, bool ended, const psco_added added[2], bool print) {
+  turns_ended += ended;
+  for (int p = 0; p < 2; p++) {
+    const ps_side *s = &b->sides[p], *s0 = &was->sides[p];
+    int n = s->n_attackers, f = s->n_forgotten, before = s->forgotten_before;
+    bool ok = n + f <= PS_MAX_ATTACKERS && before <= f && (f == 0 || (ended && n >= 1 && n <= 2));
+    if (ok && ended) {
+      ps_attacker all[PS_MAX_ATTACKERS], want_[2 * PS_MAX_ATTACKERS];
+      const ps_attacker *gone = s->attackers + n;
+      int m = 0, k = 0;
+      for (int i = 0; i < before; i++) all[m++] = gone[i];
+      if (n > 0) all[m++] = s->attackers[0];
+      for (int i = before; i < f; i++) all[m++] = gone[i];
+      for (int i = 1; i < n; i++) all[m++] = s->attackers[i];
+      if (added[p].stayed && s0->att_owner == s->slots[0]) {
+        for (int i = 0; i < s0->n_attackers; i++) {
+          int a = s0->attackers[i].source;
+          if (!b->sides[a >> 3 & 1].mons[a & 7].active) continue;
+          want_[k] = s0->attackers[i];
+          want_[k++].this_turn = 0;
+        }
+      }
+      for (int i = 0; i < added[p].n; i++) want_[k++] = added[p].at[i];
+      ok = m == k;
+      for (int i = 0; i < m && ok; i++) {
+        const ps_attacker *x = &all[i], *y = &want_[i];
+        ok = x->source == y->source && x->damage == y->damage && x->move == y->move && x->numeric == y->numeric && x->this_turn == y->this_turn && x->physical == y->physical;
+      }
+      forgotten_compared += ok ? f : 0;
+      if (!ok && print) printf("    player %d: %d entries of 'attackedBy' put together, %d expected\n", p + 1, m, k);
+    }
+    if (!ok) return false;
+  }
+  return true;
+}
+
 static void print_choice(const ps_dex *dx, const ps_battle *b, int p, ps_choice c) {
   const ps_side *s = &b->sides[p];
   int arg = PS_CHOICE_ARG(c);
@@ -116,15 +157,21 @@ int main(int argc, char **argv) {
   char error[256];
   ps_dex *dx = ps_dex_load(argv[1], error, sizeof error);
   if (!dx) die(error);
-  const char *files[64], *only = NULL, *covered = NULL;
+  enum { MAX_FILES = 64 };
+  const char *files[MAX_FILES], *only = NULL, *covered = NULL;
   int n_files = 0, verbose = 0, show = 5, part = 0, parts = 1;
   for (int i = 2; i < argc; i++) {
     if (!strcmp(argv[i], "-v")) verbose = 1;
     else if (!strcmp(argv[i], "-k") && i + 1 < argc) show = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--only") && i + 1 < argc) only = argv[++i];
     else if (!strcmp(argv[i], "--covered") && i + 1 < argc) covered = argv[++i];
-    else if (!strcmp(argv[i], "--part") && i + 1 < argc) { if (sscanf(argv[++i], "%d/%d", &part, &parts) != 2) die("--part I/N"); }
-    else if (n_files < 64) files[n_files++] = argv[i];
+    else if (!strcmp(argv[i], "--part") && i + 1 < argc) {
+      int used = 0;
+      const char *at = argv[++i];
+      if (sscanf(at, "%d/%d%n", &part, &parts, &used) != 2 || at[used] || parts <= 0 || part < 0 || part >= parts) die("--part I/N, with 0 <= I < N");
+    }
+    else if (n_files < MAX_FILES) files[n_files++] = argv[i];
+    else die("more than 64 files");
   }
   if (!n_files) files[n_files++] = "-";
   static int unported[N_COUNT];
@@ -135,7 +182,7 @@ int main(int argc, char **argv) {
     for (int c; (c = getc_unlocked(in)) != EOF;) {
       if (c != 1) die("a battle was expected");
       char name[256];
-      int64_t len = varint();
+      int64_t len = number(0, 1 << 16);
       for (int64_t i = 0; i < len; i++) { int ch = byte(); if (i < 255) name[i] = (char)ch; }
       name[len < 255 ? len : 255] = 0;
       bool seeded = byte();
@@ -148,6 +195,7 @@ int main(int argc, char **argv) {
       read_draws();
       bool mine = index++ % parts == part && (!only || strstr(name, only)), alive = mine;
       battles += mine;
+      total_draws += mine ? n_draws : 0;
       const char *what = NULL;
       int code = PS_OK, decision = 0;
       if (alive) {
@@ -161,17 +209,20 @@ int main(int argc, char **argv) {
         int kind = byte();
         bool asked = kind == 4;
         if (asked) { read_asks(); kind = byte(); }
+        if (kind != 2 && kind != 3) die("a decision point was expected");
         read_state();
-        int req = (int)varint(), a1 = (int)varint(), a2 = (int)varint();
+        int req = (int)number(0, 15), a1 = (int)number(0, 1), a2 = (int)number(0, 1);
+        static psco_added added[2];
+        bool ended = read_added(added);
         ps_choice legal[2][PS_MAX_CHOICES];
         int n_legal[2] = {0, 0};
         if (kind == 2)
           for (int p = 0; p < 2; p++) {
-            n_legal[p] = (int)varint();
-            if (n_legal[p] > PS_MAX_CHOICES) die("more legal choices than PS_MAX_CHOICES");
-            for (int i = 0; i < n_legal[p]; i++) legal[p][i] = (ps_choice)varint();
+            n_legal[p] = (int)number(0, PS_MAX_CHOICES);
+            for (int i = 0; i < n_legal[p]; i++) legal[p][i] = (ps_choice)number(0, INT32_MAX);
           }
-        else if (kind != 3) die("a decision point was expected");
+        int64_t left_draws = 0, left_choices = 0; /* of the recording, at the battle's end */
+        if (kind == 3) { left_draws = number(0, MOST_COUNT); left_choices = number(0, MOST_COUNT); }
         if (alive) {
           points++;
           bool bad = code != PS_OK || what;
@@ -184,7 +235,12 @@ int main(int argc, char **argv) {
             int n = ps_legal_choices(&b, p, mine_);
             if (n != n_legal[p] || memcmp(mine_, legal[p], sizeof mine_[0] * (size_t)n)) { bad = true; what = p ? "other legal choices for player 2" : "other legal choices for player 1"; }
           }
+          if (!bad && !same_attackers(&before, &b, ended, added, differ < show)) { bad = true; what = "another list of attackers put together from the kept and the forgotten entries"; }
           if (!bad && asked && !same_answers(dx, &b, differ < show)) { bad = true; what = "another answer of the damage query"; }
+          if (!bad && (left_draws || left_choices)) {
+            alive = false;
+            if (++differ <= show) printf("%s: the battle ends with %lld draws and %lld choices of the recording left over\n", name, (long long)left_draws, (long long)left_choices);
+          }
           if (bad) {
             alive = false;
             if (code == PS_ERR_UNPORTED) { gaps++; unported[ps_error_detail()]++; }
@@ -216,9 +272,9 @@ int main(int argc, char **argv) {
           }
         }
         if (kind == 3) break;
-        c1 = (ps_choice)varint();
-        c2 = (ps_choice)varint();
-        for (int64_t picks = varint(); picks > 0; picks--) ps_rng_roll(&gen, 0, 1); /* the chooser's own draws: one step of the generator each */
+        c1 = (ps_choice)number(0, INT32_MAX);
+        c2 = (ps_choice)number(0, INT32_MAX);
+        for (int64_t picks = number(0, MOST_COUNT); picks > 0; picks--) ps_rng_roll(&gen, 0, 1); /* the chooser's own draws: one step of the generator each */
         read_draws();
         if (!alive) continue;
         if (seeded && !same_generator(&gen)) what = "SplitMix64 gives another draw";
@@ -232,7 +288,9 @@ int main(int argc, char **argv) {
     }
     if (in != stdin) fclose(in);
   }
+  if (!index) die("no battle in the input");
   printf("%ld battles: %ld agree, %ld differ, %ld stop at a handler that is not ported; %ld decision points and %ld draws compared\n", battles, agree, differ, gaps, points, total_draws);
+  printf("attackers: turns=%ld forgotten=%ld\n", turns_ended, forgotten_compared);
   if (asked_total.points) print_asked();
   if (gaps) {
     printf("not ported:");

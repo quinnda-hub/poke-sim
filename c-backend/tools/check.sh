@@ -29,9 +29,10 @@ for ((j = 0; j < JOBS; j++)); do
 done
 wait
 [ -n "$COVERED" ] && cat "$out"/*.cov >>"$COVERED"
-grep -hv -e '^[0-9]* battles:' -e '^not ported:' -e '^asked: ' "$out"/*.txt
+grep -hv -e '^[0-9]* battles:' -e '^not ported:' -e '^asked: ' -e '^attackers: ' "$out"/*.txt
 grep -hv '^c-oracle: [0-9]' "$out"/*.err | cut -c1-300 | sort | uniq -c | head -5
 if [ "$mode" = fuzz ]; then want=$3; else want=$(cat "$out"/*.want | awk '{ n += $1 } END { print n }'); fi
+cat "$out"/*.txt | awk -F'[ =]' '/^attackers: / { t += $3; f += $5 } END { printf "attackers: turns=%d forgotten=%d\n", t, f }'
 cat "$out"/*.txt | awk '/^asked: / { for (i = 2; i <= NF; i++) { split($i, kv, "="); if (!(kv[1] in n)) k[++m] = kv[1]; n[kv[1]] += kv[2] } }
   END { if (m) { printf "asked:"; for (i = 1; i <= m; i++) if (n[k[i]]) printf " %s %d", k[i], n[k[i]]; print "" } }'
 [ -n "$ASKS" ] && ! grep -qh '^asked: points=[1-9]' "$out"/*.txt && { echo "ASKS=$ASKS, but no decision point was asked"; exit 1; }

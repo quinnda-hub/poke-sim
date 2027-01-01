@@ -15,19 +15,25 @@ static void read_asks(void) {
   for (size_t i = 0; i < asks_n; i++) asks[i] = varint();
 }
 static int64_t take(void) { if (asks_at >= asks_n) die("a damage query record ends early"); return asks[asks_at++]; }
+/* A number of the record that must lie in [lo, hi], before it is narrowed or indexes anything. */
+static int64_t take_in(int64_t lo, int64_t hi) {
+  int64_t v = take();
+  if (v < lo || v > hi) die("a number of a damage query record is out of its range");
+  return v;
+}
+static int take_int(void) { return (int)take_in(INT32_MIN, INT32_MAX); }
 static void take_team(ps_team *t) {
-  t->n = (int)take();
-  if (t->n > PS_TEAM) die("a team of more than six");
+  t->n = (int)take_in(0, PS_TEAM);
   for (int i = 0; i < t->n; i++) {
     ps_set *s = &t->sets[i];
     *s = (ps_set){0};
-    s->species = (int16_t)take(); s->ability = (int16_t)take(); s->item = (int16_t)take(); s->level = (uint8_t)take(); s->nature = (uint8_t)take();
-    s->gender = (int8_t)take(); s->tera_type = (int8_t)take(); s->shiny = (uint8_t)take();
-    for (int k = 0; k < 6; k++) s->evs[k] = (uint8_t)take();
-    for (int k = 0; k < 6; k++) s->ivs[k] = (uint8_t)take();
-    s->n_moves = (uint8_t)take();
-    if (s->n_moves > PS_MOVES) die("a set of more than four moves");
-    for (int k = 0; k < s->n_moves; k++) s->moves[k] = (int16_t)take();
+    s->species = (int16_t)take_in(INT16_MIN, INT16_MAX); s->ability = (int16_t)take_in(INT16_MIN, INT16_MAX); s->item = (int16_t)take_in(INT16_MIN, INT16_MAX);
+    s->level = (uint8_t)take_in(0, UINT8_MAX); s->nature = (uint8_t)take_in(0, UINT8_MAX);
+    s->gender = (int8_t)take_in(INT8_MIN, INT8_MAX); s->tera_type = (int8_t)take_in(INT8_MIN, INT8_MAX); s->shiny = (uint8_t)take_in(0, UINT8_MAX);
+    for (int k = 0; k < 6; k++) s->evs[k] = (uint8_t)take_in(0, UINT8_MAX);
+    for (int k = 0; k < 6; k++) s->ivs[k] = (uint8_t)take_in(0, UINT8_MAX);
+    s->n_moves = (uint8_t)take_in(0, PS_MOVES);
+    for (int k = 0; k < s->n_moves; k++) s->moves[k] = (int16_t)take_in(INT16_MIN, INT16_MAX);
   }
 }
 
@@ -42,6 +48,7 @@ static int64_t state_hash(const ps_battle *b) { /* 'hashOf' */
   uint64_t h = 14695981039346656037u;
   for (int s = 0; s < PS_SECTIONS; s++) {
     int n = ps_canon(b, s, v, NULL);
+    if (n < 0) die("the canonical state is longer than PS_SECTION_WORDS");
     h = (h ^ (uint64_t)n) * 1099511628211u;
     for (int i = 0; i < n; i++) h = (h ^ (uint64_t)v[i]) * 1099511628211u;
   }
@@ -62,17 +69,17 @@ static void print_out(const char *who, const ps_damage_out *o) {
 
 static bool same_queries(const ps_dex *dx, const ps_battle *b, bool print) {
   bool same = true;
-  for (int64_t n = take(); n > 0; n--) {
-    int p = (int)take(), slot = (int)take(), tera = (int)take(), high = -1, low = -1;
+  for (int64_t n = take_in(0, 1024); n > 0; n--) {
+    int p = (int)take_in(0, 1), slot = (int)take_in(-1, 4), tera = (int)take_in(0, 1), high = -1, low = -1;
     ps_damage_out want_out, got;
     memset(&want_out, 0, sizeof want_out);
     memset(&got, 0x55, sizeof got); /* whatever was there */
-    want_out.status = (uint8_t)take(); want_out.reason = (uint8_t)take();
-    want_out.draw_lo = (int32_t)take(); want_out.draw_hi = (int32_t)take();
-    want_out.crit_num = (int32_t)take(); want_out.crit_den = (int32_t)take();
-    for (int i = 0; i < 16; i++) want_out.rolls[i] = (int32_t)take();
-    for (int i = 0; i < 16; i++) want_out.crit_rolls[i] = (int32_t)take();
-    int r_status = (int)take(), r_high = (int)take(), r_low = (int)take();
+    want_out.status = (uint8_t)take_in(0, N_ANSWERS - 1); want_out.reason = (uint8_t)take_in(0, UINT8_MAX);
+    want_out.draw_lo = take_int(); want_out.draw_hi = take_int();
+    want_out.crit_num = take_int(); want_out.crit_den = take_int();
+    for (int i = 0; i < 16; i++) want_out.rolls[i] = take_int();
+    for (int i = 0; i < 16; i++) want_out.crit_rolls[i] = take_int();
+    int r_status = (int)take_in(0, N_ANSWERS - 1), r_high = take_int(), r_low = take_int();
     int status = ps_damage_query(b, dx, p, slot, tera, &got), range = ps_damage_range(b, dx, p, slot, tera, &high, &low);
     asked_total.queries[want_out.status]++;
     asked_total.can_crit += want_out.crit_num == 1 && want_out.crit_den > 1;
@@ -98,19 +105,20 @@ static bool same_batch(const ps_dex *dx, const ps_battle *b, bool print) {
   static ps_damage_cell_out want_rows[MAX_CELLS], got[MAX_CELLS];
   static ps_battle b1, with;
   bool has[2], same = true;
-  has[0] = take();
-  has[1] = take();
+  has[0] = take_in(0, 1);
+  has[1] = take_in(0, 1);
   for (int p = 0; p < 2; p++) if (has[p]) take_team(&teams[p]);
   const ps_team *const given[2] = {has[0] ? &teams[0] : NULL, has[1] ? &teams[1] : NULL};
   uint8_t unsupported[2] = {0, 0};
   if (ps_replace_sets(b, dx, given, &b1, unsupported) != PS_DAMAGE_OK) { same = false; if (print) printf("  replacing the sets failed (detail %d)\n", ps_error_detail()); }
   if (state_hash(&b1) != take()) { same = false; if (print) printf("  the battle with replaced sets has another state\n"); }
   if (!masks_follow(dx, &b1)) { same = false; if (print) printf("  the battle with replaced sets has a stale mask\n"); }
-  int n = (int)take();
-  if (n > MAX_CELLS) die("more cells than MAX_CELLS");
+  int n = (int)take_in(0, MAX_CELLS);
   for (int i = 0; i < n; i++) {
-    cells[i].player = (int8_t)take(); cells[i].attacker = (int8_t)take(); cells[i].move_slot = (int8_t)take(); cells[i].defender = (int8_t)take(); cells[i].tera = (int8_t)take();
-    want_rows[i].status = (int32_t)take(); want_rows[i].high = (int32_t)take(); want_rows[i].low = (int32_t)take();
+    cells[i].player = (int8_t)take_in(0, 1); /* the other three are out of their ranges in some cells, on purpose */
+    cells[i].attacker = (int8_t)take_in(INT8_MIN, INT8_MAX); cells[i].move_slot = (int8_t)take_in(INT8_MIN, INT8_MAX); cells[i].defender = (int8_t)take_in(INT8_MIN, INT8_MAX);
+    cells[i].tera = (int8_t)take_in(0, 1);
+    want_rows[i].status = (int32_t)take_in(0, N_ANSWERS - 1); want_rows[i].high = take_int(); want_rows[i].low = take_int();
     (has[0] || has[1] ? asked_total.replaced_cells : asked_total.cells)[want_rows[i].status]++;
   }
   memset(got, 0x55, sizeof got);
@@ -125,10 +133,10 @@ static bool same_batch(const ps_dex *dx, const ps_battle *b, bool print) {
            mon_name(dx, b, !c->player, c->defender), c->tera ? ", Terastallizing" : "", c->player + 1, c->attacker, c->defender, answer_names[want_rows[i].status], want_rows[i].high, want_rows[i].low,
            answer_names[got[i].status >= 0 && got[i].status < N_ANSWERS ? got[i].status : PS_DAMAGE_ERROR], got[i].high, got[i].low);
   }
-  for (int64_t k = take(); k > 0; k--) {
+  for (int64_t k = take_in(0, 1024); k > 0; k--) {
     int in[2];
-    in[0] = (int)take(); in[1] = (int)take();
-    int nt = (int)take(), made = (int)take(), lo = (int)take(), hi = (int)take();
+    for (int p = 0; p < 2; p++) in[p] = (int)take_in(-1, b1.sides[p].n_mons - 1);
+    int nt = (int)take_in(0, 1), made = (int)take_in(0, 1), lo = take_int(), hi = take_int();
     int64_t hash = take();
     int got_made = ps_with_pair(&b1, dx, in, nt, &with);
     asked_total.states++;
@@ -152,7 +160,7 @@ static bool same_answers(const ps_dex *dx, const ps_battle *b, bool print) {
   asked_total.points++;
   asked_total.move_points += ps_request(b, &a1, &a2) == PS_REQ_MOVE && a1 && a2;
   bool same = same_queries(dx, b, print);
-  for (int64_t n = take(); n > 0; n--) same &= same_batch(dx, b, print);
+  for (int64_t n = take_in(0, 64); n > 0; n--) same &= same_batch(dx, b, print);
   if (asks_at != asks_n) die("a damage query record is longer than it says");
   if (memcmp(&was, b, sizeof was)) { same = false; if (print) printf("  the query changed the battle\n"); }
   return same;
