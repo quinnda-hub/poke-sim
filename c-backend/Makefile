@@ -2,21 +2,22 @@
 ifeq ($(origin CC),default)
 CC = gcc
 endif
-# gcc's fat objects hold machine code beside the LTO form: the library then links without LTO too, and check-alloc sees the names
-OPT ?= -O3 -march=native -flto $(if $(findstring clang,$(CC)),,-ffat-lto-objects)
+# The library is portable by default. NATIVE=1 builds for this processor only, LTO=1 with link-time optimisation; the benchmarks of PROGRESS.md had both. gcc's fat
+# objects hold machine code beside the LTO form: the library then links without LTO too, and check-alloc sees the names (clang's LTO objects show none)
+OPT ?= -O3 $(if $(filter 1,$(NATIVE)),-march=native) $(if $(filter 1,$(LTO)),-flto $(if $(findstring clang,$(CC)),,-ffat-lto-objects))
 # COVERAGE=1 (with a B of its own): a test build that counts which native handlers run
 CFLAGS = -std=c11 $(OPT) $(if $(COVERAGE),-DPS_COVERAGE) $(EXTRA) -g -Wall -Wextra -Werror -Iinclude -Isrc -Ibuild
 B ?= build
 LIB = src/ps_dex.c src/ps_event.c src/ps_damage.c src/ps_state.c src/ps_queue.c src/ps_move.c src/ps_turn.c src/ps_query.c src/ps_canon.c
-NATIVE = $(sort $(wildcard src/ps_native_*.c))
-OBJ = $(patsubst src/%.c,$(B)/%.o,$(LIB) $(NATIVE)) $(B)/ps_natives.o
+HANDLERS = $(sort $(wildcard src/ps_native_*.c))
+OBJ = $(patsubst src/%.c,$(B)/%.o,$(LIB) $(HANDLERS)) $(B)/ps_natives.o
 HDR = include/pokesim_c.h $(wildcard src/*.h) build/ps_ids.h
 
-all: $(B)/ps_replay $(B)/ps_api
+all: $(B)/ps_replay $(B)/ps_api $(B)/ps_dex_test
 
-$(B)/ps_natives.c: $(NATIVE) build/ps_ids.h tools/natives.py
+$(B)/ps_natives.c: $(HANDLERS) build/ps_ids.h tools/natives.py
 	@mkdir -p $(B)
-	python3 tools/natives.py build/ps_ids.h $(NATIVE) > $@
+	python3 tools/natives.py build/ps_ids.h $(HANDLERS) > $@
 $(B)/ps_natives.o: $(B)/ps_natives.c $(HDR)
 	$(CC) $(CFLAGS) -c -o $@ $<
 $(B)/%.o: src/%.c $(HDR)
@@ -34,6 +35,8 @@ $(B)/bench_damage: bench/bench_damage.c test/psco.h $(B)/libpokesim_c.a
 	$(CC) $(CFLAGS) -o $@ $< $(B)/libpokesim_c.a
 bench: $(B)/bench_playouts $(B)/bench_damage
 $(B)/ps_api: test/ps_api.c test/psco.h $(B)/libpokesim_c.a
+	$(CC) $(CFLAGS) -pthread -o $@ $< $(B)/libpokesim_c.a
+$(B)/ps_dex_test: test/ps_dex_test.c test/psco.h $(B)/libpokesim_c.a
 	$(CC) $(CFLAGS) -o $@ $< $(B)/libpokesim_c.a
 
 ORACLE = $$(cabal list-bin exe:c-oracle)
@@ -42,13 +45,20 @@ dex:
 	cd .. && $(ORACLE) dex c-backend/build/ps_dex.bin c-backend/build/ps_ids.h
 
 clean:
-	rm -f $(B)/*.o $(B)/*.a $(B)/ps_natives.c $(B)/ps_replay $(B)/ps_api $(B)/bench_playouts $(B)/bench_damage
-.PHONY: all bench dex clean check-alloc check-api check-scenarios
+	rm -f $(B)/*.o $(B)/*.a $(B)/ps_natives.c $(B)/ps_replay $(B)/ps_api $(B)/ps_dex_test $(B)/bench_playouts $(B)/bench_damage
+.PHONY: all bench dex clean check-alloc check-api check-dex check-scenarios
 
-# The public calls: refusals, error codes, clones, an exhausted tape. The teams come from the first battles of a small fuzz run.
+# The public calls: refusals, error codes, clones, tapes that run out or lie, integer arguments. The teams come from the first battles of a small fuzz run; the
+# oracle fails when it does not write every one.
+TEAMS = cd .. && $(ORACLE) fuzz mixed 1 64 > c-backend/$(B)/teams.psco
 check-api: $(B)/ps_api
-	@cd .. && $(ORACLE) fuzz mixed 1 64 2>/dev/null > c-backend/$(B)/teams.psco
+	@$(TEAMS)
 	$(B)/ps_api build/ps_dex.bin $(B)/teams.psco
+
+# The loader against damaged and changed files (test/ps_dex_test.c); meant for a sanitizer build.
+check-dex: $(B)/ps_dex_test
+	@$(TEAMS)
+	$(B)/ps_dex_test build/ps_dex.bin $(B)/teams.psco $(B)/dex_case.bin
 
 # The damage query in named situations, one mechanic each (oracle/Scenarios.hs): the oracle refuses one that does not show its mechanic.
 check-scenarios: $(B)/ps_replay
