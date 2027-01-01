@@ -562,7 +562,10 @@ unchanged: its handle is read-only, and so are its forks. The two calls differ i
   a status gave (Disguise's, Ice Face's, Zero to Hero's, Terapagos's Tera Shift, Shaymin's thaw) sets none.
 
 **Documented gaps.** What a built battle does not have, because no key carries it and it cannot be derived. Each is read by one mechanic or by none that a request which stepping accepts reaches; a
-client that needs it exact plays from a state that it described at the start of a turn, where these are the engine's own.
+client that needs it exact plays from a state that it described at the start of a turn, where these are the engine's own. A damage query asks of moves that the battle itself would not run from there, so it can read a gap that
+stepping does not reach. The cells known to differ from the answers of the battle described: at a request in the middle of a turn, Assurance against a Pokemon hurt earlier in the turn (`hurtThisTurn`: 60 for 120), Payback against one
+that came in earlier in the turn (`newlySwitched`: 100 for 50), Retaliate where a teammate fainted this turn and its replacement is asked to leave at once (70 for 140), and Knock Off against a Harvest holder that gets its berry back in the
+Residual still to run (`lastItem`); at any request, whether a Pokemon that comes in with Belch alone may Terastallize (`ateBerry`), and Metal Burst and Comeuppance of a revived Pokemon (`attackedBy`).
 
 * `lastItem` (`sim/pokemon.ts`; Harvest, Recycle, Pickup): the last item used up or eaten.
 * The count of `activeMoveActions` above 1, and a Pokemon that was prevented from moving (flinch, sleep) in an earlier turn with no `last_move`: it is read as one that did not.
@@ -587,6 +590,8 @@ client that needs it exact plays from a state that it described at the start of 
 * A Mimic'd slot's original move (`mtBaseMoves`, `mtMimicMask`): the slot does not revert at the switch-out.
 * The apparent type of a Terastallized Pokemon (`sim/battle-actions.ts` 2009): read only by the endTurn compare, which skips a Terastallized Pokemon (`sim/battle.ts` 1729), and of a fainted one.
 * The request's hints `maybeDisabled`, `maybeTrapped` and the hidden trap (`sim/pokemon.ts` 1129-1160), which only `ps_request_json` shows and the turn's start recomputes.
+* That a move disabled by Imprison is disabled in secret (the request shows it as enabled). Where Imprison disables every move that a Pokemon has left, the battle described accepts each of those slots as Struggle, with its Terastallized form, and
+  the built battle accepts `move 1` alone.
 
 A Pokemon that is not in play has, in the built battle, what Showdown's `clearVolatile` leaves (`attackedBy` empty, `newlySwitched`, both move results undefined). The engine's own battle keeps what a
 Pokemon that fainted or left the field had in these fields until it comes in again; nothing reads them in between, but for a revived Pokemon's `attackedBy` (the gap above).

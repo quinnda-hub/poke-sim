@@ -214,6 +214,7 @@ atWhereIs w b = case (w, request b) of
   _ -> False
 
 -- | Whether the description cannot carry the battle, by name: the state it holds is one the format refuses (a Pokemon that has transformed, one under Illusion).
+-- (The other documented gaps, docs/ffi.md, are left to chance: a generated case that reaches one, such as Assurance at a pivot's request, would fail, and names a limit of the format and not of the engine.)
 excluded :: Battle -> Maybe String
 excluded b
   | any (\m -> monTransformed m) mons = Just "a Pokemon has transformed (refused)"
