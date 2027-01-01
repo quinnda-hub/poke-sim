@@ -45,7 +45,7 @@ import System.Random.SplitMix (SMGen, mkSMGen, nextWord64, unseedSMGen)
 
 import Engine.Chance (MonadChance (..))
 import Engine.Choice
-import Engine.DamageQuery (damageQuery)
+import Engine.DamageQuery (BatchResult (..), BatchStatus (..), DamageResult (..), damageBatch, damageQuery)
 import Engine.Dex
 import Engine.Event (Body (..), HandlerSpec (..))
 import Engine.Format (gen9ou)
@@ -185,7 +185,8 @@ playB dx every name gen ts0 (t1, t2) choose left s0 =
         let cur = sections dx b
             here = stateB prev cur <> requestB b <> attackedB was b
             acc = acc0 <> asksB i b
-            end = (acc <> BB.word8 3 <> here <> varint (unread src) <> varint (left s), i, nd)
+            legal = ints (map (choiceCode . Just) (legalChoices b P1)) <> ints (map (choiceCode . Just) (legalChoices b P2))
+            end = (acc <> BB.word8 3 <> here <> legal <> varint (unread src) <> varint (left s), i, nd)
          in case request b of
               Finished _ -> end
               _ -> case runRec (TS src []) (choose s i b) of
@@ -194,7 +195,7 @@ playB dx every name gen ts0 (t1, t2) choose left s0 =
                   case runRec (TS src' []) (step dx b (c1, c2)) of
                     (Left e, _) -> throw (TapeError ("the engine refused the choices at decision " ++ show i ++ ": " ++ show e))
                     (Right b', TS src'' ds) ->
-                      let rec' = BB.word8 2 <> here <> ints (map (choiceCode . Just) (legalChoices b P1)) <> ints (map (choiceCode . Just) (legalChoices b P2))
+                      let rec' = BB.word8 2 <> here <> legal
                             <> varint (choiceCode c1) <> varint (choiceCode c2) <> varint (length picks) <> draws (reverse ds)
                        in go (Just b) b' src'' cur (i + 1) s' (acc <> rec') (nd + length ds)
       unread src = case src of { Tape ds -> length ds; Gen _ -> 0 }
@@ -257,10 +258,14 @@ scenarioB dx i sc = do
           go b ts (c : cs) = case runRec ts (step dx b c) of
             (Left e, _) -> Left (name ++ ": " ++ show e)
             (Right b', ts') -> go b' ts' cs
+          -- a cell's answer in the form of a query's: its two ends, where the state is a stand-in's
+          cell b c = case SV.toList (damageBatch dx b Nothing Nothing (SV.singleton c)) of
+            [BatchResult BatchStandIn hi lo] -> DamageRolls (replicate 15 hi ++ [lo]) Nothing (0, 1)
+            rows -> DamageUnsupported (T.pack (show rows))
       t1 <- parseTeam dx (fst (plTeams pl))
       t2 <- parseTeam dx (snd (plTeams pl))
       b <- end (TS (Gen gen) []) (t1, t2)
-      pure (damageQuery dx b P1 slot tera, (name, playB dx (Just 1) name (Just gen) (TS (Gen gen) []) (t1, t2) follow length choices))
+      pure (maybe (damageQuery dx b P1 slot tera) (cell b) (plCell pl), (name, playB dx (Just 1) name (Just gen) (TS (Gen gen) []) (t1, t2) follow length choices))
 
 -- ---------------------------------------------------------------------------
 -- Random battles
@@ -494,7 +499,7 @@ main = do
     askArg xs = case break (== "--asks") xs of
       (before, _ : n : rest) -> (before ++ rest, Just (read n))
       _ -> (xs, Nothing)
-    putHeader dx = BL.putStr (BB.toLazyByteString (BB.byteString "PSCO" <> BB.word32LE 2 <> BB.word64LE (dexHash dx) <> BB.word32LE (fromIntegral sectionCount)))
+    putHeader dx = BL.putStr (BB.toLazyByteString (BB.byteString "PSCO" <> BB.word32LE 3 <> BB.word64LE (dexHash dx) <> BB.word32LE (fromIntegral sectionCount)))
     plus (a, b, c) (x, y, z) = let { a' = a + x; b' = b + y; c' = c + z } in a' `seq` b' `seq` c' `seq` (a', b', c')
     -- every battle asked for, or a failure: one that the reference could not play has said why above
     report want (n, s, d) = do

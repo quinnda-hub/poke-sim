@@ -76,7 +76,7 @@ data Acc = Acc
   , aSum :: !Word64
   -- ^ every number of the answers (the full query only)
   , aHiLo :: !Word64
-  -- ^ the highest and the lowest roll of each answer with rolls, which the range function's answers give too
+  -- ^ the greatest and the least roll of each answer with rolls, which the range function's answers give too
   }
 
 zeroAcc :: Acc
@@ -141,7 +141,7 @@ askAll mode dx acc0 (b, cells) = foldl' one acc0 cells
                  , aCritPossible = aCritPossible acc + fromEnum (cn == 1 && cd /= 1)
                  , aCritCertain = aCritCertain acc + fromEnum (cn == 1 && cd == 1)
                  , aSum = h2
-                 , aHiLo = hiLo (aHiLo acc) (take 1 rs ++ drop 15 rs) }
+                 , aHiLo = hiLo (aHiLo acc) [maximum rs, minimum rs] }
         DamageNone -> acc { aNone = aNone acc + 1, aSum = mix (aSum acc) 1 }
         DamageImmune -> acc { aImmune = aImmune acc + 1, aSum = mix (aSum acc) 2 }
         DamageUnsupported why -> acc { aUnsupported = aUnsupported acc + 1, aSum = T.foldl' (\h c -> mix h (fromEnum c)) (mix (aSum acc) 3) why }

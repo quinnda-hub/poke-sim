@@ -174,6 +174,9 @@ int main(int argc, char **argv) {
     else die("more than 64 files");
   }
   if (!n_files) files[n_files++] = "-";
+#ifndef PS_COVERAGE
+  if (covered) die("--covered needs a build with COVERAGE=1");
+#endif
   static int unported[N_COUNT];
   long battles = 0, named = 0, agree = 0, differ = 0, gaps = 0, points = 0, total_draws = 0, index = 0;
   static ps_battle b, before;
@@ -181,10 +184,10 @@ int main(int argc, char **argv) {
     open_stream(files[f], dx);
     for (int c; (c = getc_unlocked(in)) != EOF;) {
       if (c != 1) die("a battle was expected");
-      char name[256];
-      int64_t len = number(0, 1 << 16);
-      for (int64_t i = 0; i < len; i++) { int ch = byte(); if (i < 255) name[i] = (char)ch; }
-      name[len < 255 ? len : 255] = 0;
+      static char name[MOST_NAME + 1];
+      int64_t len = number(0, MOST_NAME);
+      for (int64_t i = 0; i < len; i++) name[i] = (char)byte();
+      name[len] = 0;
       bool seeded = byte();
       ps_rng gen = {0}, rng;
       if (seeded) { gen.seed = word(8); gen.gamma = word(8); }
@@ -217,11 +220,10 @@ int main(int argc, char **argv) {
         bool ended = read_added(added);
         ps_choice legal[2][PS_MAX_CHOICES];
         int n_legal[2] = {0, 0};
-        if (kind == 2)
-          for (int p = 0; p < 2; p++) {
-            n_legal[p] = (int)number(0, PS_MAX_CHOICES);
-            for (int i = 0; i < n_legal[p]; i++) legal[p][i] = (ps_choice)number(0, INT32_MAX);
-          }
+        for (int p = 0; p < 2; p++) {
+          n_legal[p] = (int)number(0, PS_MAX_CHOICES);
+          for (int i = 0; i < n_legal[p]; i++) legal[p][i] = (ps_choice)number(0, INT32_MAX);
+        }
         int64_t left_draws = 0, left_choices = 0; /* of the recording, at the battle's end */
         if (kind == 3) { left_draws = number(0, MOST_COUNT); left_choices = number(0, MOST_COUNT); }
         if (alive) {
@@ -231,7 +233,7 @@ int main(int argc, char **argv) {
           if (!bad && !same_state(dx, &b, false)) { bad = true; what = "another state"; }
           if (!bad && !derived_state(dx, &b)) { bad = true; what = "a stale mask, or stale volatile bits (derived_state)"; }
           if (!bad && (got != req || g1 != a1 || g2 != a2)) { bad = true; what = "another request"; }
-          for (int p = 0; p < 2 && !bad && kind == 2; p++) {
+          for (int p = 0; p < 2 && !bad; p++) {
             ps_choice mine_[PS_MAX_CHOICES];
             int n = ps_legal_choices(&b, p, mine_);
             if (n != n_legal[p] || memcmp(mine_, legal[p], sizeof mine_[0] * (size_t)n)) { bad = true; what = p ? "other legal choices for player 2" : "other legal choices for player 1"; }
@@ -310,9 +312,7 @@ int main(int argc, char **argv) {
     FILE *out = fopen(covered, "a");
     if (!out) die(covered);
     for (int i = 0; i < N_COUNT; i++) if (ps_coverage(i)) fprintf(out, "%s %ld\n", ps_dex_name(dx, "n_natives", i), ps_coverage(i));
-    fclose(out);
-#else
-    die("--covered needs a build with COVERAGE=1");
+    if (ferror(out) | fclose(out)) die(covered);
 #endif
   }
   ps_dex_free(dx);

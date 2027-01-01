@@ -131,14 +131,14 @@ switch that something hidden forbids: `ChoiceRejected`), this engine only refuse
 
 ## The differential check
 
-`c-oracle` plays battles with the reference and writes a `PSCO` stream; `ps_replay` plays the same battles in C and compares. At every decision point but the last of a
+`c-oracle` plays battles with the reference and writes a `PSCO` stream; `ps_replay` plays the same battles in C and compares. At every decision point of a
 battle it compares the whole canonical state (17 sections, every field of the reference's `Battle`; of each set what a replaced set is compared with: species, level,
-spread and whether it has Recycle), the request and both players' legal choices, and on the way the range, value and number of draws of every step. At a battle's last
-point there are no legal choices to compare. For a seeded battle it also checks that the C generator gives the same draws. After a step that ended a turn it also
+spread and whether it has Recycle), the request and both players' legal choices, and on the way the range, value and number of draws of every step. At
+a battle's last point, which may be a request that the battle asked for does not answer, it compares the same. For a seeded battle it also checks that the C generator gives the same draws. After a step that ended a turn it also
 puts `attackedBy` together from the kept and the forgotten entries and compares it with what the reference kept of the list from before the step and added to it.
 
 The harness fails rather than compare less: on a stream that is cut, has a number out of its range or no battle, on a recording with draws or choices left over at the
-battle's end, and on more input files than it takes. The oracle fails when it has not written every battle, scenario or trace asked for.
+battle's end, on more input files than it takes, and when asked for coverage that the build does not have. The oracle fails when it has not written every battle, scenario or trace asked for.
 
 - **Mode A, recorded battles:** `c-oracle traces PATH.. | ps_replay build/ps_dex.bin`. The teams, choices and draws come from Showdown traces.
 - **Mode B, random battles:** `c-oracle fuzz PROFILE SEED COUNT | ps_replay build/ps_dex.bin`. Profiles: `ou` draws sets from usage, `wild` draws species with
@@ -159,7 +159,8 @@ With `--asks N` either mode also puts the reference's answers to damage question
 which the reference's own answer does not move as the mechanic says. No damage is written down.
 
 `tools/check.sh fuzz PROFILE SEED COUNT ..` and `tools/check.sh traces EVERY DIR` run either mode over several processes and add up (`ASKS=N` for the damage questions). The oracle stops at a set
-that the reference refuses (an unsupported name in the focus, for example); the script then says `SHORT` and fails.
+that the reference refuses (an unsupported name in the focus, for example); the script then
+fails, as it does when any of its processes does or when another number of battles was played than was asked for.
 
 The first difference of each battle is printed with the name of the battle, the decision, the choices before it, the draws and the fields that differ. A
 fuzz battle's name is its profile, seed and number, which is all it takes to play it again (`fuzz PROFILE SEED 1 NUMBER`).

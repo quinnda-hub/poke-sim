@@ -197,6 +197,27 @@ static void targeted(void) {
     }
 }
 
+/* More rows than a 16-bit index reaches: the column that is one may still name only the first of them. */
+static void wide_table(void) {
+  enum { ROWS = INT16_MAX + 11 };
+  int rows, cols, width;
+  int32_t *t = cells_of(original, "moveeffects", &rows, &cols);
+  size_t at = (size_t)((uint32_t *)t - original), end = at + (size_t)rows * cols, more = (size_t)(ROWS - rows) * cols, size = bytes + 4 * more;
+  uint32_t *wide = malloc(size);
+  if (!wide) die("out of memory");
+  memcpy(wide, original, 4 * end);
+  for (size_t i = 0; i < more; i++) wide[end + i] = original[at + i % cols]; /* the first row again */
+  memcpy(wide + end + more, original + end, bytes - 4 * end);
+  wide[at - 2] = ROWS;
+  const int32_t values[] = {INT16_MAX, INT16_MAX + 1, ROWS - 1};
+  for (int k = 0; k < 3; k++) {
+    cells_of(wide, "moves", NULL, &width)[width + MCOL_self_boost] = values[k];
+    seal(wide, size);
+    CHECK(refuses(wide, size) == (values[k] > INT16_MAX));
+  }
+  free(wide);
+}
+
 static void truncations(void) {
   for (size_t n = 0; n < bytes; n += n < 128 || n + 128 > bytes ? 1 : bytes / 300 + 1) {
     CHECK(refuses(original, n));
@@ -281,6 +302,7 @@ int main(int argc, char **argv) {
   ps_dex_free(dx);
   truncations();
   targeted();
+  wide_table();
   random_changes(argc > 4 ? atol(argv[4]) : 4000, argc > 5 ? strtoull(argv[5], NULL, 10) : 1);
   printf("%ld files refused, %ld loaded, %ld steps, %d checks failed\n", refused, loaded, steps, failed);
   remove(scratch);

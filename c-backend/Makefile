@@ -42,32 +42,33 @@ $(B)/ps_dex_test: test/ps_dex_test.c test/psco.h $(B)/libpokesim_c.a
 	$(CC) $(CFLAGS) -o $@ $< $(B)/libpokesim_c.a
 
 ORACLE = $$(cabal list-bin exe:c-oracle)
-dex: # (each file is whole or as it was, and two of different exports do not load together)
+# The data is this checkout's (POKESIM_DEX has no say). A file that would be the same stays as it is, with its time; each is whole or as it was, and two of different exports do not load
+# together. One export at a time.
+dex:
 	@mkdir -p build
-	cd .. && cabal build -v1 exe:c-oracle && $(ORACLE) dex c-backend/build/ps_dex.bin.new c-backend/build/ps_ids.h.new
-	mv build/ps_dex.bin.new build/ps_dex.bin
-	mv build/ps_ids.h.new build/ps_ids.h
+	flock build/dex.lock sh -ec '(cd .. && cabal build -v1 exe:c-oracle && $(ORACLE) dex c-backend/build/ps_dex.bin.new c-backend/build/ps_ids.h.new data/gen9); \
+	  for f in build/ps_dex.bin build/ps_ids.h; do if cmp -s $$f.new $$f; then rm $$f.new; else mv $$f.new $$f; fi; done'
 
 clean:
 	rm -f $(B)/*.o $(B)/*.a $(B)/ps_natives.c $(B)/ps_replay $(B)/ps_api $(B)/ps_dex_test $(B)/bench_playouts $(B)/bench_damage
 .PHONY: all bench dex clean check-alloc check-api check-dex check-scenarios
 
 # The public calls: refusals, error codes, clones, tapes that run out or lie, integer arguments. The teams come from the first battles of a small fuzz run; the
-# oracle fails when it does not write every one.
-TEAMS = cd .. && $(ORACLE) fuzz mixed 1 64 > c-backend/$(B)/teams.psco
+# oracle fails when it does not write every one. (Each check has a file of its own: make -j may run them together.)
+TEAMS = cd .. && $(ORACLE) fuzz mixed 1 64 > c-backend/$(B)/$@.psco
 check-api: $(B)/ps_api
 	@$(TEAMS)
-	$(B)/ps_api build/ps_dex.bin $(B)/teams.psco
+	$(B)/ps_api build/ps_dex.bin $(B)/$@.psco
 
 # The loader against damaged and changed files (test/ps_dex_test.c); meant for a sanitizer build.
 check-dex: $(B)/ps_dex_test
 	@$(TEAMS)
-	$(B)/ps_dex_test build/ps_dex.bin $(B)/teams.psco $(B)/dex_case.bin
+	$(B)/ps_dex_test build/ps_dex.bin $(B)/$@.psco $(B)/dex_case.bin
 
 # The damage query in named situations, one mechanic each (oracle/Scenarios.hs): the oracle refuses one that does not show its mechanic.
 check-scenarios: $(B)/ps_replay
-	@cd .. && $(ORACLE) scenarios > c-backend/$(B)/scenarios.psco
-	$(B)/ps_replay build/ps_dex.bin $(B)/scenarios.psco
+	@cd .. && $(ORACLE) scenarios > c-backend/$(B)/$@.psco
+	$(B)/ps_replay build/ps_dex.bin $(B)/$@.psco
 
 # Only the loader may allocate: no other object of the library names an allocator. readelf, because nm
 # asks the LTO plugin, which leaves out calloc and the other built-ins. The loader must show one, or the check sees nothing.

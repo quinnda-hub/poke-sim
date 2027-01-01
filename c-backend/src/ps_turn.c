@@ -100,13 +100,7 @@ static void switch_in(ps_env *E, int how, int src, int p, int target) { /* 'swit
   t->active_turns = 0;
   for (int i = 0; i < t->n_moves; i++) t->moves[i].used = 0;
   s->has_active = 1;
-  if (t->has_killer) {
-    t->has_killer = 0;
-    s->att_owner = (int8_t)target;
-    s->n_attackers = 1;
-    s->n_forgotten = s->forgotten_before = 0;
-    s->attackers[0] = t->killer;
-  }
+  take_killer(s, target);
   t->ability_state = t->item_state = no_state;
   t->ability_state.order = b->effect_order++;
   if (t->item >= 0) t->item_state.order = b->effect_order++;
@@ -276,7 +270,8 @@ int hit_damage(ps_env *E, int user, int target, ps_mv *mv) { /* 'hitDamage' */
   return without_formula(E, user, target, mv, &damage) ? damage : get_damage(E, user, target, mv);
 }
 /* 'hitDamage' for several values of the damage roll at once, for the damage query: for all sixteen (*n is 16), or for the two that have the greatest and the least damage, draws 0 and 15
- * (*n is 2), which becomes all sixteen where the truncation to 16 bits could come between them. Every handler of ModifyDamage answers with a modifier and none reads the
+ * (*n is 2), which becomes all sixteen where a truncation could come between them: of the damage to 16 bits, or of a product to 32 ('steadyFrom' of Engine.Turn has the bounds: from a base
+ * below 8,192 no product reaches 2^32 before ModifyDamage, and the damage falls with the roll). Every handler of ModifyDamage answers with a modifier and none reads the
  * damage or acts by it, so the event runs once, on 4096: what comes back is the modifier (whole below 256 times, and those that can meet come to far less than 64 times). A test build runs each
  * roll by itself too (ps_query.c). */
 int hit_rolls(ps_env *E, int user, int target, ps_mv *mv, int *n, int32_t out[16]) {
@@ -294,7 +289,7 @@ int hit_rolls(ps_env *E, int user, int target, ps_mv *mv, int *n, int32_t out[16
   if (*n == 2) {
     out[0] = ROLL(0);
     out[1] = ROLL(15);
-    if (ps_unlikely(out[0] >= 1 << 10 || out[1] > out[0])) *n = 16; /* 64 times as much would be 65,536 */
+    if (ps_unlikely(h.base >= 1 << 13 || out[0] >= 1 << 10)) *n = 16; /* 64 times 1,024 would be 65,536 */
   }
   if (*n == 16) for (int i = 0; i < 16; i++) out[i] = ROLL(i);
 #undef ROLL

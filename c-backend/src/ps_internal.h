@@ -574,6 +574,16 @@ void apparent_type_lines(ps_env *E, int a);
 void mental_herb_cure(ps_env *E, int a);
 const ps_attacker *last_damaged_by(ps_env *E, int a);
 void add_attacker(ps_env *E, int a, const ps_attacker *at);
+/* Pokemon i of a side comes onto the field: the entry of 'attackedBy' that it kept since it fainted, if any, is the side's list again. */
+static inline void take_killer(ps_side *s, int i) {
+  ps_mon *m = &s->mons[i];
+  if (!m->has_killer) return;
+  m->has_killer = 0;
+  s->att_owner = (int8_t)i;
+  s->n_attackers = 1;
+  s->n_forgotten = s->forgotten_before = 0;
+  s->attackers[0] = m->killer;
+}
 static inline int substitute_hp(ps_env *E, int a) { const ps_effect_state *st = vol_state(E, a, C_Substitute); return st ? st->a : -1; } /* 'monSubstituteHp', -1 for none */
 bool weather_is(ps_env *E, int a, int fc1, int fc2); /* 'weatherIs' for one or two weathers */
 static inline bool hail_or_snow(ps_env *E) { int w = effective_weather(E); return w >= 0 && (w == FC_hail || w == FC_snowscape); }

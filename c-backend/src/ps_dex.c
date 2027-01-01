@@ -109,7 +109,7 @@ static bool moves_ok(const table *t, int effects, int secondaries) {
   /* a move in use fills these; the data has none */
   col[MCOL_ruined_atk] = col[MCOL_ruined_def] = col[MCOL_ruined_spa] = col[MCOL_ruined_spd] = (range){-1, -1};
   col[MCOL_total_damage] = (range){0, 0};
-  col[MCOL_self_boost] = (range)OR_NONE(effects);
+  col[MCOL_self_boost] = (range){-1, effects <= INT16_MAX ? effects - 1 : INT16_MAX};
   col[MCOL_secondaries_n] = (range){0, PS_MAX_SECONDARIES};
   col[MCOL_side_condition] = col[MCOL_weather] = col[MCOL_terrain] = col[MCOL_pseudo_weather] = col[MCOL_slot_condition] = (range)OR_NONE(FC_COUNT);
   col[MCOL_override_off_stat] = col[MCOL_override_def_stat] = (range)OR_NONE(5);

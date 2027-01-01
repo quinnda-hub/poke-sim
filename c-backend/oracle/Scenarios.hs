@@ -10,10 +10,12 @@ import qualified Data.Aeson.KeyMap as KM
 import qualified Data.Text as T
 import qualified Data.Vector as V
 
-import Engine.DamageQuery (DamageResult (..))
+import Engine.DamageQuery (DamageCell (..), DamageResult (..))
+import Engine.State (Player (..))
 
--- | The teams, the choices up to the question (as a trace writes them; "" where a player is not asked) and the question: player 1's move slot (from 0), Terastallizing or not.
-data Play = Play { plTeams :: (Value, Value), plChoices :: [(T.Text, T.Text)], plAsk :: (Int, Bool) }
+-- | The teams, the choices up to the question (as a trace writes them; "" where a player is not asked) and the question: player 1's move slot (from 0), Terastallizing or not, or a cell of
+-- a batch, which must be answered on a stand-in state (a switch in that would draw).
+data Play = Play { plTeams :: (Value, Value), plChoices :: [(T.Text, T.Text)], plAsk :: (Int, Bool), plCell :: Maybe DamageCell }
 
 -- | What the mechanic does to the highest roll, compared with the battle without it.
 data Relation = Above | Below | Same
@@ -22,6 +24,7 @@ data Relation = Above | Below | Same
   | CanCrit -- ^ a critical hit is possible, and is not without it
   | Zeros -- ^ an answer of sixteen zeros, in both
   | Truncated -- ^ a roll is followed by a greater one (the damage is above 65,535), and none is without it
+  | Inside -- ^ the first roll is above the last, and both the greatest and the least are between them; without it they are the first and the last
 
 data Scenario = Scenario { scName :: String, scRelation :: Relation, scWith, scWithout :: Play }
 
@@ -36,6 +39,7 @@ holds (r, a, b) = case r of
   CanCrit | fst (odds a) == 1, odds b == (0, 1), top b > 0 -> Nothing
   Zeros | rolls a == replicate 16 0, rolls b == replicate 16 0 -> Nothing
   Truncated | rises (rolls a), not (rises (rolls b)), top b > 0 -> Nothing
+  Inside | ds@(d : _) <- rolls a, d > last ds, maximum ds > d, minimum ds < last ds, top b > 0, not (rises (rolls b)) -> Nothing
   _ -> Just ("with " ++ show a ++ ", without " ++ show b)
   where
     top x = case x of { DamageRolls (d : _) _ _ -> d; _ -> 0 }
@@ -64,7 +68,7 @@ team = Array . V.fromList . map (Object . KM.fromList . map (\(k, v) -> (K.fromT
 
 -- | One against one: the choices after team preview, then the question.
 duel :: Set -> Set -> [(T.Text, T.Text)] -> (Int, Bool) -> Play
-duel a b cs = Play (team [a], team [b]) (("team 1", "team 1") : cs)
+duel a b cs ask = Play (team [a], team [b]) (("team 1", "team 1") : cs) ask Nothing
 
 -- | The question at the first turn of a duel, about the first move.
 now :: Set -> Set -> Play
@@ -171,6 +175,8 @@ scenarios =
   , Scenario "charge ends before electro shot's second turn" Same (duel (hitter ["electroshot", "charge", "protect"]) (mon "blissey" "noability" "" ["softboiled", "protect"]) [("move 2", "move 2")] (0, False)) (duel (hitter ["electroshot", "charge", "protect"]) (mon "blissey" "noability" "" ["softboiled", "protect"]) [("move 3", "move 2")] (0, False))
   , Scenario "moongeist beam, asked about under electro shot's lock, goes through shell armor" CanCrit (underLock 0) (underLock 2)
   , Scenario "more damage than 16 bits hold" Truncated (waterfall [("move 2", "move 1"), ("move 2", "move 1")]) (waterfall [("move 2", "move 1"), ("move 3", "move 1")])
+  , Scenario "products of more than 32 bits" Inside (passed "1" ("move 1", "move 2")) (passed "100" ("move 4", "move 4"))
+  , Scenario "metal burst of a revived stand-in" Above (revived ("move 3", "move 1")) (revived ("move 2", "move 2"))
   , Scenario "charge and thunderbolt" Above (duel (hitter ["thunderbolt", "charge", "protect"]) plainFoe [("move 2", "move 4")] (0, False)) (duel (hitter ["thunderbolt", "charge", "protect"]) plainFoe [("move 3", "move 4")] (0, False))
   , item "life orb" Above (\i -> now (hitter ["surf"] # ("item", i)) plainFoe) "lifeorb"
   , item "choice specs" Above (\i -> now (hitter ["surf"] # ("item", i)) plainFoe) "choicespecs"
@@ -199,4 +205,17 @@ scenarios =
     screen name r move hit = let foe = mon "blissey" "noability" "" [move, "protect"]; me = hitter [hit, "protect"] in
       Scenario name r (duel me foe [("move 2", "move 1")] (0, False)) (duel me foe [("move 2", "move 2")] (0, False))
     -- the lead's Explosion takes itself, and the second Pokemon comes in
-    afterFaint s foe = Play (team [mon "electrode" "noability" "" ["explosion"], s], team [foe]) [("team 12", "team 1"), ("move 1", "move 4"), ("switch 2", "")] (0, False)
+    afterFaint s foe = Play (team [mon "electrode" "noability" "" ["explosion"], s], team [foe]) [("team 12", "team 1"), ("move 1", "move 4"), ("switch 2", "")] (0, False) Nothing
+    -- Mew raises its Special Attack and lowers the foe's Special Defense by six stages each, and passes the boosts on in the sun, in the turn of the foe's Glaive Rush: a damage of many millions
+    -- on a foe of level 1, or none of that on one of level 100. The products that the formula truncates to 32 bits before it divides them pass 2^32.
+    passed lvl (up, down) = Play
+      ( team [ mon "mew" "noability" "" ["nastyplot", "faketears", "batonpass", "splash"] # ("gender", "")
+             , evs [("spa", 240)] (mon "chandelure" "solarpower" "choicespecs" ["blastburn"]) # ("nature", "hardy") # ("teraType", "Fire") # ("gender", "M") ]
+      , team [mon "snover" "fluffy" "" ["splash", "sunnyday", "glaiverush"] # ("nature", "hardy") # ("level", lvl) # ("gender", "M")] )
+      ([("team 12", "team 1")] ++ replicate 3 (up, "move 1") ++ replicate 2 (down, "move 1") ++ [(down, "move 2"), ("move 3", "move 3"), ("switch 2", "")]) (0, True) Nothing
+    -- The lead faints, by the foe or by its own hand, and is revived. Its Metal Burst against the foe's second Pokemon, when both come in with one speed: the switches would draw, and the cell is
+    -- answered by the stand-in. What hit a Pokemon last is kept over its faint.
+    revived blow = Play
+      ( team [mon "mew" "noability" "" ["metalburst", "memento", "splash"] # ("level", "1"), mon "pawmot" "noability" "" ["revivalblessing", "protect"]]
+      , team [mon "dragonite" "noability" "" ["surf", "splash"], mon "mew" "noability" "" ["splash"] # ("level", "1")] )
+      [("team 12", "team 12"), blow, ("switch 2", ""), ("move 1", "move 2"), ("switch 2", "")] (0, False) (Just (DamageCell P1 0 0 False 1))

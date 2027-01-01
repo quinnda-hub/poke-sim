@@ -31,7 +31,7 @@ import System.Random.SplitMix (SMGen, mkSMGen, nextWord64)
 import Engine
 import Engine.Choice (hardLocked)
 import Engine.Damage (hasAbilityByName, hasItemByName, monTypes, moveTypeMod)
-import Engine.DamageQuery (DamageRange (..), damageRange, damageRangeAt, hypotheticalSwitch, beingReplaced, movePending, replaceSets, unsupportedReplaced)
+import Engine.DamageQuery (DamageRange (..), damageRange, damageRangeAt, damageSteady, hypotheticalSwitch, beingReplaced, movePending, replaceSets, unsupportedReplaced)
 import Engine.Team (SetSpec (..), buildSide, teamSets)
 import Engine.Dex (Dex (..), MoveData (..), SpeciesData (..), abilityId, itemId, moveData, speciesData, supportedAbilities, supportedItems, supportedMoves, supportedSpecies)
 import Engine.Emit (identOf)
@@ -49,12 +49,14 @@ damageProps dex n stat =
     , stat (agreesWithRealHit dex) )
   , ( fromString "after Charge, the damage query of Electro Shot is its second-turn hit as the engine makes it (the first turn ends the user's Charge): the check of the real-hit property, from a state where the user has used Charge"
     , stat (agreesAfterCharge dex) )
-  , ( fromString "the damage query's rolls do not increase along the roll draw but for the 16-bit truncation, a crit is at least a plain hit unless the crit chance is certain, a status move deals none, and it is invalid exactly when its conditions fail"
+  , ( fromString "where no truncation changes a number the damage query's rolls do not increase along the roll draw and a crit is at least a plain hit unless the crit chance is certain, a status move deals none, and it is invalid exactly when its conditions fail"
     , withTests (fromIntegral n) (queryInvariants dex) )
   , ( fromString "the damage range is the greatest and the least of the damage query's rolls, with the same outcome otherwise"
     , withTests (fromIntegral n) (rangeIsExtremesOfRolls dex) )
   , ( fromString "hits around and above 65,535: the rolls are the damage's low 16 bits, as a real hit's, and the damage range and the batch are their greatest and least"
     , stat (truncatedHits dex) )
+  , ( fromString "hits of millions, whose products pass 32 bits: the damage range and the batch are the greatest and the least of the damage query's rolls, the rolls are a real hit's, and where no truncation changes a number they do not increase"
+    , stat (wrappedProducts dex) )
   , ( fromString "Endeavor: the damage query, the range and the batch answer the difference of the HPs, and 0 below it, whatever the difference (-1 too)"
     , stat (endeavorByDifference dex) )
   , ( fromString "a move asked about while its user is locked into another one is answered as if it could be chosen: Moongeist Beam under Electro Shot's lock ignores Shell Armor"
@@ -93,6 +95,7 @@ damageCovered dex =
   [ ("the damage query against a real hit", agreesWithRealHit dex)
   , ("the damage query against a real hit after Charge", agreesAfterCharge dex)
   , ("the damage query's rolls past 65,535", truncatedHits dex)
+  , ("the damage query's rolls where products pass 32 bits", wrappedProducts dex)
   , ("the damage query of Endeavor", endeavorByDifference dex)
   , ("the damage batch against a real switch and hit", benchTargetRealHit dex)
   , ("the damage batch of a bench attacker against the next move request", benchAttackerNextTurn dex)
@@ -453,17 +456,21 @@ queryInvariants dex = property $ do
       case result of
         DamageRolls rolls critRolls (cn, cd) -> do
           length rolls === 16
-          assert (descending rolls) -- entry 0 is the highest roll: the engine's roll index scales the damage by (100 - index) / 100
-          assert (all (>= 0) rolls) -- a damage callback gives 0 when there is nothing to return (Counter before a hit)
+          -- entry 0 is the highest roll: the engine's roll index scales the damage by (100 - index) / 100
+          let steady crit = damageSteady dex b0 who slot tera crit == Just True
+          classify "a hit that no truncation changes" (steady False)
+          when (steady False) (assert (descending rolls))
+          assert (all (\x -> x >= 0 && x <= 65535) rolls) -- a damage callback gives 0 when there is nothing to return (Counter before a hit)
           case critRolls of
             Nothing -> (cn, cd) === (0, 1)
             Just cs -> do
               length cs === 16
-              assert (descending cs)
+              when (steady True) (assert (descending cs))
+              assert (all (\x -> x >= 0 && x <= 65535) cs)
               cn === 1
               assert (cd `elem` [1, 2, 8, 24])
               -- the rolls of a critical hit are at least the plain ones, except where the crit chance is certain and `rolls` already are the critical hit's
-              when (cd /= 1) (assert (and (zipWith (>=) cs rolls)))
+              when (cd /= 1 && steady False && steady True) (assert (and (zipWith (>=) cs rolls)))
               when (cd == 1) (cs === rolls)
         DamageNone -> success
         _ -> success
@@ -475,10 +482,13 @@ queryInvariants dex = property $ do
 -- ---------------------------------------------------------------------------
 -- The range function
 
--- | Whether a list of rolls does not increase, but where the damage passes a multiple of 65,536 and only its low 16 bits stay (the step between two rolls is about a hundredth of the
--- damage, so such an increase is nearly 65,536, and nothing else can look like it).
+-- | Whether a list of rolls does not increase.
 descending :: [Int] -> Bool
-descending xs = and (zipWith (\x y -> x >= y || y - x > 32768) xs (drop 1 xs))
+descending xs = and (zipWith (>=) xs (drop 1 xs))
+
+-- | The same of damages of some hundred thousand, of which the rolls are the low 16 bits: a damage that passes a multiple of 65,536 on the way down leaves a roll that is greater by nearly as much.
+descendingLow16 :: [Int] -> Bool
+descendingLow16 xs = and (zipWith (\x y -> x >= y || y - x > 32768) xs (drop 1 xs))
 
 -- | 'damageRange' answers the greatest and the least of the rolls without a critical hit, of 'damageQuery''s @dmgRolls@ (the critical hit's when it
 -- is certain, as there); every other answer has the same constructor (and the same reason, for an invalid query). The asks are those of the invariants property: any
@@ -504,9 +514,13 @@ rangeIsExtremesOfRolls dex = property $ do
         (DamageInvalid a, RangeInvalid b) -> a === b
         _ -> footnote "the outcomes differ" >> failure
 
--- | A team of one Pokemon from its set's fields, as JSON.
+-- | A team from its sets' fields, as JSON.
+fieldsTeam :: Dex -> [[(T.Text, Value)]] -> Team
+fieldsTeam dex sets = either (\e -> error ("a team was rejected: " ++ e)) id (parseTeam dex (Array (V.fromList [Object (KM.fromList [(fromText k, v) | (k, v) <- fields]) | fields <- sets])))
+
+-- | A team of one Pokemon.
 soloTeam :: Dex -> [(T.Text, Value)] -> Team
-soloTeam dex fields = either (\e -> error ("a team of one was rejected: " ++ e)) id (parseTeam dex (Array (V.singleton (Object (KM.fromList [(fromText k, v) | (k, v) <- fields])))))
+soloTeam dex fields = fieldsTeam dex [fields]
 
 -- | The set's fields: species, ability, moves, level, EVs.
 soloSet :: T.Text -> T.Text -> [T.Text] -> Int -> [(T.Text, Int)] -> [(T.Text, Value)]
@@ -540,7 +554,7 @@ truncatedHits dex = property $ do
       (hi, lo) === (maximum rolls, minimum rolls)
       batchOf dex b0 Nothing Nothing [DamageCell P1 0 0 False 0] === [BatchResult BatchOk hi lo]
       assert (all (\x -> x >= 0 && x <= 65535) (rolls ++ crits))
-      assert (descending rolls && descending crits)
+      assert (descendingLow16 rolls && descendingLow16 crits)
       let first = fromMaybe 0 (listToMaybe rolls)
           fall = sum (zipWith (\x y -> (x - y) `mod` 65536) rolls (drop 1 rolls))
           short = [k | k <- [0 .. 40 :: Int], abs (15 * (first + 65536 * k) - 100 * fall) < 4000]
@@ -551,6 +565,44 @@ truncatedHits dex = property $ do
       cover 5 "every roll is truncated" (short /= [0] && take 1 rolls == [hi])
       cover 20 "every roll fits" (short == [0] && take 1 rolls == [hi])
       cover 50 "the real hit landed and was checked" (fLanded flags)
+    other' -> footnote ("the query answered " ++ show other') >> failure
+
+-- | The strongest hits there are: Mew raises its Special Attack and lowers the Special Defense of a foe of a low level, and passes the boosts in the turn of the foe's Glaive Rush to a
+-- Chandelure that uses Blast Burn in the sun. A product of the formula then passes the 32 bits that it is cut to before it is divided ('Engine.Modifier.modify'), and the rolls are in no
+-- order: the greatest and the least may both stand between a first roll and a last one that are in order.
+wrappedProducts :: Dex -> Property
+wrappedProducts dex = property $ do
+  (ups, downs, spa, item, lvl, tera) <- forAll (Gen.frequency
+    [ (1, pure (3, 3, 240, "choicespecs", 1, True))
+    , (3, (,,,,,) <$> Gen.element [0, 0, 1, 2, 3] <*> Gen.element [0, 0, 1, 2, 3] <*> Gen.element [0, 84, 168, 240] <*> Gen.element ["choicespecs", ""] <*> Gen.element [1, 3, 50, 100] <*> Gen.bool) ])
+  wantCrit <- forAll Gen.bool
+  r <- forAll (Gen.int (Range.linear 0 15))
+  genSeed <- forAll (Gen.word64 Range.linearBounded)
+  let mine = fieldsTeam dex
+        [ soloSet "mew" "noability" ["nastyplot", "faketears", "batonpass", "splash"] 100 []
+        , [("nature", String "hardy"), ("item", String item), ("teraType", String "Fire")] ++ soloSet "chandelure" "solarpower" ["blastburn"] 100 [("spa", spa)] ]
+      theirs = soloTeam dex (("nature", String "hardy") : soloSet "snover" "fluffy" ["splash", "sunnyday", "glaiverush"] lvl [])
+      play b cs = either (error . show) id (fst (runSample (mkSMGen 7) (step dex b cs)))
+      both c1 c2 = (Just c1, Just c2)
+      b0 = foldl play (fst (runSample (mkSMGen 3) (newBattle dex gen9ou mine theirs)))
+        ([both (Team [1, 2]) (Team [1])] ++ replicate ups (both (Move 1) (Move 1)) ++ replicate downs (both (Move 2) (Move 1))
+          ++ [both (Move 4) (Move 2), both (Move 3) (Move 3), (Just (Switch 2), Nothing)])
+      full = damageQuery dex b0 P1 0 tera
+      steady crit = damageSteady dex b0 P1 0 tera crit == Just True
+  annotate (show full)
+  case (full, damageRange dex b0 P1 0 tera) of
+    (DamageRolls rolls (Just crits) _, RangeRolls hi lo) -> do
+      (hi, lo) === (maximum rolls, minimum rolls)
+      batchOf dex b0 Nothing Nothing [DamageCell P1 1 0 tera 0] === [BatchResult BatchOk hi lo]
+      assert (all (\x -> x >= 0 && x <= 65535) (rolls ++ crits))
+      when (steady False) (assert (descending rolls))
+      when (steady True) (assert (descending crits))
+      when (steady False && steady True) (assert (and (zipWith (>=) crits rolls)))
+      flags <- realHitAgrees dex b0 P1 tera wantCrit r genSeed 0
+      let (first, final) = (take 1 rolls, drop 15 rolls)
+      cover 10 "both ends of the range stand between a first and a last roll that are in order" (first > final && first < [hi] && final > [lo])
+      cover 3 "no truncation changes a number" (steady False && steady True)
+      cover 40 "the real hit landed and was checked" (fLanded flags)
     other' -> footnote ("the query answered " ++ show other') >> failure
 
 -- | Endeavor (data/moves.ts 4790: `target.getUndynamaxedHP() - pokemon.hp`) asked with every difference around 0. The engine's mark for a hit without a damage is none of them. (A difference

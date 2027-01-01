@@ -1574,7 +1574,7 @@ modifierAbilities dex = property $ do
       ix name = fromMaybe (-1) (M.lookup name (dxAbilityIx dex))
       clean m = m {monAbility = ix "noability", monAbilityState = noEffectState, monItem = noItem, monItemState = noEffectState, monStatus = StatusNone, monStatusState = noEffectState, monVolatiles = SV.empty, monBoosts = noBoosts}
       base = modifyMon target clean (modifyMon user clean b0)
-      dmg st = fst (fst (runTape draws (evalEng dex (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1) False False noType)})))
+      dmg st = (\(d, _, _) -> d) (fst (runTape draws (evalEng dex (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1) False False noType)})))
       with a name = modifyMon a (\m -> m {monAbility = ix name})
       full = modifyMon target (\m -> m {monHp = monMaxHp m})
       below = modifyMon target (\m -> m {monHp = max 1 (monMaxHp m - 1)})
@@ -3460,7 +3460,7 @@ damageAbilities dex = property $ do
       clean m = m {monAbility = ix "noability", monAbilityState = noEffectState, monItem = noItem, monItemState = noEffectState, monStatus = StatusNone, monStatusState = noEffectState, monVolatiles = SV.empty}
       base = modifyMon target (\m -> (clean m) {monBoosts = boostsT}) (modifyMon user (\m -> (clean m) {monBoosts = boostsU}) b0)
       -- the damage of a state, with the move in use set as the move loop does
-      dmg st = fst (fst (runTape draws (evalEng dex (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1) False False noType)})))
+      dmg st = (\(d, _, _) -> d) (fst (runTape draws (evalEng dex (getDamage (bFormat st) dex user target mv) st {bActiveMove = Just (MoveInUse user False (-1) False False noType)})))
       with a name = modifyMon a (\m -> m {monAbility = ix name})
       -- the target at full HP, and one below it (when it has an HP to lose)
       full = modifyMon target (\m -> m {monHp = monMaxHp m})

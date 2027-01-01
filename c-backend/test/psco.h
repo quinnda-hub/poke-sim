@@ -33,7 +33,7 @@ static inline uint64_t word(int n) { uint64_t w = 0; for (int i = 0; i < n; i++)
 static inline void open_stream(const char *file, const ps_dex *dx) {
   in = strcmp(file, "-") ? fopen(file, "rb") : stdin;
   if (!in) die(file);
-  if (word(4) != 0x4f435350u || word(4) != 2) die("not a PSCO stream of version 2");
+  if (word(4) != 0x4f435350u || word(4) != 3) die("not a PSCO stream of version 3");
   if (word(8) != ps_dex_hash(dx)) die("the stream was made with another dex");
   if (word(4) != PS_SECTIONS) die("the stream has another number of sections");
 }
@@ -73,14 +73,14 @@ static inline bool read_added(psco_added a[2]) {
 }
 
 static inline void skip_ints(int64_t n) { while (n-- > 0) varint(); }
-enum { MOST_COUNT = 1 << 24 }; /* more than any count of the stream */
+enum { MOST_COUNT = 1 << 24, MOST_NAME = 1 << 16 }; /* more than any count of the stream, and than a battle's name */
 /* The team pairs of a stream's first battles, whose play is skipped. */
 static inline int read_pairs(const ps_dex *dx, const char *file, ps_team pairs[][2], int most) {
   int n = 0;
   open_stream(file, dx);
   for (int c; n < most && (c = getc_unlocked(in)) != EOF; n++) {
     if (c != 1) die("a battle was expected");
-    for (int64_t len = number(0, 1 << 16); len > 0; len--) byte();
+    for (int64_t len = number(0, MOST_NAME); len > 0; len--) byte();
     if (byte()) { word(8); word(8); }
     read_team(&pairs[n][0]);
     read_team(&pairs[n][1]);
@@ -93,9 +93,9 @@ static inline int read_pairs(const ps_dex *dx, const char *file, ps_team pairs[]
       skip_ints(3);
       psco_added added[2];
       read_added(added);
+      skip_ints(number(0, PS_MAX_CHOICES));
+      skip_ints(number(0, PS_MAX_CHOICES));
       if (kind == 3) { skip_ints(2); break; }
-      skip_ints(number(0, PS_MAX_CHOICES));
-      skip_ints(number(0, PS_MAX_CHOICES));
       skip_ints(3);
       skip_ints(3 * number(0, MOST_COUNT));
     }

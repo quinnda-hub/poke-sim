@@ -264,6 +264,7 @@ static void stand_in(ps_env *E, const int in[2]) { /* 'standIn' */
     for (int i = 1; i < s->n_mons; i++) if (s->slots[i] == in[p]) { s->slots[i] = s->slots[0]; s->slots[0] = (int8_t)in[p]; break; }
     s->has_active = 1;
     s->mons[in[p]].active = 1;
+    take_killer(s, in[p]); /* (the list of the one that leaves goes, as its volatiles do) */
     heard_reach(E, p);
   }
 }

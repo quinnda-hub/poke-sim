@@ -95,7 +95,7 @@ draws by the draw's range only). No answer differs.
 
 The queries count the slots and Terastallizations that must be refused; about a quarter deal damage. The sanitizer build reported nothing.
 
-`make check-scenarios`: 84 situations, 168 battles, among them Supreme Overlord, Protosynthesis and Quark Drive with each source, the four Ruin abilities, Sharpness, Purifying Salt,
+`make check-scenarios`: 91 situations, 182 battles, among them Supreme Overlord, Protosynthesis and Quark Drive with each source, the four Ruin abilities, Sharpness, Purifying Salt,
 Terastallization (a type it has, a new one, Stellar once and always), the four terrains, sun, rain, sand and snow, the screens and the moves that end them, Unaware on both sides, Mold Breaker,
 certain critical hits, Body Press, Foul Play, Psyshock, Loaded Dice and other moves of several hits, damage by level and by fraction, and immunities.
 
@@ -111,7 +111,7 @@ A move asked about while its user is locked into another one is answered as if i
 
 ### The Haskell tests on this branch
 
-Fast tier. This branch changes no Haskell source outside `c-backend/oracle`.
+Fast tier, before the changes of "After an audit", when this branch had changed no Haskell source outside `c-backend/oracle`.
 
 - `parity` (2,080 of 2,080 traces), `trace-props`, `world-snapshot`: pass.
 - `view-lines`: fails on this clone for want of its fixture logs (`local/view-fixtures/logs`, not in the repository). Its three property checks pass.
@@ -137,6 +137,16 @@ Nothing differs, and the sanitizers report nothing.
 | Random: the same profiles, 9621 to 9624 | `COVERAGE=1` | 2,000 | 100,563 | 275,045 | 14,575 |
 
 `make check-alloc check-api check-scenarios check-dex` passes with gcc, with clang and with the clang sanitizers; `check-api` with `COVERAGE=1` under ThreadSanitizer reports nothing.
+
+The damage query changed in both engines. A Haskell source that the turn loop runs (`Turn.hs`, the end of `hitDamage`) changed with it: no number of a real hit, as the parity test checks.
+
+- A damage of 65,536 or more keeps its low 16 bits, and a product of more than 32 bits is cut before it is divided, so the first and the last roll need not be the ends of the range. Both engines run all sixteen
+  rolls where a bound does not exclude that (`steadyFrom` of `Turn.hs`; `hit_rolls`).
+- Endeavor against a target with one HP less than the user gave the number that stood for "no damage".
+- A cell answered by a stand-in knows what hit a revived Pokemon before it fainted (Metal Burst). Only C forgot it.
+
+Each has a situation in `Scenarios.hs` and the first two a property in `test/props/DamageQuery.hs`; the old rules, put back one at a time, fail them. The fast tier passes: `parity` 9,259 of 9,259 traces,
+`trace-props`, `world-snapshot`, `view-lines`, and all properties of `poke-sim-test`.
 
 ### The stack
 

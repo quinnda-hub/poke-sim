@@ -231,7 +231,7 @@ The numbers. They are `getDamage`'s value, so:
 
 * **Roll order.** Entry `i` is the damage when the draw `random(16)` is `i`, which scales the damage by `(100 - i) / 100`: entry 0 is the highest
   roll and the list does not increase, as long as the damage is below 65,536. From there on Showdown keeps the low 16 bits, so that a roll can be followed
-  by a greater one (the strongest hits on a Pokemon of a low level). A damage callback that gives less than 0 (Endeavor against a target with less HP than
+  by a greater one (the strongest hits on a Pokemon of a low level; from some hundred thousand on a product of the formula is cut to 32 bits too, and the rolls are in no order). A damage callback that gives less than 0 (Endeavor against a target with less HP than
   the user, which then fails) is damage of 0. A fixed-damage move, a level
   damage and a damage callback have 16 equal entries.
 * **Critical hit.** The chance is read from the crit draw's own range: 1/24, 1/8, 1/2, or 1/1 for a hit that is certain (`willCrit`, or a crit
