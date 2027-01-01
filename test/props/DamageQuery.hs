@@ -1199,10 +1199,8 @@ switchedHitAgrees dex b0 s n slotK oChoice r genSeed = do
             pendingSwitch = null next && either (const False) (\ba -> case request ba of Awaiting SwitchRequest _ _ -> True; Finished _ -> True; _ -> False) rAfter
         annotate ("log: " ++ show msgsB)
         if st /= BatchInvalid && movesOf /= [mvIx slotMove] then aside "the first move is not the slot's"
-          -- (an accuracy draw after one of another kind, paralysis or a tie, is not pinned)
-          else if st /= BatchInvalid && not (null [() | MMiss {} <- msgsB]) then aside "the move missed"
-          -- (nor is the failure of a move that does damage, a Sucker Punch against the switch, which the query does not ask for)
-          else if st /= BatchInvalid && not (mvStatus slotMove) && not (null [() | MFail {} <- msgsB]) then aside "the move failed"
+          -- (a damaging move may do none for a reason that is not the cell's: a miss, a failure (a Sucker Punch against the switch), a hit that is to come (Future Sight, a charge), a Substitute that took it)
+          else if st /= BatchInvalid && not (mvStatus slotMove) && null [() | MImmune i _ _ <- msgsB, i == targetId] then aside "a damaging move without damage that met no immunity"
           else do
             moveDamageLines targetId msgsB === []
             when (st == BatchInvalid) (assert (foeGone || targetFainted || pendingSwitch))
@@ -1256,7 +1254,7 @@ switchedHitExclusions dex = property $ do
     , leaving splitten
     , later [soloSet "mew" "noability" ["fakeout", "splash"] 100 []] [mon "snorlax" "noability" 100 [], mon "gengar" "noability" 100 []] [(2, 1)] ]
   aside === map Left ["Disguise or Ice Face took the hit", "the first hit went to a Substitute", "a Gem", "the switch draws", "the foe used up an item before the switch", "the foe's status ended as it moved"
-                     , "Gulp Missile's forme change", "the move failed"]
+                     , "Gulp Missile's forme change", "a damaging move without damage that met no immunity"]
   gulping <- realHitAgrees dex splitten P1 False False r genSeed 0
   fReason gulping === Just "gulpMissile"
   awake <- realHitAgrees dex (waking [mon "snorlax" "noability" 100 [], blissey]) P1 False False r genSeed 0
@@ -1289,6 +1287,8 @@ switchedHitExclusions dex = property $ do
     -- a dance without damage, which the Pokemon that comes in repeats at the cost of its own HP
     , replaced (soloSet "kommoo" "noability" ["clangoroussoul"] 100 []) (mon "oricorio" "dancer" 100 []) ]
   harmless === map (const (Right BatchNone)) harmless
+  immune <- mapM (fmap why) [replaced (mew "bodyslam") (mon "gengar" "noability" 100 []), replaced (mew "earthquake") (mon "bronzong" "levitate" 100 [])]
+  immune === map (const (Right BatchImmune)) immune
   -- the berry that heals more than it weakens, of the Pokemon that is there
   let hurt = foldl play (start [soloSet "snorlax" "noability" ["bodyslam", "stealthrock", "splash"] 100 []] [mon "mew" "noability" 100 [], holding "chilanberry" (mon "greedent" "cheekpouch" 100 [])])
         [(Just (Move 2), Just (Move 1)), (Just (Move 3), Just (Switch 2))]
@@ -1447,7 +1447,8 @@ batchInvariants dex = property $ do
         || not (aliveAt (dcPlayer c) (dcMon c)) || not (aliveAt (other (dcPlayer c)) (dcFoe c))
       -- (with nothing replaced the attacker's moves are the battle's)
       -- (an Imposter that comes in transforms on entering, and its moves are then the foe's)
-      slotMissing c = not replaced && maybe False (\m -> dcSlot c >= SV.length (monMoves m) && not (abilityId dex (monAbility m) == "imposter" && (not (monActive m) || bRequest b == ReqTeamPreview))) (sMons (sideOf (dcPlayer c) b) SV.!? dcMon c)
+      transforms m = abilityId dex (monAbility m) == "imposter" && (not (monActive m) || bRequest b == ReqTeamPreview)
+      slotMissing c = not replaced && maybe False (\m -> dcSlot c >= SV.length (monMoves m) && not (transforms m)) (sMons (sideOf (dcPlayer c) b) SV.!? dcMon c)
   length results === length cells
   -- one row each, the cells asked one at a time give the same rows
   results === concatMap (\c -> batchOf dex b r1 r2 [c]) cells
@@ -1462,7 +1463,7 @@ batchInvariants dex = property $ do
     unless (replaced || badCell c) $ do
       let m = monOf b (Actor (dcPlayer c) (dcMon c))
           -- (a slot the Pokemon has no move in is an invalid cell)
-          statusMove = maybe False (\ms -> not (mrDamaging (mvRule (moveData dex (msMove ms))))) (monMoves m SV.!? dcSlot c)
+          statusMove = not (transforms m) && maybe False (\ms -> not (mrDamaging (mvRule (moveData dex (msMove ms))))) (monMoves m SV.!? dcSlot c)
           bothActive = monActive m && monActive (monOf b (Actor (other (dcPlayer c)) (dcFoe c)))
       when statusMove (assert (brStatus r `elem` [BatchNone, BatchInvalid, BatchUnsupported]))
       when (statusMove && bothActive && not (dcTera c) && atWhere AtMove b) (brStatus r === BatchNone)
