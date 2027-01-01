@@ -12,7 +12,7 @@ Machine: `blueberry` (Core i7-10710U), one pinned core, governor `powersave` (`b
 | Instructions per battle | 8.04 M | 0.82 M | 9.8 times fewer |
 | Bytes allocated per step | 53.9 kB | 0 | |
 | Cloning a battle | | 152 ns | |
-| `sizeof(ps_battle)` | | 6,192 bytes | |
+| `sizeof(ps_battle)` | | 6,208 bytes | |
 | Damage query, active pair: 16 queries a position (median of 5) | 124.9 us | 4.29 us | 29.1 times |
 | Damage batch, full matrix: 296 cells a position (median of 5) | 806.2 us | 54.2 us | 14.9 times |
 
@@ -20,7 +20,8 @@ Machine: `blueberry` (Core i7-10710U), one pinned core, governor `powersave` (`b
 (3,600 battles each); C 649,682, 648,620, 648,386, 650,744, 547,825 (36,000 battles each; the last one was disturbed).
 
 Both play the same battles: the 100 first team pairs of `local/traces/campaign`, the same generator, seed and way of choosing. 3,600 battles are 244,446 steps in
-both. The Haskell side is `bench:playouts`; the C side is `bench_playouts`, built with `gcc -O3 -march=native -flto`. Instructions are the difference between 400
+both. The Haskell side is `bench:playouts`; the C side is `bench_playouts`, built with `gcc -O3 -march=native -flto` (now `make bench NATIVE=1 LTO=1`; the library's
+default is a portable `-O3`, which has not been timed). The times were taken before the changes of "After an audit" below, with a battle of 6,192 bytes. Instructions are the difference between 400
 battles (27,429 steps) and none. The rate depends on the load and the clock: with other work running, nearly final builds gave 300,000 to 560,000 steps/s.
 
 What tuning did, in instructions per step: 18,920 as ported; 17,877 with link-time optimisation; 13,375 with one inline test of all masks before an event; 12,009
@@ -71,15 +72,17 @@ boosts were lost. Fixed (`stored_boosts`); the seeds that showed it agree now.
 Coverage: all 594 handlers with a body ran in the last row's battles (`tools/coverage.py`). The rarest ran three times there, so rare interactions of rare effects are
 less tested than common ones.
 
-`make check-api` tests what these checks do not reach: refused teams and choices, error codes, clones, an exhausted tape (64 team pairs, 80,359 steps), and damage queries: refusals, replaced
-teams that do not fit, a side's own sets in place of themselves, four threads on one battle.
+`make check-api` tests what these checks do not reach: refused teams and choices, error codes, clones, tapes that run out or give a value out of range, integer arguments at
+their ends (64 team pairs, 80,359 steps), and damage queries: refusals, replaced teams that do not fit, a side's own sets in place of themselves, four threads on one battle.
+`make check-dex` gives the loader cut and changed files: 2,776 are refused, and 1,863 of 4,000 random changes are accepted and then played (343,342 steps).
 `make check-alloc` passes. The allocator is called 17 times, all in the loader, for no battle and for 40 (valgrind, no errors); a run of `bench_damage`
 adds one, its own list of positions.
 
 ### The damage query
 
-Every answer is compared with `Engine.DamageQuery`: all 16 rolls, all 16 of a critical hit, the odds, the status with its reason, the ends of the range, every cell of two batches a point
-(one with replaced sets), the state after a replacement and after the switches that a batch makes. No answer differs.
+At a sample of the decision points every answer is compared with `Engine.DamageQuery`: all 16 rolls, all 16 of a critical hit, the odds, the status with its reason, the ends of the
+range, every cell of two batches a point (one with replaced sets), the state after a replacement and after at most eight of the switches that a batch makes (a switch that
+draws by the draw's range only). No answer differs.
 
 | Check | Build | Points asked | At a move for both | Queries | Batch cells | Built states |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -118,6 +121,41 @@ Fast tier. This branch changes no Haskell source outside `c-backend/oracle`.
   while the user is locked into the second turn of Electro Shot. A locked use loses the move's `ignoreAbility` (`battle-actions.ts` 488, `Turn.hs` 1079), so the real
   hit is no critical hit; the query answers as if it could be one. By reading, the engine is right and the query or the property's exclusions are not. It is in
   code that `main` has too, and it is left for the owner.
+
+## After an audit
+
+The loader, the replay tape, integer arguments, the harness's readers, the canonical state (now with each set's spread) and the build changed, and `ps_side` can give
+back what an end of turn forgot of `attackedBy`. These runs are on another machine than the ones above (20 threads), with gcc 16.2.1 and clang 22.1.8; `ASKS=8` throughout.
+Nothing differs, and the sanitizers report nothing.
+
+| Check | Build | Battles | Decision points | Draws | Forgotten entries compared |
+| --- | --- | --- | --- | --- | --- |
+| Recorded, `slice0`, all | gcc | 800 | 44,733 | 101,496 | 4,159 |
+| Recorded, `campaign`, every 10th | gcc | 2,000 | 138,426 | 268,318 | 6,654 |
+| Random: `wild` 9601, `ou` 9602, `mixed` 9603, `uniform` 9604 | gcc | 4,000 | 201,749 | 551,954 | 30,221 |
+| Random: the same profiles, 9611 to 9614 | clang ASan, UBSan, implicit conversion | 2,000 | 99,767 | 273,222 | 14,548 |
+| Random: the same profiles, 9621 to 9624 | `COVERAGE=1` | 2,000 | 100,563 | 275,045 | 14,575 |
+
+`make check-alloc check-api check-scenarios check-dex` passes with gcc, with clang and with the clang sanitizers; `check-api` with `COVERAGE=1` under ThreadSanitizer reports nothing.
+
+### The stack
+
+`PS_STACK_BYTES` (256 KiB) is what `pokesim_c.h` asks of a thread; `ps_api` runs the library on threads of that size (eight times that under a sanitizer).
+The most that was used, in bytes, by a painted stack over 5,500 replayed battles and `ps_api` (gcc `-O3`):
+
+| Call | Default build | `COVERAGE=1` |
+| --- | --- | --- |
+| `ps_battle_init` | 2,184 | 2,184 |
+| `ps_step` | 18,728 | 22,520 |
+| `ps_damage_query` | 23,064 | 55,040 |
+| `ps_damage_range` | 16,888 | 36,288 |
+| `ps_damage_batch` | 33,944 | 49,296 |
+
+The largest frames (`-fstack-usage`): `ps_damage_batch` 12,992; `query_in` 6,656; `ps_replace_sets` 6,480; `ps_damage_query` 6,400; `range_of` 6,368; `masks_follow` 6,336
+(coverage only); `field_event` 4,000; and for each event inside an event about 4.4 kB (`run_heard` 3,232, `run_sorted` 1,120). The deepest chain seen of `ps_damage_batch`:
+`ps_damage_batch`, `range_of`, `range_in`, `pass`, `hit_rolls`, an event (a resist berry), `eat_item`, an event (Unburden), `add_volatile`, an event; with `COVERAGE=1` the same through
+`hit_damage`, ending in `masks_follow`. The chain of `ps_step` was not recorded. Events nest as deep as the handlers call each other, which no analysis here bounds: the figures are
+what was seen, and the constant leaves more than four times the largest.
 
 ## Handlers
 

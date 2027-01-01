@@ -22,7 +22,8 @@ where the two differ, the C code is wrong. `PROGRESS.md` holds the current numbe
 | `src/ps_canon.c` | the canonical state | `oracle/Canon.hs` |
 | `oracle/` | the reference side, a Haskell executable (`c-oracle`): battles, damage questions (`Ask`), named situations (`Scenarios`), its half of `bench_damage` | |
 | `test/ps_replay.c`, `test/asks.h`, `test/psco.h` | the differential check, its damage questions, and the reader of its stream | |
-| `test/ps_api.c` | the public calls: refusals, error codes, clones, queries from several threads (`make check-api`) | |
+| `test/ps_api.c` | the public calls: refusals, error codes, clones, tapes, integer arguments, queries from several threads (`make check-api`) | |
+| `test/ps_dex_test.c` | the loader against cut, damaged and changed files (`make check-dex`) | |
 | `bench/bench_playouts.c` | random playouts on one core | `bench/Main.hs` |
 | `bench/bench_damage.c` | the damage query on one core | `oracle/BenchDamage.hs` |
 | `tools/check.sh` | the differential check over several processes, with sums | |
@@ -39,7 +40,9 @@ Three facts about singles keep it small:
   makes "has this volatile" one test.
 - Only the active Pokemon collects `attackedBy` entries, so a side has one array and `att_owner`. The reference's list grows for as long as the Pokemon
   stays in. Of earlier turns no reader sees more than the last entry and the last one with a number, so only those are kept. A Pokemon that fainted
-  keeps the entry made after its faint (`killer`).
+  keeps the entry made after its faint (`killer`). For a caller that wants the reference's list (to compare two outcomes of one step, say), what an end of turn
+  takes out stays readable behind the kept entries until the next step: `n_forgotten` and `forgotten_before` (the comment on `ps_side`). An entry that an
+  earlier step dropped is gone.
 - Statuses, abilities, items, volatiles and field conditions share one 16-byte state, `ps_effect_state`: `a`, `b`, `order`, `duration`, `id`,
   `has_target`. What `a` and `b` mean depends on the effect and follows the reference's `EffectState`.
 
@@ -55,7 +58,7 @@ events and only 4 have a handler to run, so `event_heard` is one inline test of 
 says that there is a handler. `masks_follow` makes every mask again from the state and compares: `ps_replay` at each decision point, a build with `COVERAGE=1` at each event,
 where it also compares each `event_heard` test with the definition (`heard_away`).
 
-A `ps_battle` is 6,192 bytes, more than the 4,096 that was hoped for. Twelve Pokemon of 240 bytes are 2,880 of them. The volatiles are 1,280: forty a side,
+A `ps_battle` is 6,208 bytes, more than the 4,096 that was hoped for. Twelve Pokemon of 240 bytes are 2,880 of them. The volatiles are 1,280: forty a side,
 where six is the most that any compared battle had. A Baton Pass chain with both players helping could get far beyond six; two counts by hand put the most that
 the rules allow a little under forty, which is an estimate and not a proof. The other capacities are well above what the rules allow. A clone takes about a tenth
 of the time of a step (`PROGRESS.md`). Packing the flags into bits would save some hundred bytes and make every read of one dearer, so the fields stay whole.
@@ -70,7 +73,8 @@ An ability's or an item's state leaves `id` and `has_target` unused. Mirror Herb
 `c-oracle dex` writes the loaded `Dex` as tables of little-endian 32-bit integers, and `ps_ids.h` with every id as a constant. Both depend only on the
 data. The C code never sees JSON.
 
-- Header: `"PSDX"`, version (u32), hash (u64), number of tables (u32), 0 (u32).
+- Header, eight words: `"PSDX"`, version 2, the hash (u64), number of tables, bytes of the body, FNV-1a-64 of the body (u64). The body is the tables.
+  The hash is of the tables and the constants of `ps_ids.h`: it says which data a build was made for. The checksum says that the file is whole.
 - Table: name (16 bytes, zero-padded), rows (u32), columns (u32), then the rows.
 - Tables: `species`, `moves` (Struggle's own row is the last), `natures`, `typechart`, `typeimmune`, `typesyms`, `effects`, `handlers`, `ruleconds`,
   `moveeffects`, `secondaries`, `platetype`, `metronome`, `umbrella`, and one table of names a kind (`n_moves`, `n_natives` and so on, for messages only).
@@ -80,7 +84,10 @@ data. The C code never sees JSON.
   `CHolderHpAtMost`, `CWeather` and `CTerrain`. `run_body` in `ps_event.c` interprets them.
 - Text that the engine compares at run time (the text relays, the immunity keys) becomes a symbol, an index into one table (`SYM_`).
 
-The ids of `ps_ids.h` are compiled in. The loader refuses a `ps_dex.bin` with another hash.
+The ids of `ps_ids.h` are compiled in. The loader refuses a `ps_dex.bin` with another hash, another size or another checksum, and does not trust the
+rest either: before it narrows or indexes, it checks that every table ends inside the file and nothing follows the last, and every count, span, id and number that goes
+into a product or a division (a validator a table in `ps_dex.c`). A native handler is accepted only on an event that the data binds it to (`PS_NATIVE_EVENTS` of
+`ps_ids.h`), since a handler reads a relay of that event's kind. A file that passes is safe to use, not right: a changed number plays another game.
 
 ## Chance
 
@@ -88,7 +95,8 @@ The ids of `ps_ids.h` are compiled in. The loader refuses a `ps_dex.bin` with an
 
 - **Seeded.** SplitMix64 as `System.Random.SplitMix` has it: `seed += gamma`, `w = mix64(seed)`, and the draw is
   `lo + (((w >> 32) * (hi - lo)) >> 32)`. One draw is one step of the generator, whatever its range.
-- **Tape.** The recorded draws. A call with another range than the recording's, or past its end, stops the battle with `PS_ERR_TAPE`.
+- **Tape.** The recorded draws. A call with another range than the recording's, or past its end, or an entry whose value is outside its range, stops the battle with
+  `PS_ERR_TAPE` before anything uses it.
 
 A draw is never skipped because its result cannot matter, and an event point stays where Showdown has it even when nothing listens.
 
@@ -110,7 +118,7 @@ the numbers mean. They take a `const ps_battle *`, copy it to the stack, and run
 - **Stand-ins.** A side has room for one Pokemon's volatiles. Where a switch would draw, the reference puts the Pokemon in the slot and leaves the other's volatiles on it; here
   they go, because nothing reads the volatiles of a Pokemon that is not active.
 
-A query has about 13 kB of battles on the stack, a batch about 20.
+A query has about 13 kB of battles on the stack, a batch about 20. `PS_STACK_BYTES` is the stack that a calling thread needs.
 
 ## Failure
 
@@ -122,9 +130,14 @@ switch that something hidden forbids: `ChoiceRejected`), this engine only refuse
 
 ## The differential check
 
-`c-oracle` plays battles with the reference and writes a `PSCO` stream; `ps_replay` plays the same battles in C and compares. At every decision point it
-compares the whole canonical state (17 sections, every field of the reference's `Battle`), the request and both players' legal choices, and on the way
-the range, value and number of draws of every step. For a seeded battle it also checks that the C generator gives the same draws.
+`c-oracle` plays battles with the reference and writes a `PSCO` stream; `ps_replay` plays the same battles in C and compares. At every decision point but the last of a
+battle it compares the whole canonical state (17 sections, every field of the reference's `Battle`; of each set what a replaced set is compared with: species, level,
+spread and whether it has Recycle), the request and both players' legal choices, and on the way the range, value and number of draws of every step. At a battle's last
+point there are no legal choices to compare. For a seeded battle it also checks that the C generator gives the same draws. After a step that ended a turn it also
+puts `attackedBy` together from the kept and the forgotten entries and compares it with what the reference kept of the list from before the step and added to it.
+
+The harness fails rather than compare less: on a stream that is cut, has a number out of its range or no battle, on a recording with draws or choices left over at the
+battle's end, and on more input files than it takes. The oracle fails when it has not written every battle, scenario or trace asked for.
 
 - **Mode A, recorded battles:** `c-oracle traces PATH.. | ps_replay build/ps_dex.bin`. The teams, choices and draws come from Showdown traces.
 - **Mode B, random battles:** `c-oracle fuzz PROFILE SEED COUNT | ps_replay build/ps_dex.bin`. Profiles: `ou` draws sets from usage, `wild` draws species with
@@ -137,8 +150,8 @@ With `--asks N` either mode also puts the reference's answers to damage question
 - `ps_damage_query` and `ps_damage_range` for both players, slots -1 to 4, with and without Terastallization: status, reason, the unexpected draw's range, odds, all 32 rolls;
 - `ps_damage_batch` for every cell of the two teams, the active pair with Terastallization and some cells that are out of range; and again with one or both sides' sets
   replaced by changed ones, a quarter of the cells with Terastallization;
-- a checksum of the canonical state after the replacement and after up to eight of the switches that each batch makes, so a wrong state is found where no damage shows it
-  (a switch that draws is compared by the draw's range; the stand-in state that follows it only by its cells' answers);
+- a checksum of the canonical state after the replacement and after a sample of at most eight of the switches that each batch makes, so a wrong state is found where no
+  damage shows it (a switch that draws is compared by the draw's range; the stand-in state that follows it only by its cells' answers);
 - that the battle asked about is unchanged.
 
 `make check-scenarios` does this for the situations of `Scenarios.hs`, one mechanic each. A scenario is two battles that differ in the mechanic alone, and the oracle refuses one in
