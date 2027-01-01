@@ -137,7 +137,7 @@ spread and whether it has Recycle), the request and both players' legal choices,
 a battle's last point, which may be a request that the battle asked for does not answer, it compares the same. For a seeded battle it also checks that the C generator gives the same draws. After a step that ended a turn it also
 puts `attackedBy` together from the kept and the forgotten entries and compares it with what the reference kept of the list from before the step and added to it.
 
-The harness fails rather than compare less: on a stream that is cut, has a number out of its range or no battle, on a recording with draws or choices left over at the
+The harness fails rather than compare less: on a stream that is cut (the last record of a whole one has the number of its battles), has a number out of its range or no battle, on a recording with draws or choices left over at the
 battle's end, on more input files than it takes, and when asked for coverage that the build does not have. The oracle fails when it has not written every battle, scenario or trace asked for.
 
 - **Mode A, recorded battles:** `c-oracle traces PATH.. | ps_replay build/ps_dex.bin`. The teams, choices and draws come from Showdown traces.

@@ -2,6 +2,7 @@
 # The differential check over several processes. Run from c-backend/ (B=build/x for another build, JOBS=4 for the number of processes).
 #   tools/check.sh fuzz PROFILE SEED COUNT [focus arguments of c-oracle fuzz]    random battles, COUNT in all, numbered from 0
 #   tools/check.sh traces EVERY PATH..                                          recorded battles, every EVERY-th; PATH from the repository root
+# ORACLE=FILE: this c-oracle; without it the repository's own, brought up to date first.
 # With ASKS=N, every N-th decision point of a battle is also asked for damage (the query, the range, batches), and the answers are compared.
 # With COVERED=FILE and a build with COVERAGE=1, appends which native handlers ran (tools/coverage.py reads the file).
 # Prints the first differences of each part and the sums. Exit status 0: every process ended well, and exactly the battles asked for were played and agree.
@@ -10,11 +11,22 @@ set -u -o pipefail; shopt -s nullglob
 fail() { echo "check.sh: $*" >&2; exit 2; }
 B=${B:-build}; JOBS=${JOBS:-4}; COVERED=${COVERED:-}; ASKS=${ASKS:-}
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || fail "JOBS=$JOBS is not a number of processes"
+if [ -z "${ORACLE:-}" ]; then make --no-print-directory -s oracle >&2 || fail "the oracle does not build"; fi
 O=${ORACLE:-$(cd .. && cabal list-bin exe:c-oracle 2>/dev/null)} || fail "cabal does not name the oracle"
-[ -x "$O" ] || fail "no oracle at '$O' (make dex builds it)"
+[ -x "$O" ] || fail "no oracle at '$O'"
 mode=${1:-}; shift || true
 case $mode in
-  fuzz) [[ $# -ge 3 && $3 =~ ^[1-9][0-9]*$ ]] || fail "fuzz PROFILE SEED COUNT [focus arguments]" ;;
+  fuzz)
+    [[ $# -ge 3 && $3 =~ ^[1-9][0-9]*$ ]] || fail "fuzz PROFILE SEED COUNT [focus arguments]"
+    # (each process gets the number of its first battle from here: another number would give them all the same battles)
+    focus=("${@:4}")
+    for ((i = 0; i < ${#focus[@]}; i++)); do
+      case ${focus[i]} in
+        --long) ;;
+        --moves | --abilities | --items | --species) i=$((i + 1)); [ $i -lt ${#focus[@]} ] || fail "${focus[i - 1]} names nothing" ;;
+        *) fail "'${focus[i]}' is no focus argument (--moves, --abilities, --items or --species NAMES, --long)" ;;
+      esac
+    done ;;
   traces) [[ $# -ge 2 && $1 =~ ^[1-9][0-9]*$ ]] || fail "traces EVERY PATH.." ;;
   *) fail "fuzz or traces, not '$mode'" ;;
 esac

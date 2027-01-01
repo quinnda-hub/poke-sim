@@ -182,8 +182,7 @@ int main(int argc, char **argv) {
   static ps_battle b, before;
   for (int f = 0; f < n_files; f++) {
     open_stream(files[f], dx);
-    for (int c; (c = getc_unlocked(in)) != EOF;) {
-      if (c != 1) die("a battle was expected");
+    for (int64_t n = 0; another_battle(n); n++) {
       static char name[MOST_NAME + 1];
       int64_t len = number(0, MOST_NAME);
       for (int64_t i = 0; i < len; i++) name[i] = (char)byte();
@@ -293,6 +292,7 @@ int main(int argc, char **argv) {
   }
   if (!index) die("no battle in the input");
   if (!named) die("no battle of the input has the name given with --only");
+  if (!battles) die("no battle is in the part given with --part");
   printf("%ld battles: %ld agree, %ld differ, %ld stop at a handler that is not ported; %ld decision points and %ld draws compared\n", battles, agree, differ, gaps, points, total_draws);
   printf("attackers: turns=%ld forgotten=%ld\n", turns_ended, forgotten_compared);
   if (asked_total.points) print_asked();
@@ -312,7 +312,8 @@ int main(int argc, char **argv) {
     FILE *out = fopen(covered, "a");
     if (!out) die(covered);
     for (int i = 0; i < N_COUNT; i++) if (ps_coverage(i)) fprintf(out, "%s %ld\n", ps_dex_name(dx, "n_natives", i), ps_coverage(i));
-    if (ferror(out) | fclose(out)) die(covered);
+    bool lost = ferror(out);
+    if (fclose(out) || lost) die(covered);
 #endif
   }
   ps_dex_free(dx);

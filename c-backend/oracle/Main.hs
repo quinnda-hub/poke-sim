@@ -450,7 +450,7 @@ main = do
       let long = "--long" `elem` rest0
           rest = filter (/= "--long") rest0
       profile <- case prof of { "ou" -> pure Ou; "wild" -> pure Wild; "mixed" -> pure Mixed; "uniform" -> pure Uniform; _ -> die ("unknown profile " ++ prof) }
-      let (first, focus) = fuzzArgs rest (0, ([], [], [], []))
+      let (first, focus) = case rest of { n : opts | all isDigit n -> fuzzArgs opts (read n, ([], [], [], [])); opts -> fuzzArgs opts (0, ([], [], [], [])) }
       dx <- loadDex dir
       usage <- eitherDecodeFileStrict' "data/usage/gen9ou.json" >>= either die pure
       let pl = pool dx usage focus
@@ -499,13 +499,15 @@ main = do
     askArg xs = case break (== "--asks") xs of
       (before, _ : n : rest) -> (before ++ rest, Just (read n))
       _ -> (xs, Nothing)
-    putHeader dx = BL.putStr (BB.toLazyByteString (BB.byteString "PSCO" <> BB.word32LE 3 <> BB.word64LE (dexHash dx) <> BB.word32LE (fromIntegral sectionCount)))
+    putHeader dx = BL.putStr (BB.toLazyByteString (BB.byteString "PSCO" <> BB.word32LE 4 <> BB.word64LE (dexHash dx) <> BB.word32LE (fromIntegral sectionCount)))
     plus (a, b, c) (x, y, z) = let { a' = a + x; b' = b + y; c' = c + z } in a' `seq` b' `seq` c' `seq` (a', b', c')
     -- every battle asked for, or a failure: one that the reference could not play has said why above
     report want (n, s, d) = do
       hPutStrLn stderr ("c-oracle: " ++ show (n :: Int) ++ " battles, " ++ show (s :: Int) ++ " decision points, " ++ show (d :: Int) ++ " draws")
       when (n == 0) (die "c-oracle: no battle was written")
       when (n /= want) (die ("c-oracle: " ++ show n ++ " battles written of " ++ show (want :: Int)))
+      -- (the end of a whole stream: one that stopped before, whatever the reason, has none)
+      BL.putStr (BB.toLazyByteString (BB.word8 5 <> varint n))
     isTrace n = ".trace" `isSuffixOf` n || (".json" `isSuffixOf` n && not (any (`isSuffixOf` n) ["-moves.json", "-species.json", "-abilities.json", "-items.json", "teams.json"]))
     traceArgs xs (e, l, ps) = case xs of
       "--every" : n : rest -> traceArgs rest (read n, l, ps)
@@ -517,7 +519,6 @@ main = do
       "--abilities" : v : rest -> fuzzArgs rest (f, (m, names v, i, s))
       "--items" : v : rest -> fuzzArgs rest (f, (m, a, names v, s))
       "--species" : v : rest -> fuzzArgs rest (f, (m, a, i, names v))
-      n : rest | all isDigit n -> fuzzArgs rest (read n, (m, a, i, s))
       o : _ -> error ("unknown argument " ++ o)
       [] -> (f, (m, a, i, s))
     focusArgs xs = case xs of { (n : rest) | all isDigit n -> rest; _ -> xs }

@@ -33,9 +33,19 @@ static inline uint64_t word(int n) { uint64_t w = 0; for (int i = 0; i < n; i++)
 static inline void open_stream(const char *file, const ps_dex *dx) {
   in = strcmp(file, "-") ? fopen(file, "rb") : stdin;
   if (!in) die(file);
-  if (word(4) != 0x4f435350u || word(4) != 3) die("not a PSCO stream of version 3");
+  if (word(4) != 0x4f435350u || word(4) != 4) die("not a PSCO stream of version 4");
   if (word(8) != ps_dex_hash(dx)) die("the stream was made with another dex");
   if (word(4) != PS_SECTIONS) die("the stream has another number of sections");
+}
+
+/* Whether another battle follows, after n of this stream. A stream ends with a record that has the number of its battles, and nothing behind it: one that stops without it is not whole. */
+static inline bool another_battle(int64_t n) {
+  int c = byte();
+  if (c == 1) return true;
+  if (c != 5) die("a battle was expected");
+  if (varint() != n) die("the stream has another number of battles than it says");
+  if (getc_unlocked(in) != EOF || ferror(in)) die("something behind the end of the stream");
+  return false;
 }
 
 static inline void read_team(ps_team *t) {
@@ -78,8 +88,7 @@ enum { MOST_COUNT = 1 << 24, MOST_NAME = 1 << 16 }; /* more than any count of th
 static inline int read_pairs(const ps_dex *dx, const char *file, ps_team pairs[][2], int most) {
   int n = 0;
   open_stream(file, dx);
-  for (int c; n < most && (c = getc_unlocked(in)) != EOF; n++) {
-    if (c != 1) die("a battle was expected");
+  for (; n < most && another_battle(n); n++) {
     for (int64_t len = number(0, MOST_NAME); len > 0; len--) byte();
     if (byte()) { word(8); word(8); }
     read_team(&pairs[n][0]);

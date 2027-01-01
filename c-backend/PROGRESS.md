@@ -145,7 +145,8 @@ The damage query changed in both engines. A Haskell source that the turn loop ru
 - Endeavor against a target with one HP less than the user gave the number that stood for "no damage".
 - A cell answered by a stand-in knows what hit a revived Pokemon before it fainted (Metal Burst). Only C forgot it.
 
-Each has a situation in `Scenarios.hs` and the first two a property in `test/props/DamageQuery.hs`; the old rules, put back one at a time, fail them. The fast tier passes: `parity` 9,259 of 9,259 traces,
+Each has a situation in `Scenarios.hs` and the first two a property in `test/props/DamageQuery.hs`. Put back one at a time, the first roll and the last alone (in either engine), the old Endeavor and the old
+stand-in fail a check; C without its bound on the base damage, with the one on the result kept, fails none: no situation here has a product past 32 bits that the second bound lets through. The fast tier passes: `parity` 9,259 of 9,259 traces,
 `trace-props`, `world-snapshot`, `view-lines`, and all properties of `poke-sim-test`.
 
 ### The stack

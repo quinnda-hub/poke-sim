@@ -49,30 +49,38 @@ dex:
 	flock build/dex.lock sh -ec '(cd .. && cabal build -v1 exe:c-oracle && $(ORACLE) dex c-backend/build/ps_dex.bin.new c-backend/build/ps_ids.h.new data/gen9); \
 	  for f in build/ps_dex.bin build/ps_ids.h; do if cmp -s $$f.new $$f; then rm $$f.new; else mv $$f.new $$f; fi; done'
 
+# The oracle that the checks record with, as the sources are now
+oracle:
+	@mkdir -p build
+	@flock build/dex.lock sh -ec 'cd .. && cabal build -v1 exe:c-oracle'
+
 clean:
 	rm -f $(B)/*.o $(B)/*.a $(B)/ps_natives.c $(B)/ps_replay $(B)/ps_api $(B)/ps_dex_test $(B)/bench_playouts $(B)/bench_damage
-.PHONY: all bench dex clean check-alloc check-api check-dex check-scenarios
+.PHONY: all bench dex oracle clean check-alloc check-api check-dex check-scenarios
 
 # The public calls: refusals, error codes, clones, tapes that run out or lie, integer arguments. The teams come from the first battles of a small fuzz run; the
 # oracle fails when it does not write every one. (Each check has a file of its own: make -j may run them together.)
 TEAMS = cd .. && $(ORACLE) fuzz mixed 1 64 > c-backend/$(B)/$@.psco
-check-api: $(B)/ps_api
+check-api: $(B)/ps_api oracle
 	@$(TEAMS)
 	$(B)/ps_api build/ps_dex.bin $(B)/$@.psco
 
 # The loader against damaged and changed files (test/ps_dex_test.c); meant for a sanitizer build.
-check-dex: $(B)/ps_dex_test
+check-dex: $(B)/ps_dex_test oracle
 	@$(TEAMS)
 	$(B)/ps_dex_test build/ps_dex.bin $(B)/$@.psco $(B)/dex_case.bin
 
 # The damage query in named situations, one mechanic each (oracle/Scenarios.hs): the oracle refuses one that does not show its mechanic.
-check-scenarios: $(B)/ps_replay
+check-scenarios: $(B)/ps_replay oracle
 	@cd .. && $(ORACLE) scenarios > c-backend/$(B)/$@.psco
 	$(B)/ps_replay build/ps_dex.bin $(B)/$@.psco
 
 # Only the loader may allocate: no other object of the library names an allocator. readelf, because nm
 # asks the LTO plugin, which leaves out calloc and the other built-ins. The loader must show one, or the check sees nothing.
 check-alloc: $(B)/libpokesim_c.a
-	@readelf -Ws $(B)/ps_dex.o | grep UND | grep -qw calloc || { echo "readelf finds no allocator in ps_dex.o, which has one: this check sees nothing"; exit 1; }
-	@bad=$$(for o in $(filter-out %/ps_dex.o,$(OBJ)); do readelf -Ws $$o | grep UND | grep -wE 'malloc|calloc|realloc|free|aligned_alloc|posix_memalign|strdup|mmap' | sed "s|^|$$o: |"; done); \
-	if [ -n "$$bad" ]; then echo "$$bad"; exit 1; else echo "no object but ps_dex.o names an allocator"; fi
+	@found=; for o in $(OBJ); do \
+	  names=$$(readelf -Ws $$o) && [ -n "$$names" ] || { echo "readelf cannot read $$o"; exit 1; }; \
+	  if printf '%s\n' "$$names" | grep UND | grep -wE 'malloc|calloc|realloc|free|aligned_alloc|posix_memalign|strdup|mmap' | sed "s|^|$$o: |" | grep .; then found="$$found $$o"; fi; \
+	done; \
+	[ "$$found" = " $(B)/ps_dex.o" ] || { echo "objects that name an allocator:$$found (ps_dex.o must, or this check sees nothing, and no other may)"; exit 1; }; \
+	echo "no object but ps_dex.o names an allocator"

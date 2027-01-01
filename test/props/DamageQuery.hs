@@ -63,7 +63,7 @@ damageProps dex n stat =
     , withTests 1 (lockedQuestion dex) )
   , ( fromString "damage batch: the cells of the two active Pokemon at a move request, with no set replaced, are the damage range (and the greatest and the least of the damage query's rolls)"
     , withTests (fromIntegral n) (batchActivePairIsRange dex) )
-  , ( fromString "damage batch: a Pokemon on the bench that the foe's move then hits after a real switch to it takes the damage of its cell (the roll pinned), where the turn draws nothing else before the roll"
+  , ( fromString "damage batch: a Pokemon on the bench that the foe's move then hits after a real switch to it takes at most and at least the damage of its cell, over the sixteen rolls, where the turn draws nothing else before the roll"
     , stat (benchTargetRealHit dex) )
   , ( fromString "damage batch: a bench Pokemon's cell is the damage range of its side's next move request after a real switch to it, where the turn changed nothing the formula reads"
     , stat (benchAttackerNextTurn dex) )
@@ -974,14 +974,14 @@ healthBeforeMove target msgs = listToMaybe (reverse (mapMaybe shown (takeWhile (
 
 -- | A bench Pokemon of one side is the foe's target: that side switches to it and the other side uses a move of its active Pokemon, in a real 'step' (the log of the omniscient channel;
 -- at a move request both choose, at a switch request, such as a pivot's, only the side that must switch does and the foe's move is the one queued behind it);
--- the damage the move deals to it is the damage of the cell (the attacker's slot against that bench Pokemon) at the roll drawn, with the draws of the turn pinned to the hit that
--- the cell assumes.
+-- the most and the least that the move takes from it, over the sixteen damage rolls, are the cell's (the attacker's slot against that bench Pokemon), with the draws of the turn before the roll
+-- pinned to the hit that the cell assumes.
 --
 -- The hypotheses, each a counted exclusion and not a discard: the case has a switch and a move to choose; the cell answers with damage (not the stand-in, not none, immune or
 -- unsupported); the first damage roll of the step is preceded only by accuracy draws (range 100, pinned to a hit) and the critical-hit draw immediately before it (pinned to
 -- no crit, or to the certain one); the move is the slot's (no lock or Struggle overrides it) and lands on the new Pokemon; the target neither holds a Focus Sash or Band nor has
 -- Sturdy where the hit would take it to 0; the attacker holds no Gem; no Substitute stands. The HP the target had at the move is read from the log (hazards and a berry on
--- entry included), and the damage taken is min(the cell's roll, that HP).
+-- entry included), and the damage taken is min(the cell's greatest or least, that HP).
 benchTargetRealHit :: Dex -> Property
 benchTargetRealHit dex = property $ do
   w <- forAll (Gen.element [AtMove, AtSwitch])
@@ -1007,7 +1007,7 @@ benchTargetRealHit dex = property $ do
   (checked, mattered, (hazardBerry, stakeoutFoe, invalidPending)) <- if isNothing switcher then label "excluded: not a move request or a switch request of one side" >> pure (False, False, (False, False, False)) else if null switches || null oMoves then label "excluded: no switch, or no move of the foe" >> pure (False, False, (False, False, False)) else do
     n <- forAll (Gen.element switches)
     (slotK, oChoice) <- forAll (Gen.element oMoves)
-    r <- forAll (Gen.element [0, 15 :: Int])
+    r <- forAll (Gen.int (Range.constant 0 15)) -- (whose run is looked at; what it took, and the other fifteen's, is compared)
     genSeed <- forAll (Gen.word64 Range.linearBounded)
     let target = sSlots (sideOf s b0) U.! (n - 1)
         am = activeMon o b0
@@ -1036,13 +1036,14 @@ benchTargetRealHit dex = property $ do
             -- the pinned run makes the same draws up to the roll (pinning a draw that is no accuracy test, an item's chance for one, changes the turn)
             rangesOf = map (\(l, h, _) -> (l, h)) . take (ix + 1)
             sameDraws = rangesOf drawsB == rangesOf draws0
-            expectedRoll = if r == 0 then hi else lo
+            -- what the hit takes of the HP, by the roll (a damage of which the low 16 bits are 0 shows no line)
+            taken hp k = maybe 0 ((hp -) . hpOfHealth) (listToMaybe (moveDamageLines targetId (beforeResidual (snd (fst (run (M.insert ix k pins)))))))
             firstMove = listToMaybe [ix' | MMove i ix' _ _ <- msgsB, i == attackerId]
             overridden = firstMove /= Just (mvIx slotMove)
             hpBefore = healthBeforeMove targetId msgsB
             tm = monOf b0 (Actor s target)
             -- (read from the Pokemon itself: it is on the bench in the battle the cell is asked of)
-            survives hp = expectedRoll >= hp
+            survives hp = hi >= hp
               && (itemId dex (monItem tm) == "focusband" || (itemId dex (monItem tm) == "focussash" && hp == monMaxHp tm) || (abilityId dex (monAbility tm) == "sturdy" && hp == monMaxHp tm)
                   || mvId slotMove `elem` ["falseswipe", "holdback"])
             gemHolder = "gem" `T.isSuffixOf` itemId dex (monItem am)
@@ -1053,11 +1054,12 @@ benchTargetRealHit dex = property $ do
           _ | overridden -> label "excluded: the first move is not the slot's" >> pure (False, False, (False, False, False))
           ([], _) -> label "excluded: the move did not land" >> pure (False, False, (False, False, False))
           (_, Nothing) -> label "excluded: no HP shown before the move" >> pure (False, False, (False, False, False))
-          (h : _, Just hp)
+          (_ : _, Just hp)
             | survives hp -> label "excluded: the target survives the hit" >> pure (False, False, (False, False, False))
             | gemHolder -> label "excluded: a Gem" >> pure (False, False, (False, False, False))
             | otherwise -> do
-                hp - hpOfHealth h === min expectedRoll hp
+                let losses = map (taken hp) [0 .. 15]
+                (maximum losses, minimum losses) === (min hi hp, min lo hp)
                 -- whether the switch-in mattered: the cell is not what the Pokemon placed in the slot with no event would give
                 let ents = if s == P1 then (target, -1) else (-1, target)
                     bare = rangeCell (damageRangeAt False dex (standInRef b0 ents) o slotK False)

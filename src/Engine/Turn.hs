@@ -2250,8 +2250,8 @@ hitDamage fmt dx user target mv = do
   (dmg, mv', _) <- hitDamageSteady fmt dx user target mv
   pure (dmg, mv')
 
--- | 'hitDamage', and whether no truncation to 32 or 16 bits changed a number after the roll ('steadyFrom', 'steadyTo'), or there was no roll. Then the damage of the same hit with a later
--- draw of the roll is steady too, and is not greater. The damage query reads it ('Engine.DamageQuery.damageRange'), the turn loop does not.
+-- | 'hitDamage', and whether no truncation to 32 or 16 bits changed a number of the formula ('steadyBase', 'steadyFrom', 'steadyTo'), or there was no formula. Then the damage of the same hit with a
+-- later draw of the roll is steady too, and is not greater. The damage query reads it ('Engine.DamageQuery.damageRange'), the turn loop does not.
 {-# INLINABLE hitDamageSteady #-}
 hitDamageSteady :: MonadEngine m => Format -> Dex -> Actor -> Actor -> MoveData -> Eng m (Int, MoveData, Bool)
 hitDamageSteady fmt dx user target mv = do
@@ -2532,7 +2532,7 @@ getDamageRest fmt dx user target b bp0 mv = do
   let pre = modifyDamage fmt dx um typeModNow mv crit (hasAbility dx b user (dxAbGuts dx)) stabMod r weathered
   whole <- fromRelay pre <$> runEventCrit dx crit EvModifyDamage user (Just target) (Just mv) (RInt pre)
   let dmg = finalDamage fmt whole
-      steady = weathered < steadyFrom && pre < steadyTo && whole <= 0xFFFF
+      steady = ((2 * monLevel um) `quot` 5 + 2) * power * attack < 4294967296 && base < steadyBase && weathered < steadyFrom && pre < steadyTo && whole <= 0xFFFF
   -- modifyDamage's STAB step (1835-1841): a Stellar user's boost marks the move in use and pushes its type onto
   -- @stellarBoostedTypes@ (never cleared: pokemon.ts 504 is the constructor). The marker is set where the state is written, the
   -- hit's result is the same either way.
@@ -2547,12 +2547,14 @@ getDamageRest fmt dx user target b bp0 mv = do
       steady `seq` pure (dmg, mvT {mvStellarBoosted = True}, steady)
     else steady `seq` pure (dmg, mvT, steady)
 
--- | Bounds under which the numbers of the formula after the roll stay whole ('hitDamageSteady'). A product is truncated to 32 bits before it is divided again ('Engine.Modifier.modify'), so that
--- a damage of many millions comes out as any number, and a later roll's can be the greater. From a base damage below 'steadyFrom' no product of 'modifyDamage' reaches 2^32: 1.5 for a critical
+-- | Bounds under which the numbers of the formula stay whole ('hitDamageSteady'). A product is truncated to 32 bits before it is divided again ('Engine.Modifier.modify'), so that
+-- a damage of many millions comes out as any number, and a later roll's can be the greater. The product of level, power and attack is compared itself. Below 'steadyBase' the product of the
+-- @WeatherModifyDamage@ event, whose modifiers are less than 2, does not reach 2^32. From what comes out of it, below 'steadyFrom', no product of 'modifyDamage' reaches 2^32: 1.5 for a critical
 -- hit, 2.25 for STAB at most (Adaptability's), 64 for the types at most (the modifier is clamped to 6 doublings), 2048 for the burn. What comes out of it falls with the roll, each step being
 -- a multiplication and a division that keep the order. The @ModifyDamage@ event then multiplies with a modifier that the roll does not change: with less than 64 times 4096, which no chain
 -- of its handlers comes near, a value below 'steadyTo' does not reach 2^32 either.
-steadyFrom, steadyTo :: Int
+steadyBase, steadyFrom, steadyTo :: Int
+steadyBase = 500000
 steadyFrom = 8192
 steadyTo = 16384
 
