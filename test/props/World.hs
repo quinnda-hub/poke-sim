@@ -214,7 +214,7 @@ atWhereIs w b = case (w, request b) of
   _ -> False
 
 -- | Whether the description cannot carry the battle, by name: the state it holds is one the format refuses (a Pokemon that has transformed, one under Illusion).
--- (The other documented gaps, docs/ffi.md, are left to chance: a generated case that reaches one, such as Assurance at a pivot's request, would fail, and names a limit of the format and not of the engine.)
+-- (Gaps that only some cells or choices read are 'gapCell' and 'gapChoices'.)
 excluded :: Battle -> Maybe String
 excluded b
   | any (\m -> monTransformed m) mons = Just "a Pokemon has transformed (refused)"
@@ -223,6 +223,34 @@ excluded b
   | bRequest b == ReqSwitch && SV.any (\ac -> acKind ac `notElem` [KMove, KResidual]) (bQueue b) = Just "a switch request with an action queued that a description has no key for (a switch)"
   | otherwise = Nothing
   where mons = [m | p <- [P1, P2], m <- SV.toList (sMons (sideOf p b))]
+
+-- | Whether a cell may read what the description cannot carry (docs/ffi.md, "Documented gaps"), the moves, abilities and items being those of the sets asked about.
+-- At a request in the middle of a turn: what the turn's moves did (Assurance, Payback, Retaliate after a second replacement, Fusion Bolt and Fusion Flare), and a berry that Harvest or an item
+-- that Pickup gives back in the Residual still to run. At any request: whether a Pokemon that has eaten a berry may use Belch, and so Terastallize where it has nothing else.
+gapCell :: Dex -> Battle -> Maybe Team -> Maybe Team -> DamageCell -> Bool
+gapCell dex b t1 t2 (DamageCell p i slot tera j) = case (sMons (sideOf p b') SV.!? i, sMons (sideOf (other p) b') SV.!? j) of
+  (Just user, Just target) ->
+    let moves = [mvId (moveData dex (msMove ms)) | ms <- SV.toList (monMoves user)]
+        move = if slot < 0 then Nothing else listToMaybe (drop slot moves)
+        regains m = abilityId dex (monAbility m) `elem` ["harvest", "pickup"] && monItem m < 0
+     in (midTurn && (maybe False (`elem` ["assurance", "payback", "retaliate", "fusionbolt", "fusionflare"]) move || any regains [user, target]))
+          || (tera && "belch" `elem` moves && monAteBerry user)
+  _ -> False
+  where
+    b' = replaceSets dex t1 t2 b
+    midTurn = bRequest b == ReqSwitch
+
+-- | Whether what a player may choose reads what the description cannot carry: that Imprison's disable is a secret, where it leaves the Pokemon no move.
+gapChoices :: Battle -> Player -> Bool
+gapChoices b p = let m = activeMon p b in monHiddenDisabled m /= 0 && not (SV.any (\ms -> msPP ms > 0 && not (msDisabled ms)) (monMoves m))
+
+-- | Teams that reach those gaps, so that the round trip shows that they are the only ones: pivots with the moves that read the turn, berries eaten and given back, Belch, Imprison.
+gapTeams :: Dex -> Gen (Team, Team)
+gapTeams dex = Gen.choice
+  [ kitTeams [("pressure", "", pure ["uturn", m]) | m <- ["assurance", "payback", "retaliate", "fusionbolt", "fusionflare"]] ["tackle"] dex
+  , kitTeams [("harvest", "sitrusberry", pure ["sunnyday", "uturn"]), ("pressure", "", pure ["uturn", "knockoff"]), ("pickup", "sitrusberry", pure ["uturn", "knockoff"])] ["tackle"] dex
+  , kitTeams [("pressure", "sitrusberry", pure ["belch"]), ("pressure", "", pure ["earthquake", "bodyslam"])] [] dex
+  , kitTeams [("pressure", "", pure ["imprison", "psychic", "shadowball"]), ("pressure", "", pure ["psychic", "shadowball"])] [] dex ]
 
 -- ---------------------------------------------------------------------------
 -- The round trip
@@ -235,7 +263,7 @@ genSnapshot dex = do
   (w, revive) <- forAll (Gen.frequency [(6, pure (AtMove, False)), (3, pure (AtSwitch, False)), (1, pure (AtSwitch, True))])
   b <- if revive
     then genPointUntil dex (reviveTeams dex) (\x -> bRequest x == ReqSwitch && any (\p -> monSwitchFlag (activeMon p x) == SwitchRevive) [P1, P2])
-    else genPointWith dex (if w == AtSwitch then switchTeams dex else Gen.frequency [(5, teamsGen dex), (1, genLockTeams dex)]) w
+    else genPointWith dex (if w == AtSwitch then switchTeams dex else Gen.frequency [(5, teamsGen dex), (1, genLockTeams dex), (1, gapTeams dex)]) w
   pure (w, b)
 
 roundTrip :: Dex -> Property
@@ -250,16 +278,20 @@ roundTrip dex = property $ do
         view <- evalEither (parseView dex json)
         b' <- evalEither (buildBattle dex view)
         -- the invariants of a decision point, the heard-cache invariant among them
+        -- (but for the moves offered where Imprison has left none, which 'gapChoices' names)
         case checkBattle dex b' of
-          Left e -> footnote e >> failure
-          Right () -> pure ()
+          Left e | not (any (gapChoices b) [P1, P2]) -> footnote e >> failure
+          _ -> pure ()
         refreshHeard dex b' === b'
         -- what each player is asked and what the engine accepts
-        forM_ [P1, P2] $ \p -> do
+        forM_ [p | p <- [P1, P2], not (gapChoices b p)] $ \p -> do
           legalChoices b' p === legalChoices b p
-        cells <- forAll (genCells b)
+        cells0 <- forAll (genCells b)
         (r1, r2) <- forAll (genReplacements dex b)
-        let answers x t1 t2 = SV.toList (damageBatch dex x t1 t2 (SV.fromList cells))
+        let -- (and every move of a Pokemon that the request brings in or that stays, on the foe's active one)
+            cells = cells0 ++ [DamageCell p i sl tera (activeOrig (sideOf (other p) b)) | w == AtSwitch, p <- [P1, P2], i <- [0 .. SV.length (sMons (sideOf p b)) - 1], sl <- [0 .. 3], tera <- [False, True]]
+            answers x t1 t2 = [r | (c, r) <- zip cells (SV.toList (damageBatch dex x t1 t2 (SV.fromList cells))), not (gapCell dex b t1 t2 c)]
+            gaps = length (filter (gapCell dex b Nothing Nothing) cells)
         footnote (unlines [show p ++ " volatiles: " ++ show [condName (toEnum v) | Volatile v _ <- SV.toList (monVolatiles (activeMon p b))] ++ " ability " ++ show (monAbility (activeMon p b)) ++ " item " ++ show (monItem (activeMon p b)) | p <- [P1, P2]])
         footnote (unlines ("the built battle differs from the original in:" : stateDiff b b'))
         answers b' Nothing Nothing === answers b Nothing Nothing
@@ -270,6 +302,7 @@ roundTrip dex = property $ do
         label (if someMon "stats" then "a stats key written" else "no stats key written")
         label (if someMon "base_species" then "a base_species key written" else "no base_species key written")
         cover 50 "built and compared" True
+        cover 1 "a cell set aside that reads what a description cannot carry" (gaps > 0)
         let midTurn = w == AtSwitch && (any (\p -> monSwitchFlag (activeMon p b) /= NoSwitch && not (monFainted (activeMon p b))) [P1, P2] || not (SV.null (bQueue b)))
             flagged k = w == AtSwitch && or [monSwitchFlag (activeMon p b) == k && not (monFainted (activeMon p b)) | p <- [P1, P2]]
             queuedMove = w == AtSwitch && SV.any ((== KMove) . acKind) (bQueue b)
@@ -284,7 +317,7 @@ roundTrip dex = property $ do
 -- (The requests of a Revival Blessing user come from 'reviveTeams', in 'roundTrip'.)
 switchTeams :: Dex -> Gen (Team, Team)
 switchTeams dex = Gen.frequency
-  [ (3, teamsGen dex), (1, genLockTeams dex), (3, pivotTeams dex), (2, slowPivotTeams dex), (2, ejectButtonTeams dex), (1, forcedTeams dex) ]
+  [ (3, teamsGen dex), (1, genLockTeams dex), (3, pivotTeams dex), (2, slowPivotTeams dex), (2, ejectButtonTeams dex), (1, forcedTeams dex), (2, gapTeams dex) ]
 
 -- ---------------------------------------------------------------------------
 -- Refusals

@@ -1202,8 +1202,8 @@ switchedHitAgrees dex b0 s n slotK oChoice r genSeed = do
         if st /= BatchInvalid && movesOf /= [mvIx slotMove] then aside "the first move is not the slot's"
           -- (a damaging move may do none for a reason that is not the cell's: a miss, a failure (a Sucker Punch against the switch), a hit that is to come (Future Sight, a charge), a Substitute that took it,
           -- or an immunity that the query does not ask for (Dream Eater's against a Pokemon that is awake, Endeavor's against one with no more HP, a one-hit knockout's, one that another ability than Levitate gives, which
-          -- the line names: Bulletproof). A damage line is no such case: it contradicts the cell)
-          else if st /= BatchInvalid && not (mvStatus slotMove) && null (moveDamageLines targetId msgsB) && null [() | mvId slotMove `notElem` ["dreameater", "endeavor"], mrOhko (mvRule slotMove) == NoOhko, MImmune i _ ts <- msgsB, i == targetId, null ts || entrant == "levitate"] then aside "a damaging move without damage that met no immunity"
+          -- the line names: Bulletproof) or may not reach (Present and Shell Side Arm, the two moves whose preparation can draw: unsupported). A damage line is no such case: it contradicts the cell)
+          else if st /= BatchInvalid && not (mvStatus slotMove) && null (moveDamageLines targetId msgsB) && null [() | mvId slotMove `notElem` ["dreameater", "endeavor", "present", "shellsidearm"], mrOhko (mvRule slotMove) == NoOhko, MImmune i _ ts <- msgsB, i == targetId, null ts || entrant == "levitate"] then aside "a damaging move without damage that met no immunity"
           else do
             moveDamageLines targetId msgsB === []
             when (st == BatchInvalid) (assert (foeGone || targetFainted || pendingSwitch))

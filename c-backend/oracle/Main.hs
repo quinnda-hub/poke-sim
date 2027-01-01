@@ -172,10 +172,10 @@ type Asks = Maybe Int
 
 -- | One battle's record. The draws of a step are those the chooser made (kept apart, before them) and those of the engine. At its end, how much of a recording is left:
 -- the draws of the tape, and the choices that @left@ counts. A whole recording leaves none.
-playB :: Dex -> Asks -> String -> Maybe SMGen -> TS -> (Team, Team) -> Chooser s -> (s -> Int) -> s -> (BB.Builder, Int, Int)
-playB dx every name gen ts0 (t1, t2) choose left s0 =
+playB :: Dex -> Asks -> String -> Maybe Word64 -> TS -> (Team, Team) -> Chooser s -> (s -> Int) -> s -> (BB.Builder, Int, Int)
+playB dx every name seed ts0 (t1, t2) choose left s0 =
   let (b0, TS src1 ds0) = runRec ts0 (newBattle dx gen9ou t1 t2)
-      header = BB.word8 1 <> text name <> (case gen of { Nothing -> BB.word8 0; Just g -> let (a, c) = unseedSMGen g in BB.word8 1 <> BB.word64LE a <> BB.word64LE c })
+      header = BB.word8 1 <> text name <> (case seed of { Nothing -> BB.word8 0; Just s -> let (a, c) = unseedSMGen (mkSMGen s) in BB.word8 1 <> BB.word64LE s <> BB.word64LE a <> BB.word64LE c })
         <> teamB t1 <> teamB t2 <> draws (reverse ds0)
       named = foldl (\h c -> (h `xor` fromIntegral (fromEnum c)) * 1099511628211) 14695981039346656037 name :: Word64
       asksB i b = case every of
@@ -246,7 +246,8 @@ scenarioB dx i sc = do
   maybe (Right [with, without]) (Left . ((scName sc ++ ": ") ++)) (holds (scRelation sc, a, b))
   where
     side what pl = do
-      let gen = mkSMGen (fromIntegral i)
+      let seed = fromIntegral i
+          gen = mkSMGen seed
           name = "scenario " ++ scName sc ++ ", " ++ what
           (slot, tera) = plAsk pl
           choices = [(choiceIn c1, choiceIn c2) | (c1, c2) <- plChoices pl]
@@ -265,7 +266,7 @@ scenarioB dx i sc = do
       t1 <- parseTeam dx (fst (plTeams pl))
       t2 <- parseTeam dx (snd (plTeams pl))
       b <- end (TS (Gen gen) []) (t1, t2)
-      pure (maybe (damageQuery dx b P1 slot tera) (cell b) (plCell pl), (name, playB dx (Just 1) name (Just gen) (TS (Gen gen) []) (t1, t2) follow length choices))
+      pure (maybe (damageQuery dx b P1 slot tera) (cell b) (plCell pl), (name, playB dx (Just 1) name (Just seed) (TS (Gen gen) []) (t1, t2) follow length choices))
 
 -- ---------------------------------------------------------------------------
 -- Random battles
@@ -468,7 +469,7 @@ main = do
             (v2, p2) = randomTeam dx pl profile p1
             name = "fuzz " ++ prof ++ " " ++ seed ++ " 1 " ++ show i ++ concat [' ' : a | a <- focusArgs rest ++ ["--long" | long]]
         case (parseTeam dx v1, parseTeam dx v2) of
-          (Right t1, Right t2) -> plus acc <$> emitBattle name (playB dx asking name (Just gen) (TS (Gen gen) []) (t1, t2) (policy long profile) (const 0) p2)
+          (Right t1, Right t2) -> plus acc <$> emitBattle name (playB dx asking name (Just s) (TS (Gen gen) []) (t1, t2) (policy long profile) (const 0) p2)
           (Left e, _) -> hPutStrLn stderr (name ++ ": " ++ e) >> pure acc
           (_, Left e) -> hPutStrLn stderr (name ++ ": " ++ e) >> pure acc) (0, 0, 0) [first .. first + read count - 1 :: Int]
       report (read count) r
@@ -504,7 +505,7 @@ main = do
     askArg xs = case break (== "--asks") xs of
       (before, _ : n : rest) -> (before ++ rest, Just (read n))
       _ -> (xs, Nothing)
-    putHeader dx = BL.putStr (BB.toLazyByteString (BB.byteString "PSCO" <> BB.word32LE 4 <> BB.word64LE (dexHash dx) <> BB.word32LE (fromIntegral sectionCount)))
+    putHeader dx = BL.putStr (BB.toLazyByteString (BB.byteString "PSCO" <> BB.word32LE 5 <> BB.word64LE (dexHash dx) <> BB.word32LE (fromIntegral sectionCount)))
     plus (a, b, c) (x, y, z) = let { a' = a + x; b' = b + y; c' = c + z } in a' `seq` b' `seq` c' `seq` (a', b', c')
     -- every battle asked for, or a failure: one that the reference could not play has said why above
     report want (n, s, d) = do

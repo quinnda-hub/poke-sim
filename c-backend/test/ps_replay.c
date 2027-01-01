@@ -189,7 +189,13 @@ int main(int argc, char **argv) {
       name[len] = 0;
       bool seeded = byte();
       ps_rng gen = {0}, rng;
-      if (seeded) { gen.seed = word(8); gen.gamma = word(8); }
+      bool seeds = true;
+      if (seeded) { /* the seed, and the two words that 'mkSMGen' makes of it */
+        ps_rng_seed(&gen, word(8));
+        uint64_t seed = word(8), gamma = word(8);
+        seeds = gen.seed == seed && gen.gamma == gamma;
+        gen.seed = seed, gen.gamma = gamma; /* (the draws after it are judged for themselves) */
+      }
       static ps_team t1, t2;
       read_team(&t1);
       read_team(&t2);
@@ -206,6 +212,7 @@ int main(int argc, char **argv) {
         code = ps_battle_init(&b, dx, &t1, &t2, &rng);
         if (code == PS_OK && rng.count != n_draws) what = "fewer draws than the reference";
         if (seeded && !same_generator(&gen)) what = "SplitMix64 gives another draw";
+        if (!seeds) what = "ps_rng_seed makes another generator of the seed";
       }
       ps_choice c1 = 0, c2 = 0;
       for (;; decision++) {

@@ -34,7 +34,7 @@ static inline uint64_t word(int n) { uint64_t w = 0; for (int i = 0; i < n; i++)
 static inline void open_stream(const char *file, const ps_dex *dx) {
   in = strcmp(file, "-") ? fopen(file, "rb") : stdin;
   if (!in) die(file);
-  if (word(4) != 0x4f435350u || word(4) != 4) die("not a PSCO stream of version 4");
+  if (word(4) != 0x4f435350u || word(4) != 5) die("not a PSCO stream of version 5");
   if (word(8) != ps_dex_hash(dx)) die("the stream was made with another dex");
   if (word(4) != PS_SECTIONS) die("the stream has another number of sections");
 }
@@ -94,7 +94,7 @@ static inline int read_pairs(const ps_dex *dx, const char *file, ps_team pairs[]
     ps_team *pair = n < most ? pairs[n] : unused;
     if (n == INT_MAX) die("too many battles");
     for (int64_t len = number(0, MOST_NAME); len > 0; len--) byte();
-    if (byte()) { word(8); word(8); }
+    if (byte()) { word(8); word(8); word(8); }
     read_team(&pair[0]);
     read_team(&pair[1]);
     skip_ints(3 * number(0, MOST_COUNT));
