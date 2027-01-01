@@ -216,6 +216,10 @@ enum { PS_REQ_P1_WON = 1, PS_REQ_P2_WON = 2, PS_REQ_TIE = 3, PS_REQ_TEAM = 4, PS
 /* ---- Calls. */
 typedef struct ps_dex ps_dex;
 
+/* The stack that a thread needs to call the library, with room for a caller of its own; a larger build (a sanitizer, no optimisation) needs more. PROGRESS.md has
+ * how it was measured. */
+enum { PS_STACK_BYTES = 256 * 1024 };
+
 ps_dex *ps_dex_load(const char *path, char *error, size_t error_size); /* NULL, with a message in error, when the file is missing or not this build's */
 void ps_dex_free(ps_dex *dx);
 uint64_t ps_dex_hash(const ps_dex *dx);
@@ -226,7 +230,8 @@ static inline void ps_battle_clone(ps_battle *to, const ps_battle *from) { memcp
 
 /* What is asked now (PS_REQ_), and of which players. */
 int ps_request(const ps_battle *b, int *p1, int *p2);
-/* The legal choices of a player (0 or 1), in the reference's order; at most PS_MAX_CHOICES. Any other player has none, and need not struggle. */
+/* The legal choices of a player (0 or 1), in the reference's order; at most PS_MAX_CHOICES. Any other player has none, and need not struggle. At team preview it lists
+ * one order for each lead (the others behind it in team order); ps_step accepts any order of the whole team, each position from 1 to the team's size once. */
 int ps_legal_choices(const ps_battle *b, int player, ps_choice *out);
 int ps_must_struggle(const ps_battle *b, int player);
 

@@ -1,5 +1,5 @@
 /* What the differential check does not reach: the refusals of the public calls, clones, the draws of ps_rng_replay running out, and damage queries from several
- * threads at once.
+ * threads at once. Every thread that calls the library here has the stack that pokesim_c.h asks of a caller (larger under a sanitizer, whose frames are).
  *
  *   ps_api DEX TEAMS        TEAMS: a PSCO stream (c-oracle traces or fuzz), of which the first battles' teams are used */
 #define _POSIX_C_SOURCE 200809L
@@ -9,6 +9,24 @@
 
 static int failed;
 #define CHECK(ok) do { if (!(ok)) { printf("%s:%d: %s\n", __FILE__, __LINE__, #ok); failed++; } } while (0)
+
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(undefined_behavior_sanitizer)
+#define SANITIZED 1
+#endif
+#elif defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define SANITIZED 1
+#endif
+#ifdef SANITIZED
+enum { TEST_STACK = 8 * PS_STACK_BYTES };
+#else
+enum { TEST_STACK = PS_STACK_BYTES };
+#endif
+static void on_small_stack(pthread_t *thread, void *(*run)(void *), void *arg) {
+  pthread_attr_t attr;
+  if (pthread_attr_init(&attr) || pthread_attr_setstacksize(&attr, TEST_STACK) || pthread_create(thread, &attr, run, arg)) die("no thread");
+  pthread_attr_destroy(&attr);
+}
 
 /* Two battles that were run apart: their bytes may differ in the padding. The canonical state, and the masks from what they are made of. */
 static bool same(const ps_dex *dx, const ps_battle *a, const ps_battle *b) {
@@ -25,7 +43,7 @@ static ps_choice pick(const ps_battle *b, int p, int asked, ps_rng *r) {
 }
 
 static void refusals(const ps_dex *dx, const ps_team t[2]) {
-  ps_battle b, was;
+  static ps_battle b, was;
   ps_rng r;
   ps_rng_seed(&r, 7);
   ps_team bad = t[1];
@@ -60,7 +78,7 @@ static void refusals(const ps_dex *dx, const ps_team t[2]) {
  * outside the list (Engine.Turn, 'validate'): Struggle takes it, a locked move takes it, nothing else does. A lock is not visible from outside, only that it
  * leaves one choice, move 1; the differential check covers which of those are locks. Accepted choices are played on a clone, which leaves the battle alone. */
 static long playout(const ps_dex *dx, const ps_team t[2], ps_rng *r, bool every) {
-  ps_battle b, c, was;
+  static ps_battle b, c, was;
   long n = 0;
   CHECK(ps_battle_init(&b, dx, &t[0], &t[1], r) == PS_OK);
   for (int a1, a2; ps_request(&b, &a1, &a2) >= PS_REQ_TEAM && n < 3000; n++) {
@@ -127,7 +145,7 @@ static void *ask_again(void *arg) {
   return NULL;
 }
 static void damage(const ps_dex *dx, const ps_team t[2], ps_rng *r) {
-  ps_battle b, was;
+  static ps_battle b, was;
   ps_damage_out o;
   ps_damage_cell cell = {.player = 0};
   ps_damage_cell_out row;
@@ -162,7 +180,7 @@ static void damage(const ps_dex *dx, const ps_team t[2], ps_rng *r) {
   asker each[4];
   for (int i = 0; i < 4; i++) {
     each[i] = (asker){dx, &b, t, &own, 0};
-    if (pthread_create(&thread[i], NULL, ask_again, &each[i])) die("no thread");
+    on_small_stack(&thread[i], ask_again, &each[i]);
   }
   for (int i = 0; i < 4; i++) { pthread_join(thread[i], NULL); CHECK(!each[i].wrong); }
   CHECK(!memcmp(&b, &was, sizeof b)); /* nothing asked changes the battle */
@@ -214,7 +232,7 @@ static void tapes(const ps_dex *dx, const ps_team t[2]) {
   CHECK(ps_battle_init(&b, dx, &t[0], &t[0], &r) == PS_OK);
   for (int p = 0; p < 2; p++) c[p] = ps_legal_choices(&b, p, legal) ? legal[0] : PS_CHOICE_NONE;
   int n = record(dx, &b, c, r, tape, MOST), shuffles = 0;
-  for (int i = 0; i < n; i++) shuffles += tape[i].lo > 0;
+  for (int i = 0; i < n; i++) shuffles += tape[i].hi - tape[i].lo == 2; /* one of the two of a tie goes first */
   CHECK(n > 0 && shuffles > 0);
   bad_values(dx, &b, c, tape, n);
   /* Roar: the Pokemon that is dragged in is drawn */
@@ -264,9 +282,9 @@ static void integers(const ps_dex *dx, const ps_team t[2]) {
   for (int i = 0; i < 2; i++) CHECK(ps_damage_batch(&b, dx, NULL, NULL, &cell, counts[i], &row) == PS_ERR_ARGUMENT && ps_error_detail() == 0 && row.status == 77);
 }
 
-int main(int argc, char **argv) {
-  psco_program = "ps_api";
-  if (argc != 3) die("usage: ps_api DEX TEAMS");
+/* Every call of the library, on the thread that it is run on. */
+static void *calls(void *arg) {
+  char **argv = arg;
   char error[256];
   CHECK(!ps_dex_load("/nonexistent", error, sizeof error));
   CHECK(!ps_dex_load(argv[2], error, sizeof error)); /* not a dex */
@@ -274,6 +292,7 @@ int main(int argc, char **argv) {
   if (!dx) die(error);
   static ps_team t[64][2];
   int n = read_pairs(dx, argv[2], t, 64);
+  CHECK(n == 64); /* every battle that check-api asks the oracle for */
   if (!n) die("no team pairs");
   for (int i = 0; i < n; i++) refusals(dx, t[i]);
   for (int i = 0; i < n; i++) { tapes(dx, t[i]); integers(dx, t[i]); }
@@ -282,7 +301,7 @@ int main(int argc, char **argv) {
   for (int i = 0; i < n; i++) damage(dx, t[i], &r);
   long steps = 0;
   for (int i = 0; i < 20 * n; i++) steps += playout(dx, t[i % n], &r, i < 2 * n);
-  ps_battle b;
+  static ps_battle b;
   ps_draw none = {0};
   ps_rng_replay(&r, &none, 0); /* an empty tape: the first draw fails, and says which one it wanted */
   int code = ps_battle_init(&b, dx, &t[0][0], &t[0][1], &r);
@@ -294,5 +313,13 @@ int main(int argc, char **argv) {
   CHECK(code == PS_ERR_TAPE && (ps_error_detail() & 0xffff) > 0);
   ps_dex_free(dx);
   printf("%d team pairs, %ld steps, %d checks failed\n", n, steps, failed);
+  return NULL;
+}
+int main(int argc, char **argv) {
+  psco_program = "ps_api";
+  if (argc != 3) die("usage: ps_api DEX TEAMS");
+  pthread_t thread;
+  on_small_stack(&thread, calls, argv);
+  pthread_join(thread, NULL);
   return failed != 0;
 }
