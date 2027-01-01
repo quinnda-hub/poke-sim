@@ -29,7 +29,7 @@ static void take_team(ps_team *t) {
     *s = (ps_set){0};
     s->species = (int16_t)take_in(INT16_MIN, INT16_MAX); s->ability = (int16_t)take_in(INT16_MIN, INT16_MAX); s->item = (int16_t)take_in(INT16_MIN, INT16_MAX);
     s->level = (uint8_t)take_in(0, UINT8_MAX); s->nature = (uint8_t)take_in(0, UINT8_MAX);
-    s->gender = (int8_t)take_in(INT8_MIN, INT8_MAX); s->tera_type = (int8_t)take_in(INT8_MIN, INT8_MAX); s->shiny = (uint8_t)take_in(0, UINT8_MAX);
+    s->gender = (int8_t)take_in(INT8_MIN, INT8_MAX); s->tera_type = (int8_t)take_in(INT8_MIN, INT8_MAX); s->shiny = (uint8_t)take_in(0, 1);
     for (int k = 0; k < 6; k++) s->evs[k] = (uint8_t)take_in(0, UINT8_MAX);
     for (int k = 0; k < 6; k++) s->ivs[k] = (uint8_t)take_in(0, UINT8_MAX);
     s->n_moves = (uint8_t)take_in(0, PS_MOVES);

@@ -97,7 +97,7 @@ draws by the draw's range only). No answer differs.
 
 The queries count the slots and Terastallizations that must be refused; about a quarter deal damage. The sanitizer build reported nothing.
 
-`make check-scenarios`: 91 situations, 182 battles, among them Supreme Overlord, Protosynthesis and Quark Drive with each source, the four Ruin abilities, Sharpness, Purifying Salt,
+`make check-scenarios`: 92 situations, 184 battles, among them Supreme Overlord, Protosynthesis and Quark Drive with each source, the four Ruin abilities, Sharpness, Purifying Salt,
 Terastallization (a type it has, a new one, Stellar once and always), the four terrains, sun, rain, sand and snow, the screens and the moves that end them, Unaware on both sides, Mold Breaker,
 certain critical hits, Body Press, Foul Play, Psyshock, Loaded Dice and other moves of several hits, damage by level and by fraction, and immunities.
 

@@ -35,7 +35,7 @@ static inline uint64_t word(int n) { uint64_t w = 0; for (int i = 0; i < n; i++)
 static inline void open_stream(const char *file, const ps_dex *dx) {
   in = strcmp(file, "-") ? fopen(file, "rb") : stdin;
   if (!in) die(file);
-  if (word(4) != 0x4f435350u || word(4) != 6) die("not a PSCO stream of version 6");
+  if (word(4) != 0x4f435350u || word(4) != 7) die("not a PSCO stream of version 7");
   if (word(8) != ps_dex_hash(dx)) die("the stream was made with another dex");
   if (word(4) != PS_SECTIONS) die("the stream has another number of sections");
 }
@@ -56,7 +56,7 @@ static inline void read_team(ps_team *t) {
     ps_set *s = &t->sets[i];
     s->species = (int16_t)number(INT16_MIN, INT16_MAX); s->ability = (int16_t)number(INT16_MIN, INT16_MAX); s->item = (int16_t)number(INT16_MIN, INT16_MAX);
     s->level = (uint8_t)number(0, UINT8_MAX); s->nature = (uint8_t)number(0, UINT8_MAX);
-    s->gender = (int8_t)number(INT8_MIN, INT8_MAX); s->tera_type = (int8_t)number(INT8_MIN, INT8_MAX); s->shiny = (uint8_t)number(0, UINT8_MAX);
+    s->gender = (int8_t)number(INT8_MIN, INT8_MAX); s->tera_type = (int8_t)number(INT8_MIN, INT8_MAX); s->shiny = (uint8_t)number(0, 1);
     for (int k = 0; k < 6; k++) s->evs[k] = (uint8_t)number(0, UINT8_MAX);
     for (int k = 0; k < 6; k++) s->ivs[k] = (uint8_t)number(0, UINT8_MAX);
     s->n_moves = (uint8_t)number(0, PS_MOVES);

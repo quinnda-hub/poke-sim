@@ -190,7 +190,7 @@ int main(int argc, char **argv) {
 #endif
   static int unported[N_COUNT];
   long battles = 0, named = 0, agree = 0, differ = 0, gaps = 0, points = 0, total_draws = 0, index = 0;
-  static ps_battle b, before;
+  static ps_battle b, before, own; /* own: a seeded battle once more, on the generator itself and not on the tape */
   for (int f = 0; f < n_files; f++) {
     open_stream(files[f], dx);
     for (int64_t n = 0; another_battle(n); n++) {
@@ -199,12 +199,14 @@ int main(int argc, char **argv) {
       for (int64_t i = 0; i < len; i++) name[i] = (char)byte();
       name[len] = 0;
       bool seeded = flag();
-      ps_rng gen = {0}, rng;
+      ps_rng gen = {0}, rng, live = {0};
+      uint64_t drawn = 0; /* how often the generator has been asked */
       bool seeds = true;
       if (seeded) { /* the seed, and the two words that 'mkSMGen' makes of it */
         ps_rng_seed(&gen, word(8));
         uint64_t seed = word(8), gamma = word(8);
         seeds = gen.seed == seed && gen.gamma == gamma;
+        live = gen;
         gen.seed = seed, gen.gamma = gamma; /* (the draws after it are judged for themselves) */
       }
       static ps_team t1, t2;
@@ -223,6 +225,7 @@ int main(int argc, char **argv) {
         code = ps_battle_init(&b, dx, &t1, &t2, &rng);
         if (code == PS_OK && rng.count != n_draws) what = "fewer draws than the reference";
         if (seeded && !same_generator(&gen)) what = "SplitMix64 gives another draw";
+        if (seeded && code == PS_OK && !what && (ps_battle_init(&own, dx, &t1, &t2, &live) != PS_OK || live.seed != gen.seed || live.count != (drawn += n_draws))) what = "the battle made from the seed draws otherwise";
         if (!seeds) what = "ps_rng_seed makes another generator of the seed";
       }
       ps_choice c1 = 0, c2 = 0;
@@ -249,6 +252,7 @@ int main(int argc, char **argv) {
           bool bad = code != PS_OK || what;
           int g1 = 0, g2 = 0, got = code == PS_OK ? ps_request(&b, &g1, &g2) : 0;
           if (!bad && !same_state(dx, &b, false)) { bad = true; what = "another state"; }
+          if (!bad && seeded && !same_state(dx, &own, false)) { bad = true; what = "another state of the battle played from the seed"; }
           if (!bad && !derived_state(dx, &b)) { bad = true; what = "a stale mask, or stale volatile bits (derived_state)"; }
           if (!bad && (got != req || g1 != a1 || g2 != a2)) { bad = true; what = "another request"; }
           if (!bad && (ps_is_terminal(&b) != (req < PS_REQ_TEAM) || ps_winner(&b) != (req == PS_REQ_P1_WON ? 0 : req == PS_REQ_P2_WON ? 1 : -1))) { bad = true; what = "another end"; }
@@ -301,7 +305,7 @@ int main(int argc, char **argv) {
         if (kind == 3) break;
         c1 = (ps_choice)number(0, INT32_MAX);
         c2 = (ps_choice)number(0, INT32_MAX);
-        for (int64_t picks = number(0, MOST_COUNT); picks > 0; picks--) ps_rng_roll(&gen, 0, 1); /* the chooser's own draws: one step of the generator each */
+        for (int64_t picks = number(0, MOST_COUNT); picks > 0; picks--, drawn++) { ps_rng_roll(&gen, 0, 1); ps_rng_roll(&live, 0, 1); } /* the chooser's own draws: one step of the generator each */
         read_draws();
         if (!alive) continue;
         if (seeded && !same_generator(&gen)) what = "SplitMix64 gives another draw";
@@ -310,6 +314,7 @@ int main(int argc, char **argv) {
         ps_rng_replay(&rng, draws, n_draws);
         code = ps_step(&b, dx, c1, c2, &rng);
         if (code == PS_OK && rng.count != n_draws) what = "fewer draws than the reference";
+        if (seeded && code == PS_OK && !what && (ps_step(&own, dx, c1, c2, &live) != PS_OK || live.seed != gen.seed || live.count != (drawn += n_draws))) what = "the battle played from the seed draws otherwise";
       }
       agree += alive;
     }

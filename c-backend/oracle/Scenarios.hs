@@ -19,7 +19,8 @@ data Play = Play { plTeams :: (Value, Value), plChoices :: [(T.Text, T.Text)], p
 
 -- | What the mechanic does to the highest roll, compared with the battle without it.
 data Relation
-  = Above -- ^ more damage with the mechanic than without (which may be 0)
+  = Above -- ^ more damage with the mechanic than without, and some without
+  | FromZero -- ^ damage, and sixteen zeros without the mechanic
   | Below -- ^ less, and some
   | Same
   | Immune -- ^ an immunity, and damage without it
@@ -36,21 +37,22 @@ data Scenario = Scenario { scName :: String, scRelation :: Relation, scWith, scW
 -- | Why the reference's two answers do not show the mechanic, or nothing.
 holds :: Relation' -> Maybe String
 holds (r, a, b) = case r of
-  Above | rolled a, rolled b, top a > top b -> Nothing
-  Below | rolled a, rolled b, top a < top b, top a > 0 -> Nothing
+  Above | top a > top b, top b > 0 -> Nothing
+  FromZero | top a > 0, rolls b == replicate 16 0 -> Nothing
+  Below | top a < top b, top a > 0 -> Nothing
   Immune | DamageImmune <- a, top b > 0 -> Nothing
   Reached | top a > 0, DamageImmune <- b -> Nothing
   Same | top a == top b && top a > 0 && a == b -> Nothing
   Certain | odds a == (1, 1), odds b /= (1, 1), top a > 0, top b > 0 -> Nothing
   Draws | DamageUnsupported _ <- a, top b > 0 -> Nothing
-  CanCrit | fst (odds a) == 1, odds b == (0, 1), top b > 0 -> Nothing
+  CanCrit | fst (odds a) == 1, top a > 0, critical a, odds b == (0, 1), top b > 0 -> Nothing
   Zeros | rolls a == replicate 16 0, rolls b == replicate 16 0 -> Nothing
   Truncated | rises (rolls a), not (rises (rolls b)), top b > 0 -> Nothing
   Inside | ds@(d : _) <- rolls a, d > last ds, maximum ds > d, minimum ds < last ds, top b > 0, not (rises (rolls b)) -> Nothing
   _ -> Just ("with " ++ show a ++ ", without " ++ show b)
   where
     top x = case x of { DamageRolls (d : _) _ _ -> d; _ -> 0 }
-    rolled x = not (null (rolls x))
+    critical x = case x of { DamageRolls _ (Just cs) _ -> all (> 0) cs; _ -> False }
     rolls x = case x of { DamageRolls ds _ _ -> ds; _ -> [] }
     rises ds = or (zipWith (<) ds (drop 1 ds))
     odds x = case x of { DamageRolls _ _ c -> c; _ -> (0, 1) }
@@ -123,7 +125,7 @@ scenarios =
   , tera "tera stellar, a move of a type it has" (mon "kingambit" "noability" "" ["kowtowcleave"] # ("teraType", "Stellar"))
   , tera "tera blast stellar" (mon "dragonite" "noability" "" ["terablast"] # ("teraType", "Stellar"))
   , Scenario "tera raises a weak move to 60" Same (terastal (mon "corviknight" "noability" "" ["peck"] # ("teraType", "Flying"))) (terastal (mon "corviknight" "noability" "" ["aerialace"] # ("teraType", "Flying")))
-  , tera "tera and a weak move of priority, which it does not raise" (mon "scizor" "noability" "" ["bulletpunch"] # ("teraType", "Steel"))
+  , Scenario "tera does not raise a weak move of priority" Below (terastal (mon "scizor" "noability" "" ["bulletpunch"] # ("teraType", "Steel"))) (terastal (mon "scizor" "noability" "" ["metalclaw"] # ("teraType", "Steel")))
   , Scenario "tera stellar, the boost once for a type" Below (duel stellar (mon "blissey" "noability" "" ["softboiled"]) [("move 1 terastallize", "move 1")] (0, False)) (duel stellar (mon "blissey" "noability" "" ["softboiled"]) [("move 2", "move 1")] (0, True))
   , Scenario "tera changes what the target resists" Above (duel gambit (mon "kingambit" "noability" "" ["protect"] # ("teraType", "Ghost")) [("move 2", "move 1 terastallize")] (0, False)) (duel gambit (mon "kingambit" "noability" "" ["protect"] # ("teraType", "Ghost")) [("move 2", "move 1")] (0, False))
   , tera "ogerpon hearthflame" (mon "ogerponhearthflame" "moldbreaker" "hearthflamemask" ["ivycudgel"] # ("teraType", "Fire"))
@@ -170,7 +172,7 @@ scenarios =
   , Scenario "ruination after a hit" Below (duel (hitter ["ruination", "surf"]) (mon "blissey" "noability" "" ["growl"]) [("move 2", "move 1")] (0, False)) (now (hitter ["ruination", "surf"]) (mon "blissey" "noability" "" ["growl"]))
   , Scenario "final gambit by HP" Below (now (hitter ["finalgambit"] # ("level", "50")) wall) (now (hitter ["finalgambit"]) wall)
     -- (4 EVs are 1 HP; what the engine marks a hit without a damage with is no difference of HPs)
-  , Scenario "endeavor against 1 HP more, and against the same" Above (endeavor 0 4) (endeavor 0 0)
+  , Scenario "endeavor against 1 HP more, and against the same" FromZero (endeavor 0 4) (endeavor 0 0)
   , Scenario "endeavor against 1 HP less, and 2 HP less" Zeros (endeavor 4 0) (endeavor 8 0)
   , Scenario "endeavor against the same HP, and 1 HP less" Zeros (endeavor 0 0) (endeavor 4 0)
   , Scenario "sheer cold takes everything" Above (now (hitter ["sheercold"]) plainFoe) (now (hitter ["icebeam"]) plainFoe)
@@ -185,7 +187,7 @@ scenarios =
   , Scenario "moongeist beam, asked about under electro shot's lock, goes through shell armor" CanCrit (underLock 0) (underLock 2)
   , Scenario "more damage than 16 bits hold" Truncated (waterfall [("move 2", "move 1"), ("move 2", "move 1")]) (waterfall [("move 2", "move 1"), ("move 3", "move 1")])
   , Scenario "products of more than 32 bits" Inside (passed "1" ("move 1", "move 2")) (passed "100" ("move 4", "move 4"))
-  , Scenario "metal burst of a revived stand-in" Above (revived ("move 3", "move 1")) (revived ("move 2", "move 2"))
+  , Scenario "metal burst of a revived stand-in" FromZero (revived ("move 3", "move 1")) (revived ("move 2", "move 2"))
   , Scenario "charge and thunderbolt" Above (duel (hitter ["thunderbolt", "charge", "protect"]) plainFoe [("move 2", "move 4")] (0, False)) (duel (hitter ["thunderbolt", "charge", "protect"]) plainFoe [("move 3", "move 4")] (0, False))
   , item "life orb" Above (\i -> now (hitter ["surf"] # ("item", i)) plainFoe) "lifeorb"
   , item "choice specs" Above (\i -> now (hitter ["surf"] # ("item", i)) plainFoe) "choicespecs"
