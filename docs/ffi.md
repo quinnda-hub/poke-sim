@@ -522,13 +522,13 @@ A key that is left out takes the value the engine's own start of that state woul
   their damage first), Echoed Voice's `multiplier`, Slow Start's `counter`, and Protean's and Libero's `used` (the default, that `types` differ from the species', is a best guess that is wrong for a Pokemon that has not used
   the ability but has had its type changed by Soak, Magic Powder, Burn Up and the like: give `used` there), and the raw slots of Counter and Mirror Coat (a move still to be made at a request in the middle of a turn: `a` is the
   damage it gives back, twice what the Pokemon has taken, `b` the index of the side that it goes to). More rarely: Disable's `move`, Gluttony's `gluttony` (false after a Neutralizing Gas has left, until the Pokemon is next damaged), Trace's raw `a` (0 when it has stopped looking for an ability), the boosts that
-  Mirror Herb and Opportunist have yet to copy (raw `a` and `b`). At a request between turns these can be left out without changing an answer (this is checked, see "Checks"): every duration (`turns`, `weather_turns`, `terrain_turns`), `fallen` but for a Supreme Overlord that came in under Neutralizing Gas, whose count is 0, the status's `stage`
+  Mirror Herb and Opportunist have yet to copy (raw `a` and `b`). At a request between turns these can be left out without changing an answer (this is checked, see "Checks"): every duration (`turns`, `weather_turns`, `terrain_turns`), the `fallen` of a Supreme Overlord in play but for one that came in under Neutralizing Gas, whose count is 0, the status's `stage`
   and `time`, Substitute's `hp`, and a Wish's and a future move's keys. *At a request in the middle of a turn* (`residual_pending`) any key of any state can change an answer, and the client gives all that it knows, the durations (`turns` of every
   state, `weather_turns`, `terrain_turns`) among them: the Residual that is still to run counts every duration down, and the cells read in the next turn see what has ended (a weather with one turn left is gone), and Echoed Voice's duration is 2 after a use that turn, where a second use in the same turn does not raise its multiplier (the default, 1, is its duration between turns). A Wish or a future move may come true in that Residual (`used_turn`), and what it takes of the HP or gives back is there for the hit that reads the HP: Toxic's `stage`, a binding move's share under a Binding Band, the berry that Cud Chew remembers (the raw slots `a` and `b` of its state). *Of the other keys*: a Pokemon's `hp`, `status`, `boosts`, `item`, `ability`,
   `species`, `base_species`, `terastallized`, `types`, `added_type`, `stats`, `stellar_boosted`, `triggered` (the once-a-battle boosts), `times_attacked` (Rage Fist), `last_turn_result`
   (Stomping Tantrum), `stats_lowered_this_turn` (Lash Out), `last_move`, `attacked_by`, `active_turns`; a side's `tera_used` (a Terastallization that has been spent cannot happen again),
   `total_fainted` (Supreme Overlord, Last Respects) and `fainted_last_turn` (Retaliate); and the top level's `turn`, `last_move` and `field`. A stand-in row (`PS_DAMAGE_OK_STANDIN`) reads the ability
-  state of a Pokemon that is not on the field, which is left over from its last turn in play and which no description carries; its damage is as approximate as that row says.
+  state of a Pokemon that is not on the field, which is left over from its last turn in play and which the description has where the client knows it and gives it (a Supreme Overlord's `fallen`); its damage is as approximate as that row says.
 * A description of a Pokemon whose moves it has used (`attacked_by`, `last_move`) does not describe the turn's queue: the queue is the mid-turn keys' (a pending move, the residual), and the rest
   of the turn's history is what the client read and wrote (`attacked_by`, `this_turn_result`, `active_turns`, a lowered stat's flag). A queue that holds anything but a move and the residual
   (a Terastallization or a switch still to run, a queued `priorityChargeMove`: the charge of Focus Punch, Shell Trap or Beak Blast) is not described: a request that Showdown makes after a Pokemon's switch-in effect while the turn's switches or
@@ -581,13 +581,15 @@ client that needs it exact plays from a state that it described at the start of 
 * `statsRaisedThisTurn`, `usedItemThisTurn` and `hurtThisTurn` (Burning Jealousy, Pickup, Assurance): what the turn's moves left at a request in the middle of a turn (set until the turn ends, `sim/battle.ts`
   1693-1699, so a replacement of a Pokemon that fainted in the Residual comes first), and in a battle described in turn 1 what the end of turn 0 kept. No move runs before the reset in the first case.
 * The staleness counters of the Endless Battle Clause (`sim/battle.ts` 1683-1790): the clause acts after turn 100, and a battle described later counts from its own start.
+* `attackedBy` of a Pokemon on the bench that a Revival Blessing has revived: it still has the hit that knocked it out, and keeps it when it comes in while the Pokemon that made the hit is still in play. A damage query of its Metal Burst or
+  Comeuppance as it comes in reads that hit; the built battle has none, and answers 0.
 * `newlySwitched` of the Pokemon that came in earlier in the turn at a switch request (Payback reads it; no move runs after the request).
 * A Mimic'd slot's original move (`mtBaseMoves`, `mtMimicMask`): the slot does not revert at the switch-out.
 * The apparent type of a Terastallized Pokemon (`sim/battle-actions.ts` 2009): read only by the endTurn compare, which skips a Terastallized Pokemon (`sim/battle.ts` 1729), and of a fainted one.
 * The request's hints `maybeDisabled`, `maybeTrapped` and the hidden trap (`sim/pokemon.ts` 1129-1160), which only `ps_request_json` shows and the turn's start recomputes.
 
 A Pokemon that is not in play has, in the built battle, what Showdown's `clearVolatile` leaves (`attackedBy` empty, `newlySwitched`, both move results undefined). The engine's own battle keeps what a
-Pokemon that fainted or left the field had in these fields until it comes in again; nothing reads them in between.
+Pokemon that fainted or left the field had in these fields until it comes in again; nothing reads them in between, but for a revived Pokemon's `attackedBy` (the gap above).
 
 ### Checks
 

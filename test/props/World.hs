@@ -218,6 +218,7 @@ excluded :: Battle -> Maybe String
 excluded b
   | any (\m -> monTransformed m) mons = Just "a Pokemon has transformed (refused)"
   | any (\m -> monIllusion m >= 0) mons = Just "a Pokemon is under Illusion (refused)"
+  | any (\m -> not (monActive m) && not (monFainted m) && not (SV.null (monAttackedBy m))) mons = Just "a Pokemon on the bench remembers a hit (a revived one: a documented gap)"
   | bRequest b == ReqSwitch && SV.any (\ac -> acKind ac `notElem` [KMove, KResidual]) (bQueue b) = Just "a switch request with an action queued that a description has no key for (a switch)"
   | otherwise = Nothing
   where mons = [m | p <- [P1, P2], m <- SV.toList (sMons (sideOf p b))]
@@ -322,9 +323,9 @@ stripStatesExcept dx b whole v0 = if pending then v0 else (editKey "field" (unle
     -- an active Booster Energy holder's `started` is left out too when it is set, so that the build's default (started) is what is tested; a holder that has not started it (its item was taken
     -- and put back by a Trick that failed: `takeItem` clears the state and a plain assignment restores the item) keeps the key
     stripItem mon v = (if itemId dx (monItem mon) == "boosterenergy" && monActive mon && esA (monItemState mon) == 1 then dropKeys ["started"] else id) (stripOwned (itemId dx (monItem mon)) v)
-    -- a Supreme Overlord that came in under a Neutralizing Gas has not counted its fallen allies: its `fallen` is not the default, and is given
+    -- a Supreme Overlord that came in under a Neutralizing Gas has not counted its fallen allies: its `fallen` is not the default, and is given; so is that of one on the bench, which a stand-in row reads
     stripAbility p mon v
-      | abilityId dx (monAbility mon) == "supremeoverlord" && monActive mon && max 0 (esA (monAbilityState mon)) /= min 5 (sTotalFainted (sideOf p b)) = v
+      | abilityId dx (monAbility mon) == "supremeoverlord" && (not (monActive mon) || max 0 (esA (monAbilityState mon)) /= min 5 (sTotalFainted (sideOf p b))) = v
       | otherwise = stripOwned (abilityId dx (monAbility mon)) v
     side si sd = editKey "conditions" (unless (sideName si <> " conditions") stripList) (editKey "slot_conditions" (unless (sideName si <> " slot_conditions") stripList) (editKey "pokemon" (pokemon si (if si == 0 then P1 else P2)) sd))
     pokemon si p v = case v of
